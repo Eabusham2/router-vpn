@@ -423,6 +423,15 @@ func validateSpeedLabIdentityContext(ctx context.Context, a *app, identity speed
 			return errors.Join(err, errors.New("Speed Lab result belongs to a changed native Router source"))
 		}
 	}
+	// A complete ordered graph retains its original typed native owner instead
+	// of a single-node Linux identity. Recheck that exact command and graph.
+	if identity.Ordered != nil {
+		current, err := capturedNativeMultihopRuntimeContext(ctx, a, identity.Command, identity.Graph)
+		if err != nil || current != identity.Ordered {
+			return errors.Join(err, errors.New("Speed Lab ordered owner changed"))
+		}
+		return ctx.Err()
+	}
 	if identity.Imported != nil && identity.Imported.launch != nil && identity.Imported.launch.importedPlatform != nil {
 		if identity.Linux != nil {
 			return errors.New("Speed Lab imported graph cannot replace its original identity with a single-node path")

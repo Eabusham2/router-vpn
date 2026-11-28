@@ -147,42 +147,91 @@ public final class ProductActivity extends Activity {
             worker=new Thread(this::observe,"routervpn-actual-connection-observer");
             supervisor=new Thread(this::supervise,"routervpn-actual-connection-watchdog");
         }
-        void requireDirectory()throws Exception {
+        android.system.StructStat requireDirectory()throws Exception {
             android.system.StructStat value=android.system.Os.lstat(directory.getAbsolutePath());
             if(!directory.getCanonicalFile().equals(directory)||value.st_uid!=android.os.Process.myUid()
                     ||(value.st_mode&android.system.OsConstants.S_IFMT)!=android.system.OsConstants.S_IFDIR
-                    ||(value.st_mode&0777)!=0700)throw new IllegalStateException("Connection evidence directory changed.");
+                    ||(value.st_mode&07777)!=0700)throw new IllegalStateException("Connection evidence directory changed.");
+            return value;
+        }
+        boolean sameObject(android.system.StructStat before,android.system.StructStat after) {
+            return before!=null&&after!=null&&before.st_dev==after.st_dev&&before.st_ino==after.st_ino
+                &&before.st_uid==after.st_uid&&before.st_mode==after.st_mode&&before.st_nlink==after.st_nlink;
+        }
+        void requirePrivateState(android.system.StructStat value,long minimum,long maximum)throws Exception {
+            if(value.st_mode!=(android.system.OsConstants.S_IFREG|0600)||value.st_uid!=android.os.Process.myUid()
+                    ||value.st_nlink!=1||value.st_size<minimum||value.st_size>maximum)
+                throw new IllegalStateException("Connection evidence file is not private regular state.");
+        }
+        android.system.StructStat ready(String phase)throws Exception {
+            if(!phase.matches("fixture|peer-stopped|settings-restored|cancel|armed|strict-refused|connected|loss|disconnected|result"))
+                throw new IllegalStateException("Unknown connection evidence phase.");
+            requireDirectory();android.system.StructStat value;
+            try{value=android.system.Os.lstat(new java.io.File(directory,phase+".ready").getAbsolutePath());}
+            catch(android.system.ErrnoException missing){if(missing.errno==android.system.OsConstants.ENOENT)return null;throw missing;}
+            requirePrivateState(value,0,0);return value;
         }
         JSONObject read(String name)throws Exception {
-            requireDirectory();java.io.File file=new java.io.File(directory,name);
+            android.system.StructStat parent=requireDirectory();
+            if(!name.endsWith(".json"))throw new IllegalStateException("Unknown connection evidence file.");
+            String phase=name.substring(0,name.length()-5);
+            android.system.StructStat marker=ready(phase);
+            if(marker==null)throw new IllegalStateException("Connection evidence is not published.");
+            java.io.File file=new java.io.File(directory,name);
             android.system.StructStat before=android.system.Os.lstat(file.getAbsolutePath());
-            if((before.st_mode&android.system.OsConstants.S_IFMT)!=android.system.OsConstants.S_IFREG
-                    ||before.st_uid!=android.os.Process.myUid()||(before.st_mode&0777)!=0600
-                    ||before.st_nlink!=1||before.st_size<2||before.st_size>32768)
-                throw new IllegalStateException("Connection evidence file is not private regular state.");
+            requirePrivateState(before,2,32768);
             byte[] bytes=AndroidPrivateFileStore.read(file,32768);
             android.system.StructStat after=android.system.Os.lstat(file.getAbsolutePath());
-            if(before.st_dev!=after.st_dev||before.st_ino!=after.st_ino||before.st_size!=after.st_size)
+            requirePrivateState(after,2,32768);
+            if(!sameObject(before,after)||before.st_size!=after.st_size||bytes.length!=before.st_size
+                    ||!sameObject(marker,ready(phase))||!sameObject(parent,requireDirectory()))
                 throw new IllegalStateException("Connection evidence file changed.");
             return new JSONObject(AndroidTorProfile.strictText(bytes));
         }
-        void publish(String phase,JSONObject value)throws Exception {
-            requireDirectory();value.put("schema",1).put("run_id",run).put("phase",phase);
-            byte[] bytes=value.toString().getBytes(StandardCharsets.UTF_8);
-            if(bytes.length>32768)throw new IllegalStateException("Connection evidence exceeded its bound.");
-            java.io.File target=new java.io.File(directory,phase+".json");
-            java.io.File temporary=new java.io.File(directory,"."+phase+"-"+java.util.UUID.randomUUID()+".tmp");
-            if(!temporary.createNewFile())throw new IllegalStateException("Connection evidence already exists.");
+        android.system.StructStat writeExclusive(java.io.File target,byte[] bytes)throws Exception {
+            java.io.FileDescriptor descriptor=android.system.Os.open(target.getAbsolutePath(),
+                android.system.OsConstants.O_WRONLY|android.system.OsConstants.O_CREAT|android.system.OsConstants.O_EXCL
+                    |android.system.OsConstants.O_NOFOLLOW|android.system.OsConstants.O_CLOEXEC,0600);
             Exception original=null;
             try {
-                android.system.Os.chmod(temporary.getAbsolutePath(),0600);
-                try(java.io.FileOutputStream out=new java.io.FileOutputStream(temporary)){out.write(bytes);out.flush();out.getFD().sync();}
-                android.system.Os.link(temporary.getAbsolutePath(),target.getAbsolutePath());
+                android.system.Os.fchmod(descriptor,0600);
+                for(int offset=0;offset<bytes.length;){
+                    int written=android.system.Os.write(descriptor,bytes,offset,bytes.length-offset);
+                    if(written<=0)throw new java.io.IOException("Connection evidence write did not advance.");
+                    offset+=written;
+                }
+                android.system.Os.fsync(descriptor);
+                android.system.StructStat value=android.system.Os.fstat(descriptor);
+                requirePrivateState(value,bytes.length,bytes.length);return value;
             }catch(Exception failure){original=failure;throw failure;}
-            finally{if(!temporary.delete()){Exception failure=new IllegalStateException("Connection evidence temporary did not retire.");if(original==null)throw failure;else original.addSuppressed(failure);}}
+            finally{
+                try{android.system.Os.close(descriptor);}
+                catch(Exception failure){if(original==null)throw failure;else original.addSuppressed(failure);}
+            }
+        }
+        void publish(String phase,JSONObject value)throws Exception {
+            android.system.StructStat parent=requireDirectory();
+            if(!phase.matches("armed|strict-refused|connected|loss|disconnected|result"))
+                throw new IllegalStateException("Unknown actual connection result phase.");
+            if(ready(phase)!=null)throw new IllegalStateException("Connection evidence already exists.");
+            value.put("schema",1).put("run_id",run).put("phase",phase);
+            byte[] bytes=value.toString().getBytes(StandardCharsets.UTF_8);
+            if(bytes.length<2||bytes.length>32768)throw new IllegalStateException("Connection evidence exceeded its bound.");
+            java.io.File target=new java.io.File(directory,phase+".json");
+            // The original payload descriptor is synced and closed before the
+            // empty O_EXCL marker makes these immutable bytes readable.
+            android.system.StructStat written=writeExclusive(target,bytes);
+            byte[] readback=AndroidPrivateFileStore.read(target,32768);
+            android.system.StructStat current=android.system.Os.lstat(target.getAbsolutePath());
+            requirePrivateState(current,bytes.length,bytes.length);
+            if(!sameObject(written,current)||!java.util.Arrays.equals(bytes,readback)||!sameObject(parent,requireDirectory()))
+                throw new IllegalStateException("Connection evidence changed before publication.");
+            android.system.StructStat marker=writeExclusive(new java.io.File(directory,phase+".ready"),new byte[0]);
+            if(!sameObject(marker,ready(phase))||!sameObject(parent,requireDirectory()))
+                throw new IllegalStateException("Connection publication marker changed.");
         }
         boolean marker(String phase)throws Exception {
-            java.io.File file=new java.io.File(directory,phase+".json");if(!file.exists())return false;
+            if(ready(phase)==null)return false;
             JSONObject value=read(phase+".json");
             if(value.length()!=3||!(value.opt("schema") instanceof Integer)||value.getInt("schema")!=1||!run.equals(value.getString("run_id"))||!phase.equals(value.getString("phase")))
                 throw new IllegalStateException("Connection phase changed.");

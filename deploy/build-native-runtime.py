@@ -1653,29 +1653,69 @@ class AndroidConnectionQualification:
         return self.adb('shell','run-as',self.package,'sh',input_data=('set -eu\n'+script+'\n').encode(),
                         inspection=inspection)
 
+    def private_phase_paths(self, phase):
+        if phase not in ('fixture','peer-stopped','settings-restored','cancel',
+                         'armed','strict-refused','connected','loss','disconnected','result'):
+            raise ValueError('Unknown Android private phase')
+        uid=self.result.get('android_app_uid')
+        if type(uid) is not int or uid<=0:
+            raise ValueError('The original Android app UID is missing')
+        return """rv_android_dir=files/android-connect
+rv_android_json=$rv_android_dir/@PHASE@.json
+rv_android_ready=$rv_android_dir/@PHASE@.ready
+test ! -L files
+rv_android_directory=$(toybox stat -c '%d:%i:%f:%u' "$rv_android_dir")
+case "$rv_android_directory" in *:41c0:@UID@) ;; *) exit 1 ;; esac
+rv_android_check_payload() {
+    rv_android_payload=$(toybox stat -c '%d:%i:%f:%u:%h:%s' "$rv_android_json")
+    rv_android_size=${rv_android_payload##*:}
+    case "$rv_android_payload" in *:8180:@UID@:1:"$rv_android_size") ;; *) exit 1 ;; esac
+    test "$rv_android_size" -ge 2
+    test "$rv_android_size" -le 32768
+}
+rv_android_check_ready() {
+    rv_android_marker=$(toybox stat -c '%d:%i:%f:%u:%h:%s' "$rv_android_ready")
+    case "$rv_android_marker" in *:8180:@UID@:1:0) ;; *) exit 1 ;; esac
+}
+""".replace('@UID@',str(uid)).replace('@PHASE@',phase)
+
     def publish_device(self, phase, value):
         if phase not in ('fixture','peer-stopped','settings-restored','cancel'):
             raise ValueError('Unknown Android observation phase')
         path=self.work/('android-'+phase+'.json')
         self.publish(path,value)
-        # Stream the original bounded observation into its captured app UID.
-        # No shell-owned external file or broader device permission is needed.
-        encoded=base64.b64encode(path.read_bytes()).decode('ascii')
+        # Only the empty exclusive marker publishes the completed private bytes.
+        # A partial unmarked payload remains owned and cannot be overwritten.
+        payload=path.read_bytes()
+        encoded=base64.b64encode(payload).decode('ascii')
         script='umask 077\nset -C\n'
         if phase=='fixture':
-            script+='mkdir -p -m 700 files\ntest ! -e files/android-connect\nmkdir -m 700 files/android-connect\n'
-        script+=('test ! -e files/android-connect/'+phase+'.json\n'
-                 'test ! -e files/android-connect/.'+phase+'.tmp\n'
-                 "printf '%s' '"+encoded+"' | base64 -d > files/android-connect/."+phase+".tmp\n"
-                 'chmod 600 files/android-connect/.'+phase+'.tmp\n'
-                 'ln files/android-connect/.'+phase+'.tmp files/android-connect/'+phase+'.json\n'
-                 'rm files/android-connect/.'+phase+'.tmp\n')
+            script+='mkdir -p -m 700 files\ntest ! -e files/android-connect\ntest ! -L files/android-connect\nmkdir -m 700 files/android-connect\n'
+        script+=self.private_phase_paths(phase)
+        script+=('test ! -e "$rv_android_json"\ntest ! -L "$rv_android_json"\n'
+                 'test ! -e "$rv_android_ready"\ntest ! -L "$rv_android_ready"\n'
+                 "printf '%s' '"+encoded+"' | base64 -d > \"$rv_android_json\"\n"
+                 'chmod 600 "$rv_android_json"\nrv_android_check_payload\n'
+                 'test "$rv_android_size" -eq '+str(len(payload))+'\n'
+                 'toybox fsync "$rv_android_json"\n'
+                 'rv_android_hash=$(toybox sha256sum "$rv_android_json")\n'
+                 'test "${rv_android_hash%% *}" = '+hashlib.sha256(payload).hexdigest()+'\n'
+                 'test "$rv_android_payload" = "$(toybox stat -c \'%d:%i:%f:%u:%h:%s\' "$rv_android_json")"\n'
+                 'test "$rv_android_directory" = "$(toybox stat -c \'%d:%i:%f:%u\' "$rv_android_dir")"\n'
+                 ': > "$rv_android_ready"\nrv_android_check_ready\n'
+                 'test "$rv_android_directory" = "$(toybox stat -c \'%d:%i:%f:%u\' "$rv_android_dir")"\n')
         self.private_script(script,publication=phase)
 
     def phase(self, phase):
         if phase not in ('armed','strict-refused','connected','loss','disconnected','result'):
             raise ValueError('Unknown actual Android result phase')
-        raw=self.private_script('if test -f files/android-connect/'+phase+'.json; then cat files/android-connect/'+phase+'.json; else printf missing; fi')
+        script=self.private_phase_paths(phase)
+        script+=('if test ! -e "$rv_android_ready" && test ! -L "$rv_android_ready"; then printf missing; exit 0; fi\n'
+                 'rv_android_check_ready\nrv_android_check_payload\ncat "$rv_android_json"\n'
+                 'test "$rv_android_payload" = "$(toybox stat -c \'%d:%i:%f:%u:%h:%s\' "$rv_android_json")"\n'
+                 'test "$rv_android_marker" = "$(toybox stat -c \'%d:%i:%f:%u:%h:%s\' "$rv_android_ready")"\n'
+                 'test "$rv_android_directory" = "$(toybox stat -c \'%d:%i:%f:%u\' "$rv_android_dir")"\n')
+        raw=self.private_script(script)
         if raw=='missing':
             return None
         if len(raw.encode())>32768:

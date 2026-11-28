@@ -321,7 +321,7 @@ func desktopRuntimeOwnedFile(name string) bool {
 		"node-chain-execution-last.json", ".node-chain-execution-last.json.pending",
 		"node-ready.json", ".node-ready.json.pending", "node-chain-socks-ready.json", ".node-chain-socks-ready.json.pending", "node-chain-connect-ready.json", ".node-chain-connect-ready.json.pending", "node-chain-ready.json", ".node-chain-ready.json.pending",
 		"node-dns-request.json", ".node-dns-request.json.pending", "node-dns-cancel.json", ".node-dns-cancel.json.pending", "node-dns-result.json", ".node-dns-result.json.pending",
-		"external-journal-capture.json", "external-protection-transfer.json", "external-protection-retired.json", ".external-protection-retired.json.pending",
+		"node-journal-capture.json", "external-journal-capture.json", "external-protection-transfer.json", "external-protection-retired.json", ".external-protection-retired.json.pending",
 		"node-mtu-request.json", "node-mtu-status.json", ".node-mtu-status.json.pending":
 		return true
 	}

@@ -1193,7 +1193,12 @@ func (t *NativeTun) Start() error {
 	if t.routervpnRetirement.watch == nil {
 		return t.routervpnLinuxStartOriginal()
 	}
-	return t.routervpnLinuxMutationContext(t.routervpnRetirement.startup, t.routervpnLinuxStartOriginal)
+	return t.routervpnLinuxMutationContext(t.routervpnRetirement.startup, func() error {
+		if err := t.routervpnLinuxPhysicalReadyContext(t.routervpnRetirement.startup); err != nil {
+			return err
+		}
+		return t.routervpnLinuxStartOriginal()
+	})
 }
 func (t *NativeTun) UpdateRouteOptions(options Options) error {
 	if t.routervpnRetirement.watch == nil {

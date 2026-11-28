@@ -344,6 +344,10 @@ func routervpnLinuxKernelLocalAddressRoute(object DesktopNetworkObject, owner ro
 	if matches != 1 {
 		return false
 	}
+	return routervpnLinuxKernelLocalHostRoute(object, owner.index, prefix.Addr())
+}
+
+func routervpnLinuxKernelLocalHostRoute(object DesktopNetworkObject, index int, address netip.Addr) bool {
 	body := []byte{syscall.AF_INET6, 128, 0, 0, 255, 2, 0, 2, 0, 0, 0, 0}
 	attribute := func(id uint16, value []byte) {
 		length := 4 + len(value)
@@ -358,8 +362,8 @@ func routervpnLinuxKernelLocalAddressRoute(object DesktopNetworkObject, owner ro
 		binary.LittleEndian.PutUint32(raw, value)
 		return raw
 	}
-	attribute(1, prefix.Addr().AsSlice())
-	attribute(4, word(uint32(owner.index)))
+	attribute(1, address.AsSlice())
+	attribute(4, word(uint32(index)))
 	attribute(6, word(0))
 	attribute(15, word(255))
 	attribute(20, []byte{0})

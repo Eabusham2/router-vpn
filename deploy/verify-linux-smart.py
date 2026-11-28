@@ -1372,11 +1372,62 @@ class OrderedPublicRelay:
         return result
 
 
-def ordered_json(args):
-    result=subprocess.run(list(args),check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+def ordered_json(args,timeout=10):
+    result=subprocess.run(list(args),check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout)
     if len(result.stdout)>(2<<20):
         raise RuntimeError('Ordered kernel readback exceeded its bound')
     return json.loads(result.stdout)
+
+
+def ordered_physical_baseline(topology,deadline):
+    # Wait for the fixture's own IPv6 setup before freezing the exact baseline.
+    # Do not discard later routes or relax the final restoration comparison.
+    import ipaddress
+    namespace=topology['namespace_inodes'][topology['client']]
+    original=topology['physical_interfaces'][topology['client']]
+    fields=('ifindex','ifname','address','mtu','ifalias','link_index')
+    ordered_require(original['ifname']=='smartphy','Original physical fixture name changed')
+    until=min(deadline,time.monotonic()+5)
+    def read(args):
+        remaining=until-time.monotonic()
+        ordered_require(remaining>0,'Original physical IPv6 setup did not settle before the baseline')
+        return ordered_json(args,timeout=remaining)
+    def identity():
+        ordered_require(os.stat('/proc/self/ns/net').st_ino==namespace,
+                        'Original physical fixture namespace changed')
+        links=read(['ip','-j','link','show','dev','smartphy'])
+        ordered_require(len(links)==1 and all(links[0].get(k)==original.get(k) for k in fields) and
+                        {'UP','LOWER_UP'}.issubset(links[0].get('flags',[])),
+                        'Original physical fixture interface changed')
+    while True:
+        identity()
+        rows=read(['ip','-6','-j','address','show','dev','smartphy'])
+        ordered_require(len(rows)==1 and rows[0].get('ifindex')==original['ifindex'] and
+                        rows[0].get('ifname')=='smartphy',
+                        'Original physical IPv6 address owner changed')
+        addresses=[row for row in rows[0].get('addr_info',[]) if row.get('family')=='inet6' and
+                   row.get('scope')=='link']
+        ordered_require(not any(row.get('dadfailed') for row in addresses),
+                        'Original physical IPv6 address failed duplicate detection')
+        routes=read(['ip','-6','-j','route','show','table','local','dev','smartphy'])
+        ready=bool(addresses) and not any(row.get('tentative') for row in addresses)
+        matched=[]
+        for address in addresses:
+            local=ipaddress.IPv6Address(address['local'])
+            ordered_require(local.is_link_local,'Original physical link-local address is malformed')
+            candidates=[row for row in routes if row.get('type')=='local' and
+                        row.get('protocol')=='kernel' and row.get('dev')=='smartphy' and
+                        not row.get('flags') and
+                        ipaddress.IPv6Network(row['dst'],strict=False)==ipaddress.IPv6Network(str(local)+'/128')]
+            ready=ready and len(candidates)==1
+            matched+=candidates
+        if ready:
+            identity()
+            return {'ifindex':original['ifindex'],'namespace_inode':namespace,
+                    'ipv6_addresses':addresses,'kernel_local_routes':matched}
+        remaining=until-time.monotonic()
+        ordered_require(remaining>0,'Original physical IPv6 setup did not settle before the baseline')
+        time.sleep(min(.05,remaining))
 
 
 def ordered_host_snapshot():
@@ -2126,6 +2177,7 @@ def qualify_ordered(work,user,password,topology_file):
                     directory=base/mode;directory.mkdir(mode=0o700)
                     for name,body in files.items():
                         private_write(directory/name,body)
+            result['physical_baseline_ready']=ordered_physical_baseline(topology,deadline)
             baseline=ordered_host_snapshot()
             with canary(topology['peer'],'on-connect') as (armed,control,retire_canary), \
                     controller(work,user,password) as (owner,headers), \

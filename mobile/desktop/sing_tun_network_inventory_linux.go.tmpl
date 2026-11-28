@@ -8,7 +8,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"syscall"
+	"time"
 
 	"github.com/sagernet/netlink"
 )
@@ -47,6 +49,10 @@ func routervpnLinuxAttributes(raw []byte) (map[uint16][]byte, error) {
 }
 
 func (t *NativeTun) routervpnLinuxInterfaceContext(ctx context.Context) (*net.Interface, error) {
+	return routervpnLinuxInterfaceIdentityContext(ctx, t.routervpnOwnedIndex, t.options.Name)
+}
+
+func routervpnLinuxInterfaceIdentityContext(ctx context.Context, expectedIndex int, expectedName string) (*net.Interface, error) {
 	if ctx == nil {
 		return nil, errors.New("native link inventory lost its original caller")
 	}
@@ -60,7 +66,7 @@ func (t *NativeTun) routervpnLinuxInterfaceContext(ctx context.Context) (*net.In
 			return nil, errors.New("native TUN link record is truncated")
 		}
 		index := int(int32(binary.LittleEndian.Uint32(row.Data[4:])))
-		if index != t.routervpnOwnedIndex {
+		if index != expectedIndex {
 			continue
 		}
 		attrs, err := routervpnLinuxAttributes(row.Data[16:])
@@ -68,11 +74,11 @@ func (t *NativeTun) routervpnLinuxInterfaceContext(ctx context.Context) (*net.In
 			return nil, err
 		}
 		name, mtu := attrs[syscall.IFLA_IFNAME], attrs[syscall.IFLA_MTU]
-		if result != nil || len(name) < 2 || name[len(name)-1] != 0 || bytes.IndexByte(name[:len(name)-1], 0) >= 0 || string(name[:len(name)-1]) != t.options.Name || len(mtu) != 4 {
+		if result != nil || len(name) < 2 || name[len(name)-1] != 0 || bytes.IndexByte(name[:len(name)-1], 0) >= 0 || string(name[:len(name)-1]) != expectedName || len(mtu) != 4 {
 			return nil, errors.New("native TUN link lost its original name or MTU")
 		}
 		flags := binary.LittleEndian.Uint32(row.Data[8:])
-		value := &net.Interface{Index: index, Name: t.options.Name, MTU: int(binary.LittleEndian.Uint32(mtu)), HardwareAddr: net.HardwareAddr(append([]byte(nil), attrs[syscall.IFLA_ADDRESS]...))}
+		value := &net.Interface{Index: index, Name: expectedName, MTU: int(binary.LittleEndian.Uint32(mtu)), HardwareAddr: net.HardwareAddr(append([]byte(nil), attrs[syscall.IFLA_ADDRESS]...))}
 		for _, mapping := range []struct {
 			native uint32
 			flag   net.Flags
@@ -87,6 +93,162 @@ func (t *NativeTun) routervpnLinuxInterfaceContext(ctx context.Context) (*net.In
 		return nil, errors.New("native TUN interface disappeared")
 	}
 	return result, ctx.Err()
+}
+
+// The selected physical interface can already carry a tentative link-local
+// address when this original TUN starts. Wait for that same address's kernel
+// LOCAL host route before taking any routing-call baseline. This is readiness
+// evidence only: no physical object enters the TUN ledger or cleanup owner.
+func (t *NativeTun) routervpnLinuxPhysicalReadyContext(parent context.Context) error {
+	if err := routervpnLinuxAdmissionContext(parent); err != nil {
+		return err
+	}
+	if !t.options.AutoRoute {
+		return parent.Err()
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	bad := errors.New("native startup lost its captured physical address readiness")
+	monitor, ok := t.options.InterfaceMonitor.(*defaultInterfaceMonitor)
+	if !ok || monitor == nil {
+		return bad
+	}
+	selected, err := monitor.RouterVPNDefaultInterfaceContext(ctx)
+	if err != nil || selected == nil || selected.Index < 1 || selected.Index == t.routervpnOwnedIndex ||
+		selected.Name == "" || selected.Name == t.options.Name || selected.MTU < 576 ||
+		selected.Flags&net.FlagUp == 0 || selected.Flags&net.FlagLoopback != 0 ||
+		len(selected.Addresses) == 0 || len(selected.Addresses) > 32 {
+		return errors.Join(err, bad)
+	}
+	original := *selected
+	original.HardwareAddr = append(net.HardwareAddr(nil), selected.HardwareAddr...)
+	original.Addresses = append([]netip.Prefix(nil), selected.Addresses...)
+	expected := make(map[netip.Prefix]bool, len(original.Addresses))
+	for _, prefix := range original.Addresses {
+		if !prefix.IsValid() || prefix.Addr().Is4In6() || prefix.Addr().IsUnspecified() ||
+			prefix.Addr().IsMulticast() || expected[prefix] {
+			return bad
+		}
+		expected[prefix] = true
+	}
+	current := func() error {
+		if t.options.InterfaceMonitor != monitor {
+			return bad
+		}
+		actual, err := monitor.RouterVPNDefaultInterfaceContext(ctx)
+		if err != nil || actual == nil || !original.Equals(*actual) {
+			return errors.Join(err, bad)
+		}
+		link, err := routervpnLinuxInterfaceIdentityContext(ctx, original.Index, original.Name)
+		if err != nil || link == nil || link.Index != original.Index || link.Name != original.Name ||
+			link.MTU != original.MTU || link.Flags != original.Flags ||
+			!bytes.Equal(link.HardwareAddr, original.HardwareAddr) {
+			return errors.Join(err, bad)
+		}
+		return ctx.Err()
+	}
+	read := func() (map[string]routerVPNLinuxAddressRecord, bool, error) {
+		if err := current(); err != nil {
+			return nil, false, err
+		}
+		messages, err := linuxDump(ctx, syscall.RTM_GETADDR, syscall.RTM_NEWADDR)
+		if err != nil {
+			return nil, false, err
+		}
+		seen := make(map[netip.Prefix]bool, len(expected))
+		local := make(map[string]routerVPNLinuxAddressRecord)
+		ready := true
+		for _, message := range messages {
+			if len(message.Data) < 8 {
+				return nil, false, bad
+			}
+			if binary.LittleEndian.Uint32(message.Data[4:]) != uint32(original.Index) {
+				continue
+			}
+			address, err := routervpnLinuxAddressRecord(message.Data)
+			if err != nil {
+				return nil, false, err
+			}
+			prefix, err := netip.ParsePrefix(address.prefix)
+			if err != nil || !expected[prefix] || seen[prefix] || address.flags&syscall.IFA_F_DADFAILED != 0 {
+				return nil, false, bad
+			}
+			seen[prefix] = true
+			if !prefix.Addr().Is6() || !prefix.Addr().IsLinkLocalUnicast() {
+				continue
+			}
+			flags := address.flags &^ uint32(syscall.IFA_F_TENTATIVE)
+			if prefix.Bits() != 64 || address.scope != 253 ||
+				(flags != syscall.IFA_F_PERMANENT && flags != syscall.IFA_F_PERMANENT|0x800) {
+				return nil, false, bad
+			}
+			local[address.prefix] = address
+			ready = ready && address.flags&syscall.IFA_F_TENTATIVE == 0
+		}
+		if len(seen) != len(expected) {
+			return nil, false, bad
+		}
+		if len(local) != 0 {
+			objects, err := routervpnLinuxNetworkObjectsContext(ctx, "route")
+			if err != nil {
+				return nil, false, err
+			}
+			for prefix := range local {
+				address, _ := netip.ParsePrefix(prefix)
+				matches := 0
+				for _, object := range objects {
+					if object.Family != 6 || object.Index != uint32(original.Index) || object.Table != 255 ||
+						object.Destination != netip.PrefixFrom(address.Addr(), 128).String() {
+						continue
+					}
+					if !routervpnLinuxKernelLocalHostRoute(object, original.Index, address.Addr()) {
+						return nil, false, bad
+					}
+					matches++
+				}
+				if matches > 1 {
+					return nil, false, bad
+				}
+				ready = ready && matches == 1
+			}
+		}
+		if err := current(); err != nil {
+			return nil, false, err
+		}
+		return local, ready, ctx.Err()
+	}
+	previous, ready, err := read()
+	if err != nil {
+		return err
+	}
+	for !ready {
+		gap := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			gap.Stop()
+			return ctx.Err()
+		case <-gap.C:
+		}
+		now, complete, err := read()
+		if err != nil {
+			return err
+		}
+		if len(now) != len(previous) {
+			return bad
+		}
+		for prefix, old := range previous {
+			actual, exists := now[prefix]
+			// The existing canonical address decoder retains creation time and
+			// every immutable attribute. Only TENTATIVE and its update time
+			// may change; a completed address cannot become tentative again.
+			if !exists || old.native != actual.native ||
+				old.flags&syscall.IFA_F_TENTATIVE == 0 && actual.flags&syscall.IFA_F_TENTATIVE != 0 {
+				return bad
+			}
+		}
+		previous, ready = now, complete
+	}
+	return ctx.Err()
 }
 
 func (t *NativeTun) routervpnLinuxAddresses(index int) ([]netlink.Addr, error) {

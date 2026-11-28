@@ -299,12 +299,40 @@ def inbound_retirement_patch(raw):
     return raw
 
 
+def tun_archive_sums(source):
+    sums = []
+    for line in source.splitlines():
+        fields = line.split()
+        if fields[:2] == [MODULE, VERSION]:
+            if len(fields) != 3:
+                raise ValueError('Malformed pinned native TUN checksum')
+            sums.append(fields[2])
+    return sums
+
+
 def prepare(vendor):
     vendor = vendor.resolve()
+    # A completed desktop preparation replaces sing-tun with its owned local
+    # module. The original peer's go mod tidy then removes the upstream sum;
+    # an explicit download does not retain it in that replacement graph.
+    # Authenticate the archive against the immutable core, never an absent sum
+    # or an inferred checksum from the downloaded module itself.
+    pin = RETAINED.PIN
+    actual_pin = subprocess.check_output(
+        ['git', '--no-replace-objects', '-C', str(vendor), 'rev-parse', 'HEAD'],
+        text=True).strip()
+    if actual_pin != pin:
+        raise ValueError('Desktop MTU requires the original pinned native core')
+    original = subprocess.check_output(
+        ['git', '--no-replace-objects', '-C', str(vendor), 'show', pin+':go.sum'],
+        text=True)
+    expected = tun_archive_sums(original)
+    if len(expected) != 1:
+        raise ValueError('Pinned native core has no unique TUN archive checksum')
     module = json.loads(subprocess.check_output(['go', 'mod', 'download', '-json', MODULE+'@'+VERSION], cwd=vendor, text=True))
-    expected = [line.split()[2] for line in (vendor/'go.sum').read_text().splitlines()
-                if line.startswith(MODULE+' '+VERSION+' ')]
-    if expected != [module.get('Sum')] or module.get('Version') != VERSION:
+    recorded = tun_archive_sums((vendor/'go.sum').read_text())
+    if ((recorded and recorded != expected) or module.get('Path') != MODULE
+            or expected != [module.get('Sum')] or module.get('Version') != VERSION):
         raise ValueError('Desktop MTU requires the checksum-pinned native TUN module')
     source = Path(module['Dir']).resolve()
     destination = vendor/'routervpn-desktop-tun'
