@@ -1,0 +1,315 @@
+package mobilemultihop
+
+// Disposable native qualification adapter. This file is not shipping source.
+// It exposes existing sealed captures and the existing test-only TLS trust hook;
+// it never constructs an engine, publishes a lease, opens a socket or supplies
+// a successful native-owner join.
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"sync"
+	"time"
+
+	"router-vpn/internal/hopmeasure"
+	"router-vpn/internal/multihoprelay"
+	"router-vpn/internal/routechoice"
+)
+
+var qualificationCompactAppendError = errors.New("compact append qualification lost its original capture or measured transition")
+
+type QualificationCompactAppendReadback struct {
+	Discovery       NodeChainCandidateAppendExecutionDiscovery `json:"discovery"`
+	Descriptor      multihoprelay.NodeChainPrefixDescriptor    `json:"descriptor"`
+	LocalPrefix     []multihoprelay.NodeChainPrefixMember      `json:"local_prefix"`
+	InventorySHA256 string                                     `json:"inventory_sha256"`
+	Selection       json.RawMessage                            `json:"selection"`
+}
+
+// Trust only the actual isolated HTTPS peer's certificate roots, before either
+// original runtime starts. Normal TLS certificate/hostname checks remain on.
+func QualificationCompactAppendTrust(ctx context.Context, r *NodeChainCandidateAppendExecutionRuntime, p *NodeChainCandidateAppendExecutionPreparation, certificatePEM []byte) (string, error) {
+	if ctx == nil || ctx.Err() != nil || r == nil || r.self != r || r.preparation != p || p.validate() != nil || len(certificatePEM) == 0 || len(certificatePEM) > 64<<10 {
+		return "", qualificationCompactAppendError
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(certificatePEM) {
+		return "", qualificationCompactAppendError
+	}
+	if err := externalObservationLock(ctx, &r.mu); err != nil {
+		return "", err
+	}
+	defer r.mu.Unlock()
+	if r.started || r.retired || r.closed || r.local == nil || r.local.preparation != p.original {
+		return "", qualificationCompactAppendError
+	}
+	if err := externalObservationLock(ctx, &r.local.mu); err != nil {
+		return "", err
+	}
+	defer r.local.mu.Unlock()
+	if r.local.started || r.local.retired || r.local.testTLS != nil || r.local.testInterval != nil {
+		return "", qualificationCompactAppendError
+	}
+	r.local.testTLS = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return externalDigest(certificatePEM), ctx.Err()
+}
+
+func QualificationCompactAppendCapture(ctx context.Context, r *NodeChainCandidateAppendExecutionRuntime, p *NodeChainCandidateAppendExecutionPreparation) (QualificationCompactAppendReadback, error) {
+	var out QualificationCompactAppendReadback
+	if ctx == nil || r == nil || r.self != r || r.preparation != p || p.validate() != nil {
+		return out, qualificationCompactAppendError
+	}
+	discovery, err := r.DiscoveryContext(ctx)
+	if err != nil {
+		return out, err
+	}
+	if err := externalObservationLock(ctx, &r.mu); err != nil {
+		return out, err
+	}
+	defer r.mu.Unlock()
+	if r.retired || r.closed || r.capture != discovery.ExecutionCaptureSHA256 || r.captured.PrefixSelection == nil {
+		return out, qualificationCompactAppendError
+	}
+	selected, err := json.Marshal(r.captured.PrefixSelection)
+	if err != nil {
+		return out, err
+	}
+	out = QualificationCompactAppendReadback{Discovery: discovery, Descriptor: r.descriptor.Clone(),
+		LocalPrefix:     append([]multihoprelay.NodeChainPrefixMember{}, p.policy.localMembers...),
+		InventorySHA256: p.policy.inventorySHA, Selection: selected}
+	return out, ctx.Err()
+}
+
+type QualificationCompactAppendAdoption struct {
+	mu                                            sync.Mutex
+	self                                          *QualificationCompactAppendAdoption
+	runtime                                       *NodeChainCandidateAppendExecutionRuntime
+	preparation                                   *NodeChainCandidateAppendExecutionPreparation
+	catalog                                       *NodeChainServerPrefixCatalog
+	request, input, identity, capture, catalogSHA string
+	receipt                                       string
+	used                                          bool
+}
+
+type qualificationCompactAppendStatus struct {
+	hopmeasure.CandidateStatus
+	Purpose                string              `json:"purpose"`
+	SourceSHA256           string              `json:"source_sha256"`
+	ExecutionSourceSHA256  string              `json:"execution_source_sha256"`
+	ExecutionCaptureSHA256 string              `json:"execution_capture_sha256"`
+	RequestedExecution     string              `json:"requested_execution"`
+	WinningExecution       string              `json:"winning_execution"`
+	Selection              *routechoice.Result `json:"selection"`
+}
+
+// The driver calls this on the original completed request before closing it.
+// Candidate identity is taken from the actual registered catalog's paired row,
+// never from a caller-authored replacement companion or public descriptor.
+func QualificationCompactAppendBindMeasured(ctx context.Context, r *NodeChainCandidateAppendExecutionRuntime, p *NodeChainCandidateAppendExecutionPreparation, catalog *NodeChainServerPrefixCatalog, request, input string) (*QualificationCompactAppendAdoption, error) {
+	if ctx == nil || r == nil || r.self != r || r.preparation != p || p.validate() != nil || catalog == nil || !catalog.valid() || request == "" {
+		return nil, qualificationCompactAppendError
+	}
+	node, err := ParseNodeLaunchInput(input)
+	if err != nil {
+		return nil, err
+	}
+	index := -1
+	for i, original := range p.policy.inputs {
+		if original == input {
+			if index != -1 {
+				return nil, qualificationCompactAppendError
+			}
+			index = i
+		}
+	}
+	if index < 0 || index >= len(p.policy.candidates) {
+		return nil, qualificationCompactAppendError
+	}
+	candidate := p.policy.candidates[index]
+	if node.source != candidate.SourceSHA256 || node.mode != candidate.Mode {
+		return nil, qualificationCompactAppendError
+	}
+	var paired *nodeChainPlanNode
+	for _, row := range catalog.pairs {
+		if row.candidate.ProfileID != candidate.ProfileID || row.candidate.NodeID != candidate.NodeID || row.candidate.Mode != candidate.Mode || row.candidate.SourceSHA256 != candidate.SourceSHA256 {
+			continue
+		}
+		if paired != nil {
+			return nil, qualificationCompactAppendError
+		}
+		var selected map[string]any
+		if json.Unmarshal(row.paired, &selected) != nil {
+			return nil, qualificationCompactAppendError
+		}
+		paired, err = nodeChainPlanCapture(selected)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if paired == nil || paired.node == nil || paired.node.source != node.source || validateNodeChainIdentity(paired.identity, node) != nil {
+		return nil, qualificationCompactAppendError
+	}
+	canonical, err := paired.node.LaunchInput()
+	if err != nil || canonical != input {
+		return nil, qualificationCompactAppendError
+	}
+	observe, cancel := context.WithTimeout(ctx, hopmeasure.ObservationTimeout)
+	raw := r.StatusContextJSON(observe)
+	observationErr := observe.Err()
+	cancel()
+	var state qualificationCompactAppendStatus
+	if observationErr != nil || json.Unmarshal([]byte(raw), &state) != nil ||
+		state.Request != request || state.Stage != "complete" || !state.Complete || !state.Drained || state.Failure != "" ||
+		state.Schema != 1 || state.Measurement != hopmeasure.CandidatePrivateResponseMeasurement ||
+		state.Purpose != multihoprelay.NodeChainPrefixPurpose || state.SourceSHA256 != p.OriginalSourceSHA256() ||
+		state.ExecutionSourceSHA256 != p.SourceSHA256() || state.RequestedExecution != p.Execution() ||
+		state.CandidateID != candidate.ProfileID || state.CandidateSourceSHA256 != candidate.SourceSHA256 ||
+		state.PrefixPosition != len(p.policy.localMembers)-1 || state.PrefixID != p.policy.localMembers[len(p.policy.localMembers)-1].ProfileID ||
+		state.MeasuredAt <= 0 || state.MeasuredAt > time.Now().UnixMilli() || state.ExpiresAt <= time.Now().UnixMilli() || len(state.Results) != 1 {
+		return nil, qualificationCompactAppendError
+	}
+	result := state.Results[0]
+	if !result.Ready || result.Failure != "" || result.ID != candidate.ProfileID || result.Benchmark == nil ||
+		result.Benchmark.Schema != 1 || result.Benchmark.Measurement != hopmeasure.CandidatePrivateResponseMeasurement ||
+		result.Benchmark.Attempts != 50 || result.Benchmark.Distribution == nil || result.Benchmark.Distribution.Samples != 50 {
+		return nil, qualificationCompactAppendError
+	}
+	if p.Execution() == "server" {
+		if state.WinningExecution != "server" || state.Selection != nil {
+			return nil, qualificationCompactAppendError
+		}
+	} else {
+		if state.Selection == nil || len(state.Selection.Measurements) != 2 || state.Selection.Winner == nil ||
+			state.Selection.Final == nil || !state.Selection.Final.Eligible || state.Selection.Final.ScoreMS == nil ||
+			state.Selection.Final.Candidate != *state.Selection.Winner ||
+			string(state.Selection.Winner.Execution) != state.WinningExecution {
+			return nil, qualificationCompactAppendError
+		}
+	}
+	if err := externalObservationLock(ctx, &r.mu); err != nil {
+		return nil, err
+	}
+	captured := r.captured.PrefixSelection
+	valid := !r.closed && !r.retired && r.active == nil && len(r.pending) == 0 && r.resultRequest == request &&
+		r.capture != "" && r.capture == state.CaptureSHA256 && r.capture == state.ExecutionCaptureSHA256 &&
+		captured != nil && captured.Publication && captured.CatalogSHA256 == catalog.sourceSHA
+	capture := r.capture
+	r.mu.Unlock()
+	if !valid || ctx.Err() != nil {
+		return nil, qualificationCompactAppendError
+	}
+	adopt := &QualificationCompactAppendAdoption{runtime: r, preparation: p, catalog: catalog, request: request,
+		input: input, identity: paired.identity, capture: capture, catalogSHA: catalog.sourceSHA, receipt: raw}
+	adopt.self = adopt
+	return adopt, nil
+}
+
+func (a *QualificationCompactAppendAdoption) Receipt() string {
+	if a == nil || a.self != a {
+		return ""
+	}
+	return a.receipt
+}
+
+func qualificationCompactAppendJoined(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// This checks the original MM runtime's real joins, not an asserted boolean.
+// The enclosing driver must also successfully retire its original native
+// engine/Box/TUN and retain those concrete receipts BEFORE calling this method.
+// The returned preparation is source-only and unstarted.
+func (a *QualificationCompactAppendAdoption) RecaptureAfterRuntimeClose(ctx context.Context, revision, inventory string) (*NodeChainCandidateAppendExecutionPreparation, error) {
+	if ctx == nil || ctx.Err() != nil || a == nil || a.self != a {
+		return nil, qualificationCompactAppendError
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.used || a.preparation.validate() != nil || !a.catalog.valid() || a.catalog.sourceSHA != a.catalogSHA {
+		return nil, qualificationCompactAppendError
+	}
+	r, old := a.runtime, a.preparation
+	if err := externalObservationLock(ctx, &r.mu); err != nil {
+		return nil, err
+	}
+	joined := r.self == r && r.preparation == old && r.closed && r.retired && r.started &&
+		r.capture == a.capture && r.resultRequest == a.request && r.active == nil && len(r.pending) == 0 && len(r.holds) == 0 &&
+		qualificationCompactAppendJoined(r.startDone)
+	r.mu.Unlock()
+	if !joined {
+		return nil, qualificationCompactAppendError
+	}
+	if err := externalObservationLock(ctx, &r.local.mu); err != nil {
+		return nil, err
+	}
+	localJoined := r.local.preparation == old.original && r.local.retired && r.local.started &&
+		len(r.local.candidatePacketKeys) == 0 && qualificationCompactAppendJoined(r.local.startDone) && qualificationCompactAppendJoined(r.local.observeDone)
+	r.local.mu.Unlock()
+	if !localJoined {
+		return nil, qualificationCompactAppendError
+	}
+	var next, previous NodeChainCandidateInventory
+	if exactJSON([]byte(inventory), &next, NodeChainInputLimit) != nil ||
+		exactJSON([]byte(old.policy.record.Inventory), &previous, NodeChainInputLimit) != nil ||
+		next.Revision == previous.Revision || next.ResponseMode == "" || !nodeChainIdentityText(revision) ||
+		revision == old.original.appendSource.record.DraftRevision {
+		return nil, qualificationCompactAppendError
+	}
+	a.used = true
+	record := old.original.appendSource.record
+	record.Nodes = append(append([]string{}, record.Nodes...), a.input)
+	record.IdentitySources = append(append([]string{}, record.IdentitySources...), a.identity)
+	record.DraftRevision, record.NextMode, record.NextKind, record.AppendPosition = revision, next.ResponseMode, "", len(record.Nodes)
+	nodes := make([]*NodeProfile, len(record.Nodes))
+	for i, raw := range record.Nodes {
+		node, err := ParseNodeLaunchInput(raw)
+		if err != nil {
+			return nil, err
+		}
+		nodes[i] = node
+	}
+	localSchema, _, err := nodeChainPrefixExecutionSchemas(nodes, next.ResponseMode)
+	if err != nil {
+		return nil, err
+	}
+	record.Schema = localSchema
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return nil, err
+	}
+	local, err := NewNodeChainCandidateAppendSource(string(raw))
+	if err != nil {
+		return nil, err
+	}
+	outer, err := json.Marshal(nodeChainAppendExecutionSource{Kind: nodeChainAppendExecutionKind, Schema: 1,
+		Execution: old.Execution(), LocalSource: local.Source(), Inventory: inventory})
+	if err != nil {
+		return nil, err
+	}
+	fresh, err := NewNodeChainCandidateAppendExecutionPreparation(string(outer))
+	if err != nil {
+		return nil, err
+	}
+	oldProofs, newProofs := old.original.ProofInventory(), fresh.original.ProofInventory()
+	oldPhysical, oldErr := old.original.PhysicalEgress()
+	newPhysical, newErr := fresh.original.PhysicalEgress()
+	if len(newProofs) != len(oldProofs)+1 || !reflect.DeepEqual(newProofs[:len(oldProofs)], oldProofs) ||
+		oldErr != nil || newErr != nil || !reflect.DeepEqual(newPhysical, oldPhysical) ||
+		fresh == old || fresh.original == old.original || fresh.SourceSHA256() == old.SourceSHA256() ||
+		fresh.OriginalSourceSHA256() == old.OriginalSourceSHA256() || fresh.original.capture == old.original.capture {
+		return nil, qualificationCompactAppendError
+	}
+	return fresh, ctx.Err()
+}

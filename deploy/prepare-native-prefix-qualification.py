@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""Prepare the fixed compact native prefix qualification in its owned peer core.
+
+The caller first verifies the same-run sealed independent-peer artifact and its
+original successful compiler join. This module accepts no archive, command or
+alternate source path. It projects the real agent package and the fixed reviewed
+templates into that disposable dependency checkout; it never starts runtime.
+"""
+from pathlib import Path
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+
+CORE = "1ac1a339cb1223e9c70eae14c44411c75033c02d"
+PURPOSE = "native-prefix-qualification-projection"
+AGENT_PACKAGE = "./experimental/libbox/routervpn/qualificationagent"
+WORKER_PACKAGE = "./cmd/sing-box"
+MONITOR_SOURCE = "mobile/desktop/sing_tun_monitor_context.go.tmpl"
+MONITOR_TARGET = "routervpn-mobile-tun/routervpn_sing_tun_monitor_context.go"
+MONITOR_SHA256 = "afc175faab15da71a991fcdc85f8e6281d595bb3ed41c9d88a98826758f232c7"
+SELECTOR_SHA256 = "4f9d23ed82ca20fdc806cae283845f9ee6cef2b4eb47ea3da1560ab98cc200ec"
+CANONICAL = ("deploy/prepare-mobile-multihop.py", "deploy/prepare-server-node-chain.py")
+NATIVE_ENV = {"GOMAXPROCS": "1", "GOGC": "40", "GOMEMLIMIT": "256MiB", "CGO_ENABLED": "0", "GOFLAGS": "", "GOTOOLCHAIN": "local"}
+TEMPLATES = {
+  "mobile/qualification/compact/owner.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_native_owner_test.go",
+    "sha256": "e38171a27d9f8a915a68ba68f51aa47327438e1282651a2b9693766db021f1fb"
+  },
+  "mobile/qualification/compact/agent.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_agent_test.go",
+    "sha256": "06c7086080ae2efb1030d3ad7efa6e54a903bef705313412d3d08e7a2b6680df"
+  },
+  "mobile/qualification/compact/peers.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_peers_test.go",
+    "sha256": "a19bb49374cc6fdc50e93bf12c1c941ced222f60280b620e79fb1cc6c9928c02"
+  },
+  "mobile/qualification/compact/inputs.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_inputs_test.go",
+    "sha256": "59bc05c237383b032e6cd5cff028c1e3b5472cbbcfa076178a618c93805c91f4"
+  },
+  "mobile/qualification/compact/driver.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_test.go",
+    "sha256": "306b8eccbb40d0ed7ba74536472ef44b40cde5058f06e49029010c13def40bd9"
+  },
+  "mobile/qualification/compact/capture.go.tmpl": {
+    "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_append.go",
+    "sha256": "8a359edd02e64f05a1fda9d0e488ac62f687be09aaed8c2b23a5340ae132dfb3"
+  },
+  "mobile/qualification/compact/observer.go.tmpl": {
+    "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_observer.go",
+    "sha256": "01bff6b9fd785cbab9a6817797ddb34898e2103f8eb9992f5c84f51fc4794e3c"
+  },
+  "mobile/qualification/compact/packet_peer.go.tmpl": {
+    "target": "protocol/routervpnamnezia/qualification_peer_linux.go",
+    "sha256": "acf8b5e62eb965198b4b906bb71fd8859aba2859a0ea0d3a90798f6670504d1b"
+  },
+  "mobile/qualification/compact/mtu_bound.go.tmpl": {
+    "target": "experimental/libbox/routervpn/mobilemultihop/qualification_hysteria_packet_mtu.go",
+    "sha256": "728085ff7abe1dbfcebe071ad55793a0a1095ece1817f0bf8d1032d22b6c9272"
+  },
+  "mobile/qualification/compact/original_tun.go.tmpl": {
+    "target": "protocol/tun/qualification_original_tun_linux.go",
+    "sha256": "32e521307e5d59fb4f15bc91bdae6e2822bedf25ffcfa51a8b9a38438983e9db"
+  }
+}
+AGENT_FILES = [
+  "cmd/router-agent/admin.go",
+  "cmd/router-agent/admin_forwarding_extension.go",
+  "cmd/router-agent/admin_mutations.go",
+  "cmd/router-agent/admin_server_control.go",
+  "cmd/router-agent/benchmark.go",
+  "cmd/router-agent/client_forwarding_master.go",
+  "cmd/router-agent/dns_benchmark.go",
+  "cmd/router-agent/main.go",
+  "cmd/router-agent/mtu_probe.go",
+  "cmd/router-agent/multihop_composite_compile.go",
+  "cmd/router-agent/multihop_external_openvpn_compile.go",
+  "cmd/router-agent/multihop_external_packet_compile.go",
+  "cmd/router-agent/multihop_max_compile.go",
+  "cmd/router-agent/multihop_node_chain_candidate.go",
+  "cmd/router-agent/multihop_node_chain_candidate_process.go",
+  "cmd/router-agent/multihop_node_chain_check.go",
+  "cmd/router-agent/multihop_node_chain_compile.go",
+  "cmd/router-agent/multihop_node_chain_lease.go",
+  "cmd/router-agent/multihop_node_chain_prefix_candidate.go",
+  "cmd/router-agent/multihop_node_chain_prefix_check.go",
+  "cmd/router-agent/multihop_node_chain_prefix_compile.go",
+  "cmd/router-agent/multihop_node_chain_prefix_http.go",
+  "cmd/router-agent/multihop_node_chain_prefix_hysteria_candidate.go",
+  "cmd/router-agent/multihop_node_chain_prefix_packet_candidate.go",
+  "cmd/router-agent/multihop_node_chain_prefix_packet_keys.go",
+  "cmd/router-agent/multihop_node_chain_prefix_process.go",
+  "cmd/router-agent/multihop_node_chain_prefix_selection_http.go",
+  "cmd/router-agent/multihop_node_chain_prefix_selection_source.go",
+  "cmd/router-agent/multihop_node_chain_process.go",
+  "cmd/router-agent/multihop_node_chain_response_source.go",
+  "cmd/router-agent/multihop_pq_compile.go",
+  "cmd/router-agent/multihop_registry.go",
+  "cmd/router-agent/multihop_relay.go",
+  "cmd/router-agent/multihop_relay_check.go",
+  "cmd/router-agent/multihop_relay_linux.go",
+  "cmd/router-agent/multihop_relay_other.go",
+  "cmd/router-agent/multihop_relay_process.go",
+  "cmd/router-agent/multihop_start_layer_compile.go",
+  "cmd/router-agent/multihop_tor_compile.go",
+  "cmd/router-agent/multihop_tor_lease.go",
+  "cmd/router-agent/multihop_tor_process.go",
+  "cmd/router-agent/multihop_xray_compile.go",
+  "cmd/router-agent/private_state.go",
+  "cmd/router-agent/relay_root.go",
+  "cmd/router-agent/relay_root_linux.go",
+  "cmd/router-agent/relay_root_other.go",
+  "cmd/router-agent/reserved_dynamic.go"
+]
+IMPORTS = {
+  "router-vpn/internal/awgpolicy": "github.com/sagernet/sing-box/experimental/libbox/routervpn/awgpolicy",
+  "router-vpn/internal/routechoice": "github.com/sagernet/sing-box/experimental/libbox/routervpn/routechoice",
+  "router-vpn/internal/multihoprelay": "github.com/sagernet/sing-box/experimental/libbox/routervpn/multihoprelay",
+  "router-vpn/internal/mobilemultihop": "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop",
+  "router-vpn/internal/mobilepq": "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilepq",
+  "router-vpn/internal/applexray": "github.com/sagernet/sing-box/experimental/libbox/routervpn/applexray",
+  "router-vpn/internal/nativesip003": "github.com/sagernet/sing-box/experimental/libbox/routervpn/nativesip003",
+  "router-vpn/internal/nativecomposite": "github.com/sagernet/sing-box/experimental/libbox/routervpn/nativecomposite",
+  "router-vpn/internal/nativeopenvpn": "github.com/sagernet/sing-box/experimental/libbox/routervpn/nativeopenvpn",
+  "router-vpn/internal/hopmeasure": "github.com/sagernet/sing-box/experimental/libbox/routervpn/hopmeasure",
+  "router-vpn/internal/dnsmeasure": "github.com/sagernet/sing-box/experimental/libbox/routervpn/dnsmeasure",
+  "router-vpn/internal/mobileperf": "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobileperf",
+  "router-vpn/internal/mobilemtu": "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemtu",
+  "router-vpn/internal/mtuprobe": "github.com/sagernet/sing-box/experimental/libbox/routervpn/mtuprobe",
+  "router-vpn/internal/common": "github.com/sagernet/sing-box/routervpn/common",
+  "router-vpn/internal/mobiletor": "github.com/sagernet/sing-box/routervpn/mobiletor"
+}
+HOOKS = [
+  {
+    "source": "cmd/router-agent/multihop_node_chain_prefix_process.go",
+    "target": "experimental/libbox/routervpn/qualificationagent/multihop_node_chain_prefix_process.go",
+    "before_sha256": "5a91ad89d772abba5206f6c90b7e2386a940abad3596cd9950d918dc8250852c",
+    "after_sha256": "9c5fad85c66c92afe5ad6ebaa8d43e3cca244b1b2948c156f2e56c51737f0042",
+    "edits": [
+      {
+        "before": "\tp := newRelayNodeChainPrefixProcess(capture, dir)\n",
+        "after": "\tp := newRelayNodeChainPrefixProcess(capture, dir)\n\tqualificationCompactObservePrefixPolicy(p, policy)\n"
+      },
+      {
+        "before": "\tcommand.Stderr = io.Discard\n",
+        "after": "\tcommand.Stderr = qualificationCompactProcessLog(p)\n"
+      }
+    ]
+  },
+  {
+    "source": "mobile/server_chain/prefix_command.go.tmpl",
+    "target": "cmd/sing-box/routervpn_server_chain_prefix_command.go",
+    "before_sha256": "4925f95c3d41c078b8ec53ce632adfea80c10da898936fd329cf4325f4714a42",
+    "after_sha256": "64d978ce4590e2fdcbddb79177bebd3cafda50d7d2c21873755eb6085913bf87",
+    "edits": [
+      {
+        "before": "\towner, constructionErr := routerVPNNewServerPrefix(ctx, root, directory, capture)\n",
+        "after": "\t_ = mobilemultihop.QualificationCompactNativeBegin()\n\towner, constructionErr := routerVPNNewServerPrefix(ctx, root, directory, capture)\n"
+      },
+      {
+        "before": "\t\t\tif failure == nil {\n\t\t\t\t_ = encoder.Encode(multihoprelay.NodeChainPrefixIPCResponse{Schema: 1, Operation: \"closed\", Nonce: capture.OwnerID, CaptureSHA256: digest, OK: true})\n",
+        "after": "\t\t\tif failure == nil {\n\t\t\t\tmobilemultihop.QualificationCompactNativeReport(os.Stderr, digest)\n\t\t\t\t_ = encoder.Encode(multihoprelay.NodeChainPrefixIPCResponse{Schema: 1, Operation: \"closed\", Nonce: capture.OwnerID, CaptureSHA256: digest, OK: true})\n"
+      }
+    ]
+  },
+  {
+    "source": "mobile/chain/candidate_response_cipher.go.tmpl",
+    "target": "experimental/libbox/routervpn/mobilemultihop/routervpn_candidate_response_cipher.go",
+    "before_sha256": "4434fa9efb276edb1e8c928a54cc68f35dd30dbf2e39626fced4dd07d7259802",
+    "after_sha256": "497f214ab29fbf9c89f0f8e76cca42bce19af90e019fcb9ab9687f555286c605",
+    "edits": [
+      {
+        "before": "\towner := &nativePacketCandidate{request: r, dialer: dialer, cancel: cancel}\n",
+        "after": "\towner := &nativePacketCandidate{request: r, dialer: dialer, cancel: cancel}\n\tqualificationPacketObserveConstructed(owner)\n"
+      },
+      {
+        "before": "\tobserved := r.nativePacketCurrent(ctx)\n\tif err != nil || owner.device == nil",
+        "after": "\tqualificationPacketObserveFactory(owner, err)\n\tobserved := r.nativePacketCurrent(ctx)\n\tif err != nil || owner.device == nil"
+      },
+      {
+        "before": "\t\tif closeErr := owner.Close(); closeErr != nil {\n\t\t\treturn owner, errors.Join(failure, closeErr)\n\t\t}\n\t\treturn nil, failure\n\t}\n\treturn owner, nil",
+        "after": "\t\tif closeErr := owner.Close(); closeErr != nil {\n\t\t\tqualificationPacketObserveReturned(owner, true, errors.Join(failure, closeErr))\n\t\t\treturn owner, errors.Join(failure, closeErr)\n\t\t}\n\t\tqualificationPacketObserveReturned(owner, false, failure)\n\t\treturn nil, failure\n\t}\n\tqualificationPacketObserveReturned(owner, true, nil)\n\treturn owner, nil"
+      },
+      {
+        "before": "\tconn, err := e.device.DialContext(ctx, \"tcp\", destination)\n\tobserved := r.nativePacketCurrent(ctx)",
+        "after": "\tconn, err := e.device.DialContext(ctx, \"tcp\", destination)\n\tqualificationPacketObserveStream(e, \"ordinary-private\", address, conn, err)\n\tobserved := r.nativePacketCurrent(ctx)"
+      },
+      {
+        "before": "\tconn, err := e.device.DialContext(ctx, \"tcp\", destination)\n\treturn conn, errors.Join(err, e.request.nativePacketCurrent(ctx), ctx.Err())",
+        "after": "\tconn, err := e.device.DialContext(ctx, \"tcp\", destination)\n\tqualificationPacketObserveStream(e, \"append-private\", address, conn, err)\n\treturn conn, errors.Join(err, e.request.nativePacketCurrent(ctx), ctx.Err())"
+      },
+      {
+        "before": "\tconn, err := e.device.DialContext(ctx, \"tcp\", destination)\n\t// The original trial/front owner",
+        "after": "\tconn, err := e.device.DialContext(ctx, \"tcp\", destination)\n\tqualificationPacketObserveStream(e, \"append-public\", address, conn, err)\n\t// The original trial/front owner"
+      },
+      {
+        "before": "func (e *nativePacketCandidate) Close() error {\n",
+        "after": "func (e *nativePacketCandidate) Close() error {\n\tqualificationPacketObserveCloseBegin(e)\n\tdefer func() { qualificationPacketObserveCloseReturn(e, e.closeErr) }()\n"
+      },
+      {
+        "before": " e := &nativeAppendHysteriaCandidate{request: request, dialer: dialer, ctx: owned, cancel: cancel}\n",
+        "after": " e := &nativeAppendHysteriaCandidate{request: request, dialer: dialer, ctx: owned, cancel: cancel}\n qualificationObserveHysteriaOwner(e)\n"
+      },
+      {
+        "before": " if err != nil || e.client == nil || request.nativePacketCurrent(ctx) != nil || ctx.Err() != nil { return e, errCandidateHysteria2 }\n",
+        "after": " qualificationObserveHysteriaClient(e, err)\n if err != nil || e.client == nil || request.nativePacketCurrent(ctx) != nil || ctx.Err() != nil { return e, errCandidateHysteria2 }\n"
+      },
+      {
+        "before": " raw, err := e.client.DialConn(ctx, destination)\n",
+        "after": " raw, err := e.client.DialConn(ctx, destination)\n qualificationObserveHysteriaStream(e, address, raw, err)\n"
+      },
+      {
+        "before": "  e.closeErr = errors.Join(e.closeErr, e.dialer.join())\n",
+        "after": "  e.closeErr = errors.Join(e.closeErr, e.dialer.join())\n  qualificationObserveHysteriaClose(e)\n"
+      },
+      {
+        "before": "\td.sockets = append(d.sockets, socket)\n\tclosing := d.closing\n\td.mu.Unlock()\n",
+        "after": "\td.sockets = append(d.sockets, socket)\n\tclosing := d.closing\n\td.mu.Unlock()\n\tqualificationObserveNativeMessageSocket(d, socket)\n"
+      },
+      {
+        "before": "\treturn s.Conn.Read(p)\n",
+        "after": "\tn, err := s.Conn.Read(p)\n\tqualificationObserveNativeMessageReturn(s, false, len(p), n, err)\n\treturn n, err\n"
+      },
+      {
+        "before": "\treturn s.Conn.Write(p)\n",
+        "after": "\tn, err := s.Conn.Write(p)\n\tqualificationObserveNativeMessageReturn(s, true, len(p), n, err)\n\treturn n, err\n"
+      },
+      {
+        "before": "\t\ts.io.Wait()\n\t\tif errors.Is(s.err, net.ErrClosed) {\n\t\t\ts.err = nil\n\t\t}\n\t})\n\treturn s.err\n",
+        "after": "\t\ts.io.Wait()\n\t\tif errors.Is(s.err, net.ErrClosed) {\n\t\t\ts.err = nil\n\t\t}\n\t})\n\tqualificationObserveNativeMessageClosed(s, s.err)\n\treturn s.err\n"
+      },
+      {
+        "before": "\t\tfailure = errors.Join(failure, socket.Close())\n\t}\n\treturn failure\n}\n\n// The private client sees",
+        "after": "\t\tfailure = errors.Join(failure, socket.Close())\n\t}\n\tqualificationObserveNativeMessageDialerJoined(d, failure)\n\treturn failure\n}\n\n// The private client sees"
+      }
+    ]
+  }
+]
+CASE_CONTRACT = {
+  "schema": 1,
+  "cases": [
+    {
+      "name": "packet_wg_server",
+      "execution": "server",
+      "prefix": [
+        "wg"
+      ],
+      "next": [
+        "wg",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "packet_wg_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg"
+      ],
+      "next": [
+        "wg",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "packet_awg2_fast_server",
+      "execution": "server",
+      "prefix": [
+        "wg"
+      ],
+      "next": [
+        "awg2-fast",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "packet_awg2_fast_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg"
+      ],
+      "next": [
+        "awg2-fast",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "packet_awg2_strong_server",
+      "execution": "server",
+      "prefix": [
+        "wg"
+      ],
+      "next": [
+        "awg2-strong",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "packet_awg2_strong_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg"
+      ],
+      "next": [
+        "awg2-strong",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "retained_ss_packet_server",
+      "execution": "server",
+      "prefix": [
+        "wg",
+        "shadowsocks"
+      ],
+      "next": [
+        "wg",
+        "hysteria2"
+      ]
+    },
+    {
+      "name": "retained_ss_packet_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg",
+        "shadowsocks"
+      ],
+      "next": [
+        "wg",
+        "hysteria2"
+      ]
+    },
+    {
+      "name": "mixed_hy2_ss_server",
+      "execution": "server",
+      "prefix": [
+        "wg",
+        "shadowsocks",
+        "wg"
+      ],
+      "next": [
+        "hysteria2",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "mixed_hy2_ss_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg",
+        "shadowsocks",
+        "wg"
+      ],
+      "next": [
+        "hysteria2",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "mixed_hy2_hy2_server",
+      "execution": "server",
+      "prefix": [
+        "wg",
+        "shadowsocks",
+        "wg"
+      ],
+      "next": [
+        "hysteria2",
+        "hysteria2"
+      ]
+    },
+    {
+      "name": "mixed_hy2_hy2_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg",
+        "shadowsocks",
+        "wg"
+      ],
+      "next": [
+        "hysteria2",
+        "hysteria2"
+      ]
+    },
+    {
+      "name": "retained_hy2_packet_server",
+      "execution": "server",
+      "prefix": [
+        "wg",
+        "hysteria2"
+      ],
+      "next": [
+        "wg",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "retained_hy2_packet_compare",
+      "execution": "auto",
+      "prefix": [
+        "wg",
+        "hysteria2"
+      ],
+      "next": [
+        "wg",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "ss_entry_server",
+      "execution": "server",
+      "prefix": [
+        "shadowsocks"
+      ],
+      "next": [
+        "shadowsocks",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "ss_entry_compare",
+      "execution": "auto",
+      "prefix": [
+        "shadowsocks"
+      ],
+      "next": [
+        "shadowsocks",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "hy2_entry_server",
+      "execution": "server",
+      "prefix": [
+        "hysteria2"
+      ],
+      "next": [
+        "shadowsocks",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "hy2_entry_compare",
+      "execution": "auto",
+      "prefix": [
+        "hysteria2"
+      ],
+      "next": [
+        "shadowsocks",
+        "shadowsocks"
+      ]
+    }
+  ],
+  "case_count": 18,
+  "operations": 36,
+  "hmac": 1800,
+  "private_probes": 54,
+  "tls_probes": 54,
+  "group_seconds": 600,
+  "outer_group_seconds": 610,
+  "grace_seconds": 15,
+  "case_seconds": 300,
+  "operation_seconds": 120
+}
+
+
+def _digest(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _canonical(value):
+    return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def _relative(name):
+    value = Path(name)
+    if not isinstance(name, str) or value.is_absolute() or ".." in value.parts or str(value) != name:
+        raise ValueError("foreign qualification source path")
+    return value
+
+
+def _path(root, name):
+    relative = _relative(name)
+    current = root
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("linked qualification source path")
+    return current
+
+
+def _identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _read(path, maximum=2 << 20):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid()
+                or before.st_mode & 0o022 or before.st_size > maximum):
+            raise ValueError("qualification source is not its owned bounded regular file")
+        parts = []
+        count = 0
+        while True:
+            part = os.read(descriptor, min(65536, maximum + 1 - count))
+            if not part:
+                break
+            count += len(part)
+            if count > maximum:
+                raise ValueError("qualification source exceeds its bound")
+            parts.append(part)
+        if _identity(before) != _identity(os.fstat(descriptor)) or count != before.st_size:
+            raise ValueError("qualification source changed during original read")
+        return b"".join(parts)
+    finally:
+        os.close(descriptor)
+
+
+def _directory(path):
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError("qualification needs its original absolute directory")
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("linked qualification directory")
+    info = path.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError("qualification directory is not privately owned")
+    return path
+
+
+def _write_new(path, raw):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(raw)
+        output.flush()
+        os.fsync(output.fileno())
+    if _read(path, max(len(raw), 1)) != raw:
+        raise ValueError("qualification output readback changed")
+
+
+def _replace(path, before, after):
+    # Only a previously read exact generated target may be replaced.
+    if _read(path) != before:
+        raise ValueError("qualification hook lost its original generated target")
+    descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError("qualification hook target changed ownership")
+        current = b""
+        while len(current) <= len(before):
+            part = os.read(descriptor, len(before) + 1 - len(current))
+            if not part:
+                break
+            current += part
+        if current != before or _identity(info) != _identity(os.fstat(descriptor)):
+            raise ValueError("qualification hook target changed during capture")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        view = memoryview(after)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                raise ValueError("short qualification source write")
+            view = view[written:]
+        os.ftruncate(descriptor, len(after))
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    if _read(path) != after:
+        raise ValueError("qualification hook output changed")
+
+
+def _rewrite(raw):
+    for original, native in IMPORTS.items():
+        raw = raw.replace(('"' + original + '"').encode(), ('"' + native + '"').encode())
+    if b'"router-vpn/' in raw:
+        raise ValueError("qualification import closure is incomplete")
+    return raw
+
+
+def _hook(raw, spec):
+    if _digest(raw) != spec["before_sha256"]:
+        raise ValueError("qualification hook predecessor changed: " + spec["source"])
+    changed = raw
+    for edit in spec["edits"]:
+        before, after = edit["before"].encode(), edit["after"].encode()
+        if changed.count(before) != 1:
+            raise ValueError("qualification hook does not match exactly once")
+        changed = changed.replace(before, after)
+    if _digest(changed) != spec["after_sha256"]:
+        raise ValueError("qualification hook output changed")
+    inverse = changed
+    for edit in reversed(spec["edits"]):
+        before, after = edit["before"].encode(), edit["after"].encode()
+        if inverse.count(after) != 1:
+            raise ValueError("qualification hook inverse is ambiguous")
+        inverse = inverse.replace(after, before)
+    if inverse != raw:
+        raise ValueError("qualification hook does not preserve original source")
+    return changed
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def native_source_map(core):
+    """Hash the actual prepared compiler tree without adopting any process."""
+    core = _directory(core)
+    result = {}
+    for directory, directories, files in os.walk(core, followlinks=False):
+        base = Path(directory)
+        directories[:] = sorted(name for name in directories if name != ".git")
+        for name in directories:
+            if (base / name).is_symlink():
+                raise ValueError("linked native source directory")
+        for name in sorted(files):
+            if name == ".git":
+                continue
+            path = base / name
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                before = os.fstat(descriptor)
+                if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.geteuid()
+                        or before.st_mode & 0o022):
+                    raise ValueError("native compiler input changed ownership")
+                digest = hashlib.sha256()
+                count = 0
+                while True:
+                    part = os.read(descriptor, 1 << 20)
+                    if not part:
+                        break
+                    count += len(part)
+                    digest.update(part)
+                if count != before.st_size or _identity(before) != _identity(os.fstat(descriptor)):
+                    raise ValueError("native compiler input changed during original read")
+                result[path.relative_to(core).as_posix()] = {
+                    "sha256": digest.hexdigest(), "bytes": count, "mode": stat.S_IMODE(before.st_mode)}
+            finally:
+                os.close(descriptor)
+    if not result or "go.mod" not in result or "go.sum" not in result:
+        raise ValueError("native compiler source map is incomplete")
+    return result
+
+
+def _expected_output_sources():
+    result = {row["target"]: name for name, row in TEMPLATES.items()}
+    result.update({AGENT_PACKAGE.removeprefix("./") + "/" + Path(name).name: name
+                   for name in AGENT_FILES})
+    result[MONITOR_TARGET] = MONITOR_SOURCE
+    result.update({row["target"]: row["source"] for row in HOOKS})
+    return result
+
+
+def _expected_outputs():
+    return set(_expected_output_sources())
+
+
+def validate_projection(record, source_head, repo=None):
+    """Read-only artifact check; the caller also verifies compiler/runtime joins."""
+    hexadecimal = re.compile(r"^[0-9a-f]{64}$")
+    if (not isinstance(record, dict) or record.get("schema") != 1 or record.get("purpose") != PURPOSE
+            or record.get("source_head") != source_head or not re.fullmatch(r"[0-9a-f]{40}", source_head)
+            or not re.fullmatch(r"[0-9a-f]{40}", record.get("source_tree", ""))
+            or record.get("core_pin") != CORE or record.get("agent_package") != AGENT_PACKAGE
+            or record.get("worker_package") != WORKER_PACKAGE or record.get("case_contract") != CASE_CONTRACT
+            or record.get("native_environment") != NATIVE_ENV or record.get("template_targets") != TEMPLATES
+            or record.get("agent_sources") != AGENT_FILES or record.get("compiled") is not False):
+        raise ValueError("foreign qualification projection manifest")
+    source_inputs = record.get("source_inputs")
+    outputs = record.get("outputs")
+    native = record.get("native_source_files")
+    if (not isinstance(source_inputs, dict) or not isinstance(outputs, dict) or not isinstance(native, dict)
+            or set(outputs) != _expected_outputs() or not native
+            or record.get("native_source_map_sha256") != _digest(_canonical(native))):
+        raise ValueError("incomplete qualification projection closure")
+    for name, digest in source_inputs.items():
+        _relative(name)
+        if not isinstance(digest, str) or not hexadecimal.fullmatch(digest):
+            raise ValueError("invalid qualification source digest")
+        if repo is not None and _digest(_read(_path(Path(repo), name))) != digest:
+            raise ValueError("qualification artifact does not bind the current production source")
+    for name, spec in TEMPLATES.items():
+        if source_inputs.get(name) != spec["sha256"]:
+            raise ValueError("qualification template source differs")
+    if source_inputs.get(MONITOR_SOURCE) != MONITOR_SHA256:
+        raise ValueError("qualification bounded monitor source differs")
+    for name, row in native.items():
+        _relative(name)
+        if (not isinstance(row, dict) or set(row) != {"sha256", "bytes", "mode"}
+                or not isinstance(row["sha256"], str) or not hexadecimal.fullmatch(row["sha256"])
+                or type(row["bytes"]) is not int or row["bytes"] < 0
+                or type(row["mode"]) is not int or row["mode"] & 0o022):
+            raise ValueError("invalid native source-map member")
+    expected_sources = _expected_output_sources()
+    required_sources = set(expected_sources.values()) | set(CANONICAL) | {
+        "deploy/prepare-native-prefix-qualification.py", "deploy/prepare-server-tor.py"}
+    if not required_sources.issubset(source_inputs):
+        raise ValueError("qualification omitted an original source dependency")
+    hook_by_source = {row["source"]: row for row in HOOKS}
+    for name, row in outputs.items():
+        if (not isinstance(row, dict) or set(row) != {"source", "source_sha256", "sha256", "bytes"}
+                or row["source"] != expected_sources[name]
+                or source_inputs.get(row["source"]) != row["source_sha256"]
+                or name not in native or native[name]["sha256"] != row["sha256"]
+                or native[name]["bytes"] != row["bytes"]):
+            raise ValueError("qualification output is outside the captured compiler tree")
+        if repo is not None:
+            original = _read(_path(Path(repo), row["source"]))
+            if row["source"] in hook_by_source:
+                original = _hook(original, hook_by_source[row["source"]])
+            projected = _rewrite(original)
+            if _digest(projected) != row["sha256"] or len(projected) != row["bytes"]:
+                raise ValueError("qualification output differs from the exact current source projection")
+    hooks = record.get("passive_hooks")
+    if not isinstance(hooks, list) or len(hooks) != len(HOOKS):
+        raise ValueError("missing original qualification hook bindings")
+    for actual, spec in zip(hooks, HOOKS):
+        if (actual.get("source") != spec["source"] or actual.get("target") != spec["target"]
+                or actual.get("before_sha256") != spec["before_sha256"]
+                or actual.get("hooked_source_sha256") != spec["after_sha256"]
+                or actual.get("edits_sha256") != _digest(_canonical(spec["edits"]))
+                or actual.get("inverse_exact") is not True
+                or outputs[spec["target"]]["sha256"] != actual.get("target_sha256")):
+            raise ValueError("qualification hooks changed the reviewed original boundary")
+    steps = record.get("canonical_preparers")
+    if not isinstance(steps, list) or [row.get("source") for row in steps] != list(CANONICAL):
+        raise ValueError("qualification did not use the canonical preparation order")
+    for row in steps:
+        if (row.get("exit_code") != 0 or row.get("source_sha256") != source_inputs.get(row["source"])
+                or not hexadecimal.fullmatch(row.get("source_digest", ""))):
+            raise ValueError("canonical native preparation did not complete")
+    return True
+
+
+def prepare(repo, core, work):
+    repo, core, work = _directory(repo), _directory(core), _directory(work)
+    if len({repo, core, work}) != 3 or core.is_relative_to(work) or work.is_relative_to(core):
+        raise ValueError("qualification needs separate original source/core/work directories")
+    source_head = os.environ.get("ROUTERVPN_COMPACT_SOURCE_HEAD", "")
+    source_tree = os.environ.get("ROUTERVPN_COMPACT_SOURCE_TREE", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", source_head) or not re.fullmatch(r"[0-9a-f]{40}", source_tree):
+        raise ValueError("qualification lost its verified same-run peer source identity")
+    if any(os.environ.get(name, "") != value for name, value in NATIVE_ENV.items()):
+        raise ValueError("qualification native compiler environment changed")
+    go_root = Path(os.environ.get("GOROOT", ""))
+    if not go_root.is_absolute():
+        raise ValueError("qualification requires the peer helper's selected pinned GOROOT")
+    if go_root.is_symlink() or go_root.resolve() != go_root:
+        raise ValueError("qualification Go root changed from its captured canonical path")
+    go_root_info = go_root.stat()
+    if (not stat.S_ISDIR(go_root_info.st_mode) or go_root_info.st_uid not in (0, os.geteuid())
+            or go_root_info.st_mode & 0o022):
+        raise ValueError("qualification Go root is not the original protected toolchain")
+    go = _path(go_root, "bin/go")
+    if not go.is_file() or not os.access(go, os.X_OK):
+        raise ValueError("qualification lost its selected Go executable")
+    if Path(os.environ.get("PATH", "").split(os.pathsep)[0]) != go_root / "bin":
+        raise ValueError("canonical preparers must inherit the selected pinned Go first")
+    actual_pin = subprocess.check_output(["git", "-C", str(core), "rev-parse", "HEAD"],
+                                         text=True, timeout=30).strip()
+    if actual_pin != CORE or not _read(core / "go.mod").startswith(b"module github.com/sagernet/sing-box\n"):
+        raise ValueError("qualification requires the original pinned prepared core")
+    own_source = "deploy/prepare-native-prefix-qualification.py"
+    if _read(repo / own_source) != _read(Path(__file__).resolve()):
+        raise ValueError("qualification preparer differs from the verified peer source copy")
+    actual_agent = sorted(path.relative_to(repo).as_posix() for path in (repo / "cmd/router-agent").glob("*.go")
+                          if not path.name.endswith("_test.go"))
+    if actual_agent != AGENT_FILES:
+        raise ValueError("actual agent package closure changed")
+    source_inputs = {}
+    def source(name):
+        raw = _read(_path(repo, name))
+        digest = _digest(raw)
+        if name in source_inputs and source_inputs[name] != digest:
+            raise ValueError("production source changed during qualification preparation")
+        source_inputs[name] = digest
+        return raw
+    source(own_source)
+    outputs = {}
+    staged_templates = {}
+    for name, spec in TEMPLATES.items():
+        raw = source(name)
+        if _digest(raw) != spec["sha256"]:
+            raise ValueError("unreviewed compact qualification template")
+        staged_templates[spec["target"]] = (name, _rewrite(raw))
+    monitor = source(MONITOR_SOURCE)
+    if _digest(monitor) != MONITOR_SHA256:
+        raise ValueError("changed original retained TUN monitor")
+    hook_sources = {row["source"]: source(row["source"]) for row in HOOKS}
+    for row in HOOKS:
+        _hook(hook_sources[row["source"]], row)
+    # No fixture may already occupy a new projection path in the original core.
+    for target in [*staged_templates, *(AGENT_PACKAGE.removeprefix("./") + "/" + Path(name).name for name in AGENT_FILES)]:
+        path = _path(core, target)
+        if path.exists():
+            raise ValueError("qualification cannot adopt an earlier fixture projection")
+    steps = []
+    for index, name in enumerate(CANONICAL):
+        raw = source(name)
+        command = [sys.executable, "-B", str(repo / name), str(core)]
+        completed = subprocess.run(command, check=True, timeout=240)
+        module = _load(repo / name, "routervpn_compact_canonical_" + str(index))
+        for path in module.inputs():
+            path = Path(path)
+            if not path.is_relative_to(repo):
+                raise ValueError("canonical source escaped the verified production copy")
+            source(path.relative_to(repo).as_posix())
+        steps.append({"source": name, "source_sha256": _digest(raw),
+                      "source_digest": module.digest(), "exit_code": completed.returncode})
+    # SERVER_TOR's unchanged canonical projection supplies the whole common and
+    # mobiletor packages; no substitute implementation is copied into the agent.
+    tor = _load(repo / "deploy/prepare-server-tor.py", "routervpn_compact_server_tor")
+    source("deploy/prepare-server-tor.py")
+    for path in tor.inputs():
+        path = Path(path)
+        if not path.is_relative_to(repo):
+            raise ValueError("canonical Tor source escaped the verified production copy")
+        source(path.relative_to(repo).as_posix())
+    tor_copies = tor.copies()
+    for name, raw in tor_copies.items():
+        if name.startswith(("routervpn/common/", "routervpn/mobiletor/", "routervpn/linuxprocess/", "routervpn/standardengine/")):
+            if _read(_path(core, name)) != raw:
+                raise ValueError("original agent dependency is not the canonical Tor projection")
+    if _digest(_read(core / "routervpn-mobile-tun/flow_nat.go")) != SELECTOR_SHA256:
+        raise ValueError("qualification lost the original retained-TUN selector")
+    module_text = _read(core / "go.mod").decode()
+    if module_text.count("replace github.com/sagernet/sing-tun => ./routervpn-mobile-tun") != 1:
+        raise ValueError("qualification TUN replacement changed")
+    effective = json.loads(subprocess.check_output(
+        [str(go), "list", "-m", "-mod=readonly", "-json", "github.com/sagernet/sing-tun"],
+        cwd=core, text=True, timeout=30))
+    if Path(effective.get("Dir", "")).resolve() != (core / "routervpn-mobile-tun").resolve():
+        raise ValueError("qualification compiled a different TUN dependency")
+    def install(name, target, raw):
+        path = _path(core, target)
+        _write_new(path, raw)
+        outputs[target] = {"source": name, "source_sha256": source_inputs[name],
+                           "sha256": _digest(raw), "bytes": len(raw)}
+    hook_by_source = {row["source"]: row for row in HOOKS}
+    passive_hooks = []
+    for name in AGENT_FILES:
+        raw = source(name)
+        if name in hook_by_source:
+            spec = hook_by_source[name]
+            raw = _hook(raw, spec)
+        target = AGENT_PACKAGE.removeprefix("./") + "/" + Path(name).name
+        install(name, target, _rewrite(raw))
+    for target, (name, raw) in staged_templates.items():
+        install(name, target, raw)
+    monitor_path = _path(core, MONITOR_TARGET)
+    if monitor_path.exists():
+        if _read(monitor_path) != monitor:
+            raise ValueError("original native monitor projection differs")
+        outputs[MONITOR_TARGET] = {"source": MONITOR_SOURCE, "source_sha256": MONITOR_SHA256,
+                                   "sha256": MONITOR_SHA256, "bytes": len(monitor)}
+    else:
+        install(MONITOR_SOURCE, MONITOR_TARGET, monitor)
+    for spec in HOOKS:
+        before = hook_sources[spec["source"]]
+        after = _hook(before, spec)
+        if not spec["source"].startswith("cmd/router-agent/"):
+            target = _path(core, spec["target"])
+            _replace(target, before, after)
+            outputs[spec["target"]] = {"source": spec["source"], "source_sha256": _digest(before),
+                                      "sha256": _digest(after), "bytes": len(after)}
+        passive_hooks.append({"source": spec["source"], "target": spec["target"],
+                              "before_sha256": spec["before_sha256"],
+                              "hooked_source_sha256": spec["after_sha256"],
+                              "target_sha256": outputs[spec["target"]]["sha256"],
+                              "edits_sha256": _digest(_canonical(spec["edits"])), "inverse_exact": True})
+    for name, digest in source_inputs.items():
+        if _digest(_read(_path(repo, name))) != digest:
+            raise ValueError("production source changed before compiler admission")
+    native = native_source_map(core)
+    record = {"schema": 1, "purpose": PURPOSE, "source_head": source_head, "source_tree": source_tree,
+              "core_pin": CORE, "agent_package": AGENT_PACKAGE, "worker_package": WORKER_PACKAGE,
+              "compiled": False, "case_contract": CASE_CONTRACT, "native_environment": NATIVE_ENV,
+              "template_targets": TEMPLATES, "agent_sources": AGENT_FILES,
+              "source_inputs": dict(sorted(source_inputs.items())), "outputs": dict(sorted(outputs.items())),
+              "native_source_files": native, "native_source_map_sha256": _digest(_canonical(native)),
+              "canonical_preparers": steps, "passive_hooks": passive_hooks}
+    validate_projection(record, source_head, repo)
+    raw = _canonical(record)
+    manifest = work / "projection-manifest.json"
+    _write_new(manifest, raw)
+    return {"schema": 1, "purpose": PURPOSE, "source_head": source_head, "source_tree": source_tree,
+            "core_pin": CORE, "manifest_path": str(manifest), "manifest_sha256": _digest(raw),
+            "agent_package": AGENT_PACKAGE, "worker_package": WORKER_PACKAGE,
+            "test_binary": str(work / "native-append.test"), "worker_binary": str(work / "native-worker"),
+            "cases": [row["name"] for row in CASE_CONTRACT["cases"]]}

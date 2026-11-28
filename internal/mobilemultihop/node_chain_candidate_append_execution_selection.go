@@ -48,7 +48,7 @@ func (p *NodeChainCandidateAppendExecutionPolicy) selectionRequest(c multihoprel
 		return multihoprelay.NodeChainPrefixSelectionRequest{}, errNodeChainAppendExecution
 	}
 	schema := 1
-	if p.localMembers[0].Mode == "shadowsocks" {
+	if nodeChainAppendProxyMode(p.localMembers[0].Mode) {
 		if !p.proxyEntryPeerMatches([]string{c.Challenge.Peer}) {
 			return multihoprelay.NodeChainPrefixSelectionRequest{}, errNodeChainAppendExecution
 		}

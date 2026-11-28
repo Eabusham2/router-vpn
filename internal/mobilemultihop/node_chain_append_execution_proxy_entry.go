@@ -6,19 +6,21 @@ import (
 	"router-vpn/internal/multihoprelay"
 )
 
-// Family 7 is a co-located, paired SS entry and an all-SS unfinished prefix.
-// The original Local schema-3 capture owns the real physical entry. Its
-// companion identifies the node but is never an active packet transport pin.
+// Family 7 is a co-located paired SS or HY2 entry followed only by SS.
+// The original Local schema-3 capture owns the real TCP/UDP or QUIC entry.
+// Its companion identifies the node but is never an active packet pin.
 func nodeChainPrefixProxyEntrySchemas(nodes []*NodeProfile, nextMode string) (int, int, error) {
 	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || nextMode != "shadowsocks" {
 		return 0, 0, errNodeChainAppendExecution
 	}
-	for _, node := range nodes {
-		if node == nil || node.mode != "shadowsocks" || !packetPairLayerOff(node) || node.validateNodeDesktopCapture() != nil {
+	for position, node := range nodes {
+		if node == nil || node.mode != "shadowsocks" && (position != 0 || node.mode != "hysteria2") ||
+			!packetPairLayerOff(node) || node.validateNodeDesktopCapture() != nil {
 			return 0, 0, errNodeChainAppendExecution
 		}
 		closure, err := nodeMultihopPredecessor(node)
-		if err != nil || !nodeChainCapturedSSClosure(closure) {
+		if err != nil || node.mode == "shadowsocks" && !nodeChainCapturedSSClosure(closure) ||
+			node.mode == "hysteria2" && !nodeChainCapturedHysteriaClosure(node, closure) {
 			return 0, 0, errNodeChainAppendExecution
 		}
 	}
@@ -29,12 +31,18 @@ func nodeChainPrefixProxyEntrySchemas(nodes []*NodeProfile, nextMode string) (in
 }
 
 func nodeChainPrefixProxyEntryMember(node *NodeProfile, identity string) (multihoprelay.NodeChainPrefixMember, error) {
-	if node == nil || node.mode != "shadowsocks" {
+	if node == nil || !nodeChainAppendProxyMode(node.mode) {
 		return multihoprelay.NodeChainPrefixMember{}, errNodeChainAppendExecution
 	}
-	// Reuse the exact existing SS transport and whole companion commitment.
+	// Retain the actual mode's transport and whole companion commitment.
 	// Only this separately typed entry may occupy position zero.
-	member, err := nodeChainPrefixCapturedMember(node, identity, 1, 2)
+	var member multihoprelay.NodeChainPrefixMember
+	var err error
+	if node.mode == "hysteria2" {
+		member, err = nodeChainPrefixHysteriaMember(node, identity, 1)
+	} else {
+		member, err = nodeChainPrefixCapturedMember(node, identity, 1, 2)
+	}
 	if err != nil {
 		return multihoprelay.NodeChainPrefixMember{}, err
 	}
@@ -42,16 +50,28 @@ func nodeChainPrefixProxyEntryMember(node *NodeProfile, identity string) (multih
 	return member, nil
 }
 
-// The first supported proxy entry is the actual paired service co-located with
+// The proxy entry is the actual paired service co-located with
 // its private Router API. The existing authenticated HTTP handler observes the
 // peer; a changed route/source address refuses, never substitutes a WG address
 // or opens a direct connection. No listen address or route is created here.
 func nodeChainPrefixProxyEntryPeers(node *NodeProfile) ([]string, error) {
-	if node == nil || node.mode != "shadowsocks" || !packetPairLayerOff(node) || node.validateNodeDesktopCapture() != nil {
+	if node == nil || !nodeChainAppendProxyMode(node.mode) || !packetPairLayerOff(node) || node.validateNodeDesktopCapture() != nil {
 		return nil, errNodeChainAppendExecution
 	}
-	if _, err := nodeChainPrefixStreamPhysical(node, 7); err != nil {
-		return nil, err
+	if node.mode == "shadowsocks" {
+		if _, err := nodeChainPrefixStreamPhysical(node, 7); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := nodeChainPrefixHysteriaTransport(node); err != nil {
+			return nil, err
+		}
+		// The original HY2 graph owns one actual UDP root. The existing Local
+		// schema-3 runtime retains and proves that same QUIC/socket owner.
+		physical, err := node.PhysicalEgress()
+		if err != nil || len(physical) != 1 || physical[0].Network != "udp" {
+			return nil, errNodeChainAppendExecution
+		}
 	}
 	api, err := privateAPI(predecessorText(node.profile, "router_api"))
 	if err != nil {

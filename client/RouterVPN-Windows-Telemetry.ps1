@@ -1001,7 +1001,7 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
   if($valueHash-isnot[string]-or$valueHash-cnotmatch'\A[0-9a-f]{64}\z'){return $false}
  }
  $proxyEntry=$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-cin@('shadowsocks','hysteria2')
- $serverProxyEntry=$executionAppend-and$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-ceq'shadowsocks'-and$mode-ceq'shadowsocks'
+ $serverProxyEntry=$executionAppend-and$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-cin@('shadowsocks','hysteria2')-and$mode-ceq'shadowsocks'
  if($proxyEntry-and$external){return $false}
  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i-lt$nodes.Count;$i++){
@@ -1016,7 +1016,7 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
      -not$ids.Add($node.id)-or-not($packet-or$stream-or$hy2)-or($proxyEntry-and$node.kind-cne'router-vpn')-or
      $original.id-cne$node.id-or$original.mode-cne$node.mode){return $false}
   if($executionAppend){
-   if($node.kind-cne'router-vpn'-or($serverProxyEntry-and$node.mode-cne'shadowsocks')-or(-not$serverProxyEntry-and$i-eq0-and-not$packet)){return $false}
+   if($node.kind-cne'router-vpn'-or($serverProxyEntry-and$i-gt0-and$node.mode-cne'shadowsocks')-or(-not$serverProxyEntry-and$i-eq0-and-not$packet)){return $false}
   }
  }
  return $true

@@ -1,0 +1,187 @@
+//go:build linux
+
+package tun
+
+// Disposable read-only qualification observer. This file is never projected by
+// a shipping preparer. It grants no desktop claim, MTU mutation or protection
+// authority and never starts, replaces or closes the observed original TUN.
+import (
+	"context"
+	"errors"
+	"os"
+
+	"github.com/sagernet/sing-box/adapter"
+	singtun "github.com/sagernet/sing-tun"
+	"golang.org/x/sys/unix"
+)
+
+type QualificationOriginalTUN struct {
+	self           *QualificationOriginalTUN
+	inbound        *Inbound
+	device         *singtun.NativeTun
+	namespace      os.FileInfo
+	tag, name      string
+	index, mtu     int
+	closeFailure   error
+	failedControls []*os.File
+}
+
+// QualificationObserveOriginalTUN binds the actual native object returned by
+// the original Box manager. The expected fields come from its sealed graph;
+// the first index comes from the kernel, never from a caller-supplied receipt.
+func QualificationObserveOriginalTUN(ctx context.Context, original adapter.Inbound, tag, name string, mtu int) (*QualificationOriginalTUN, error) {
+	inbound, ok := original.(*Inbound)
+	if !ok || inbound == nil || tag == "" || name == "" || mtu < 1280 || mtu > 9000 {
+		return nil, errors.New("qualification TUN has no original native inbound")
+	}
+	if err := qualificationTUNContext(ctx); err != nil {
+		return nil, err
+	}
+	if err := adapter.RouterVPNLockContext(ctx, &inbound.routervpnLifecycle); err != nil {
+		return nil, err
+	}
+	defer inbound.routervpnLifecycle.Unlock()
+	device, ok := inbound.tunIf.(*singtun.NativeTun)
+	if !ok || device == nil {
+		return nil, errors.New("qualification TUN is not its original NativeTun")
+	}
+	namespace, err := os.Stat("/proc/self/ns/net")
+	if err != nil {
+		return nil, err
+	}
+	observed := &QualificationOriginalTUN{inbound: inbound, device: device,
+		namespace: namespace, tag: tag, name: name, mtu: mtu}
+	observed.self = observed
+	actualName, index, actualMTU, err := observed.readLocked(ctx)
+	if err != nil || actualName != name || index < 1 || actualMTU != mtu {
+		return observed, errors.Join(err, errors.New("qualification TUN initial kernel identity differs"))
+	}
+	observed.index = index
+	return observed, nil
+}
+
+func qualificationTUNContext(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("qualification TUN observation has no original caller")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("qualification TUN observation requires its bounded caller")
+	}
+	return ctx.Err()
+}
+
+func (o *QualificationOriginalTUN) ReadContext(ctx context.Context) (string, int, int, error) {
+	if o == nil || o.self != o || o.inbound == nil || o.device == nil || o.index < 1 {
+		return "", 0, 0, errors.New("qualification TUN observation lost its original capture")
+	}
+	if err := qualificationTUNContext(ctx); err != nil {
+		return "", 0, 0, err
+	}
+	if err := adapter.RouterVPNLockContext(ctx, &o.inbound.routervpnLifecycle); err != nil {
+		return "", 0, 0, err
+	}
+	defer o.inbound.routervpnLifecycle.Unlock()
+	return o.readLocked(ctx)
+}
+
+func (o *QualificationOriginalTUN) currentLocked(ctx context.Context) error {
+	if err := qualificationTUNContext(ctx); err != nil {
+		return err
+	}
+	t := o.inbound
+	device, ok := t.tunIf.(*singtun.NativeTun)
+	if o.self != o || o.closeFailure != nil || !ok || device != o.device ||
+		!t.routervpnReady || t.ctx == nil || t.ctx.Err() != nil ||
+		t.platformInterface != nil || t.routervpnDesktop || t.routervpnDesktopGuard != nil ||
+		t.routervpnDesktopGuardContext != nil || t.autoRedirect != nil ||
+		t.tunOptions.NetNs != "" || t.tunOptions.FileDescriptor != 0 || t.tunOptions.EXP_ExternalConfiguration ||
+		t.tag != o.tag || t.tunOptions.Name != o.name || int(t.tunOptions.MTU) != o.mtu {
+		return errors.Join(o.closeFailure, errors.New("qualification TUN original normal owner changed"))
+	}
+	for _, path := range []string{"/proc/self/ns/net", "/proc/thread-self/ns/net"} {
+		current, err := os.Stat(path)
+		if err != nil || !os.SameFile(o.namespace, current) {
+			return errors.Join(err, errors.New("qualification TUN original namespace changed"))
+		}
+	}
+	return ctx.Err()
+}
+
+func (o *QualificationOriginalTUN) readLocked(ctx context.Context) (name string, index int, mtu int, failure error) {
+	if err := o.currentLocked(ctx); err != nil {
+		return "", 0, 0, err
+	}
+	// Linux NativeTun.Name performs TUNGETIFF on this exact original tunFd.
+	// The original inbound lifecycle lock excludes its Close during the read.
+	actualName, err := o.device.Name()
+	if err != nil || actualName != o.name {
+		return "", 0, 0, errors.Join(err, errors.New("qualification original TUN descriptor changed"))
+	}
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	control := os.NewFile(uintptr(fd), "qualification-original-tun-query")
+	if control == nil {
+		closeErr := unix.Close(fd)
+		o.closeFailure = errors.Join(o.closeFailure, closeErr)
+		return "", 0, 0, errors.Join(closeErr, errors.New("qualification interface query descriptor is invalid"))
+	}
+	defer func() {
+		closeErr := control.Close()
+		if closeErr != nil {
+			o.failedControls = append(o.failedControls, control)
+			o.closeFailure = errors.Join(o.closeFailure, closeErr)
+		}
+		failure = errors.Join(failure, closeErr, ctx.Err())
+		if failure != nil {
+			name, index, mtu = "", 0, 0
+		}
+	}()
+	// These are read-only, local-kernel ioctls. There is no network receive,
+	// background waiter, name-based replacement, configuration or route change.
+	read := func() (int, int, error) {
+		values := make([]int, 0, 3)
+		for _, operation := range []uint{unix.SIOCGIFINDEX, unix.SIOCGIFMTU, unix.SIOCGIFFLAGS} {
+			if err := ctx.Err(); err != nil {
+				return 0, 0, err
+			}
+			request, err := unix.NewIfreq(actualName)
+			if err != nil {
+				return 0, 0, err
+			}
+			if err = unix.IoctlIfreq(fd, operation, request); err != nil {
+				return 0, 0, err
+			}
+			if operation == unix.SIOCGIFFLAGS {
+				values = append(values, int(request.Uint16()))
+			} else {
+				values = append(values, int(request.Uint32()))
+			}
+		}
+		if values[0] < 1 || values[1] != o.mtu || values[2]&unix.IFF_UP == 0 ||
+			o.index != 0 && values[0] != o.index {
+			return 0, 0, errors.New("qualification kernel TUN index, MTU or UP state changed")
+		}
+		return values[0], values[1], ctx.Err()
+	}
+	index, mtu, err = read()
+	if err != nil {
+		return "", 0, 0, err
+	}
+	if err = o.currentLocked(ctx); err != nil {
+		return "", 0, 0, err
+	}
+	afterName, err := o.device.Name()
+	if err != nil || afterName != actualName {
+		return "", 0, 0, errors.Join(err, errors.New("qualification original descriptor changed during observation"))
+	}
+	afterIndex, afterMTU, err := read()
+	if err != nil || afterIndex != index || afterMTU != mtu {
+		return "", 0, 0, errors.Join(err, errors.New("qualification kernel identity changed during observation"))
+	}
+	if err = o.currentLocked(ctx); err != nil {
+		return "", 0, 0, err
+	}
+	return actualName, index, mtu, nil
+}

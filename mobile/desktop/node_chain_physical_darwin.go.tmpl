@@ -64,7 +64,7 @@ func (n *NodeNetworkOwner) closeOrderedPhysicalSource(ctx context.Context, polic
 	// join below retains its existing bounded source and retry semantics.
 	n.retired = true
 	n.mu.Unlock()
-	return errors.Join(n.Close(), ctx.Err())
+	return errors.Join(n.CloseContext(ctx), ctx.Err())
 }
 
 func (n *NodeNetworkOwner) PrepareNodeChainCONNECTExecutionPhysicalPolicy(policy *mobilemultihop.DesktopNodeChainCONNECTExecutionPhysicalPolicy) error {

@@ -1,10 +1,10 @@
 package multihoprelay
 
-// Family 7 has a real paired Shadowsocks entry and no packet endpoints. Every
-// companion remains identity only; source/descriptor/request versioning keeps
-// this authority disjoint from the original packet-entry families.
-func (m NodeChainPrefixMember) validProxyEntrySS(position int) bool {
-	if position < 0 || position >= NodeChainPrefixMaximumMembers || m.Position != position || m.Mode != "shadowsocks" {
+// Family 7 has a real paired SS or HY2 entry, only SS suffix members, and no
+// packet endpoints. Every companion remains identity only; source/descriptor/
+// request versioning keeps this authority disjoint from packet-entry families.
+func (m NodeChainPrefixMember) validProxyEntry(position int) bool {
+	if position < 0 || position >= NodeChainPrefixMaximumMembers || m.Position != position {
 		return false
 	}
 	if position != 0 {
@@ -12,10 +12,10 @@ func (m NodeChainPrefixMember) validProxyEntrySS(position int) bool {
 	}
 	member := m
 	member.Position = 1
-	return member.validRetainedSS(1)
+	return member.validRetainedSS(1) || member.validRetainedHysteria(1)
 }
 
-func (s NodeChainPrefixDescriptor) validateProxyEntrySS() error {
+func (s NodeChainPrefixDescriptor) validateProxyEntry() error {
 	if s.Schema != 7 || s.Purpose != NodeChainPrefixPurpose || !proofID.MatchString(s.SourceSHA256) || !proofID.MatchString(s.EntryNodeID) ||
 		len(s.LocalPrefix) < 1 || len(s.LocalPrefix) > NodeChainPrefixMaximumMembers || s.Members == nil || len(s.Members) != len(s.LocalPrefix)-1 ||
 		len(s.Candidates) < 1 || len(s.Candidates) > NodeChainPrefixMaximumCandidates || len(s.EntryPeerAddresses) != 1 ||
@@ -26,7 +26,7 @@ func (s NodeChainPrefixDescriptor) validateProxyEntrySS() error {
 	ids, nodes, sources, keys := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	companions, transports := map[string]bool{}, map[string]bool{}
 	for i, member := range s.LocalPrefix {
-		if !member.validProxyEntrySS(i) || ids[member.ProfileID] || nodes[member.NodeID] || sources[member.SourceSHA256] ||
+		if !member.validProxyEntry(i) || ids[member.ProfileID] || nodes[member.NodeID] || sources[member.SourceSHA256] ||
 			keys[member.CompanionClientPublicKey] || keys[member.CompanionServerPublicKey] ||
 			companions[member.CompanionSHA256] || transports[member.TransportSHA256] {
 			return errNodeChainPrefix
@@ -59,7 +59,7 @@ func (s NodeChainPrefixDescriptor) validateProxyEntrySS() error {
 
 // Selection schema 2 is exclusively the packetless proxy-entry family. It
 // still selects only genuine rows from the original captured private catalog.
-func (q NodeChainPrefixSelectionRequest) validateProxyEntrySS() error {
+func (q NodeChainPrefixSelectionRequest) validateProxyEntry() error {
 	challenge := ExternalPacketChallenge{Epoch: q.Epoch, Peer: q.Peer, ExpiresAt: q.AcquireExpiresAt}
 	if q.Schema != 2 || q.Purpose != NodeChainPrefixSelectionPurpose || !proofID.MatchString(q.EntryNodeID) ||
 		!proofID.MatchString(q.CatalogSHA256) || !proofID.MatchString(q.CatalogGenerationSHA256) ||
@@ -73,7 +73,7 @@ func (q NodeChainPrefixSelectionRequest) validateProxyEntrySS() error {
 	ids, nodes, sources, keys := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	companions, transports := map[string]bool{}, map[string]bool{}
 	for i, member := range q.LocalPrefix {
-		if !member.validProxyEntrySS(i) || ids[member.ProfileID] || nodes[member.NodeID] || sources[member.SourceSHA256] ||
+		if !member.validProxyEntry(i) || ids[member.ProfileID] || nodes[member.NodeID] || sources[member.SourceSHA256] ||
 			keys[member.CompanionClientPublicKey] || keys[member.CompanionServerPublicKey] ||
 			companions[member.CompanionSHA256] || transports[member.TransportSHA256] {
 			return errNodeChainPrefix

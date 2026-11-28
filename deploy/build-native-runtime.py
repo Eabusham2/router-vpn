@@ -1522,7 +1522,38 @@ class AndroidConnectionQualification:
         self.original_settings = self.settings()
         if self.original_settings != {'package': '', 'lockdown': False, 'allowlist': ''}:
             raise ValueError('The fresh original emulator already has a VPN policy owner')
+        # sys.boot_completed can precede the emulator's actual IPv4 underlay.
+        # Capture the baseline only after its original interface has a route to
+        # the fixed host-alias network; retain the existing setup deadline.
+        underlay_deadline = min(end, time.monotonic()+60)
+        underlay = None
+        while time.monotonic() < underlay_deadline:
+            if self.emulator.poll() is not None:
+                raise ValueError('The original emulator exited before IPv4 underlay readiness')
+            addresses = self.adb('shell', 'ip', '-o', '-4', 'addr', 'show', 'scope', 'global',
+                                 timeout=min(5, underlay_deadline-time.monotonic()))
+            if time.monotonic() >= underlay_deadline:
+                break
+            routes = self.adb('shell', 'ip', '-4', 'route', 'show', 'table', 'all',
+                              timeout=min(5, underlay_deadline-time.monotonic()))
+            for interface, address in re.findall(
+                    r'(?m)^[0-9]+: (eth0|wlan0)\s+inet (10\.0\.2\.[0-9]{1,3})/[0-9]+\b', addresses):
+                route = re.search(r'(?m)^default(?:\s+via\s+10\.0\.2\.2)?\s+dev\s+'+
+                                  re.escape(interface)+r'\b[^\n]*', routes)
+                if 2 < int(address.rsplit('.', 1)[1]) < 255 and route:
+                    underlay = {'interface': interface, 'address': address, 'route': route.group(0)}
+                    break
+            if underlay is not None:
+                break
+            if time.monotonic() < underlay_deadline:
+                time.sleep(min(1, underlay_deadline-time.monotonic()))
+        if underlay is None:
+            raise ValueError('The original emulator did not establish its IPv4 underlay within setup')
+        self.result['android_underlay'] = underlay
         self.before = self.snapshot('before')
+        if not any(row['name'] == underlay['interface'] for row in self.before['interfaces']) or not any(
+                row['address'] == underlay['address'] for row in self.before['addresses']):
+            raise ValueError('The original emulator underlay changed before baseline capture')
         if any(row['link_type'] in {'none', '[65534]'} or
                ('tun' in row['name'] and row['link_type'] != 'ipip')
                for row in self.before['interfaces']):
@@ -1617,27 +1648,30 @@ class AndroidConnectionQualification:
     def foreground(self):
         self.adb('shell','am','start','-W','-n',self.package+'/.ProductActivity')
 
-    def private_script(self, script):
-        return self.adb('shell','run-as',self.package,'sh',input_data=('set -eu\n'+script+'\n').encode())
+    def private_script(self, script, *, publication=None):
+        inspection=(publication,'phase-publication') if publication is not None else None
+        return self.adb('shell','run-as',self.package,'sh',input_data=('set -eu\n'+script+'\n').encode(),
+                        inspection=inspection)
 
     def publish_device(self, phase, value):
         if phase not in ('fixture','peer-stopped','settings-restored','cancel'):
             raise ValueError('Unknown Android observation phase')
         path=self.work/('android-'+phase+'.json')
         self.publish(path,value)
-        remote='/data/local/tmp/routervpn-'+self.run+'-'+phase+'.json'
-        self.adb('push',path,remote)
-        self.adb('shell','chmod','644',remote)  # nonsecret phase metadata; app copy is exclusively0600
-        script='umask 077\n'
+        # Stream the original bounded observation into its captured app UID.
+        # No shell-owned external file or broader device permission is needed.
+        encoded=base64.b64encode(path.read_bytes()).decode('ascii')
+        script='umask 077\nset -C\n'
         if phase=='fixture':
             script+='mkdir -p -m 700 files\ntest ! -e files/android-connect\nmkdir -m 700 files/android-connect\n'
         script+=('test ! -e files/android-connect/'+phase+'.json\n'
-                 'cp '+remote+' files/android-connect/.'+phase+'.tmp\n'
+                 'test ! -e files/android-connect/.'+phase+'.tmp\n'
+                 "base64 -d > files/android-connect/."+phase+".tmp <<'ROUTERVPN_PHASE'\n"+
+                 encoded+'\nROUTERVPN_PHASE\n'
                  'chmod 600 files/android-connect/.'+phase+'.tmp\n'
                  'ln files/android-connect/.'+phase+'.tmp files/android-connect/'+phase+'.json\n'
                  'rm files/android-connect/.'+phase+'.tmp\n')
-        self.private_script(script)
-        self.adb('shell','rm',remote)
+        self.private_script(script,publication=phase)
 
     def phase(self, phase):
         if phase not in ('armed','strict-refused','connected','loss','disconnected','result'):
@@ -2034,12 +2068,16 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 'addresses': ['shell', 'ip', '-o', 'addr', 'show'],
                 'routes4': ['shell', 'ip', '-4', 'route', 'show', 'table', 'all'],
                 'routes6': ['shell', 'ip', '-6', 'route', 'show', 'table', 'all'],
+                'phase-publication': ['shell', 'run-as', AndroidConnectionQualification.package, 'sh'],
             }
             if (not android or inspection is not None or android_session is None or
                     not isinstance(android_inspection, tuple) or len(android_inspection) != 2):
-                raise ValueError('Unknown fixed Android network inspection')
+                raise ValueError('Unknown fixed Android inspection')
             phase, kind = android_inspection
-            if (phase not in ('before', 'during', 'after', 'cleanup') or kind not in fixed_android or
+            network = phase in ('before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6')
+            publication = (phase in ('fixture','peer-stopped','settings-restored','cancel') and
+                           kind == 'phase-publication' and input_data is not None)
+            if (not (network or publication) or kind not in fixed_android or
                     [str(v) for v in argv] != [str(v) for v in android_session.adb_prefix+fixed_android[kind]]):
                 raise ValueError('Android inspection changed its original command owner')
         command_deadline = min(deadline_all, time.monotonic()+timeout)
@@ -2113,7 +2151,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
                             size = output.seek(0, os.SEEK_END)
                             output.seek(0)
                             sample = output.read(1 << 16)
-                            stem = 'android-network-'+phase+'-'+kind+'-failure'
+                            prefix = 'android-observation-' if kind == 'phase-publication' else 'android-network-'
+                            stem = prefix+phase+'-'+kind+'-failure'
                             target = evidence/(stem+'.log')
                             fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                             with os.fdopen(fd, 'wb') as retained:
@@ -2124,7 +2163,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
                                 'bytes': size, 'retained_bytes': len(sample), 'truncated': size > len(sample),
                                 'sha256': hashlib.sha256(sample).hexdigest()}
                             publish(evidence/(stem+'.json'), captured)
-                            result.setdefault('android_failed_network_inspections', []).append(captured)
+                            key = 'android_failed_observation_publications' if kind == 'phase-publication' else 'android_failed_network_inspections'
+                            result.setdefault(key, []).append(captured)
                         except BaseException as capture_error:
                             primary.add_note('Fixed Android inspection evidence could not be retained: '+type(capture_error).__name__)
             output.seek(0)

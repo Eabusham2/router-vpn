@@ -89,7 +89,7 @@ func (m NodeChainPrefixCandidate) valid() bool {
 
 func (s NodeChainPrefixDescriptor) Validate() error {
 	if s.Schema == 7 {
-		return s.validateProxyEntrySS()
+		return s.validateProxyEntry()
 	}
 	if s.Schema == 6 {
 		return s.validateHysteriaPacketPrefix()

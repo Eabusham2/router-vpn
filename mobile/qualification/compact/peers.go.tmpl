@@ -1,0 +1,664 @@
+//go:build linux && with_gvisor && with_wireguard
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math/big"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	HM "github.com/sagernet/sing-box/experimental/libbox/routervpn/hopmeasure"
+	"github.com/sagernet/sing-box/protocol/routervpnamnezia"
+	"github.com/sagernet/sing-tun"
+	"github.com/sagernet/sing/common/buf"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+)
+
+type compactHTTP struct {
+	server            *http.Server
+	listener          net.Listener
+	done              chan struct{}
+	mu                sync.Mutex
+	err               error
+	conns             map[net.Conn]bool
+	health, hmac, tls int
+	nonces            map[string]bool
+	bad               bool
+}
+type compactAuditWriter struct {
+	http.ResponseWriter
+	status   int
+	body     bytes.Buffer
+	overflow bool
+}
+
+func (w *compactAuditWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *compactAuditWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = 200
+	}
+	if w.body.Len()+len(p) <= 65536 {
+		_, _ = w.body.Write(p)
+	} else {
+		w.overflow = true
+	}
+	return w.ResponseWriter.Write(p)
+}
+func compactServeHTTP(listener net.Listener, handler http.Handler, credentials *qCompactNodePair, certificate *tls.Certificate) *compactHTTP {
+	o := &compactHTTP{listener: listener, done: make(chan struct{}), conns: map[net.Conn]bool{}, nonces: map[string]bool{}}
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		audit := &compactAuditWriter{ResponseWriter: w}
+		handler.ServeHTTP(audit, r)
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if credentials != nil && r.URL.Path == HM.CandidateChallengePath {
+			nonce := r.URL.Query().Get("nonce")
+			var reply map[string]string
+			expected := "Bearer " + HM.CandidateChallengeMAC(credentials.token, credentials.nodeID, nonce, false)
+			valid := audit.status == 200 && !audit.overflow && HM.ValidCandidateNonce(nonce) && r.URL.RawQuery == "nonce="+nonce &&
+				hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(expected)) && json.Unmarshal(audit.body.Bytes(), &reply) == nil &&
+				reply["nonce"] == nonce && reply["node_id"] == credentials.nodeID &&
+				hmac.Equal([]byte(reply["response"]), []byte(HM.CandidateChallengeMAC(credentials.token, credentials.nodeID, nonce, true)))
+			if !valid || o.nonces[nonce] {
+				o.bad = true
+			} else {
+				o.nonces[nonce] = true
+				o.hmac++
+			}
+		} else if r.URL.Path == "/health" && audit.status == 200 {
+			o.health++
+		}
+		if certificate != nil {
+			nonce := r.URL.Query().Get("routervpn_proof")
+			raw, err := hex.DecodeString(nonce)
+			valid := r.Method == http.MethodGet && r.URL.Path == "/cdn-cgi/trace" && r.URL.RawQuery == "routervpn_proof="+nonce &&
+				err == nil && len(raw) == 16 && hex.EncodeToString(raw) == nonce && r.TLS != nil && r.TLS.HandshakeComplete && !r.TLS.DidResume &&
+				r.TLS.Version >= tls.VersionTLS12 && audit.status == 200 && !audit.overflow
+			if !valid || o.nonces[nonce] {
+				o.bad = true
+			} else {
+				o.nonces[nonce] = true
+				o.tls++
+			}
+		}
+	})
+	o.server = &http.Server{Handler: wrapped, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second,
+		ErrorLog: log.New(io.Discard, "", 0), ConnState: func(c net.Conn, state http.ConnState) {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			if state == http.StateNew {
+				o.conns[c] = true
+			}
+			if state == http.StateClosed {
+				delete(o.conns, c)
+			}
+			if state == http.StateHijacked {
+				o.bad = true
+			}
+		}}
+	original := listener
+	if certificate != nil {
+		original = tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{*certificate}, MinVersion: tls.VersionTLS12, SessionTicketsDisabled: true})
+	}
+	go func() { err := o.server.Serve(original); o.mu.Lock(); o.err = err; o.mu.Unlock(); close(o.done) }()
+	return o
+}
+func (o *compactHTTP) snapshot() map[string]any {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return map[string]any{"health": o.health, "authenticated": o.hmac, "tls": o.tls, "bad": o.bad, "open_connections": len(o.conns)}
+}
+func (o *compactHTTP) CloseContext(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	failure := o.server.Shutdown(ctx)
+	if failure != nil {
+		failure = errors.Join(failure, o.server.Close())
+	}
+	if err := compactWait(ctx, o.done); err != nil {
+		return errors.Join(failure, err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !errors.Is(o.err, http.ErrServerClosed) || len(o.conns) != 0 || o.bad {
+		return errors.Join(failure, compactNativeError)
+	}
+	return errors.Join(failure, ctx.Err())
+}
+func compactAPI(listener net.Listener, pair *qCompactNodePair, relay *server) *compactHTTP {
+	if relay == nil {
+		relay = &server{cfg: cfg{NodeID: pair.nodeID, Token: pair.token}}
+		source := "10.79.0.1/32"
+		if strings.HasPrefix(pair.api, "http://10.77.1.1:") {
+			source = "10.77.1.2/32"
+			if pair.mode == "shadowsocks" || pair.mode == "hysteria2" {
+				source = "10.77.1.1/32"
+			}
+		}
+		_, network, _ := net.ParseCIDR(source)
+		relay.nets = append(relay.nets, network)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", relay.health)
+	registerBenchmarkRoutes(mux, relay)
+	if relay.relay != nil {
+		registerMultihopRelayRoute(mux, relay)
+	}
+	return compactServeHTTP(listener, mux, pair, nil)
+}
+func compactCertificate() (tls.Certificate, []byte, error) {
+	now := time.Now()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	intermediateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leafKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	base := func(serial int64, name string) *x509.Certificate {
+		return &x509.Certificate{SerialNumber: big.NewInt(serial), Subject: pkix.Name{CommonName: name},
+			NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour), BasicConstraintsValid: true}
+	}
+	root := base(1, "RouterVPN isolated qualification root")
+	root.IsCA = true
+	root.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	intermediate := base(2, "RouterVPN isolated qualification intermediate")
+	intermediate.IsCA = true
+	intermediate.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	intermediateDER, err := x509.CreateCertificate(rand.Reader, intermediate, root, &intermediateKey.PublicKey, rootKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leaf := base(3, "RouterVPN isolated qualification peer")
+	leaf.KeyUsage = x509.KeyUsageDigitalSignature
+	leaf.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	for _, address := range []string{"1.1.1.1", "1.0.0.1", "198.19.100.1"} {
+		leaf.IPAddresses = append(leaf.IPAddresses, net.ParseIP(address))
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, intermediate, &leafKey.PublicKey, intermediateKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	certPEM := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediateDER})...)
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(leafKey)})
+	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	clear(keyPEM)
+	rootPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER})
+	return cert, rootPEM, err
+}
+func compactPublicHTTP(address string, certificate tls.Certificate) (*compactHTTP, error) {
+	listener, err := net.Listen("tcp", net.JoinHostPort(address, "443"))
+	if err != nil {
+		return nil, err
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != address || r.Method != http.MethodGet || r.URL.Path != "/cdn-cgi/trace" {
+			http.Error(w, "unexpected original target", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Connection", "close")
+		_, _ = fmt.Fprintf(w, "ip=%s\n", address)
+	})
+	return compactServeHTTP(listener, handler, nil, &certificate), nil
+}
+
+type compactFlow struct {
+	mu                    sync.Mutex
+	io                    sync.WaitGroup
+	closer                io.Closer
+	network, target       string
+	readBytes, writeBytes uint64
+	readMax, writeMax     int
+	closing, closed       bool
+	once                  sync.Once
+	err                   error
+}
+
+func (f *compactFlow) begin() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closing {
+		return false
+	}
+	f.io.Add(1)
+	return true
+}
+func (f *compactFlow) returned(write bool, n int) {
+	f.mu.Lock()
+	if n > 0 {
+		if write {
+			f.writeBytes += uint64(n)
+			f.writeMax = max(f.writeMax, n)
+		} else {
+			f.readBytes += uint64(n)
+			f.readMax = max(f.readMax, n)
+		}
+	}
+	f.mu.Unlock()
+	f.io.Done()
+}
+func (f *compactFlow) Close() error {
+	f.once.Do(func() {
+		f.mu.Lock()
+		f.closing = true
+		f.mu.Unlock()
+		f.err = f.closer.Close()
+		f.io.Wait()
+		f.mu.Lock()
+		f.closed = true
+		f.mu.Unlock()
+	})
+	return f.err
+}
+
+type compactTCPFlow struct {
+	net.Conn
+	flow *compactFlow
+}
+
+func (c *compactTCPFlow) Read(p []byte) (int, error) {
+	if !c.flow.begin() {
+		return 0, net.ErrClosed
+	}
+	n, e := c.Conn.Read(p)
+	c.flow.returned(false, n)
+	return n, e
+}
+func (c *compactTCPFlow) Write(p []byte) (int, error) {
+	if !c.flow.begin() {
+		return 0, net.ErrClosed
+	}
+	n, e := c.Conn.Write(p)
+	c.flow.returned(true, n)
+	return n, e
+}
+func (c *compactTCPFlow) Close() error { return c.flow.Close() }
+
+type compactUDPFlow struct {
+	N.PacketConn
+	flow *compactFlow
+}
+
+func (c *compactUDPFlow) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
+	if !c.flow.begin() {
+		return M.Socksaddr{}, net.ErrClosed
+	}
+	a, e := c.PacketConn.ReadPacket(b)
+	n := 0
+	if e == nil {
+		n = b.Len()
+	}
+	c.flow.returned(false, n)
+	return a, e
+}
+func (c *compactUDPFlow) WritePacket(b *buf.Buffer, a M.Socksaddr) error {
+	if !c.flow.begin() {
+		return net.ErrClosed
+	}
+	n := b.Len()
+	e := c.PacketConn.WritePacket(b, a)
+	if e != nil {
+		n = 0
+	}
+	c.flow.returned(true, n)
+	return e
+}
+func (c *compactUDPFlow) Close() error { return c.flow.Close() }
+
+type compactPeerTracker struct {
+	mu           sync.Mutex
+	flows        []*compactFlow
+	allowed      map[string]bool
+	closing, bad bool
+}
+
+func (t *compactPeerTracker) capture(network, target string, original io.Closer) *compactFlow {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f := &compactFlow{closer: original, network: network, target: target}
+	t.flows = append(t.flows, f)
+	if t.closing || !t.allowed[network+"/"+target] {
+		t.bad = true
+	}
+	return f
+}
+func (t *compactPeerTracker) RoutedConnection(_ context.Context, c net.Conn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
+	return &compactTCPFlow{c, t.capture("tcp", m.Destination.String(), c)}
+}
+func (t *compactPeerTracker) RoutedPacketConnection(_ context.Context, c N.PacketConn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
+	return &compactUDPFlow{c, t.capture("udp", m.Destination.String(), c)}
+}
+func (t *compactPeerTracker) RoutedFlow(context.Context, adapter.InboundContext, adapter.Rule, adapter.Outbound) tun.FlowTracker {
+	return nil
+}
+func (t *compactPeerTracker) snapshot() map[string]any {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tcp, udp := 0, 0
+	var read, write uint64
+	large := 0
+	for _, f := range t.flows {
+		f.mu.Lock()
+		if f.network == "tcp" {
+			tcp++
+		} else {
+			udp++
+		}
+		read += f.readBytes
+		write += f.writeBytes
+		if f.readMax > 1197 || f.writeMax > 1197 {
+			large++
+		}
+		f.mu.Unlock()
+	}
+	return map[string]any{"tcp": tcp, "udp": udp, "read_bytes": read, "write_bytes": write, "large_flows": large, "bad": t.bad}
+}
+func (t *compactPeerTracker) close() error {
+	t.mu.Lock()
+	t.closing = true
+	flows := append([]*compactFlow{}, t.flows...)
+	t.mu.Unlock()
+	var failure error
+	for _, f := range flows {
+		failure = errors.Join(failure, f.Close())
+	}
+	return failure
+}
+func (t *compactPeerTracker) joined() error {
+	t.mu.Lock()
+	flows := append([]*compactFlow{}, t.flows...)
+	t.mu.Unlock()
+	var failure error
+	for _, f := range flows {
+		failure = errors.Join(failure, f.Close())
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.closing || t.bad || len(t.flows) != len(flows) {
+		return errors.Join(failure, compactNativeError)
+	}
+	for i, f := range flows {
+		if t.flows[i] != f {
+			return errors.Join(failure, compactNativeError)
+		}
+		f.mu.Lock()
+		if !f.closing || !f.closed {
+			failure = errors.Join(failure, compactNativeError)
+		} else {
+			failure = errors.Join(failure, f.err)
+		}
+		f.mu.Unlock()
+	}
+	return failure
+}
+
+type compactPacketHandler struct {
+	mu       sync.Mutex
+	router   adapter.Router
+	tracker  *compactPeerTracker
+	clients  map[netip.Addr]bool
+	active   sync.WaitGroup
+	closed   bool
+	rejected atomic.Int64
+}
+
+func (h *compactPacketHandler) permitted(network string, source, destination M.Socksaddr) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.closed && h.router != nil && h.clients[source.Addr] && h.tracker.allowed[network+"/"+destination.String()]
+}
+func (h *compactPacketHandler) JudgeFlow(network uint8, source, destination netip.AddrPort, _ []byte) tun.FlowVerdict {
+	name := ""
+	if network == 6 {
+		name = "tcp"
+	} else if network == 17 {
+		name = "udp"
+	}
+	if name != "" && h.permitted(name, M.SocksaddrFromNetIP(source), M.SocksaddrFromNetIP(destination)) {
+		return tun.FlowVerdict{Action: tun.ActionAccept}
+	}
+	h.rejected.Add(1)
+	return tun.FlowVerdict{Action: tun.ActionReject}
+}
+func (h *compactPacketHandler) NewDNSPacket([]byte, M.Socksaddr, M.Socksaddr, N.PacketWriter) {
+	h.rejected.Add(1)
+}
+func (h *compactPacketHandler) admit(network string, source, destination M.Socksaddr) (adapter.Router, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.router == nil || !h.clients[source.Addr] || !h.tracker.allowed[network+"/"+destination.String()] {
+		h.rejected.Add(1)
+		return nil, false
+	}
+	h.active.Add(1)
+	return h.router, true
+}
+func (h *compactPacketHandler) NewConnectionEx(ctx context.Context, c net.Conn, source, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
+	r, ok := h.admit("tcp", source, destination)
+	if !ok {
+		_ = c.Close()
+		if onClose != nil {
+			onClose(compactNativeError)
+		}
+		return
+	}
+	done := N.OnceClose(func(e error) {
+		h.active.Done()
+		if onClose != nil {
+			onClose(e)
+		}
+	})
+	r.RouteConnectionEx(ctx, c, adapter.InboundContext{Inbound: "owned-packet-peer", InboundType: "wireguard", Network: "tcp", Source: source, Destination: destination}, done)
+}
+func (h *compactPacketHandler) NewPacketConnectionEx(ctx context.Context, c N.PacketConn, source, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
+	r, ok := h.admit("udp", source, destination)
+	if !ok {
+		_ = c.Close()
+		if onClose != nil {
+			onClose(compactNativeError)
+		}
+		return
+	}
+	done := N.OnceClose(func(e error) {
+		h.active.Done()
+		if onClose != nil {
+			onClose(e)
+		}
+	})
+	r.RoutePacketConnectionEx(ctx, c, adapter.InboundContext{Inbound: "owned-packet-peer", InboundType: "wireguard", Network: "udp", Source: source, Destination: destination}, done)
+}
+
+type compactPeer struct {
+	spec    qCompactNodeSpec
+	packet  *routervpnamnezia.QualificationPacketPeer
+	handler *compactPacketHandler
+	tracker *compactPeerTracker
+	native  *compactNativeBox
+	once    sync.Once
+	done    chan struct{}
+	err     error
+}
+
+func compactPacketKeys(s qCompactNodeSpec) (map[netip.Addr][32]byte, error) {
+	out := map[netip.Addr][32]byte{}
+	for i, raw := range [][32]byte{s.PacketKeys.Local, s.PacketKeys.Server} {
+		key, err := ecdh.X25519().NewPrivateKey(raw[:])
+		if err != nil {
+			return nil, err
+		}
+		var public [32]byte
+		copy(public[:], key.PublicKey().Bytes())
+		address := s.LocalAddress
+		if i == 1 {
+			address = s.ServerAddress
+		}
+		ip, err := netip.ParseAddr(address)
+		if err != nil {
+			return nil, err
+		}
+		out[ip] = public
+	}
+	return out, nil
+}
+func compactStartPacketPeer(ctx context.Context, s qCompactNodeSpec) (*compactPeer, error) {
+	p := &compactPeer{spec: s, done: make(chan struct{}), tracker: &compactPeerTracker{allowed: map[string]bool{}}}
+	p.handler = &compactPacketHandler{tracker: p.tracker, clients: map[netip.Addr]bool{}}
+	clients, err := compactPacketKeys(s)
+	if err != nil {
+		return p, err
+	}
+	for address := range clients {
+		p.handler.clients[address] = true
+	}
+	local, err := netip.ParseAddr(s.LocalAddress)
+	if err != nil {
+		return p, err
+	}
+	bytes := local.As4()
+	bytes[3] = 1
+	address := netip.AddrFrom4(bytes)
+	p.packet, err = routervpnamnezia.QualificationNewPacketPeer(ctx, s.Mode, s.PacketKeys.Peer, clients, address, s.PacketMTU, s.AWG, p.handler)
+	if err != nil {
+		return p, err
+	}
+	state, err := p.packet.Snapshot(ctx)
+	if err != nil {
+		return p, err
+	}
+	p.spec.ListenPort = state.Port
+	p.spec.CompanionPort = state.Port
+	return p, nil
+}
+func (p *compactPeer) startRouter(ctx, lifetime context.Context, allowed map[string]bool, forwardSource string, certificate tls.Certificate) error {
+	p.tracker.allowed = allowed
+	rules := []any{}
+	for target := range allowed {
+		network, address, _ := strings.Cut(target, "/")
+		host, portText, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		port, err := strconv.Atoi(portText)
+		if err != nil {
+			return err
+		}
+		outbound := "private"
+		if host == "198.19.100.1" {
+			outbound = "physical"
+		}
+		rules = append(rules, map[string]any{"network": network, "ip_cidr": []string{host + "/32"}, "port": []int{port}, "action": "route", "outbound": outbound})
+	}
+	rules = append(rules, map[string]any{"action": "reject"})
+	inbounds := []any{}
+	if p.packet == nil {
+		in := map[string]any{"type": p.spec.Mode, "tag": "owned-peer", "listen": "198.19.101.1", "listen_port": int(p.spec.ListenPort)}
+		if p.spec.Mode == "shadowsocks" {
+			in["method"] = "2022-blake3-aes-256-gcm"
+			in["password"] = p.spec.SSPassword
+		} else if p.spec.Mode == "hysteria2" {
+			chain := []string{}
+			for _, raw := range certificate.Certificate {
+				chain = append(chain, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: raw})))
+			}
+			private, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+			if err != nil {
+				return err
+			}
+			in["users"] = []any{map[string]any{"name": "original-peer", "password": p.spec.HY2Password}}
+			in["tls"] = map[string]any{"enabled": true, "certificate": chain, "key": []string{string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}))}}
+			clear(private)
+		} else {
+			return compactNativeError
+		}
+		inbounds = append(inbounds, in)
+	}
+	raw, err := json.Marshal(map[string]any{"log": map[string]any{"disabled": true}, "inbounds": inbounds,
+		"outbounds": []any{map[string]any{"type": "direct", "tag": "physical", "bind_interface": "rv-root", "inet4_bind_address": "198.18.10.1"},
+			map[string]any{"type": "direct", "tag": "private", "bind_interface": "lo", "inet4_bind_address": forwardSource}},
+		"route": map[string]any{"rules": rules, "final": "private"}})
+	if err != nil {
+		return err
+	}
+	p.native, err = compactOpenTrackedBox(ctx, lifetime, string(raw), p.tracker)
+	clear(raw)
+	if err == nil && p.handler != nil {
+		p.handler.mu.Lock()
+		p.handler.router = p.native.instance.Router()
+		p.handler.mu.Unlock()
+	}
+	return err
+}
+func (p *compactPeer) CloseContext(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	p.once.Do(func() {
+		go func() {
+			if p.handler != nil {
+				p.handler.mu.Lock()
+				p.handler.closed = true
+				p.handler.mu.Unlock()
+			}
+			p.err = p.tracker.close()
+			if p.native != nil {
+				p.err = errors.Join(p.err, p.native.CloseContext(ctx))
+			}
+			if p.packet != nil {
+				p.err = errors.Join(p.err, p.packet.CloseContext(ctx))
+			}
+			// Close every original flow captured while the native owners were retiring.
+			p.err = errors.Join(p.err, p.tracker.close())
+			if p.handler != nil {
+				p.handler.active.Wait()
+			}
+			// This scalar ledger check retains late-capture failures and every original
+			// flow pointer; a completed Box alone is not a flow-join receipt.
+			p.err = errors.Join(p.err, p.tracker.joined())
+			close(p.done)
+		}()
+	})
+	if err := compactWait(ctx, p.done); err != nil {
+		return err
+	}
+	return p.err
+}

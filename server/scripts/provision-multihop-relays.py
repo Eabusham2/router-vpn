@@ -925,13 +925,13 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
                         not public(member['server_public_key']) or member['client_public_key'] == member['server_public_key']):
                     raise bad
             elif (position == 0 and schema != 7 or member.get('mode') not in ('shadowsocks', 'hysteria2') or
-                    member['mode'] == 'hysteria2' and schema not in (5, 6) or set(member) != stream_fields or
+                    member['mode'] == 'hysteria2' and schema not in (5, 6) and not (schema == 7 and position == 0) or set(member) != stream_fields or
                     member['client_public_key'] != '' or member['server_public_key'] != '' or
                     not all(digest(member[key]) for key in ('transport_sha256', 'companion_sha256')) or
                     not all(public(member[key]) for key in ('companion_client_public_key', 'companion_server_public_key')) or
                     member['companion_client_public_key'] == member['companion_server_public_key']):
                 raise bad
-    if local[0]['node_id'] != node or (local[0]['mode'] != 'shadowsocks' if schema == 7 else local[0]['mode'] not in packet_modes):
+    if local[0]['node_id'] != node or (local[0]['mode'] not in ('shadowsocks', 'hysteria2') if schema == 7 else local[0]['mode'] not in packet_modes):
         raise bad
     modes = [member['mode'] for member in local]
     if schema == 3:
@@ -953,7 +953,8 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
         if mode not in packet_modes and not any(value in packet_modes for value in modes[modes.index('hysteria2') + 1:]):
             raise bad
     else:
-        if (schema != 7 or mode != 'shadowsocks' or any(value != 'shadowsocks' for value in modes) or
+        if (schema != 7 or mode != 'shadowsocks' or modes[0] not in ('shadowsocks', 'hysteria2') or
+                any(value != 'shadowsocks' for value in modes[1:]) or
                 len(source['entry_peer_addresses']) != 1):
             raise bad
     for position, member in enumerate(members, 1):

@@ -235,7 +235,7 @@ def metadata(argv, cwd, env):
 def ordinary_env(go):
     value = {k: v for k, v in os.environ.items()
              if not k.startswith(("HOMEVPN_", "DYLD_", "LD_"))}
-    # These are the actual setup-go path and runner caches, not old host paths.
+    # Put the captured Go executable first; native C setup can prepend /usr/bin.
     value["PATH"] = str(go.parent) + os.pathsep + value.get("PATH", os.defpath)
     value.update(LIMITS)
     value.update(TRANSPORT)
@@ -359,12 +359,13 @@ def checked_policy_sources(builder, repo, source_map):
 
 def validate_environment(plan):
     expected = {**LIMITS, **TRANSPORT, **plan["cache_paths"],
-                "PYTHONDONTWRITEBYTECODE": "1", "GOWORK": "off",
+                "PYTHONDONTWRITEBYTECODE": "1", "GOWORK": "off", "GOROOT": plan["go_root"],
                 "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "CGO_ENABLED": "1"}
     if any(os.environ.get(key) != value for key, value in expected.items()):
         raise ValueError("Original compiler environment differs")
     go = Path(plan["go_executable"])
     if (str(Path(shutil.which("go") or "").resolve()) != str(go)
+            or go != (Path(plan["go_root"]) / "bin" / "go").resolve(strict=True)
             or digest(go) != plan["go_executable_sha256"]):
         raise ValueError("Actual original Go executable differs")
     if plan["environment_limits"] != LIMITS or plan["dependency_transport_environment"] != TRANSPORT:
@@ -631,20 +632,13 @@ def supervise(output):
     stage = output / "evidence"
     stage.mkdir(mode=0o700)
     h = None
+    toolchain_observation = {}
     try:
         found_go = shutil.which("go")
         if not found_go:
-            raise ValueError("The actual setup-go compiler is unavailable")
-        go = Path(found_go).resolve()
-        env = ordinary_env(go)
-        actual_go = json.loads(metadata(
-            [str(go), "env", "-json", "GOVERSION", "GOCACHE", "GOMODCACHE", "GOOS", "GOARCH"], repo, env))
-        if actual_go["GOOS"] != "linux" or actual_go["GOARCH"] != "amd64":
-            raise ValueError("The actual Go compiler target differs")
-        caches = {key: actual_go[key] for key in ("GOCACHE", "GOMODCACHE")}
-        if any(not Path(value).is_absolute() for value in caches.values()):
-            raise ValueError("Actual Go cache paths must be absolute")
-        env.update(caches)
+            raise ValueError("The Go bootstrap command is unavailable")
+        bootstrap_go = Path(found_go).resolve(strict=True)
+        env = ordinary_env(bootstrap_go)
         private = Path(tempfile.mkdtemp(prefix="routervpn-independent-peer-work-", dir=runner_temp))
         source = private / "source"
         tree_record = tracked_source(repo, ci, env, source)
@@ -655,8 +649,44 @@ def supervise(output):
         write_new(map_path, source_map)
         write_new(tree_path, tree_record)
         builder = load_builder(source)
-        if actual_go["GOVERSION"] != builder.TOOLCHAIN:
-            raise ValueError("The actual setup-go version differs from the shipping builder")
+        fields = ("GOVERSION", "GOROOT", "GOCACHE", "GOMODCACHE", "GOOS", "GOARCH")
+        bootstrap_metadata = json.loads(metadata(
+            [str(bootstrap_go), "env", "-json", *fields], private, env))
+        toolchain_observation["bootstrap"] = {
+            "path": str(bootstrap_go), "sha256": digest(bootstrap_go),
+            "metadata": bootstrap_metadata}
+        # C toolchain setup can shadow setup-go with /usr/bin/go. Resolve the
+        # shipping builder's exact pin, then use that captured executable with
+        # GOTOOLCHAIN=local for the whole owned compiler phase.
+        if not re.fullmatch(r"go1\.[0-9]+\.[0-9]+", builder.TOOLCHAIN):
+            raise ValueError("The shipping Go pin is not an exact release")
+        selection_env = dict(env, GOTOOLCHAIN=builder.TOOLCHAIN)
+        selected_metadata = json.loads(metadata(
+            [str(bootstrap_go), "env", "-json", *fields], source, selection_env))
+        toolchain_observation["requested_pin"] = builder.TOOLCHAIN
+        toolchain_observation["pinned_selection"] = selected_metadata
+        if selected_metadata["GOVERSION"] != builder.TOOLCHAIN:
+            raise ValueError("The resolved Go version differs from the shipping builder")
+        go_root = Path(selected_metadata["GOROOT"])
+        if not go_root.is_absolute():
+            raise ValueError("The resolved pinned GOROOT is not absolute")
+        go_root = go_root.resolve(strict=True)
+        go = (go_root / "bin" / "go").resolve(strict=True)
+        env = ordinary_env(go)
+        env["GOROOT"] = str(go_root)
+        caches = {key: selected_metadata[key] for key in ("GOCACHE", "GOMODCACHE")}
+        if any(not Path(value).is_absolute() for value in caches.values()):
+            raise ValueError("Actual Go cache paths must be absolute")
+        env.update(caches)
+        actual_go = json.loads(metadata(
+            [str(go), "env", "-json", *fields], source, env))
+        toolchain_observation["captured"] = {
+            "path": str(go), "sha256": digest(go), "metadata": actual_go}
+        if (actual_go["GOVERSION"] != builder.TOOLCHAIN
+                or actual_go["GOOS"] != "linux" or actual_go["GOARCH"] != "amd64"
+                or Path(actual_go["GOROOT"]).resolve(strict=True) != go_root
+                or any(actual_go[key] != value for key, value in caches.items())):
+            raise ValueError("The captured local Go toolchain or target differs")
         policy_sources = checked_policy_sources(builder, source, source_map)
         driver = source / "deploy/build-independent-vpn-peers.py"
         helper, _ = read_owned(driver)
@@ -689,6 +719,7 @@ def supervise(output):
             "xray_server_policy_sha256": builder.XRAY_SERVER.digest(),
             "xray_policy_sources": policy_sources, "toolchain": builder.TOOLCHAIN,
             "go_executable": str(go), "go_executable_sha256": digest(go),
+            "go_root": str(go_root), "toolchain_selection": toolchain_observation,
             "cache_paths": caches, "environment_limits": LIMITS,
             "dependency_transport_environment": TRANSPORT,
             "compiler_budget_seconds": COMPILER_SECONDS, "root_budget_seconds": OWNER_SECONDS,
@@ -741,6 +772,7 @@ def supervise(output):
             "schema": 1, "status": "failed", "phase": "compilation",
             "runtime_qualified": False, "error_type": type(error).__name__,
             "error": str(error)[-8192:], "retirement_error": retirement_error,
+            "toolchain_observation": toolchain_observation,
             "original_join_available": bool(h is not None and h.get("join") is not None)})
         raise
 

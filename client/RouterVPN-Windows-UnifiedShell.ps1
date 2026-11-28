@@ -256,6 +256,7 @@ function StartUnifiedApiAsync([string]$Label,[string]$Path,[string]$Method='GET'
     $script:UnifiedAsyncActive=$true
     $Req=$null;$Cts=$null
     try{
+        Write-RouterVPNDesktopConnectStage 'request-observers'
         [void](CancelUnifiedRefreshAsync)
         if(Get-Command CancelUnifiedTelemetryRefreshAsync -ErrorAction SilentlyContinue){[void](CancelUnifiedTelemetryRefreshAsync)}
         $Verb=switch($Method.ToUpperInvariant()){
@@ -279,9 +280,12 @@ function StartUnifiedApiAsync([string]$Label,[string]$Path,[string]$Method='GET'
         $script:UnifiedAsyncRequest=$Req;$script:UnifiedAsyncCts=$Cts;$script:UnifiedAsyncSuccess=$OnSuccess;$script:UnifiedAsyncFailure=$OnFailure;$script:UnifiedAsyncFinally=$OnFinally
         $script:UnifiedAsyncOwnedStopRetry=($Path-ceq'/api/disconnect/retry')
         $script:UnifiedAsyncLabel=$Label;$script:UnifiedAsyncCancelled=$false;$script:UnifiedAsyncDisconnectAfterCancel=$false
+        Write-RouterVPNDesktopConnectStage 'request-send'
         $script:UnifiedAsyncTask=$script:UnifiedAsyncClient.SendAsync($Req,$Cts.Token)
+        Write-RouterVPNDesktopConnectStage 'request-sent'
         if($ComparisonID-or$Path-ceq'/api/multihop/connect'){StartUnifiedComparisonProgress $ComparisonID $Timeout $OnComparison}
         SetUnifiedAsyncUI $true $Label
+        Write-RouterVPNDesktopConnectStage 'request-ui-ready'
         $script:UnifiedAsyncPoller.Start()
         return $true
     }catch{
@@ -613,6 +617,7 @@ function UnifiedConnect{
         return
     }
     try{
+        Write-RouterVPNDesktopConnectStage 'action-status'
         $Status=Api '/api/status' -Timeout 3;$Phase=[string]$Status.phase
         $RetryToken=GetUnifiedStopRetryToken $Status
         if($RetryToken){StartUnifiedStopRetry $RetryToken;return}
@@ -622,6 +627,7 @@ function UnifiedConnect{
             return
         }
         $Path='';$Body=@{};$Timeout=180;$Label='Connecting…'
+        Write-RouterVPNDesktopConnectStage 'action-select'
         if(Test-RouterVPNProfileLoadPending $PSScriptRoot){throw 'Recover the pending connection profile in Settings before connecting.'}
         $P=UnifiedSelectedProfile
         if(-not$P-or-not[string]$P.id){throw 'The selected node is unavailable. Refresh the node list before connecting.'}
@@ -665,6 +671,7 @@ function UnifiedConnect{
             elseif($null-ne$R.entry_id){Log ("Multihop connected entry=$($R.entry_id) exit=$($R.exit_id)")}
             else{Log 'Connection proved.'}
         }.GetNewClosure()
+        Write-RouterVPNDesktopConnectStage 'action-dispatch'
         [void](StartUnifiedApiAsync $Label $Path 'POST' $Body $Timeout $Success {param($E)Log ('Connect failed: '+$E)} $null)
     }catch{Log ('Connect failed: '+$_.Exception.Message);RefreshProduct}
 }

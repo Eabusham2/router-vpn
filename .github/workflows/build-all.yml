@@ -255,6 +255,24 @@ jobs:
           path: ${{ runner.temp }}/routervpn-independent-vpn-peers-${{ github.sha }}
           if-no-files-found: error
           retention-days: 3
+      - name: Qualify recursive native prefix measurements
+        id: native_prefix_qualification
+        if: ${{ matrix.target == 'linux/amd64' && steps.independent_peers.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          python3 -B deploy/qualify-native-prefix.py \
+            --peer-output "$RUNNER_TEMP/routervpn-independent-vpn-peers-$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/routervpn-native-prefix-qualification-$GITHUB_SHA"
+      - name: Preserve recursive native prefix qualification evidence
+        if: ${{ always() && matrix.target == 'linux/amd64' && steps.native_prefix_qualification.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-native-prefix-qualification-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/routervpn-native-prefix-qualification-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 3
 
   generic-builds:
     needs: native-runtimes
@@ -968,6 +986,16 @@ jobs:
             ${{ runner.temp }}/routervpn-android-connect-evidence/*.log
           if-no-files-found: warn
           retention-days: 7
+      - name: Download current-source native prefix qualification
+        uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-native-prefix-qualification-linux-amd64-${{ github.sha }}
+          path: dist/native-prefix-qualification
+      - name: Verify native prefix qualification before sealing the release candidate
+        run: |
+          python3 -B deploy/qualify-native-prefix.py \
+            --verify-output dist/native-prefix-qualification \
+            --source-sha "$GITHUB_SHA"
       - name: Manifest and verify artifact tree
         env:
           ROUTERVPN_PLATFORM_RESULTS: '${{ toJSON(needs) }}'

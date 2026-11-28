@@ -1,0 +1,427 @@
+//go:build linux
+
+package main
+
+// Compact native qualification owner. It retains original calls and objects;
+// source captures and successful native retirement are separate observations.
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	mm "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/option"
+	qualificationtun "github.com/sagernet/sing-box/protocol/tun"
+	SJ "github.com/sagernet/sing/common/json"
+)
+
+var compactNativeError = errors.New("compact qualification lost its original native owner")
+
+type compactNativeBox struct {
+	mu                   sync.Mutex
+	instance             *box.Box
+	lifetime             context.Context
+	cancel               context.CancelFunc
+	startDone, closeDone chan struct{}
+	startErr, closeErr   error
+	closeOnce            sync.Once
+}
+
+func compactWait(ctx context.Context, done <-chan struct{}) error {
+	if ctx == nil || done == nil {
+		return compactNativeError
+	}
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func compactDone(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+func compactNonce() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+func compactOpenBox(ctx, lifetime context.Context, config string) (*compactNativeBox, error) {
+	return compactOpenTrackedBox(ctx, lifetime, config, nil)
+}
+func compactOpenTrackedBox(ctx, lifetime context.Context, config string, tracker adapter.ConnectionTracker) (*compactNativeBox, error) {
+	if ctx == nil || lifetime == nil || ctx.Err() != nil || lifetime.Err() != nil || config == "" {
+		return nil, compactNativeError
+	}
+	owned, cancel := context.WithCancel(include.Context(lifetime))
+	o := &compactNativeBox{lifetime: owned, cancel: cancel, startDone: make(chan struct{}), closeDone: make(chan struct{})}
+	// Publish every nonnil original Box before Start/error handling. A deadline
+	// returns this owner; it never starts a replacement or races Close with Start.
+	go func() {
+		options, err := SJ.UnmarshalExtendedContext[option.Options](owned, []byte(config))
+		var original *box.Box
+		if err == nil {
+			original, err = box.New(box.Options{Options: options, Context: owned})
+		}
+		o.mu.Lock()
+		o.instance = original
+		o.mu.Unlock()
+		if err == nil {
+			if original != nil && tracker != nil {
+				original.Router().AppendTracker(tracker)
+			}
+			if original == nil {
+				err = compactNativeError
+			} else {
+				err = original.Start()
+			}
+		}
+		o.mu.Lock()
+		o.startErr = err
+		o.mu.Unlock()
+		close(o.startDone)
+	}()
+	if err := compactWait(ctx, o.startDone); err != nil {
+		cancel()
+		return o, err
+	}
+	o.mu.Lock()
+	err := o.startErr
+	o.mu.Unlock()
+	if err != nil {
+		cancel()
+	}
+	return o, err
+}
+func (o *compactNativeBox) current(ctx context.Context) error {
+	if o == nil || ctx == nil || ctx.Err() != nil || o.lifetime.Err() != nil ||
+		!compactDone(o.startDone) || compactDone(o.closeDone) {
+		return compactNativeError
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.instance == nil || o.startErr != nil {
+		return compactNativeError
+	}
+	return ctx.Err()
+}
+func (o *compactNativeBox) CloseContext(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	if err := compactWait(ctx, o.startDone); err != nil {
+		o.cancel()
+		return err
+	}
+	o.closeOnce.Do(func() {
+		o.cancel()
+		go func() {
+			o.mu.Lock()
+			original, first := o.instance, o.startErr
+			o.mu.Unlock()
+			var err error
+			if original != nil {
+				err = original.Close()
+			}
+			// Upstream Start calls Close on failure but discards that Close error.
+			// Neither its prior error nor ErrClosed is converted to a passed join.
+			o.mu.Lock()
+			o.closeErr = errors.Join(first, err)
+			o.mu.Unlock()
+			close(o.closeDone)
+		}()
+	})
+	if err := compactWait(ctx, o.closeDone); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.closeErr
+}
+
+type compactNativeOwner struct {
+	execution                              *mm.NodeChainCandidateAppendExecutionPreparation
+	preparation                            *mm.NodeChainCandidatePreparation
+	native                                 *compactNativeBox
+	engine                                 *box.RouterVPNNodeChainCandidatePreparationEngine
+	runtime                                *mm.NodeChainCandidateAppendExecutionRuntime
+	inbound                                adapter.Inbound
+	tun                                    *qualificationtun.QualificationOriginalTUN
+	namespace                              os.FileInfo
+	name, source, config, capture, network string
+	index, mtu                             int
+	mu                                     sync.Mutex
+	holds                                  int
+	deny                                   atomic.Bool
+	closeGate                              chan struct{}
+	nativeJoined                           bool
+}
+
+func compactNetwork(ctx context.Context) (string, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return "", compactNativeError
+	}
+	before, err := os.Stat("/proc/self/ns/net")
+	if err != nil {
+		return "", err
+	}
+	var rows [][]byte
+	for _, args := range [][]string{
+		{"-j", "-4", "route", "show", "table", "all"}, {"-j", "-6", "route", "show", "table", "all"},
+		{"-j", "-4", "rule", "show"}, {"-j", "-6", "rule", "show"},
+	} {
+		cmd := exec.CommandContext(ctx, "ip", args...)
+		raw, err := cmd.Output()
+		if err != nil || cmd.ProcessState == nil || !cmd.ProcessState.Exited() || cmd.ProcessState.ExitCode() != 0 {
+			return "", errors.Join(err, compactNativeError)
+		}
+		rows = append(rows, raw)
+	}
+	after, err := os.Stat("/proc/self/ns/net")
+	if err != nil || !os.SameFile(before, after) {
+		return "", compactNativeError
+	}
+	return string(bytes.Join(rows, []byte{0})), ctx.Err()
+}
+
+func compactOpenNative(ctx, lifetime context.Context, p *mm.NodeChainCandidateAppendExecutionPreparation, trust []byte) (*compactNativeOwner, error) {
+	if ctx == nil || lifetime == nil || p == nil {
+		return nil, compactNativeError
+	}
+	prep := p.OriginalPreparation()
+	if prep == nil {
+		return nil, compactNativeError
+	}
+	o := &compactNativeOwner{execution: p, preparation: prep, closeGate: make(chan struct{}, 1)}
+	var err error
+	o.source, o.config, err = prep.ReadIdentityValidated()
+	if err != nil {
+		return o, err
+	}
+	o.capture = prep.CaptureSHA256()
+	o.namespace, err = os.Stat("/proc/self/ns/net")
+	if err != nil {
+		return o, err
+	}
+	o.network, err = compactNetwork(ctx)
+	if err != nil {
+		return o, err
+	}
+	before, err := net.Interfaces()
+	if err != nil {
+		return o, err
+	}
+	bound, err := prep.MTUPlan()
+	if err != nil || bound.Original != 1280 || bound.Ceiling < 1280 {
+		return o, compactNativeError
+	}
+	o.native, err = compactOpenBox(ctx, lifetime, prep.Config())
+	if err != nil {
+		return o, err
+	}
+	after, err := net.Interfaces()
+	if err != nil {
+		return o, err
+	}
+	known := map[int]bool{}
+	for _, dev := range before {
+		known[dev.Index] = true
+	}
+	var created []net.Interface
+	for _, dev := range after {
+		if !known[dev.Index] {
+			created = append(created, dev)
+		}
+	}
+	if len(created) != 1 || created[0].MTU != bound.Original || created[0].Flags&net.FlagUp == 0 {
+		return o, compactNativeError
+	}
+	o.name, o.index, o.mtu = created[0].Name, created[0].Index, created[0].MTU
+	inbounds, err := adapter.RouterVPNInboundsContext(ctx, o.native.instance.Inbound())
+	if err != nil || len(inbounds) != 1 || inbounds[0].Type() != "tun" || inbounds[0].Tag() != bound.TUNTag {
+		return o, compactNativeError
+	}
+	o.inbound = inbounds[0]
+	o.tun, err = qualificationtun.QualificationObserveOriginalTUN(ctx, o.inbound, bound.TUNTag, o.name, o.mtu)
+	if err != nil {
+		return o, err
+	}
+	session, err := compactNonce()
+	if err != nil {
+		return o, err
+	}
+	o.engine, err = o.native.instance.RouterVPNNewNodeChainCandidatePreparationEngine(ctx, prep, session, o.current)
+	if err != nil {
+		return o, err
+	}
+	o.runtime, err = mm.NewNodeChainCandidateAppendExecutionRuntime(p, o)
+	if err != nil {
+		return o, err
+	}
+	if _, err = mm.QualificationCompactAppendTrust(ctx, o.runtime, p, trust); err != nil {
+		return o, err
+	}
+	return o, ctx.Err()
+}
+func (o *compactNativeOwner) current(ctx context.Context) error {
+	if o == nil || ctx == nil || ctx.Err() != nil || o.deny.Load() || o.native == nil || o.native.current(ctx) != nil || o.tun == nil {
+		return compactNativeError
+	}
+	source, config, err := o.preparation.ReadIdentityValidated()
+	if err != nil || source != o.source || config != o.config || o.preparation.CaptureSHA256() != o.capture {
+		return compactNativeError
+	}
+	namespace, err := os.Stat("/proc/self/ns/net")
+	if err != nil || !os.SameFile(namespace, o.namespace) {
+		return compactNativeError
+	}
+	inbounds, err := adapter.RouterVPNInboundsContext(ctx, o.native.instance.Inbound())
+	if err != nil || len(inbounds) != 1 || inbounds[0] != o.inbound {
+		return compactNativeError
+	}
+	name, index, mtu, err := o.tun.ReadContext(ctx)
+	if err != nil || name != o.name || index != o.index || mtu != o.mtu {
+		return compactNativeError
+	}
+	return ctx.Err()
+}
+func (o *compactNativeOwner) ObservePreparationContext(ctx context.Context) (mm.NodeChainIdentity, error) {
+	if o.current(ctx) != nil || o.engine == nil {
+		return mm.NodeChainIdentity{}, compactNativeError
+	}
+	return o.engine.ObservePreparationContext(ctx)
+}
+func (o *compactNativeOwner) Dial(ctx context.Context, tag, address string) (net.Conn, error) {
+	if o.current(ctx) != nil || o.engine == nil {
+		return nil, compactNativeError
+	}
+	return o.engine.Dial(ctx, tag, address)
+}
+func (o *compactNativeOwner) CandidateInventoryCurrentContext(ctx context.Context, capture string) error {
+	if o == nil || capture != o.capture || capture != o.preparation.CaptureSHA256() {
+		return compactNativeError
+	}
+	_, err := o.ObservePreparationContext(ctx)
+	return err
+}
+func (o *compactNativeOwner) BeginMeasurementContext(ctx context.Context) (func(), error) {
+	if _, err := o.ObservePreparationContext(ctx); err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	if o.deny.Load() || ctx.Err() != nil {
+		o.mu.Unlock()
+		return nil, compactNativeError
+	}
+	o.holds++
+	o.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { o.mu.Lock(); o.holds--; o.mu.Unlock() }) }, nil
+}
+func (o *compactNativeOwner) PreparedPacketEngineContext(ctx context.Context, p *mm.NodeChainCandidatePreparation) (mm.NodeChainPreparedPacketEngine, error) {
+	if o == nil || p != o.preparation {
+		return nil, compactNativeError
+	}
+	if _, err := o.ObservePreparationContext(ctx); err != nil {
+		return nil, err
+	}
+	return o.engine, nil
+}
+func (o *compactNativeOwner) AppendExecutionEngineContext(ctx context.Context, p *mm.NodeChainCandidatePreparation) (mm.NodeChainCandidateAppendExecutionEngine, error) {
+	if o == nil || p != o.preparation {
+		return nil, compactNativeError
+	}
+	if _, err := o.ObservePreparationContext(ctx); err != nil {
+		return nil, err
+	}
+	return o.engine, nil
+}
+func (o *compactNativeOwner) CloseContext(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	if ctx == nil {
+		return compactNativeError
+	}
+	select {
+	case o.closeGate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-o.closeGate }()
+	if o.nativeJoined {
+		return ctx.Err()
+	}
+	// Remote candidate, lease and selection DELETE still require this original
+	// live engine. Deny/retire it only after the original runtime has joined.
+	if o.runtime != nil {
+		if err := o.runtime.CloseContext(ctx); err != nil {
+			return err
+		}
+	}
+	o.mu.Lock()
+	held := o.holds
+	if held == 0 {
+		o.deny.Store(true)
+	}
+	o.mu.Unlock()
+	if held != 0 {
+		return compactNativeError
+	}
+	if o.engine != nil {
+		if err := o.engine.RetireContext(ctx); err != nil {
+			return err
+		}
+	}
+	if o.native != nil {
+		if err := o.native.CloseContext(ctx); err != nil {
+			return err
+		}
+	}
+	namespace, err := os.Stat("/proc/self/ns/net")
+	if err != nil || o.namespace == nil || !os.SameFile(namespace, o.namespace) {
+		return compactNativeError
+	}
+	devices, err := net.Interfaces()
+	if err != nil {
+		return err
+	}
+	for _, dev := range devices {
+		if o.index != 0 && dev.Index == o.index || o.name != "" && dev.Name == o.name {
+			return compactNativeError
+		}
+	}
+	if o.tun != nil {
+		if _, _, _, err := o.tun.ReadContext(ctx); err == nil {
+			return compactNativeError
+		}
+	}
+	network, err := compactNetwork(ctx)
+	if err != nil || network != o.network || ctx.Err() != nil {
+		return compactNativeError
+	}
+	o.nativeJoined = true
+	return nil
+}
+
+var _ mm.NodeChainCandidateAppendExecutionOwner = (*compactNativeOwner)(nil)

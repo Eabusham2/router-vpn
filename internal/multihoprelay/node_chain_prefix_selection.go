@@ -185,7 +185,7 @@ func (c NodeChainPrefixSelectionCandidate) valid(mode string) bool {
 }
 func (q NodeChainPrefixSelectionRequest) Validate() error {
 	if q.Schema == 2 {
-		return q.validateProxyEntrySS()
+		return q.validateProxyEntry()
 	}
 	challenge := ExternalPacketChallenge{Epoch: q.Epoch, Peer: q.Peer, ExpiresAt: q.AcquireExpiresAt}
 	if q.Schema != 1 || q.Purpose != NodeChainPrefixSelectionPurpose || !proofID.MatchString(q.EntryNodeID) ||

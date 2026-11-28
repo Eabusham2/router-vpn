@@ -1,0 +1,389 @@
+package mobilemultihop
+
+// Disposable passive native observation. Hooks run after the original calls;
+// they provide no endpoint, socket, context, source grant or successful return.
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"reflect"
+	"sync"
+)
+
+type compactObservedOwner struct {
+	id                                           int
+	kind, role, candidate, source, options, pair string
+	packet                                       *nativePacketCandidate
+	hysteria                                     *nativeAppendHysteriaCandidate
+	request                                      nativePacketRequest
+	dialer                                       *candidatePacketDialer
+	device                                       any
+	factory, compare, closed, bad                bool
+	private, public, failed                      int
+	streams                                      []net.Conn
+}
+type compactObservedSocket struct {
+	id, owner                                int
+	socket                                   *candidatePacketSocket
+	dialer                                   *candidatePacketDialer
+	raw                                      net.Conn
+	schema                                   int
+	prefix, config                           string
+	hysteria                                 []string
+	closed, joined, bad                      bool
+	readBytes, writeBytes                    uint64
+	maxRead, maxWrite, largeRead, largeWrite int
+}
+
+var compactNativeObservation = struct {
+	sync.Mutex
+	active, bad bool
+	owners      []*compactObservedOwner
+	sockets     []*compactObservedSocket
+	byPacket    map[*nativePacketCandidate]*compactObservedOwner
+	byHysteria  map[*nativeAppendHysteriaCandidate]*compactObservedOwner
+	byDialer    map[*candidatePacketDialer]*compactObservedOwner
+	bySocket    map[*candidatePacketSocket]*compactObservedSocket
+}{}
+
+func QualificationCompactNativeBegin() error {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	if o.active || o.bad {
+		return errors.New("original native observation is not retired")
+	}
+	o.active = true
+	o.owners = nil
+	o.sockets = nil
+	o.byPacket = map[*nativePacketCandidate]*compactObservedOwner{}
+	o.byHysteria = map[*nativeAppendHysteriaCandidate]*compactObservedOwner{}
+	o.byDialer = map[*candidatePacketDialer]*compactObservedOwner{}
+	o.bySocket = map[*candidatePacketSocket]*compactObservedSocket{}
+	return nil
+}
+func compactObserveOwner(request nativePacketRequest, dialer *candidatePacketDialer, kind string) *compactObservedOwner {
+	// Called under the scalar observer lock; captured source access is pure.
+	o := &compactNativeObservation
+	if !o.active || request == nil || dialer == nil || o.byDialer[dialer] != nil {
+		o.bad = true
+		return nil
+	}
+	source := request.nativePacketSource()
+	row := &compactObservedOwner{id: len(o.owners) + 1, kind: kind, request: request, dialer: dialer,
+		candidate: source.Target.ID, source: source.Target.SourceSHA256}
+	if kind == "packet" {
+		row.options = externalDigest([]byte(source.PacketOptions))
+	} else {
+		row.options = externalDigest([]byte(source.Hysteria2Options))
+	}
+	switch q := request.(type) {
+	case *NodeChainCandidatePacketRequest:
+		if q.self == q && q.prepared != nil && q.plan != nil && q.plan.appendSource != nil && q.plan.chain == nil {
+			row.role = "local"
+		}
+		if q.appendHysteria != nil {
+			row.compare = q.appendHysteria.grant != nil
+		}
+	case *NodeChainServerPrefixCandidatePacketRequest:
+		if q.self == q && q.capture.Request.IsPacket() {
+			row.role = "server"
+			row.pair = q.PairingSHA256()
+		}
+	case *NodeChainServerPrefixCandidateHysteriaRequest:
+		if q.self == q {
+			row.role = "server"
+			row.pair = q.HysteriaSHA256()
+			row.compare = q.grant != nil
+		}
+	}
+	row.bad = row.role == "" || row.candidate == "" || row.source == ""
+	o.owners = append(o.owners, row)
+	o.byDialer[dialer] = row
+	return row
+}
+func qualificationPacketObserveConstructed(e *nativePacketCandidate) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	row := compactObserveOwner(e.request, e.dialer, "packet")
+	if row != nil {
+		row.packet = e
+		o.byPacket[e] = row
+	}
+}
+func qualificationPacketObserveFactory(e *nativePacketCandidate, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byPacket[e]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.bad = r.bad || r.factory || r.request != e.request || r.dialer != e.dialer || err != nil || e.device == nil
+	r.device = e.device
+	r.factory = true
+}
+func qualificationPacketObserveReturned(e *nativePacketCandidate, returned bool, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byPacket[e]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.bad = r.bad || !returned || err != nil
+}
+func compactObserveStream(r *compactObservedOwner, address string, conn net.Conn, failure error) {
+	o := &compactNativeObservation
+	if r == nil {
+		o.bad = true
+		return
+	}
+	api, err := privateAPI(r.request.nativePacketSource().API)
+	if failure != nil || conn == nil {
+		r.failed++
+	}
+	if conn != nil {
+		r.streams = append(r.streams, conn)
+	}
+	if err == nil && address == api.Host {
+		r.private++
+	} else if address == "1.1.1.1:443" || address == "1.0.0.1:443" {
+		r.public++
+	} else {
+		r.bad = true
+	}
+}
+func qualificationPacketObserveStream(e *nativePacketCandidate, lane, address string, conn net.Conn, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byPacket[e]
+	if r != nil {
+		r.bad = r.bad || r.packet != e || r.request != e.request || r.dialer != e.dialer || !r.factory ||
+			reflect.TypeOf(e.device) == nil || !reflect.TypeOf(e.device).Comparable() || r.device != e.device ||
+			lane != "append-private" && lane != "append-public"
+	}
+	compactObserveStream(r, address, conn, err)
+}
+func qualificationPacketObserveCloseBegin(e *nativePacketCandidate) {}
+func qualificationPacketObserveCloseReturn(e *nativePacketCandidate, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byPacket[e]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.closed = true
+	r.bad = r.bad || err != nil
+}
+func qualificationObserveHysteriaOwner(e *nativeAppendHysteriaCandidate) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := compactObserveOwner(e.request, e.dialer, "hysteria2")
+	if r != nil {
+		r.hysteria = e
+		o.byHysteria[e] = r
+	}
+}
+func qualificationObserveHysteriaClient(e *nativeAppendHysteriaCandidate, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byHysteria[e]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.bad = r.bad || r.factory || r.request != e.request || r.dialer != e.dialer || err != nil || e.client == nil
+	r.device = e.client
+	r.factory = true
+}
+func qualificationObserveHysteriaStream(e *nativeAppendHysteriaCandidate, address string, conn net.Conn, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byHysteria[e]
+	if r != nil {
+		r.bad = r.bad || r.hysteria != e || r.request != e.request || r.dialer != e.dialer || !r.factory || r.device != e.client || e.client == nil
+	}
+	compactObserveStream(r, address, conn, err)
+}
+func qualificationObserveHysteriaClose(e *nativeAppendHysteriaCandidate) {
+	// After original client retirement, entered stream joins, original stream
+	// Close calls and original UDP dialer join have all returned.
+	e.mu.Lock()
+	closing := e.closing
+	e.mu.Unlock()
+	e.dialer.mu.Lock()
+	udpClosing := e.dialer.closing
+	e.dialer.mu.Unlock()
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byHysteria[e]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.closed = closing && udpClosing && e.ctx.Err() != nil
+	r.bad = r.bad || !r.closed || e.closeErr != nil || r.device != e.client
+}
+func qualificationObserveNativeMessageSocket(d *candidatePacketDialer, s *candidatePacketSocket) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	owner := o.byDialer[d]
+	if !o.active || owner == nil || s == nil || s.Conn == nil || o.bySocket[s] != nil {
+		o.bad = true
+		return
+	}
+	r := &compactObservedSocket{id: len(o.sockets) + 1, owner: owner.id, socket: s, dialer: d, raw: s.Conn}
+	var prefix *NodeChainCandidateAppendSource
+	switch q := d.request.(type) {
+	case *NodeChainCandidatePacketRequest:
+		if q.plan != nil {
+			prefix = q.plan.appendSource
+			if prefix != nil {
+				_, r.schema, _ = nodeChainPrefixExecutionSchemas(prefix.nodes, q.plan.responseMode)
+			}
+		}
+	case *NodeChainServerPrefixCandidatePacketRequest:
+		if q.session != nil && q.session.policy != nil {
+			prefix = q.session.policy.prefix
+			r.schema = q.session.policy.record.Schema
+		}
+	}
+	if prefix != nil {
+		r.prefix = prefix.sourceSHA
+		r.config = externalDigest([]byte(prefix.config))
+		for _, n := range prefix.nodes {
+			if n != nil && n.mode == "hysteria2" {
+				r.hysteria = append(r.hysteria, n.source)
+			}
+		}
+	}
+	r.bad = reflect.TypeOf(s.Conn) == nil || !reflect.TypeOf(s.Conn).Comparable() || d.request != owner.request
+	o.sockets = append(o.sockets, r)
+	o.bySocket[s] = r
+}
+func compactSocketSame(r *compactObservedSocket, s *candidatePacketSocket) bool {
+	return r != nil && r.socket == s && r.dialer != nil && reflect.TypeOf(s.Conn) != nil && reflect.TypeOf(s.Conn).Comparable() && r.raw == s.Conn
+}
+func qualificationObserveNativeMessageReturn(s *candidatePacketSocket, write bool, offered, n int, failure error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.bySocket[s]
+	// HY2 stream wrappers share this type; only sockets registered at the real
+	// original UDP dialer boundary belong to these datagram counters.
+	if r == nil {
+		return
+	}
+	r.bad = r.bad || !compactSocketSame(r, s) || r.closed || n < 0 || n > offered
+	if failure == nil && n > 0 {
+		if write {
+			r.writeBytes += uint64(n)
+			r.maxWrite = max(r.maxWrite, n)
+			if n > 1197 {
+				r.largeWrite++
+			}
+			if n != offered {
+				r.bad = true
+			}
+		} else {
+			r.readBytes += uint64(n)
+			r.maxRead = max(r.maxRead, n)
+			if n > 1197 {
+				r.largeRead++
+			}
+		}
+	}
+}
+func qualificationObserveNativeMessageClosed(s *candidatePacketSocket, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.bySocket[s]
+	if r != nil {
+		r.bad = r.bad || !compactSocketSame(r, s) || err != nil
+		r.closed = true
+	}
+}
+func qualificationObserveNativeMessageDialerJoined(d *candidatePacketDialer, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	for _, r := range o.sockets {
+		if r.dialer == d {
+			r.bad = r.bad || !r.closed || err != nil
+			r.joined = true
+		}
+	}
+}
+func QualificationCompactNativeJoined() (map[string]any, error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	out := map[string]any{"schema": 1, "owners": []any{}, "sockets": []any{}}
+	owners, sockets := []any{}, []any{}
+	failed := !o.active || o.bad
+	for _, r := range o.owners {
+		failed = failed || r.bad || !r.factory || !r.closed || r.failed != 0
+		owners = append(owners, map[string]any{"id": r.id, "kind": r.kind, "role": r.role, "candidate_id": r.candidate,
+			"candidate_source_sha256": r.source, "options_sha256": r.options, "pair_sha256": r.pair, "compare_pair": r.compare,
+			"factory_returned": r.factory, "closed": r.closed, "identity_changed": r.bad,
+			"private_streams": r.private, "public_streams": r.public, "failed_streams": r.failed})
+	}
+	for _, r := range o.sockets {
+		failed = failed || r.bad || !r.closed || !r.joined
+		sockets = append(sockets, map[string]any{"id": r.id, "owner": r.owner, "remote_schema": r.schema,
+			"prefix_source_sha256": r.prefix, "prefix_config_sha256": r.config, "retained_hysteria_sources": r.hysteria,
+			"closed": r.closed, "original_dialer_joined": r.joined, "identity_changed": r.bad,
+			"successful_read_bytes": r.readBytes, "successful_write_bytes": r.writeBytes, "maximum_read": r.maxRead, "maximum_write": r.maxWrite,
+			"successful_large_reads": r.largeRead, "successful_large_writes": r.largeWrite})
+	}
+	out["owners"], out["sockets"], out["joined"] = owners, sockets, !failed
+	if failed {
+		return out, errors.New("actual native candidate owners or sockets did not join")
+	}
+	// One locked snapshot/validation/release. No native call or wait under it.
+	for _, r := range o.owners {
+		r.packet = nil
+		r.hysteria = nil
+		r.request = nil
+		r.dialer = nil
+		r.device = nil
+		r.streams = nil
+	}
+	for _, r := range o.sockets {
+		r.socket = nil
+		r.dialer = nil
+		r.raw = nil
+	}
+	o.byPacket = nil
+	o.byHysteria = nil
+	o.byDialer = nil
+	o.bySocket = nil
+	o.active = false
+	return out, nil
+}
+func QualificationCompactNativeReport(w io.Writer, capture string) {
+	value, err := QualificationCompactNativeJoined()
+	if err != nil {
+		value["observation_error"] = "original candidate observation did not join"
+	}
+	value["worker_capture_sha256"] = capture
+	raw, err := json.Marshal(value)
+	if err != nil || len(raw) > 60<<10 {
+		return
+	}
+	_, _ = w.Write(append(append([]byte("ROUTERVPN_COMPACT_NATIVE "), raw...), '\n'))
+}

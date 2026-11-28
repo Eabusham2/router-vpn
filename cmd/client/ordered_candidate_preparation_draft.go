@@ -347,12 +347,12 @@ func (q *orderedCandidateAppendRequest) validate() error {
 		}
 		// This checks only public row order. The original captured source
 		// still proves every member is paired, literal, Off and current.
-		if q.Nodes[0].Mode == "shadowsocks" {
+		if q.Nodes[0].Mode == "shadowsocks" || q.Nodes[0].Mode == "hysteria2" {
 			if q.NextMode != "shadowsocks" {
 				return bad
 			}
-			for _, node := range q.Nodes {
-				if node.Mode != "shadowsocks" {
+			for position, node := range q.Nodes {
+				if position > 0 && node.Mode != "shadowsocks" {
 					return bad
 				}
 			}

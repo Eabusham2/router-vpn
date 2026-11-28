@@ -2200,7 +2200,8 @@ def qualify_ordered(work,user,password,topology_file):
                     observer.capture()
                     result['stage']='per-hop-performance'
                     performance=request('/api/multihop/speed-test',
-                        {'bytes':8<<20,'ordered_capture':capture},timeout=95)
+                        {'entry_id':nodes[0]['id'],'exit_id':nodes[-1]['id'],
+                         'bytes':8<<20,'ordered_capture':capture},timeout=95)
                     ordered_performance(performance,capture,nodes)
                     total=request('/api/connection/live-latency',{'samples':5},timeout=25)
                     ordered_latency(total,nodes[-1]['id'],5)
@@ -2226,6 +2227,7 @@ def qualify_ordered(work,user,password,topology_file):
                     cleanup_mask=signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGINT,signal.SIGTERM})
                     armed.clear();control.clear()
                     if connected_attempt:
+                        disconnect_stage='disconnect-and-native-retirement'
                         try:
                             api('/api/disconnect',method='POST',headers=headers,timeout=30)
                             off=api('/api/status',headers=headers,timeout=10)
@@ -2233,10 +2235,13 @@ def qualify_ordered(work,user,password,topology_file):
                                             'Normal Disconnect did not report the original route Off')
                             if observer is not None:
                                 result['native_retirement']=observer.retired()
+                            disconnect_stage='physical-control-restoration'
                             ordered_require(control.wait(5), 'Normal Disconnect did not restore the independent physical control')
+                            disconnect_stage='host-snapshot-restoration'
                             ordered_require(ordered_host_snapshot()==baseline,
                                             'Normal Disconnect did not restore original client routes, TUN and DNS')
                         except BaseException as error:
+                            result['disconnect_failure_stage']=disconnect_stage
                             cleanup_errors.append('disconnect:'+type(error).__name__)
                             if primary is None:
                                 primary=error

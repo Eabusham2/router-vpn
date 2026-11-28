@@ -1,0 +1,270 @@
+package mobilemultihop
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+)
+
+// QualificationHysteriaPacketMTUBound is disposable qualification code.
+// It derives new requested candidate inputs from the original captured pair.
+// It never changes a retained input, constructs an endpoint, or starts a trial.
+func QualificationHysteriaPacketMTUBound(prep *NodeChainCandidateAppendExecutionPreparation, server *NodeChainServerPrefixPolicy, localInput, serverInput string) (string, error) {
+	bad := errors.New("qualification HY2 packet bound did not reach its original captured boundary")
+	if prep == nil || prep.validate() != nil || server == nil || server.validate() != nil ||
+		server.record.Schema != 6 || !prep.policy.matchesDescriptor(server.descriptor) ||
+		prep.original.appendSource == nil || server.prefix == nil || server.prefix != server.capturedPrefix {
+		return "", bad
+	}
+	localPrefix, serverPrefix := prep.original.appendSource, server.prefix
+	// This case is specifically the real WG -> HY2 -> WG NEXT topology.
+	if len(localPrefix.nodes) != 2 || localPrefix.nodes[0].mode != "wg" ||
+		localPrefix.nodes[1].mode != "hysteria2" || len(serverPrefix.nodes) != 1 ||
+		serverPrefix.nodes[0].mode != "hysteria2" || localPrefix.record.NextMode != "wg" ||
+		serverPrefix.record.NextMode != "wg" || localPrefix.mtu.Original != 1280 ||
+		localPrefix.validate() != nil || serverPrefix.validate() != nil {
+		return "", bad
+	}
+	for _, prefix := range []*NodeChainCandidateAppendSource{localPrefix, serverPrefix} {
+		fixed, err := fixedMTU(prefix.nodes[len(prefix.nodes)-1].profile)
+		if err != nil || fixed != 0 {
+			// A shared-TUN Fixed conflict is a different rejection, never a pass.
+			return "", errors.New("qualification requires the actual retained HY2 profile to be Auto before checking its message bound")
+		}
+	}
+	var inventory NodeChainCandidateInventory
+	if exactJSON([]byte(prep.policy.record.Inventory), &inventory, NodeChainInputLimit) != nil ||
+		len(inventory.Inputs) != 1 || inventory.Inputs[0] != localInput ||
+		len(server.record.Candidates) != 1 || server.record.Candidates[0] != serverInput ||
+		len(server.descriptor.PacketCandidatePairs) != 1 {
+		return "", bad
+	}
+	local, err := ParseNodeLaunchInput(localInput)
+	if err != nil {
+		return "", bad
+	}
+	remote, err := ParseNodeLaunchInput(serverInput)
+	if err != nil {
+		return "", bad
+	}
+	originalPair, err := nodeChainPrefixPacketPair(len(localPrefix.nodes), local, remote)
+	if err != nil || originalPair != server.descriptor.PacketCandidatePairs[0] {
+		return "", bad
+	}
+	before := []string{prep.Source(), server.Source(), localPrefix.source, localPrefix.config, serverPrefix.source, serverPrefix.config}
+	prefixes := []*NodeChainCandidateAppendSource{localPrefix, serverPrefix}
+	originals := []*NodeProfile{local, remote}
+	names := []string{"local", "server"}
+	autoNodes, fixedNodes := make([]*NodeProfile, 2), make([]*NodeProfile, 2)
+	lanes := make([]map[string]any, 0, 2)
+	for i, original := range originals {
+		autoNodes[i], err = qualificationHY2MTURequestedNode(original, false)
+		if err != nil {
+			return "", bad
+		}
+		fixedNodes[i], err = qualificationHY2MTURequestedNode(original, true)
+		if err != nil {
+			return "", bad
+		}
+		autoInput, err := autoNodes[i].LaunchInput()
+		if err != nil {
+			return "", bad
+		}
+		fixedInput, err := fixedNodes[i].LaunchInput()
+		if err != nil {
+			return "", bad
+		}
+		options, err := prefixes[i].candidatePacketOptions(autoInput)
+		if err != nil {
+			return "", bad
+		}
+		var packet map[string]any
+		if exactJSON([]byte(options), &packet, NodeChainInputLimit) != nil || packet["type"] != "wireguard" {
+			return "", bad
+		}
+		actual, err := mtuNumber(packet["mtu"])
+		if err != nil || actual != 4064 {
+			return "", bad
+		}
+		refused, failure := prefixes[i].candidatePacketOptions(fixedInput)
+		if refused != "" || !qualificationHY2MTUHasFiniteLeaf(failure) {
+			return "", bad
+		}
+		lanes = append(lanes, map[string]any{
+			"lane": names[i], "original_candidate_source_sha256": original.source,
+			"auto_candidate_source_sha256":  autoNodes[i].source,
+			"fixed_candidate_source_sha256": fixedNodes[i].source,
+			"auto_options_sha256":           externalDigest([]byte(options)), "auto_packet_mtu": actual,
+			"fixed_refusal": "captured packet MTU exceeds the HY2 message bound",
+		})
+	}
+	// Both new variants must still be genuine independent clients for that peer.
+	autoPair, err := nodeChainPrefixPacketPair(len(localPrefix.nodes), autoNodes[0], autoNodes[1])
+	if err != nil {
+		return "", bad
+	}
+	fixedPair, err := nodeChainPrefixPacketPair(len(localPrefix.nodes), fixedNodes[0], fixedNodes[1])
+	if err != nil {
+		return "", bad
+	}
+	for _, pair := range []struct{ local, remote, peer string }{
+		{autoPair.LocalClientPublicKey, autoPair.ServerClientPublicKey, autoPair.PeerPublicKey},
+		{fixedPair.LocalClientPublicKey, fixedPair.ServerClientPublicKey, fixedPair.PeerPublicKey},
+	} {
+		if pair.local != originalPair.LocalClientPublicKey || pair.remote != originalPair.ServerClientPublicKey || pair.peer != originalPair.PeerPublicKey {
+			return "", bad
+		}
+	}
+	after := []string{prep.Source(), server.Source(), localPrefix.source, localPrefix.config, serverPrefix.source, serverPrefix.config}
+	if prep.validate() != nil || server.validate() != nil || !reflect.DeepEqual(before, after) {
+		return "", bad
+	}
+	autoPairSHA, _ := autoPair.Digest()
+	fixedPairSHA, _ := fixedPair.Digest()
+	raw, err := json.Marshal(map[string]any{
+		"schema": 1, "scope": "pure original-input recapture and prospective compilation; no native admission or traffic",
+		"execution_source_sha256": prep.SourceSHA256(), "server_source_sha256": server.SourceSHA256(),
+		"message_payload_limit": 4096, "requested_candidate_packet_mtu": 4096,
+		"original_device_tun_mtu": localPrefix.mtu.Original, "retained_hy2_fixed_mtu": 0,
+		"auto_pair_sha256": autoPairSHA, "fixed_pair_sha256": fixedPairSHA,
+		"auto_pair": autoPair, "fixed_pair": fixedPair,
+		"original_sources_unchanged": true, "lanes": lanes,
+	})
+	if err != nil {
+		return "", bad
+	}
+	return string(raw), nil
+}
+
+func qualificationHY2MTURequestedNode(original *NodeProfile, fixed bool) (*NodeProfile, error) {
+	bad := errors.New("qualification candidate recapture requires its real WG assets")
+	if original == nil || original.mode != "wg" || original.validateNodeDesktopCapture() != nil || !packetPairLayerOff(original) {
+		return nil, bad
+	}
+	assets, err := nodeProfileAssets(original.inputs.Files)
+	if err != nil {
+		return nil, bad
+	}
+	defer clearNodeChainIdentityAssets(assets)
+	if _, err := NativeBaseSourceForEndpoint("wg", assets, predecessorText(original.profile, "endpoint")); err != nil {
+		return nil, bad
+	}
+	encoded := make(map[string]string, len(assets))
+	for name, body := range assets {
+		if name != "wg.conf" && name != "wg-socks.conf" {
+			return nil, bad
+		}
+		changed, err := qualificationHY2MTUAsset(body)
+		if err != nil {
+			return nil, bad
+		}
+		encoded[name] = base64.StdEncoding.EncodeToString(changed)
+		clear(changed)
+	}
+	files, err := json.Marshal(encoded)
+	if err != nil {
+		return nil, bad
+	}
+	profile := predecessorCopy(original.profile)
+	profile["mtu_policy"], profile["manual_mtu"] = "auto", float64(4096)
+	if fixed {
+		profile["mtu_policy"] = "fixed"
+	}
+	profileJSON, err := json.Marshal(profile)
+	if err != nil {
+		return nil, bad
+	}
+	node, err := NewNodeProfile("wg", string(files), string(profileJSON), original.inputs.Start, original.inputs.DNSBootstrap)
+	if err != nil {
+		return nil, bad
+	}
+	before, err := nodeMultihopPredecessor(original)
+	if err != nil {
+		return nil, bad
+	}
+	after, err := nodeMultihopPredecessor(node)
+	if err != nil || !nodeChainFinalClosure(node, after) {
+		return nil, bad
+	}
+	requested, err := mtuNumber(after.final["mtu"])
+	if err != nil || requested != 4096 {
+		return nil, bad
+	}
+	check := predecessorCopy(after.final)
+	check["mtu"] = before.final["mtu"]
+	if !reflect.DeepEqual(before.final, check) {
+		return nil, bad
+	}
+	oldPhysical, err := original.PhysicalEgress()
+	if err != nil {
+		return nil, bad
+	}
+	newPhysical, err := node.PhysicalEgress()
+	if err != nil || !nodeChainSamePhysical(oldPhysical, newPhysical) {
+		return nil, bad
+	}
+	return node, nil
+}
+
+func qualificationHY2MTUAsset(body []byte) ([]byte, error) {
+	bad := errors.New("qualification WG MTU input has no exact original interface")
+	lines := strings.Split(string(body), "\n")
+	section, header, field := "", -1, -1
+	for i, raw := range lines {
+		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
+		if strings.HasPrefix(line, "[") {
+			section = strings.ToLower(line)
+			if section == "[interface]" {
+				if header != -1 {
+					return nil, bad
+				}
+				header = i
+			}
+			continue
+		}
+		key, _, ok := strings.Cut(line, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "MTU") {
+			if section != "[interface]" || field != -1 {
+				return nil, bad
+			}
+			field = i
+		}
+	}
+	if header == -1 {
+		return nil, bad
+	}
+	if field >= 0 {
+		end := ""
+		if strings.HasSuffix(lines[field], "\r") {
+			end = "\r"
+		}
+		lines[field] = "MTU = 4096" + end
+	} else {
+		end := ""
+		if strings.HasSuffix(lines[header], "\r") {
+			end = "\r"
+		}
+		lines = append(lines[:header+1], append([]string{"MTU = 4096" + end}, lines[header+1:]...)...)
+	}
+	return []byte(strings.Join(lines, "\n")), nil
+}
+
+func qualificationHY2MTUHasFiniteLeaf(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, cause := range joined.Unwrap() {
+			if qualificationHY2MTUHasFiniteLeaf(cause) {
+				return true
+			}
+		}
+		return false
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return qualificationHY2MTUHasFiniteLeaf(wrapped.Unwrap())
+	}
+	return err.Error() == "captured packet MTU exceeds the HY2 message bound"
+}

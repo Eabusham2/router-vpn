@@ -197,7 +197,7 @@ function Read-DesktopConnectPayload([string]$URL){
 }
 function Write-RouterVPNDesktopConnectStage([string]$Stage){
     if(-not$SelfTest-or$env:ROUTERVPN_CONNECTION_SELF_TEST-cne'1'-or$env:ROUTERVPN_CAPTURE_SELF_TEST_LAYOUT-cne'1'){return}
-    if($Stage-cnotin @('bootstrap','manifest','initial-refresh','import','selection-refresh','connect','traffic','peer-stop','loss','disconnect')){return}
+    if($Stage-cnotin @('bootstrap','manifest','initial-refresh','import','selection-refresh','connect','action-status','action-select','action-dispatch','request-observers','request-send','request-sent','request-ui-ready','connect-dispatched','traffic','peer-stop','loss','disconnect')){return}
     try{[Console]::Error.WriteLine('Router VPN Windows connect stage: '+$Stage)}catch{} # Diagnostic output cannot replace the original operation or error.
 }
 function Write-RouterVPNDesktopConnectFailure([string]$Stage){
@@ -261,14 +261,21 @@ function Invoke-DesktopConnectSelfTest{
   }finally{if($RefreshTimerWasEnabled){$Timer.Start()}}
   $Window.UpdateLayout();$Stage='connect';Write-RouterVPNDesktopConnectStage 'connect';$Started=$true
   $Button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+  Write-RouterVPNDesktopConnectStage 'connect-dispatched'
+  $ConnectTask=$script:UnifiedAsyncTask
+  if(-not(UnifiedAsyncBusy)-or$null-eq$ConnectTask){throw 'The normal Connect action did not admit its original request.'}
   Wait-DesktopConnect {
    $Current=Api '/api/status' -Timeout 3
    $script:RouterVPNDesktopConnectLastStatus=$Current
    if([string]$Current.phase-ceq'failed'){throw 'The normal Connect action failed.'}
    if([bool]$Current.connected){
     if([string]$Current.router_id-cne$ID-or[string]$Current.runtime_mode-cne'wg'-or[string]$Current.logical_mode-cne'base-raw'-or[string]$Current.base-cne'wg'-or[bool]$Current.socks){throw 'Desktop connection returned a different runtime or profile.'}
-    return (-not(UnifiedAsyncBusy))
-   };return $false
+    return (-not(UnifiedAsyncBusy)-and$ConnectTask.IsCompleted)
+   }
+   # Let the original UI callback consume its task and record the real error.
+   # A finished action that stayed disconnected cannot become a later success.
+   if($ConnectTask.IsCompleted-and-not(UnifiedAsyncBusy)){throw 'The original Connect action completed without its connected state.'}
+   return $false
   } $Clock $Run
   $Result.connect=$true;$Stage='traffic';Write-RouterVPNDesktopConnectStage 'traffic'
   $Addresses=@([Net.Dns]::GetHostAddresses([string]$Fixture.dns_host)|ForEach-Object{$_.ToString()})
