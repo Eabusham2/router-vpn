@@ -194,23 +194,37 @@ func (s *desktopNodeProtectionSlot) provedEmptyLocked() bool {
 // while proving a prepared baseline; retirement's join callback likewise must
 // only join the captured child and must not re-enter the slot.
 func (a *app) desktopOwnedNodeCurrent(launch *desktopNodeLaunch, processRequired bool) bool {
+	return a.desktopOwnedNodeCurrentError(launch, processRequired) == nil
+}
+
+// Keep the compatibility observation's exact predicates and order while
+// retaining the original failing check for readiness diagnostics.
+func (a *app) desktopOwnedNodeCurrentError(launch *desktopNodeLaunch, processRequired bool) error {
 	if launch != nil && launch.ownedNode != nil && (launch.ownedNode.imported != nil || launch.ownedNode.chain != nil || launch.ownedNode.candidatePrefix != nil) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		return a.desktopOwnedNodeCurrentContext(ctx, launch, processRequired) == nil
+		return a.desktopOwnedNodeCurrentContext(ctx, launch, processRequired)
 	}
 	if a == nil || launch == nil || launch.ownedNode == nil || launch.command == nil {
-		return false
+		return errors.New("native Router observation lost its captured launch")
 	}
 	owned := launch.ownedNode
-	if owned.policy == nil || owned.policy.Validate() != nil || owned.network == "" || physicalNetworkIdentity() != owned.network {
-		return false
+	if owned.policy == nil {
+		return errors.New("native Router observation lost its captured policy")
 	}
-	if owned.host != nil && owned.host.current() != nil {
-		return false
+	if err := owned.policy.Validate(); err != nil {
+		return errors.Join(err, errors.New("native Router observation changed its captured policy"))
+	}
+	if owned.network == "" || physicalNetworkIdentity() != owned.network {
+		return errors.New("native Router observation changed its captured network")
+	}
+	if owned.host != nil {
+		if err := owned.host.current(); err != nil {
+			return errors.Join(err, errors.New("native Router observation lost its captured controller"))
+		}
 	}
 	if raw, exists := desktopNodeOwners.Load(a); !exists || raw != launch {
-		return false
+		return errors.New("native Router observation lost its original registration")
 	}
 	a.mu.Lock()
 	profile, exists := a.profileByIDLocked(launch.profileID)
@@ -219,12 +233,21 @@ func (a *app) desktopOwnedNodeCurrent(launch *desktopNodeLaunch, processRequired
 		desktopOwnedNodeProfileToken(profile) == owned.profileToken
 	a.mu.Unlock()
 	if !current {
-		return false
+		return errors.New("native Router observation changed its original runtime or profile")
 	}
 	launch.workspaceMu.Lock()
 	process, retired := owned.process, owned.retired
 	launch.workspaceMu.Unlock()
-	return !retired && (!processRequired || process != nil && process.Started() && process.Alive() == nil)
+	if retired {
+		return errors.New("native Router observation belongs to a retired owner")
+	}
+	if !processRequired {
+		return nil
+	}
+	if process == nil || !process.Started() {
+		return errors.New("native Router observation lost its original started process")
+	}
+	return process.Alive()
 }
 
 func stageDesktopOwnedNodeInputs(a *app, launch *desktopNodeLaunch) error {
@@ -471,9 +494,13 @@ func (a *app) admitDesktopOwnedNodeFor(parent, operation context.Context, launch
 	if owned.attempt == nil || owned.attempt.launch != launch || owned.slot == nil {
 		return errors.New("native Router handoff has no exact transfer owner")
 	}
-	current := func() bool {
-		return a.checkCapturedConnectionOperation(operation) == nil && a.desktopOwnedNodeCurrentFor(parent, launch, true) == nil
+	currentError := func() error {
+		if err := a.checkCapturedConnectionOperation(operation); err != nil {
+			return err
+		}
+		return a.desktopOwnedNodeCurrentFor(parent, launch, true)
 	}
+	current := func() bool { return currentError() == nil }
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -525,8 +552,12 @@ func (a *app) admitDesktopOwnedNodeFor(parent, operation context.Context, launch
 	readyContext, cancelReady := context.WithTimeout(parent, budget)
 	defer cancelReady()
 	for {
-		if readyContext.Err() != nil || !current() {
-			return errors.Join(readyContext.Err(), errors.New("native Router readiness lost its captured child"))
+		currentErr := readyContext.Err()
+		if currentErr == nil {
+			currentErr = currentError()
+		}
+		if currentErr != nil {
+			return errors.Join(readyContext.Err(), currentErr, errors.New("native Router readiness currentness failed"))
 		}
 		var record mobilemultihop.DesktopNodeReadyRecord
 		var err error

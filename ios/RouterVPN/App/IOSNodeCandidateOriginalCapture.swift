@@ -29,11 +29,24 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         purpose == nil && candidate_kind == nil && (candidate_mode == "hysteria2" || IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "")) &&
             metric == "routed-candidate-response" &&
             (IOSMultihopNodeSelection.supportsNativePrefix(mode) && !node_id.isEmpty ||
-             IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") && mode == "shadowsocks" && node_id.isEmpty)
+             IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") && mode == "shadowsocks" && node_id.isEmpty ||
+             position == 1 && mode == "hysteria2" && candidate_mode == "wg" && !node_id.isEmpty)
     }
     func packetSuccessorResponse(in proofs: [Self]) -> Bool {
-        pairedFinalResponse && IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") &&
+        pairedFinalResponse && mode != "hysteria2" && IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") &&
             position >= 0 && position < proofs.count - 2 && proofs[position] == self && candidate_mode == proofs[position + 1].mode
+    }
+    func connectedHysteriaWGFinalResponse(in proofs: [Self]) -> Bool {
+        guard pairedFinalResponse, position == 1, mode == "hysteria2", candidate_mode == "wg",
+              proofs.count == 3, proofs[1] == self,
+              IOSMultihopNodeSelection.supportsNativePrefix(proofs[0].mode), proofs[2].mode == "wg",
+              Set(proofs.map(\.profile_id)).count == 3, Set(proofs.map(\.node_id)).count == 3 else { return false }
+        return proofs.enumerated().allSatisfy { index, row in
+            row.position == index && !row.profile_id.isEmpty && !row.node_id.isEmpty &&
+                row.purpose == nil && row.candidate_kind == nil &&
+                (index == 1 ? row.measurement == "routed-candidate-response" && row.candidate_mode == "wg" :
+                    row.measurement == nil && row.candidate_mode == nil)
+        }
     }
     var typedImportedResponse: Bool {
         candidate_kind == nil && candidate_mode == nil && metric == "routed-candidate-response" && ["socks5", "http-connect", "https-connect", "openvpn"].contains(mode)
@@ -107,6 +120,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
     func supported(in proofs: [Self]) -> Bool {
         if proofs.contains(where: { $0.purpose != nil }) { return supported && appendResponse(in: proofs) }
         guard proofs.allSatisfy({ $0.candidate_kind == nil }), supported, proofs.indices.contains(position), position < proofs.count - 1, proofs[position] == self else { return false }
+        if mode == "hysteria2" && pairedFinalResponse { return connectedHysteriaWGFinalResponse(in: proofs) }
         if pairedFinalResponse {
             let bounded = (2...IOSMultihopNodeSelection.maximumNodes).contains(proofs.count)
             let privateIDs = proofs.map(\.node_id).filter { !$0.isEmpty }

@@ -124,7 +124,13 @@ func (c *NodeChain) candidatePacketOptions(position int, input string) (string, 
 	var config string
 	var proofs []NodeChainProof
 	var physical []PhysicalEgress
-	if c.importedNodes != nil {
+	if c.connectedHysteriaWGFinalCandidate(position) {
+		var prospective *NodeChain
+		prospective, err = c.connectedHysteriaWGFinalGraph(position, input, candidate)
+		if err == nil {
+			config, proofs, physical = prospective.config, prospective.proofs, prospective.physical
+		}
+	} else if c.importedNodes != nil {
 		// Keep the exact registry and every original imported policy. A paired
 		// successor is replaced; no imported source is decoded as a Router node.
 		if c.ConnectedPacketSuccessorCandidateMode(position) != candidate.mode {
@@ -161,6 +167,42 @@ func (c *NodeChain) candidatePacketOptions(position int, input string) (string, 
 	endpoint["tag"] = "proxy"
 	raw, err := json.Marshal(endpoint)
 	return string(raw), err
+}
+
+// This description belongs only to an already complete Local source. The
+// connected measurement factory separately requires its original healthy native
+// owner; temporary and selected execution constructors retain their own gates.
+func (c *NodeChain) connectedHysteriaWGFinalCandidate(position int) bool {
+	return c != nil && position == 1 && c.pairedHysteria != nil && pairedHysteriaPacketFinalNodes(c.nodes) &&
+		c.nodes[2].mode == "wg" && c.validateCapture() == nil
+}
+
+// Recompile the complete prospective source through its existing HY2 owner.
+// The actual WG selected asset map is also its original standard-WG identity;
+// an AWG candidate cannot borrow that identity and remains outside this path.
+// This creates only a sealed data capture, never a native owner or socket.
+func (c *NodeChain) connectedHysteriaWGFinalGraph(position int, input string, candidate *NodeProfile) (*NodeChain, error) {
+	if !c.connectedHysteriaWGFinalCandidate(position) || candidate == nil || candidate.mode != "wg" ||
+		candidate.validateNodeDesktopCapture() != nil {
+		return nil, nodeChainCandidatePreparationError
+	}
+	var source NodeChainSource
+	if exactJSON([]byte(c.sourceJSON), &source, NodeChainInputLimit) != nil ||
+		source.Schema != 1 || source.Execution != "local" || len(source.Nodes) != 3 || len(source.IdentitySources) != 3 {
+		return nil, nodeChainCandidatePreparationError
+	}
+	source.Nodes[2], source.IdentitySources[2] = input, candidate.inputs.Files
+	raw, err := json.Marshal(source)
+	if err != nil || len(raw) > NodeChainInputLimit {
+		return nil, nodeChainCandidatePreparationError
+	}
+	defer clear(raw)
+	prospective, err := NewNodeChain(string(raw))
+	if err != nil || prospective == nil || !prospective.connectedHysteriaWGFinalCandidate(position) ||
+		prospective.nodes[2].SourceSHA256() != candidate.SourceSHA256() {
+		return nil, errors.Join(err, nodeChainCandidatePreparationError)
+	}
+	return prospective, nil
 }
 
 // Compare complete compiler-owned prefix transport and resolver closures. An
@@ -280,7 +322,7 @@ func (c *NodeChain) ConnectedPacketSuccessorCandidateMode(position int) string {
 }
 
 func (c *NodeChain) candidateNativeResponseModeAt(position int) string {
-	if mode := c.nativeFinalCandidateMode(position); mode != "" {
+	if mode := c.ConnectedFinalCandidateResponseMode(position); mode != "" {
 		return mode
 	}
 	return c.ConnectedPacketSuccessorCandidateMode(position)
@@ -299,6 +341,9 @@ func nodeChainNativeResponseMode(mode string) bool {
 }
 
 func (c *NodeChain) ConnectedFinalCandidateResponseMode(position int) string {
+	if c.connectedHysteriaWGFinalCandidate(position) {
+		return "wg"
+	}
 	return c.nativeFinalCandidateMode(position)
 }
 
@@ -622,7 +667,7 @@ func (c *NodeChain) ConnectedCandidatePrefixMeasurement(position int) string {
 	if c == nil || c.validateCapture() != nil {
 		return ""
 	}
-	if c.connectedFinalResponsePrefix(position) {
+	if c.connectedFinalResponsePrefix(position) || c.connectedHysteriaWGFinalCandidate(position) {
 		return hopmeasure.CandidatePrivateResponseMeasurement
 	}
 	return c.candidatePrefixMeasurementValidated(position)

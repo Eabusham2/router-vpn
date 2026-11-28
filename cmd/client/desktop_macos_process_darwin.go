@@ -223,7 +223,8 @@ func startDesktopMacOSProcessCapturedExecutionMultipleImported(ctx context.Conte
 	go func() { p.waitErr = p.command.Wait(); close(p.joined) }()
 	p.stopLifetime = context.AfterFunc(parent.parent.ctx, func() {
 		p.retiring.Store(true)
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Native retirement has 15 seconds; match the existing 20-second failure cleanup.
+		cleanup, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		_ = p.Close(cleanup)
 	})

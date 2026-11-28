@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 
 	HM "github.com/sagernet/sing-box/experimental/libbox/routervpn/hopmeasure"
 	MM "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/protocol/routervpnamnezia"
 )
 
 const compactCompleteCase = "wg_hysteria_wg_complete_local"
@@ -191,6 +193,194 @@ func compactCompletePeerRetirement(peers []*compactPeer) ([]map[string]any, erro
 	return rows, nil
 }
 
+func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCompactNodePair) (func(context.Context) error, error) {
+	if p == nil || api == nil || pair == nil || p.packet == nil || p.native == nil ||
+		p.handler == nil || p.tracker == nil || p.spec.Mode != "wg" || pair.mode != "wg" ||
+		pair.id != p.spec.ID || pair.api != p.spec.API || pair.local == nil {
+		return nil, compactNativeError
+	}
+	spec, originalPair := p.spec, *pair
+	packet, native, handler, tracker := p.packet, p.native, p.handler, p.tracker
+	native.mu.Lock()
+	originalBox := native.instance
+	native.mu.Unlock()
+	if originalBox == nil {
+		return nil, compactNativeError
+	}
+	listener, server := api.listener, api.server
+	if listener == nil || server == nil || "http://"+listener.Addr().String() != pair.api {
+		return nil, compactNativeError
+	}
+	keys, err := qCompactKeyMaterial(spec.PacketKeys)
+	if err != nil || keys != pair.packetKeys {
+		return nil, errors.Join(err, compactNativeError)
+	}
+	public := make(map[string]bool, 2)
+	for _, key := range []string{keys.local, keys.server} {
+		raw, err := base64.StdEncoding.Strict().DecodeString(key)
+		if err != nil || len(raw) != 32 {
+			return nil, compactNativeError
+		}
+		public[hex.EncodeToString(raw)] = true
+	}
+	peerKey, err := base64.StdEncoding.Strict().DecodeString(keys.peer)
+	if err != nil || len(peerKey) != 32 {
+		return nil, compactNativeError
+	}
+	peerPublic := hex.EncodeToString(peerKey)
+	clients, err := compactPacketKeys(spec)
+	if err != nil {
+		return nil, err
+	}
+	target := "tcp/" + strings.TrimPrefix(spec.API, "http://")
+	return func(ctx context.Context) error {
+		if ctx == nil || ctx.Err() != nil || p.packet != packet || p.native != native || p.handler != handler ||
+			p.tracker != tracker || *pair != originalPair || !reflect.DeepEqual(p.spec, spec) ||
+			api.listener != listener || api.server != server || compactDone(p.done) || compactDone(api.done) {
+			return compactNativeError
+		}
+		if err := native.current(ctx); err != nil {
+			return err
+		}
+		native.mu.Lock()
+		valid := native.instance == originalBox
+		native.mu.Unlock()
+		if !valid {
+			return compactNativeError
+		}
+		handler.mu.Lock()
+		valid = !handler.closed && handler.router == originalBox.Router() && len(handler.clients) == len(clients)
+		for address := range clients {
+			valid = valid && handler.clients[address]
+		}
+		handler.mu.Unlock()
+		if !valid || handler.rejected.Load() != 0 {
+			return compactNativeError
+		}
+		tracker.mu.Lock()
+		valid = !tracker.closing && !tracker.bad && len(tracker.allowed) == 1 && tracker.allowed[target]
+		tracker.mu.Unlock()
+		if !valid {
+			return compactNativeError
+		}
+		api.mu.Lock()
+		valid = api.err == nil && !api.bad
+		api.mu.Unlock()
+		if !valid || "http://"+listener.Addr().String() != spec.API {
+			return compactNativeError
+		}
+		actual, err := packet.Snapshot(ctx)
+		if err != nil || actual.Mode != "wg" || actual.Port != spec.ListenPort || actual.MTU != spec.PacketMTU ||
+			actual.PeerPublicKey != peerPublic || len(actual.Clients) != 2 ||
+			!public[actual.Clients[0].PublicKey] || !public[actual.Clients[1].PublicKey] ||
+			actual.Clients[0].PublicKey == actual.Clients[1].PublicKey {
+			return errors.Join(err, compactNativeError)
+		}
+		return ctx.Err()
+	}, nil
+}
+
+func compactCompleteCandidateObserve(ctx context.Context, peer *compactPeer, api *compactHTTP, current func(context.Context) error) (map[string]any, error) {
+	observe, cancel := context.WithTimeout(ctx, HM.ObservationTimeout)
+	defer cancel()
+	if current == nil {
+		return nil, compactNativeError
+	}
+	if err := current(observe); err != nil {
+		return nil, err
+	}
+	rows, err := compactPeerEvidence(observe, []*compactPeer{peer})
+	if err != nil || len(rows) != 1 {
+		return nil, errors.Join(err, compactNativeError)
+	}
+	flows, targets, err := compactCompleteFlowRows(peer)
+	if err != nil {
+		return nil, err
+	}
+	rows[0]["flows"], rows[0]["allowed_targets"], rows[0]["rejected"] = flows, targets, peer.handler.rejected.Load()
+	var private map[string]any
+	for {
+		private = api.snapshot()
+		if private["bad"] != false {
+			return nil, compactNativeError
+		}
+		if private["open_connections"].(int) == 0 {
+			break
+		}
+		gap := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-observe.Done():
+			gap.Stop()
+			return nil, observe.Err()
+		case <-gap.C:
+		}
+	}
+	if err := current(observe); err != nil {
+		return nil, err
+	}
+	return map[string]any{"private": private, "peer": rows[0]}, observe.Err()
+}
+
+func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompactNodePair, prefix compactCompleteSnapshot) error {
+	first, last := before["private"].(map[string]any), after["private"].(map[string]any)
+	for _, row := range []map[string]any{first, last} {
+		if row["bad"] != false || row["health"].(int) != 0 || row["tls"].(int) != 0 {
+			return compactNativeError
+		}
+	}
+	if first["authenticated"].(int) != 0 || last["authenticated"].(int) != 50 {
+		return compactNativeError
+	}
+	oldPeer, newPeer := before["peer"].(map[string]any), after["peer"].(map[string]any)
+	if oldPeer["id"] != pair.id || newPeer["id"] != pair.id || newPeer["rejected"].(int64) != 0 {
+		return compactNativeError
+	}
+	if err := compactPeerDelta([]map[string]any{oldPeer}, []map[string]any{newPeer}, 0); err != nil {
+		return err
+	}
+	oldWire, ok := oldPeer["packet"].(routervpnamnezia.QualificationPacketPeerSnapshot)
+	newWire, current := newPeer["packet"].(routervpnamnezia.QualificationPacketPeerSnapshot)
+	if !ok || !current || len(oldWire.Clients) != 2 || len(newWire.Clients) != 2 {
+		return compactNativeError
+	}
+	local, err := base64.StdEncoding.Strict().DecodeString(pair.packetKeys.local)
+	if err != nil {
+		return err
+	}
+	localKey := hex.EncodeToString(local)
+	for i, initial := range oldWire.Clients {
+		measured := newWire.Clients[i]
+		if initial.PublicKey != measured.PublicKey || initial.Received != 0 || initial.Sent != 0 || initial.HandshakeSeconds != 0 {
+			return compactNativeError
+		}
+		if measured.PublicKey == localKey {
+			if measured.Received == 0 || measured.Sent == 0 || measured.HandshakeSeconds <= 0 {
+				return compactNativeError
+			}
+		} else if measured.Received != 0 || measured.Sent != 0 || measured.HandshakeSeconds != 0 {
+			return compactNativeError
+		}
+	}
+	if len(prefix.Peers) != 3 {
+		return compactNativeError
+	}
+	flows, ok := prefix.Peers[1]["flows"].([]map[string]any)
+	if !ok {
+		return compactNativeError
+	}
+	carried := false
+	for _, flow := range flows {
+		if flow["network"] == "udp" && flow["target"] == pair.target &&
+			flow["read_bytes"].(uint64) > 0 && flow["write_bytes"].(uint64) > 0 {
+			carried = true
+		}
+	}
+	if !carried {
+		return compactNativeError
+	}
+	return nil
+}
+
 func compactRunCompleteCase() (receipt map[string]any, failure error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
@@ -207,6 +397,8 @@ func compactRunCompleteCase() (receipt map[string]any, failure error) {
 	var native *compactCompleteNative
 	var peers []*compactPeer
 	var private []*compactCompletePrivate
+	var candidatePeer *compactPeer
+	var candidateAPI *compactHTTP
 	public := map[string]*compactHTTP{}
 	defer func() {
 		closeContext, finish := context.WithTimeout(context.Background(), 30*time.Second)
@@ -248,6 +440,23 @@ func compactRunCompleteCase() (receipt map[string]any, failure error) {
 			failure = compactNativeError
 			return
 		}
+		candidateJoins, candidateErr := compactCompletePeerRetirement([]*compactPeer{candidatePeer})
+		if candidateErr != nil || len(candidateJoins) != 1 || candidateAPI == nil || !compactDone(candidateAPI.done) {
+			failure = errors.Join(candidateErr, compactNativeError)
+			return
+		}
+		candidateClosed := candidateAPI.snapshot()
+		if candidateClosed["bad"] != false || candidateClosed["open_connections"].(int) != 0 ||
+			candidateClosed["authenticated"].(int) != 50 || candidateClosed["health"].(int) != 0 || candidateClosed["tls"].(int) != 0 {
+			failure = compactNativeError
+			return
+		}
+		candidate, ok := receipt["connected_candidate"].(map[string]any)
+		if !ok {
+			failure = compactNativeError
+			return
+		}
+		candidate["closed"] = map[string]any{"private": candidateClosed, "peer": candidateJoins[0]}
 		receipt["retirement"] = retirement
 		receipt["closed"] = map[string]any{"private": closedPrivate, "public": closedPublic, "dns": dnsClosed, "peers": peerJoins}
 		receipt["owners_joined"], receipt["namespace_ports_retired"], receipt["namespace_identity_unchanged"], receipt["network_restored"] = true, true, true, true
@@ -339,6 +548,59 @@ func compactRunCompleteCase() (receipt map[string]any, failure error) {
 			return nil, err
 		}
 	}
+	// Capture one separate, independently keyed WG final before the HY2 router
+	// starts. Its sole target is its own authenticated private response API.
+	candidateListener, err := net.Listen("tcp", "10.79.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	cleanup = append(cleanup, func(context.Context) error {
+		err := candidateListener.Close()
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
+		return err
+	})
+	candidateSpec := peers[2].spec
+	candidateSpec.ID, candidateSpec.API = "complete-wg-candidate", "http://"+candidateListener.Addr().String()
+	candidateSpec.LocalAddress, candidateSpec.ServerAddress = "10.79.4.2", "10.79.4.3"
+	candidateSpec.PacketKeys, err = compactTriple()
+	if err != nil {
+		return nil, err
+	}
+	candidateSpec.CompanionKeys, err = compactTriple()
+	if err != nil {
+		return nil, err
+	}
+	candidateSpec.APIToken, err = compactNonce()
+	if err != nil {
+		return nil, err
+	}
+	candidatePeer, err = compactStartPacketPeer(ctx, candidateSpec)
+	if candidatePeer != nil {
+		cleanup = append(cleanup, candidatePeer.CloseContext)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := candidatePeer.startRouter(ctx, ctx,
+		map[string]bool{"tcp/" + candidateListener.Addr().String(): true}, "10.79.0.1", certificate); err != nil {
+		return nil, err
+	}
+	candidatePair, err := qCompactBuildNodePair(candidatePeer.spec)
+	if err != nil {
+		return nil, err
+	}
+	candidateAPI = compactAPI(candidateListener, candidatePair, nil)
+	cleanup = append(cleanup, candidateAPI.CloseContext)
+	candidateCurrent, err := compactCompleteCandidateCurrent(candidatePeer, candidateAPI, candidatePair)
+	if err != nil {
+		return nil, err
+	}
+	if err := candidateCurrent(ctx); err != nil {
+		return nil, err
+	}
+	ports.udp = append(ports.udp, int(candidatePeer.spec.ListenPort))
 	for i, p := range peers {
 		allowed := map[string]bool{"tcp/" + strings.TrimPrefix(p.spec.API, "http://"): true}
 		if i < 2 {
@@ -347,6 +609,9 @@ func compactRunCompleteCase() (receipt map[string]any, failure error) {
 		} else {
 			allowed["tcp/1.1.1.1:443"], allowed["tcp/1.0.0.1:443"] = true, true
 			allowed["udp/"+resolver.conn.LocalAddr().String()] = true
+		}
+		if i == 1 {
+			allowed["udp/"+candidatePair.target] = true
 		}
 		forward := "10.79.0.1"
 		if i == 0 {
@@ -426,6 +691,37 @@ func compactRunCompleteCase() (receipt map[string]any, failure error) {
 	if err := compactCompleteValidateTraffic(before, selected, live, pairs); err != nil {
 		return nil, err
 	}
+	candidateBefore, err := compactCompleteCandidateObserve(ctx, candidatePeer, candidateAPI, candidateCurrent)
+	if err != nil {
+		return nil, err
+	}
+	candidateMeasurement, err := native.CandidateContext(ctx, candidatePair, candidateCurrent)
+	if err != nil {
+		return nil, err
+	}
+	candidateAfter, err := compactCompleteCandidateObserve(ctx, candidatePeer, candidateAPI, candidateCurrent)
+	if err != nil {
+		return nil, err
+	}
+	connected, err := compactCompleteObserve(ctx, private, public, resolver, peers)
+	if err != nil {
+		return nil, err
+	}
+	if err := compactCompleteCandidateTraffic(candidateBefore, candidateAfter, candidatePair, connected); err != nil {
+		return nil, err
+	}
+	for _, pair := range pairs {
+		first, last := live.Private[pair.id], connected.Private[pair.id]
+		if first["download_calls"] != last["download_calls"] || first["download_bytes"] != last["download_bytes"] ||
+			first["upload_calls"] != last["upload_calls"] || first["upload_bytes"] != last["upload_bytes"] {
+			return nil, compactNativeError
+		}
+	}
+	for host := range public {
+		if live.Public[host]["tls"] != connected.Public[host]["tls"] {
+			return nil, compactNativeError
+		}
+	}
 	launch, err := chain.LaunchInput()
 	if err != nil {
 		return nil, err
@@ -441,7 +737,13 @@ func compactRunCompleteCase() (receipt map[string]any, failure error) {
 		"modes": modes, "source_sha256": chain.SourceSHA256(), "config_sha256": chain.ConfigSHA256(),
 		"launch_input_sha256": hex.EncodeToString(digest[:]), "proofs": proofs, "physical_egress": physical,
 		"ready": ready, "measurement": measurement, "before": before, "selected": selected, "live": live,
-		"live_download_bytes": 3 * (64 << 10), "live_upload_bytes": 3 * (64 << 10)}, nil
+		"live_download_bytes": 3 * (64 << 10), "live_upload_bytes": 3 * (64 << 10),
+		"connected_candidate": map[string]any{"measurement": candidateMeasurement,
+			"profile_id": candidatePair.id, "node_id": candidatePair.nodeID, "source_sha256": candidatePair.local.SourceSHA256(),
+			"api": candidatePair.api, "packet_endpoint": candidatePair.target,
+			"before": candidateBefore, "after": candidateAfter, "path_before": live, "path_after": connected,
+			"authenticated_responses": 50, "original_final_id": pairs[2].id,
+			"original_final_source_sha256": pairs[2].local.SourceSHA256()}}, nil
 }
 
 func compactCompleteReceipt() error {

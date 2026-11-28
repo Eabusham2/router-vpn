@@ -1634,15 +1634,43 @@ class AndroidConnectionQualification:
             raise ValueError('The actual Android control is ambiguous')
         return rows[0] if rows else None
 
+    def scroll_home_controls(self, root, earlier, deadline):
+        panes=[n for n in root.iter('node') if n.get('package')==self.package and
+               n.get('class')=='android.widget.ScrollView' and n.get('enabled')=='true' and
+               n.get('scrollable')=='true']
+        if not panes:
+            return False
+        if len(panes)!=1:
+            raise ValueError('The actual Android Home control pane is ambiguous')
+        match=re.fullmatch(r'\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]',panes[0].get('bounds',''))
+        if not match:
+            raise ValueError('The actual Android Home control pane has invalid bounds')
+        x1,y1,x2,y2=map(int,match.groups())
+        width,height=self.display
+        if not (0<=x1<x2<=width and 0<=y1<y2<=height and x2-x1>=8 and y2-y1>=8):
+            raise ValueError('The actual Android Home control pane is outside the captured display')
+        remaining=deadline-time.monotonic()
+        if remaining<=0:
+            return False
+        x=(x1+x2)//2
+        top,bottom=y1+(y2-y1)//4,y2-(y2-y1)//4
+        # A visible gesture only; mode and Connect still require their real controls.
+        self.adb('shell','input','swipe',str(x),str(top if earlier else bottom),
+                 str(x),str(bottom if earlier else top),'350',timeout=min(20,remaining))
+        return True
+
     def tap(self, text=None, description=None, resource=None, timeout=20):
         end = min(self.deadline-100,time.monotonic()+timeout)
         while True:
-            node=self.find(text,description,resource)
+            root=self.ui()
+            node=self.find(text,description,resource,root=root)
             if node is not None:
                 self.tap_node(node)
                 return
             if time.monotonic()>=end:
                 raise ValueError('The required normal Android control did not appear')
+            if text in ('Connect','Disconnect') and description is None and resource is None:
+                self.scroll_home_controls(root,True,end)
             time.sleep(0.1)
 
     def foreground(self):
@@ -1845,6 +1873,10 @@ rv_android_check_ready() {
                 self.tap_node(spinners[0]);break
             if time.monotonic()>=end:
                 raise ValueError('Normal captured mode selector is unavailable after import')
+            if not spinners:
+                later=any(n.get('package')==self.package and n.get('text') in
+                          ('DNS','Speed','Nodes','Router nodes','Add Router','Add custom','Help') for n in root.iter('node'))
+                self.scroll_home_controls(root,later,end)
             time.sleep(0.1)
         self.tap(text='Raw tunnel')
         self.tap(text='Connect')
@@ -2527,7 +2559,10 @@ $v | ConvertTo-Json -Depth 6 -Compress
         if port is None:
             raise ValueError('No actual dual-stack UDP listener port was available')
         result['physical_peer_port'] = port
-        rules = [{'ip_cidr': [private+'/32'], 'port': [8787 if protocol == 'http' else 53],
+        # The pinned WG endpoint rewrites its own private address to loopback
+        # before route matching. Bind that view to the actual peer and client.
+        rules = [{'inbound': ['peer'], 'source_ip_cidr': [client_address+'/32'],
+                  'ip_cidr': ['127.0.0.1/32'], 'port': [8787 if protocol == 'http' else 53],
                   'network': transport, 'action': 'route', 'outbound': 'local',
                   'override_address': '127.0.0.1', 'override_port': server.server_address[1]}
                  for protocol, transport, server in (('http', 'tcp', http_server), ('dns', 'udp', udp_dns), ('dns', 'tcp', tcp_dns))]

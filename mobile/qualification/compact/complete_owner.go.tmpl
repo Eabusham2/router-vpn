@@ -6,6 +6,8 @@ package main
 // service. It borrows only concrete Box/TUN observations from append fixtures.
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -48,6 +50,23 @@ type compactCompleteMeasurement struct {
 	After   compactCompleteReadback `json:"after"`
 }
 
+// A single connected-final observation, separate from all append receipts.
+// Metadata is the original plan's public JSON; no private inventory is emitted.
+type compactCompleteCandidate struct {
+	Request          string                  `json:"request_id"`
+	CandidateID      string                  `json:"candidate_id"`
+	CandidateSource  string                  `json:"candidate_source_sha256"`
+	InventorySHA256  string                  `json:"inventory_sha256"`
+	StartedAt        int64                   `json:"started_at"`
+	Metadata         json.RawMessage         `json:"metadata"`
+	Before           compactCompleteReadback `json:"before"`
+	Status           HM.CandidateStatus      `json:"status"`
+	After            compactCompleteReadback `json:"after"`
+	ServiceJoined    bool                    `json:"service_joined"`
+	MeasurementHolds int                     `json:"measurement_holds"`
+	Native           map[string]any          `json:"native"`
+}
+
 type compactCompleteRetirement struct {
 	ServiceJoined              bool                 `json:"service_joined"`
 	MeasurementHolds           int                  `json:"measurement_holds"`
@@ -60,27 +79,36 @@ type compactCompleteRetirement struct {
 }
 
 type compactCompleteNative struct {
-	chain                                             *MM.NodeChain
-	binding                                           *MM.QualificationCompactCompleteBinding
-	capture                                           MM.QualificationCompactCompleteCapture
-	native                                            *compactNativeBox
-	engine                                            *box.RouterVPNNodeChainEngine
-	service                                           *HM.Service
-	inbound                                           adapter.Inbound
-	tun                                               *qualificationtun.QualificationOriginalTUN
-	namespace                                         os.FileInfo
-	interfaces                                        []net.Interface
-	launch, source, config, network, name             string
-	index, mtu                                        int
-	mu                                                sync.Mutex
-	holds                                             int
-	runCalled, measureCalled, readyObserved, measured bool
-	identity                                          MM.NodeChainIdentity
-	deny, retiring                                    atomic.Bool
-	closeGate                                         chan struct{}
-	nativeJoined                                      bool
-	retirement                                        compactCompleteRetirement
-	closeFailure                                      error
+	chain                                                                              *MM.NodeChain
+	binding                                                                            *MM.QualificationCompactCompleteBinding
+	capture                                                                            MM.QualificationCompactCompleteCapture
+	native                                                                             *compactNativeBox
+	engine                                                                             *box.RouterVPNNodeChainEngine
+	service                                                                            *HM.Service
+	candidatePlan                                                                      *MM.NodeChainCandidatePlan
+	candidateService                                                                   *HM.CandidateService
+	candidatePair                                                                      *qCompactNodePair
+	candidateProfile                                                                   *MM.NodeProfile
+	candidateCurrent                                                                   func(context.Context) error
+	candidateID, candidateInput, candidateIdentity, candidateSource, candidateMetadata string
+	candidateCalled, candidateMeasured, candidateObservation                           bool
+	candidateServiceJoined, candidateNativeJoined                                      bool
+	candidateNative                                                                    map[string]any
+	inbound                                                                            adapter.Inbound
+	tun                                                                                *qualificationtun.QualificationOriginalTUN
+	namespace                                                                          os.FileInfo
+	interfaces                                                                         []net.Interface
+	launch, source, config, network, name                                              string
+	index, mtu                                                                         int
+	mu                                                                                 sync.Mutex
+	holds                                                                              int
+	runCalled, measureCalled, readyObserved, measured                                  bool
+	identity                                                                           MM.NodeChainIdentity
+	deny, retiring                                                                     atomic.Bool
+	closeGate                                                                          chan struct{}
+	nativeJoined                                                                       bool
+	retirement                                                                         compactCompleteRetirement
+	closeFailure                                                                       error
 }
 
 // Bind the generated fixture CA to the exact fresh complete chain before Box
@@ -439,6 +467,303 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	return out, nil
 }
 
+// Currentness belongs to the exact original plan and live candidate peer/API.
+// The inventory digest is receipt evidence; it is never used as the plan seal.
+func (o *compactCompleteNative) CandidateInventoryCurrentContext(ctx context.Context, capture string) error {
+	if o == nil || ctx == nil || ctx.Err() != nil || o.deny.Load() {
+		return compactNativeError
+	}
+	o.mu.Lock()
+	plan, pair, profile, current := o.candidatePlan, o.candidatePair, o.candidateProfile, o.candidateCurrent
+	id, input, identity, source, metadata := o.candidateID, o.candidateInput, o.candidateIdentity, o.candidateSource, o.candidateMetadata
+	o.mu.Unlock()
+	if plan == nil || pair == nil || profile == nil || current == nil || capture == "" ||
+		capture != plan.CaptureSHA256() || pair.local != profile || pair.id != id || pair.mode != "wg" ||
+		pair.localInput != input || pair.localIdentity != identity || profile.SourceSHA256() != source ||
+		plan.CandidateMode() != "wg" || plan.Metadata() != metadata {
+		return compactNativeError
+	}
+	if err := o.current(ctx); err != nil {
+		return err
+	}
+	return current(ctx)
+}
+
+func (o *compactCompleteNative) readCandidateStatus(ctx context.Context) (HM.CandidateStatus, error) {
+	var status HM.CandidateStatus
+	read, cancel := context.WithTimeout(ctx, HM.ObservationTimeout)
+	raw := o.candidateService.StatusContextJSON(read)
+	readErr := read.Err()
+	cancel()
+	if readErr != nil || len(raw) == 0 || len(raw) > 64<<10 {
+		return status, errors.Join(readErr, compactNativeError)
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&status) != nil || decoder.Decode(new(any)) != io.EOF {
+		return status, compactNativeError
+	}
+	return status, ctx.Err()
+}
+
+func (o *compactCompleteNative) validateCandidateStatus(status HM.CandidateStatus, out compactCompleteCandidate) error {
+	now := time.Now().UnixMilli()
+	if status.Schema != 1 || status.Measurement != HM.CandidatePrivateResponseMeasurement ||
+		status.PrefixPosition != 1 || status.PrefixID != o.capture.Proofs[1].ProfileID ||
+		status.CaptureSHA256 != o.candidatePlan.CaptureSHA256() ||
+		status.Request != out.Request || status.Stage != "complete" || !status.Complete || !status.Drained ||
+		status.Failure != "" || status.CandidateID != out.CandidateID || status.CandidateSourceSHA256 != out.CandidateSource ||
+		status.MeasuredAt < out.StartedAt || status.MeasuredAt > now ||
+		status.ExpiresAt-status.MeasuredAt != HM.CandidateReceiptLifetime.Milliseconds() || status.ExpiresAt <= now ||
+		len(status.Results) != 1 {
+		return compactNativeError
+	}
+	result := status.Results[0]
+	benchmark := result.Benchmark
+	if result.ID != out.CandidateID || result.Role != "candidate" || result.Kind != "private-agent-response" ||
+		result.Label == "" || !result.Ready || result.Failure != "" || result.CandidateDisposition != "" ||
+		result.Idle != nil || result.Download != nil || result.Upload != nil || result.Response != nil ||
+		benchmark == nil || benchmark.Schema != 1 || benchmark.Measurement != HM.CandidatePrivateResponseMeasurement ||
+		benchmark.Endpoint != "" || benchmark.Attempts != HM.LatencyBenchmarkSamples || benchmark.Failed != 0 ||
+		!compactCompleteLatency(benchmark.Distribution, HM.LatencyBenchmarkSamples) ||
+		!compactCompletePositive(benchmark.TrimmedMean) || benchmark.TrimmedMean < benchmark.Distribution.Min ||
+		benchmark.TrimmedMean > benchmark.Distribution.Max {
+		return compactNativeError
+	}
+	return nil
+}
+
+func (o *compactCompleteNative) validateCandidateNative(value map[string]any) error {
+	owners, ownersOK := value["owners"].([]any)
+	sockets, socketsOK := value["sockets"].([]any)
+	if value["schema"] != 1 || value["joined"] != true || !ownersOK || !socketsOK || len(owners) != 1 || len(sockets) == 0 {
+		return compactNativeError
+	}
+	owner, ok := owners[0].(map[string]any)
+	if !ok || owner["id"] != 1 || owner["kind"] != "packet" || owner["role"] != "connected-local" ||
+		owner["candidate_id"] != o.candidatePair.id || owner["candidate_source_sha256"] != o.candidateSource ||
+		owner["pair_sha256"] != "" || owner["compare_pair"] != false ||
+		owner["factory_returned"] != true || owner["closed"] != true || owner["identity_changed"] != false ||
+		owner["private_streams"] != HM.LatencyBenchmarkSamples || owner["public_streams"] != 0 || owner["failed_streams"] != 0 {
+		return compactNativeError
+	}
+	options, ok := owner["options_sha256"].(string)
+	decoded, err := hex.DecodeString(options)
+	if !ok || err != nil || len(decoded) != sha256.Size {
+		return compactNativeError
+	}
+	var readBytes, writeBytes uint64
+	for i, item := range sockets {
+		row, ok := item.(map[string]any)
+		if !ok || row["id"] != i+1 || row["owner"] != 1 || row["remote_schema"] != 0 ||
+			row["prefix_source_sha256"] != o.chain.SourceSHA256() || row["prefix_config_sha256"] != o.chain.ConfigSHA256() ||
+			row["closed"] != true || row["original_dialer_joined"] != true || row["identity_changed"] != false {
+			return compactNativeError
+		}
+		sources, ok := row["retained_hysteria_sources"].([]string)
+		read, readOK := row["successful_read_bytes"].(uint64)
+		written, writeOK := row["successful_write_bytes"].(uint64)
+		if !ok || len(sources) != 1 || sources[0] != o.capture.Proofs[1].SourceSHA256 ||
+			!readOK || !writeOK {
+			return compactNativeError
+		}
+		if ^uint64(0)-readBytes < read || ^uint64(0)-writeBytes < written {
+			return compactNativeError
+		}
+		readBytes += read
+		writeBytes += written
+	}
+	if readBytes <= 0 || writeBytes <= 0 {
+		return compactNativeError
+	}
+	return nil
+}
+
+// Called only with the original close gate. A failed actual service join keeps
+// all owners for later cleanup; passive failure never clears native pointers.
+func (o *compactCompleteNative) closeCandidateContext(ctx context.Context) error {
+	if ctx == nil {
+		return compactNativeError
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if o.candidateService != nil {
+		if err := o.candidateService.CloseContext(ctx); err != nil {
+			return err
+		}
+		o.candidateServiceJoined = true
+	}
+	if o.candidateObservation && !o.candidateNativeJoined {
+		var err error
+		o.candidateNative, err = MM.QualificationCompactNativeJoined()
+		if err != nil {
+			return err
+		}
+		o.candidateNativeJoined = true
+	}
+	return ctx.Err()
+}
+
+// Reuse the current complete native owner. No temporary preparation, selected
+// execution, new chain, or active route replacement is created here.
+func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *qCompactNodePair, current func(context.Context) error) (compactCompleteCandidate, error) {
+	var out compactCompleteCandidate
+	if parent == nil || pair == nil || pair.local == nil || pair.mode != "wg" || current == nil {
+		return out, compactNativeError
+	}
+	operation, cancel := context.WithTimeout(parent, 120*time.Second)
+	defer cancel()
+	var err error
+	out.Before, err = o.Readback(operation)
+	if err != nil {
+		return out, err
+	}
+	if err := o.acquire(operation); err != nil {
+		return out, err
+	}
+	// Release this gate before polling. The same original gate is reacquired
+	// for successful retirement or by the enclosing failure cleanup.
+	held := true
+	defer func() {
+		if held {
+			<-o.closeGate
+		}
+	}()
+	o.mu.Lock()
+	admitted := o.measured && o.holds == 0 && !o.candidateCalled && !o.retiring.Load() &&
+		o.chain.ConnectedFinalCandidateResponseMode(1) == "wg"
+	if admitted {
+		o.candidateCalled = true
+	}
+	o.mu.Unlock()
+	if !admitted || current(operation) != nil {
+		return out, compactNativeError
+	}
+	revision, err := compactNonce()
+	if err != nil {
+		return out, err
+	}
+	inventory, err := json.Marshal(MM.NodeChainCandidateInventory{Schema: 1, Revision: revision,
+		Inputs: []string{pair.localInput}, ResponseMode: "wg"})
+	if err != nil {
+		return out, err
+	}
+	inventoryDigest := sha256.Sum256(inventory)
+	out.CandidateID, out.CandidateSource = pair.id, pair.local.SourceSHA256()
+	out.InventorySHA256 = hex.EncodeToString(inventoryDigest[:])
+	plan, err := o.chain.NewCandidatePlan(1, string(inventory))
+	clear(inventory)
+	if err != nil || plan == nil || plan.CandidateMode() != "wg" {
+		return out, errors.Join(err, compactNativeError)
+	}
+	metadata := plan.Metadata()
+	var captured struct {
+		Schema   int    `json:"schema"`
+		Capture  string `json:"capture_sha256"`
+		Position int    `json:"prefix_position"`
+		PrefixID string `json:"prefix_id"`
+		Source   string `json:"source_sha256"`
+		Config   string `json:"config_sha256"`
+		Targets  []struct {
+			ID     string `json:"id"`
+			Source string `json:"source_sha256"`
+		} `json:"targets"`
+		Measurement string `json:"measurement"`
+		Mode        string `json:"candidate_mode"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(metadata))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&captured) != nil || decoder.Decode(new(any)) != io.EOF ||
+		captured.Schema != 1 || captured.Capture == "" || captured.Capture != plan.CaptureSHA256() ||
+		captured.Position != 1 || captured.PrefixID != o.capture.Proofs[1].ProfileID ||
+		captured.Source != o.chain.SourceSHA256() || captured.Config != o.chain.ConfigSHA256() ||
+		captured.Measurement != HM.CandidatePrivateResponseMeasurement || captured.Mode != "wg" ||
+		len(captured.Targets) != 1 || captured.Targets[0].ID != out.CandidateID || captured.Targets[0].Source != out.CandidateSource {
+		return out, compactNativeError
+	}
+	o.mu.Lock()
+	o.candidatePlan, o.candidatePair, o.candidateProfile, o.candidateCurrent = plan, pair, pair.local, current
+	o.candidateID, o.candidateInput, o.candidateIdentity, o.candidateSource, o.candidateMetadata = pair.id, pair.localInput, pair.localIdentity, out.CandidateSource, metadata
+	o.mu.Unlock()
+	out.Metadata = json.RawMessage(metadata)
+	if err := MM.QualificationCompactNativeBegin(); err != nil {
+		return out, err
+	}
+	o.candidateObservation = true
+	// Retain the actual possibly partial service before checking its error.
+	o.candidateService, err = plan.NewMeasurementContext(operation, o)
+	if err != nil || o.candidateService == nil {
+		return out, errors.Join(err, compactNativeError)
+	}
+	nonce, err := compactNonce()
+	if err != nil || len(nonce) != 64 {
+		return out, errors.Join(err, compactNativeError)
+	}
+	out.Request, out.StartedAt = nonce[:32], time.Now().UnixMilli()
+	err = o.candidateService.StartContext(operation, out.Request, out.CandidateID)
+	<-o.closeGate
+	held = false
+	if err != nil {
+		return out, err
+	}
+	for {
+		status, err := o.readCandidateStatus(operation)
+		if err != nil || status.Request != out.Request || status.Failure != "" {
+			return out, errors.Join(err, compactNativeError)
+		}
+		if status.Complete && status.Drained {
+			break
+		}
+		gap := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-operation.Done():
+			err = operation.Err()
+		case <-gap.C:
+		}
+		gap.Stop()
+		if err != nil {
+			return out, err
+		}
+	}
+	out.Status, err = o.readCandidateStatus(operation)
+	if err != nil || o.validateCandidateStatus(out.Status, out) != nil {
+		return out, errors.Join(err, compactNativeError)
+	}
+	if err := o.CandidateInventoryCurrentContext(operation, plan.CaptureSHA256()); err != nil {
+		return out, err
+	}
+	if err := o.acquire(operation); err != nil {
+		return out, err
+	}
+	held = true
+	if o.retiring.Load() {
+		return out, compactNativeError
+	}
+	if err := o.closeCandidateContext(operation); err != nil {
+		return out, err
+	}
+	if err := o.validateCandidateNative(o.candidateNative); err != nil {
+		return out, err
+	}
+	// Observe the same selected graph after the candidate endpoint is retired.
+	out.After, err = o.Readback(operation)
+	if err != nil || out.Before.Chain.Identity != out.After.Chain.Identity ||
+		!reflect.DeepEqual(out.Before.Chain.Capture, out.After.Chain.Capture) ||
+		out.Before.TUN != out.After.TUN || out.Before.PlanCeiling != out.After.PlanCeiling ||
+		o.CandidateInventoryCurrentContext(operation, plan.CaptureSHA256()) != nil {
+		return out, errors.Join(err, compactNativeError)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.holds != 0 || o.retiring.Load() || operation.Err() != nil {
+		return out, compactNativeError
+	}
+	out.ServiceJoined, out.MeasurementHolds, out.Native = o.candidateServiceJoined, o.holds, o.candidateNative
+	o.candidateMeasured = true
+	return out, nil
+}
+
 func compactCompleteInterfacesEqual(before, after []net.Interface) bool {
 	if len(before) != len(after) {
 		return false
@@ -471,6 +796,14 @@ func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
 		return errors.Join(o.closeFailure, ctx.Err())
 	}
 	o.retiring.Store(true)
+	if err := o.closeCandidateContext(ctx); err != nil {
+		if ctx.Err() != nil || o.candidateService != nil && !o.candidateServiceJoined {
+			return err
+		}
+		// The actual service joined; retain passive evidence failure while
+		// continuing retirement of the original chain and Box.
+		o.closeFailure = errors.Join(o.closeFailure, err)
+	}
 	if o.service != nil {
 		if err := o.service.CloseContext(ctx); err != nil {
 			return err
@@ -558,6 +891,7 @@ func (o *compactCompleteNative) Retirement(ctx context.Context) (compactComplete
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if !o.nativeJoined || o.closeFailure != nil || !o.measured || !o.readyObserved ||
+		!o.candidateMeasured || !o.candidateServiceJoined || !o.candidateNativeJoined ||
 		o.holds != 0 || !o.deny.Load() || !o.retiring.Load() ||
 		!o.retirement.ServiceJoined || !o.retirement.ChainJoined || !o.retirement.BoxJoined ||
 		!o.retirement.TUNRetired || !o.retirement.NamespaceIdentityUnchanged || !o.retirement.NetworkRestored ||
@@ -570,3 +904,4 @@ func (o *compactCompleteNative) Retirement(ctx context.Context) (compactComplete
 }
 
 var _ MM.NodeChainMeasurementOwner = (*compactCompleteNative)(nil)
+var _ MM.NodeChainCandidateOwner = (*compactCompleteNative)(nil)

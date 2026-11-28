@@ -131,7 +131,8 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 	}
 	measurement := c.CandidatePrefixMeasurement(position)
 	if responseMode != "" {
-		if connectedFinalResponse || c.candidateNativeResponseModeAt(position) != responseMode {
+		if connectedFinalResponse || c.candidateNativeResponseModeAt(position) != responseMode ||
+			prepared && c.PreparedCandidateResponseMode(position) != responseMode {
 			return nil, nodeChainCandidatePreparationError
 		}
 		measurement = hopmeasure.CandidatePrivateResponseMeasurement
@@ -597,7 +598,7 @@ func (p *NodeChainCandidatePlan) validate() error {
 		p.prefix.Position < 0 || p.prefix.Position >= len(p.chain.proofs) || p.prefix != p.chain.proofs[p.prefix.Position] {
 		return errors.New("candidate plan changed its sealed original capture")
 	}
-	if p.preparedNativeResponse && p.responseMode == "" {
+	if p.preparedNativeResponse && (p.responseMode == "" || p.chain.PreparedCandidateResponseMode(p.prefix.Position) != p.responseMode) {
 		return nodeChainCandidatePreparationError
 	}
 	if p.connectedFinalResponse && (p.multiple != nil || p.measurement != hopmeasure.CandidatePrivateResponseMeasurement || !p.chain.connectedFinalResponsePrefix(p.prefix.Position)) {

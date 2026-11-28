@@ -1409,7 +1409,7 @@ def ordered_physical_baseline(topology,deadline):
                    row.get('scope')=='link']
         ordered_require(not any(row.get('dadfailed') for row in addresses),
                         'Original physical IPv6 address failed duplicate detection')
-        routes=read(['ip','-6','-j','route','show','table','local','dev','smartphy'])
+        routes=read(['ip','-6','-j','route','show','table','local'])
         ready=bool(addresses) and not any(row.get('tentative') for row in addresses)
         matched=[]
         for address in addresses:

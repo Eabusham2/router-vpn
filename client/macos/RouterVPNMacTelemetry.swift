@@ -1415,6 +1415,18 @@ private enum RouterVPNOrderedCandidateDisplay {
             nodes[i]["id"] == prefix["id"] as? String && nodes[i]["mode"] == prefix["mode"] as? String
         }
     }
+    // This exception belongs only to a fresh connected Local final catalog.
+    // Saved/draft preparation and other final transports keep their own gates.
+    static func connectedHysteriaFinal(_ value: [String:Any], position: Int) -> Bool {
+        guard position == 1, value["scope"] == nil, value["origin"] == nil,
+              value["candidate_mode"] as? String == "wg", pairedFinalEnvelope(value,position:position),
+              let prefixes=value["prefixes"] as? [[String:Any]], prefixes.count == 2,
+              number(prefixes[0],"position") == 0,
+              ["wg","awg2-fast","awg2-strong"].contains(prefixes[0]["mode"] as? String ?? ""),
+              number(prefixes[1],"position") == 1, prefixes[1]["mode"] as? String == "hysteria2",
+              prefixes[1]["measurement"] as? String == "routed-candidate-response" else { return false }
+        return true
+    }
     static func pairedFinalPath(_ choice: [String:Any], path: [[String:String]]?, view: [String:Any], position: Int) -> Bool {
         guard (0...6).contains(position), let prefixes=view["prefixes"] as? [[String:Any]], prefixes.count == position+1,
               let original=view["original_final"] as? [String:String], let path, path.count == position+2, choice["kind"] as? String == "router-vpn", let id=choice["id"] as? String,
@@ -1430,7 +1442,9 @@ private enum RouterVPNOrderedCandidateDisplay {
             } else {
                 let prefix=prefixes[i]
                 guard number(prefix,"position") == Double(i), let mode=prefix["mode"] as? String,
-                      ["wg","awg2-fast","awg2-strong"].contains(mode), node["mode"] == mode, nodeID == prefix["id"] as? String else { return false }
+                      (["wg","awg2-fast","awg2-strong"].contains(mode) ||
+                        i == 1 && mode == "hysteria2" && connectedHysteriaFinal(view,position:position)),
+                      node["mode"] == mode, nodeID == prefix["id"] as? String else { return false }
             }
         }
         return true
@@ -1845,6 +1859,7 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
             receipts[id]=result
         }
     }
+    private var initialCatalogRequest = false
     private var savedProfileID = "", savedProfileName = ""
     private var savedNativeDown = false
     private var savedAdmitted = false
@@ -1937,7 +1952,18 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
             save.isEnabled = !namedFinal || RouterVPNOrderedCandidateDisplay.savesMeasuredFinal(rows[table.selectedRow], draft: draft, position: position, metric: measurement, view: view ?? [:])
         }
     }
-    @objc private func capture(){guard request==nil,!pendingDrain else{return};position=prefix.selectedItem?.representedObject as? Int ?? position;view=nil;receipt=nil;receipts=[:];savedProfileID="";savedProfileName="";savedNativeDown=false;send("catalog",path:endpoint+"/catalog?prefix_position=\(position)"+catalogSuffix,body:draft)}
+    @objc private func capture(){
+        guard request==nil,!pendingDrain else{return}
+        if !savedPath && draft == nil && generation != 0 && prefix.selectedItem == nil {
+            status.stringValue="Reopen this chooser to capture the original connected prefix."
+            return
+        }
+        position=prefix.selectedItem?.representedObject as? Int ?? position
+        initialCatalogRequest = !savedPath && draft == nil && generation == 0
+        let requested = initialCatalogRequest ? "initial" : String(position)
+        view=nil;receipt=nil;receipts=[:];savedProfileID="";savedProfileName="";savedNativeDown=false
+        send("catalog",path:endpoint+"/catalog?prefix_position="+requested+catalogSuffix,body:draft)
+    }
     @objc private func measure(){
         controls();guard test.isEnabled,let view else{return};guard let expires=RouterVPNOrderedCandidateDisplay.number(view,"expires_at"),expires>Date().timeIntervalSince1970*1000 else{status.stringValue="The catalog expired. Capture this prefix again before testing.";return};let ids=table.selectedRowIndexes.compactMap{rows.indices.contains($0) ? rows[$0]["id"] as? String:nil};guard !ids.isEmpty else{status.stringValue="Select at least one candidate row.";return}
         if savedPath {guard let lease=MacViaEntryCandidateReservation.shared.acquire() else{status.stringValue="Another candidate transaction still owns editing; finish its Save or Cancel first.";return};editLease=lease}
@@ -2016,6 +2042,17 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
         controls()
     }
     private func receive(_ value:[String:Any],action:String)throws {
+        var position=self.position
+        if initialCatalogRequest {
+            guard action == "catalog", !savedPath, draft == nil,
+                  value["scope"] == nil, value["origin"] == nil,
+                  let resolved=RouterVPNOrderedCandidateDisplay.number(value,"prefix_position"),
+                  resolved == 0 || resolved == 1 &&
+                    RouterVPNOrderedCandidateDisplay.connectedHysteriaFinal(value,position:1) else {
+                throw Self.issue("Initial discovery did not return its original connected prefix.")
+            }
+            position=Int(resolved)
+        }
         let packetMode=action == "catalog" ? ["wg","awg2-fast","awg2-strong"].contains(value["candidate_mode"] as? String ?? "") && value["original_final"] == nil :
             ["wg","awg2-fast","awg2-strong"].contains(view?["candidate_mode"] as? String ?? "") && view?["original_final"] == nil
         let preparedMode=(packetMode || isAppend) && (savedPath || draft != nil)
@@ -2215,6 +2252,7 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
                     throw Self.issue("The original route is missing from this candidate catalog.")
                 }
             }
+            self.position=position;initialCatalogRequest=false
             view=value;choices=candidates;rows=candidates;receipts=[:];prefix.removeAllItems();for item in value["prefixes"] as? [[String:Any]] ?? [] {guard let p=RouterVPNOrderedCandidateDisplay.number(item,"position") else{continue};prefix.addItem(withTitle:"After node \(Int(p)+1) · \(item["name"] as? String ?? "") · \(item["mode"] as? String ?? "")");prefix.lastItem?.representedObject=Int(p);if Int(p)==position{prefix.select(prefix.lastItem)}};table.reloadData()
             status.stringValue=isExecutionAppend ? "Each candidate retains its own Server or Compare execution. Compare uses the same last-node and HTTPS target, then the winner must complete 50 fresh private responses. The original draft stays Local.":isAppend ? (value["candidate_kind"] as? String == "external" ? "Measure 50 verified public HTTPS responses through this incomplete prefix. Choose appends only after native DOWN.":"Measure 50 authenticated responses through this incomplete prefix. Choose appends only after native DOWN. Select a real final before saving a connection."):preparedMode ? "Measure 50 authenticated responses through the selected prefix. The route closes before a replacement can be used or saved.":packetMode ? "Measure 50 authenticated responses through a candidate tunnel. Save replaces this intermediate node and retains the complete prefix and suffix.":value["original_final"] != nil ?
                 "Measure 50 authenticated responses through the captured Local prefix. Save replaces only the final node in a separate profile for the next connection.":

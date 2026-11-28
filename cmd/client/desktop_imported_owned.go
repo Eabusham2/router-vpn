@@ -226,8 +226,8 @@ func (a *app) desktopOwnedNodeCurrentFor(ctx context.Context, launch *desktopNod
 	if launch != nil && launch.ownedNode != nil && (launch.ownedNode.imported != nil || launch.ownedNode.chain != nil || launch.ownedNode.candidatePrefix != nil) {
 		return a.desktopOwnedNodeCurrentContext(ctx, launch, processRequired)
 	}
-	if !a.desktopOwnedNodeCurrent(launch, processRequired) {
-		return errors.New("native startup lost its captured process or source")
+	if err := a.desktopOwnedNodeCurrentError(launch, processRequired); err != nil {
+		return err
 	}
 	return ctx.Err()
 }

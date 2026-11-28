@@ -80,10 +80,35 @@ func desktopFinalResponseMembers(members []desktopNodeChainMember, execution str
 	return true
 }
 
+// This public proposal describes only the existing complete Local HY2 owner.
+// The connected catalog still supplies its exact native source and candidate
+// protocol. Dormant preparation retains its separate native admission.
+func desktopConnectedHysteriaWGFinalMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
+	if execution != "local" || len(members) != 3 || position != 1 || mode != "wg" ||
+		!mobilemultihop.NodeChainPrefixMode(members[0].Mode) || members[1].Mode != "hysteria2" || members[2].Mode != "wg" ||
+		candidate.External != nil || candidate.NodeKind != "" && candidate.NodeKind != "router-vpn" ||
+		candidate.StartLayer != "" && candidate.StartLayer != "off" {
+		return false
+	}
+	address, err := netip.ParseAddr(members[1].Profile.Endpoint)
+	if err != nil || address.Zone() != "" || address.Is4In6() || address.IsUnspecified() || address.IsMulticast() {
+		return false
+	}
+	for _, member := range members {
+		if member.Profile.External != nil || member.Profile.NodeKind != "" && member.Profile.NodeKind != "router-vpn" ||
+			member.Profile.StartLayer != "" && member.Profile.StartLayer != "off" || member.Profile.ID == candidate.ID ||
+			candidate.NodeProofID != "" && member.Profile.NodeProofID == candidate.NodeProofID {
+			return false
+		}
+	}
+	return true
+}
+
 // Packet successor proposals retain every original suffix member. This source
 // classifier grants no native or dormant measurement authority.
 func desktopConnectedResponseMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
-	if desktopFinalResponseMembers(members, execution, position, candidate, mode) {
+	if desktopFinalResponseMembers(members, execution, position, candidate, mode) ||
+		desktopConnectedHysteriaWGFinalMembers(members, execution, position, candidate, mode) {
 		return true
 	}
 	return execution == "local" && desktopPacketResponseMembers(members, position, candidate, mode)

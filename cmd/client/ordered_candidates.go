@@ -209,8 +209,12 @@ func (a *app) orderedCandidateCatalog(w http.ResponseWriter, r *http.Request) {
 	if len(positions) == 1 {
 		rawPosition = positions[0]
 	}
+	initial := rawPosition == "initial"
 	position, err := strconv.Atoi(rawPosition)
-	if !validIntent || len(query) != 1 || len(positions) != 1 || err != nil || strconv.Itoa(position) != rawPosition || position < 0 || position >= mobilemultihop.NodeChainExtendedLocalMaximumNodes {
+	if initial {
+		position, err = 0, nil
+	}
+	if !validIntent || len(query) != 1 || len(positions) != 1 || err != nil || !initial && strconv.Itoa(position) != rawPosition || position < 0 || position >= mobilemultihop.NodeChainExtendedLocalMaximumNodes {
 		http.Error(w, "choose an exact connected prefix position", 400)
 		return
 	}
@@ -221,6 +225,16 @@ func (a *app) orderedCandidateCatalog(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return
+	}
+	if initial {
+		// Initial discovery is explicit. Never redirect an exact numeric request
+		// or infer an active graph from a selected editor/profile description.
+		launch := identity.Ordered.launch
+		members := launch.chain.selection.Nodes
+		if len(members) == 3 && mobilemultihop.NodeChainPrefixMode(members[0].Mode) &&
+			members[1].Mode == "hysteria2" && members[2].Mode == "wg" && desktopConnectedFinalCandidateMode(launch, 1) == "wg" {
+			position = 1
+		}
 	}
 	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
 		http.Error(w, err.Error(), 408)

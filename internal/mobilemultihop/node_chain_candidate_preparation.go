@@ -195,7 +195,11 @@ func newNodeChainCandidatePreparationOwned(original *NodeChain, typed *nodeChain
 // PreparedCandidateResponseMode describes an original complete Local source.
 // Executing it requires the separate, closed preparation and its own native owner.
 func (c *NodeChain) PreparedCandidateResponseMode(position int) string {
-	return c.candidateNativeResponseModeAt(position)
+	// A connected HY2 prefix has no temporary closed-prefix owner here.
+	if mode := c.nativeFinalCandidateMode(position); mode != "" {
+		return mode
+	}
+	return c.ConnectedPacketSuccessorCandidateMode(position)
 }
 
 func (c *NodeChain) PreparedCandidateInputFitsSource(position int, input string) bool {

@@ -70,6 +70,23 @@ func (owner *desktopNodeProcessOwner) observe(waiter desktopNodeProcessWaiter) {
 	}()
 }
 
+// Read only the original wait result if its retained observer has already
+// completed. This neither waits nor grants process or cleanup admission.
+func (owner *desktopNodeProcessOwner) observedExitError(cause error) error {
+	if cause == nil || owner == nil || owner.waitDone == nil {
+		return cause
+	}
+	select {
+	case <-owner.waitDone:
+		if owner.waitErr != nil {
+			return errors.Join(cause, owner.waitErr, errors.New("original native process exit observation failed"))
+		}
+		return errors.Join(cause, errors.New("original native process exited with code "+strconv.FormatUint(uint64(owner.waitCode), 10)))
+	default:
+		return cause
+	}
+}
+
 func (owner *desktopNodeProcessOwner) Started() bool {
 	return owner != nil && owner.started
 }
@@ -82,7 +99,7 @@ func (owner *desktopNodeProcessOwner) Alive() error {
 		return err
 	}
 	if err := owner.child.Alive(); err != nil {
-		return err
+		return owner.observedExitError(err)
 	}
 	if owner.retiring.Load() {
 		return errors.New("the captured native Node process is retiring")
@@ -110,7 +127,7 @@ func (owner *desktopNodeProcessOwner) AliveContext(ctx context.Context) error {
 		return err
 	}
 	if err := child.AliveContext(ctx); err != nil {
-		return err
+		return owner.observedExitError(err)
 	}
 	if owner.retiring.Load() {
 		return errors.New("captured native process is retiring")

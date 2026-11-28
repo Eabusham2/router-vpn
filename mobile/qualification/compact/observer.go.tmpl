@@ -83,6 +83,9 @@ func compactObserveOwner(request nativePacketRequest, dialer *candidatePacketDia
 		if q.self == q && q.prepared != nil && q.plan != nil && q.plan.appendSource != nil && q.plan.chain == nil {
 			row.role = "local"
 		}
+		if compactConnectedCandidateObservation(q) {
+			row.role = "connected-local"
+		}
 		if q.appendHysteria != nil {
 			row.compare = q.appendHysteria.grant != nil
 		}
@@ -102,6 +105,16 @@ func compactObserveOwner(request nativePacketRequest, dialer *candidatePacketDia
 	o.owners = append(o.owners, row)
 	o.byDialer[dialer] = row
 	return row
+}
+
+// This passive classification reads only the original complete capture. It
+// never asks the native owner for permission or changes a request's authority.
+func compactConnectedCandidateObservation(q *NodeChainCandidatePacketRequest) bool {
+	return q != nil && q.self == q && q.engine != nil && q.prepared == nil && q.preparedReader == nil &&
+		q.appendHysteria == nil && q.selected == nil && q.plan != nil && q.plan == q.engine.plan &&
+		q.plan.chain != nil && q.plan.chain == q.engine.active && q.plan.appendSource == nil &&
+		!q.plan.preparedNativeResponse && q.plan.responseMode == "wg" &&
+		q.plan.chain.connectedHysteriaWGFinalCandidate(q.plan.prefix.Position)
 }
 func qualificationPacketObserveConstructed(e *nativePacketCandidate) {
 	o := &compactNativeObservation
@@ -253,6 +266,15 @@ func qualificationObserveNativeMessageSocket(d *candidatePacketDialer, s *candid
 			prefix = q.plan.appendSource
 			if prefix != nil {
 				_, r.schema, _ = nodeChainPrefixExecutionSchemas(prefix.nodes, q.plan.responseMode)
+			} else if owner.role == "connected-local" && compactConnectedCandidateObservation(q) {
+				// There is no remote wire schema. Bind the original complete
+				// capture and its retained HY2 source, not an append descriptor.
+				r.prefix, r.config = q.plan.chain.SourceSHA256(), q.plan.chain.ConfigSHA256()
+				for _, n := range q.plan.chain.nodes[:q.plan.prefix.Position+1] {
+					if n != nil && n.mode == "hysteria2" {
+						r.hysteria = append(r.hysteria, n.source)
+					}
+				}
 			}
 		}
 	case *NodeChainServerPrefixCandidatePacketRequest:

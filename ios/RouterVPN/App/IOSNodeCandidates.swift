@@ -284,7 +284,8 @@ private final class IOSCandidateReply: @unchecked Sendable {
               IOSCandidateCatalogPublication.isDigest(info.source_sha256), IOSCandidateCatalogPublication.isDigest(info.config_sha256),
               (2...8).contains(info.proofs.count) || info.proofs.count == binding.identity.hopMeasurementRows && IOSMultihopNodeSelection.extendedOriginalModes(info.proofs.map(\.mode), execution: info.requested_execution ?? "local"), info.proofs.enumerated().allSatisfy({ $0.offset == $0.element.position }) else { throw IOSNodeCandidateResult.issue() }
         let packetPrefixes = info.proofs.filter { $0.packetSuccessorResponse(in: info.proofs) }
-        if !packetPrefixes.isEmpty {
+        let hysteriaFinal = info.proofs.contains { $0.connectedHysteriaWGFinalResponse(in: info.proofs) }
+        if !packetPrefixes.isEmpty || hysteriaFinal {
             guard info.requested_execution == nil, info.execution == nil,
                   packetPrefixes.allSatisfy({ $0.supported(in: info.proofs) }),
                   info.response_source_nodes == info.proofs.map({ IOSNodeCandidateResponseNode(id: $0.profile_id, mode: $0.mode) }) else { throw IOSNodeCandidateResult.issue() }

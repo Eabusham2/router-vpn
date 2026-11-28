@@ -14,7 +14,7 @@ typedef struct {
     guint poll;
     int phase,position;
     char request[33],saved_profile[161];
-    gboolean pending,cancel_wanted,close_wanted,closed,held,saved_path,saved_prefix,saved_admitted,final_save;
+    gboolean pending,cancel_wanted,close_wanted,closed,held,saved_path,saved_prefix,saved_admitted,final_save,initial_catalog;
     gint64 retry;
 } LinuxOrderedCandidates;
 static gboolean linux_oc_view_fresh(JsonObject*o,gint64 now){double expires=linux_ec_number(o,"expires_at");return isfinite(expires)&&expires>now;}
@@ -85,6 +85,22 @@ static gboolean linux_oc_paired_final_draft(JsonObject *view, JsonObject *draft,
     }
     return TRUE;
 }
+/* Discovery only: selecting this advertised row still needs a fresh catalog. */
+static gboolean linux_oc_connected_hysteria_prefixes(JsonObject *view) {
+    JsonArray *prefixes=linux_ec_array(view,"prefixes");
+    if (linux_ec_member(view,"scope") || linux_ec_member(view,"origin") ||
+        (linux_ec_member(view,"requested_execution") && strcmp(linux_ec_string(view,"requested_execution"),"local")) ||
+        !prefixes || json_array_get_length(prefixes)!=2) return FALSE;
+    JsonObject *entry=linux_oc_root(json_array_get_element(prefixes,0));
+    JsonObject *middle=linux_oc_root(json_array_get_element(prefixes,1));
+    return linux_ec_number(entry,"position")==0 && linux_oc_packet_mode(linux_ec_string(entry,"mode")) &&
+        linux_ec_number(middle,"position")==1 && !strcmp(linux_ec_string(middle,"mode"),"hysteria2") &&
+        !strcmp(linux_ec_string(middle,"measurement"),"routed-candidate-response");
+}
+static gboolean linux_oc_connected_hysteria_final(JsonObject *view, int position) {
+    return position==1 && !strcmp(linux_ec_string(view,"candidate_mode"),"wg") &&
+        linux_oc_paired_final_envelope(view,position) && linux_oc_connected_hysteria_prefixes(view);
+}
 static gboolean linux_oc_paired_final_path(JsonObject *view, JsonObject *choice, JsonArray *path, int position) {
     JsonArray *prefixes=linux_ec_array(view,"prefixes");
     const char *id=linux_ec_string(choice,"id");
@@ -103,7 +119,8 @@ static gboolean linux_oc_paired_final_path(JsonObject *view, JsonObject *choice,
             continue;
         }
         JsonObject *prefix=linux_oc_root(json_array_get_element(prefixes,i));
-        if (linux_ec_number(prefix,"position")!=i || !linux_oc_packet_mode(linux_ec_string(prefix,"mode")) ||
+        gboolean retained_hysteria=i==1 && !strcmp(mode,"hysteria2") && linux_oc_connected_hysteria_final(view,position);
+        if (linux_ec_number(prefix,"position")!=i || (!linux_oc_packet_mode(linux_ec_string(prefix,"mode")) && !retained_hysteria) ||
             strcmp(node_id,linux_ec_string(prefix,"id")) || strcmp(mode,linux_ec_string(prefix,"mode"))) return FALSE;
     }
     return TRUE;
@@ -763,6 +780,8 @@ static const char*linux_oc_scope(LinuxOrderedCandidates*s){
     if(!strcmp(requested,"server")||!strcmp(requested,"auto"))return "draft-complete-selected";
     return s->saved_prefix?"saved-prefix-local":"saved-complete-local";}
 static char*linux_oc_catalog_path(LinuxOrderedCandidates*s){
+    if (s->initial_catalog && !s->saved_path && !s->draft)
+        return g_strdup_printf("%s/catalog?prefix_position=initial&server_response=true",linux_oc_base(s));
     gboolean server = !s->saved_path || !strcmp(linux_oc_scope(s),"draft-complete-selected");
     return g_strdup_printf("%s/catalog?prefix_position=%d%s%s%s",linux_oc_base(s),s->position,
         s->saved_prefix?"&scope=":"",s->saved_prefix?linux_oc_scope(s):"",server?"&server_response=true":"");
@@ -1008,6 +1027,16 @@ static void linux_oc_rows(LinuxOrderedCandidates*s,gboolean measured){
     if(selected[0]){GtkTreeIter iter;gboolean valid=gtk_tree_model_get_iter_first(GTK_TREE_MODEL(s->store),&iter);while(valid){gchar*id=NULL;gtk_tree_model_get(GTK_TREE_MODEL(s->store),&iter,1,&id,-1);if(g_strcmp0(id,selected)==0)gtk_tree_selection_select_iter(gtk_tree_view_get_selection(GTK_TREE_VIEW(s->table)),&iter);g_free(id);valid=gtk_tree_model_iter_next(GTK_TREE_MODEL(s->store),&iter);}}g_free(selected);
 }
 static gboolean linux_oc_receive(LinuxOrderedCandidates*s,JsonObject*o,int phase){
+    if (s->initial_catalog) {
+        double position=linux_ec_number(o,"prefix_position"), expires=linux_ec_number(o,"expires_at");
+        JsonArray *choices=linux_ec_array(o,"candidates");
+        if (phase!=1 || s->saved_path || s->draft || linux_ec_member(o,"scope") || linux_ec_member(o,"origin") ||
+            (position!=0 && position!=1) || (position==1 && !linux_oc_connected_hysteria_final(o,1)) ||
+            !linux_oc_catalog_measurement(o,(int)position) || !linux_ec_token(linux_ec_string(o,"view_token"),64) ||
+            !isfinite(expires) || expires<=g_get_real_time()/1000 || !choices || !json_array_get_length(choices)) return FALSE;
+        s->position=(int)position;
+        s->initial_catalog=FALSE;
+    }
     JsonObject *prior = linux_oc_root(s->view), *draft_source = linux_oc_root(s->draft_source);
     JsonNode *mode=linux_ec_member(o,"candidate_mode"), *prior_mode=linux_ec_member(prior,"candidate_mode");
     JsonNode *original=linux_ec_member(o,"original_final");
@@ -1259,7 +1288,8 @@ static gboolean linux_oc_receive(LinuxOrderedCandidates*s,JsonObject*o,int phase
              * for this prefix. The returned final transport and path must validate. */
             gboolean packet_response=linux_ec_member(o,"candidate_mode")&&linux_oc_packet_mode(linux_ec_string(p,"mode"))&&
                 !strcmp(linux_ec_string(p,"measurement"),append_mode?linux_ec_string(o,"measurement"):"routed-candidate-response");
-            if(!isfinite(value)||value<0||value>=96||floor(value)!=value||(!linux_oc_prefix_measurement(p)[0]&&!packet_response))continue;
+            gboolean connected_hysteria=!s->saved_path&&!s->draft&&value==1&&linux_oc_connected_hysteria_prefixes(o);
+            if(!isfinite(value)||value<0||value>=96||floor(value)!=value||(!linux_oc_prefix_measurement(p)[0]&&!packet_response&&!connected_hysteria))continue;
             char*id=g_strdup_printf("%d",(int)value),*name=g_strdup_printf("After node %d · %s · %s",(int)value+1,linux_ec_string(p,"name"),linux_ec_string(p,"mode"));
             gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(s->prefix),id,name);if((int)value==s->position)gtk_combo_box_set_active_id(GTK_COMBO_BOX(s->prefix),id);g_free(id);g_free(name);
         }
@@ -1467,7 +1497,7 @@ static void linux_oc_selection(GtkTreeSelection*selection,gpointer data){
 }
 static void linux_oc_action(GtkButton*button,gpointer data){
     LinuxOrderedCandidates*s=data;int action=GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button),"ordered-candidate-action"));if(action==3){linux_oc_cancel(s);return;}if(action==5){gtk_window_close(GTK_WINDOW(s->dialog));return;}if(s->job||(s->pending&&action!=4&&action!=6))return;
-    if(action==1){const char*chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(s->prefix));if(chosen)s->position=atoi(chosen);char*path=linux_oc_catalog_path(s);linux_oc_send(s,1,path,s->draft);g_free(path);return;}
+    if(action==1){const char*chosen=gtk_combo_box_get_active_id(GTK_COMBO_BOX(s->prefix));if(!s->saved_path&&!s->draft&&!chosen){gtk_label_set_text(GTK_LABEL(s->status),"Reopen this chooser to capture the original connected prefix.");return;}s->initial_catalog=FALSE;if(chosen)s->position=atoi(chosen);char*path=linux_oc_catalog_path(s);linux_oc_send(s,1,path,s->draft);g_free(path);return;}
     if(action==2){linux_oc_controls(s);if(!gtk_widget_get_sensitive(s->test))return;if(!linux_oc_view_fresh(linux_oc_root(s->view),g_get_real_time()/1000)){gtk_label_set_text(GTK_LABEL(s->status),"The catalog expired. Capture this prefix again before testing.");return;}if(!s->view||gtk_tree_selection_count_selected_rows(gtk_tree_view_get_selection(GTK_TREE_VIEW(s->table)))<1){gtk_label_set_text(GTK_LABEL(s->status),"Select at least one candidate row.");return;}if(!routervpn_require_mutation_idle(s->app,s->saved_path?"testing a saved Local path":"testing connected prefix candidates"))return;char*uuid=g_uuid_string_random();guint n=0;for(char*p=uuid;*p;p++)if(*p!='-')s->request[n++]=*p;s->request[n]=0;s->selected_epoch=0;s->selected_winner[0]=0;g_free(uuid);char*body=linux_oc_body(s,2);if(s->receipt){json_node_free(s->receipt);s->receipt=NULL;}s->pending=TRUE;s->cancel_wanted=FALSE;s->saved_admitted=FALSE;linux_oc_hold(s,TRUE);linux_oc_send(s,2,linux_oc_base(s),body);g_free(body);return;}
     if(action==6){
         linux_oc_controls(s);
@@ -1491,7 +1521,7 @@ static void linux_ordered_candidates_open_source(App*app,gboolean saved_path,gbo
         }
         gtk_widget_destroy(old->dialog);
     }
-    LinuxOrderedCandidates*s=g_new0(LinuxOrderedCandidates,1);s->app=app;s->draft=g_strdup(draft);s->draft_source=draft?json_from_string(draft,NULL):NULL;s->position=position;g_weak_ref_init(&s->editor,editor);s->saved_path=saved_path;s->saved_prefix=saved_prefix;s->dialog=gtk_window_new(GTK_WINDOW_TOPLEVEL);gtk_window_set_title(GTK_WINDOW(s->dialog),draft?"Measure the next hop":saved_prefix?"Test saved prefix":saved_path?"Test saved Local path":"Candidates through connected prefix");gtk_window_set_transient_for(GTK_WINDOW(s->dialog),editor?editor:GTK_WINDOW(app->window));if(editor)gtk_window_set_modal(GTK_WINDOW(s->dialog),TRUE);gtk_window_set_destroy_with_parent(GTK_WINDOW(s->dialog),TRUE);gtk_window_set_default_size(GTK_WINDOW(s->dialog),820,560);
+    LinuxOrderedCandidates*s=g_new0(LinuxOrderedCandidates,1);s->app=app;s->draft=g_strdup(draft);s->draft_source=draft?json_from_string(draft,NULL):NULL;s->position=position;g_weak_ref_init(&s->editor,editor);s->saved_path=saved_path;s->saved_prefix=saved_prefix;s->initial_catalog=!saved_path&&!draft;s->dialog=gtk_window_new(GTK_WINDOW_TOPLEVEL);gtk_window_set_title(GTK_WINDOW(s->dialog),draft?"Measure the next hop":saved_prefix?"Test saved prefix":saved_path?"Test saved Local path":"Candidates through connected prefix");gtk_window_set_transient_for(GTK_WINDOW(s->dialog),editor?editor:GTK_WINDOW(app->window));if(editor)gtk_window_set_modal(GTK_WINDOW(s->dialog),TRUE);gtk_window_set_destroy_with_parent(GTK_WINDOW(s->dialog),TRUE);gtk_window_set_default_size(GTK_WINDOW(s->dialog),820,560);
     GtkWidget*box=gtk_box_new(GTK_ORIENTATION_VERTICAL,10);gtk_container_set_border_width(GTK_CONTAINER(box),16);gtk_container_add(GTK_CONTAINER(s->dialog),box);
     s->note=gtk_label_new("Capture a prefix to see the available measurement. Each scored candidate requires 50 fresh samples through the selected route.");gtk_label_set_line_wrap(GTK_LABEL(s->note),TRUE);gtk_label_set_max_width_chars(GTK_LABEL(s->note),90);gtk_box_pack_start(GTK_BOX(box),s->note,FALSE,FALSE,0);
     s->prefix=gtk_combo_box_text_new();gtk_box_pack_start(GTK_BOX(box),s->prefix,FALSE,FALSE,0);s->store=gtk_list_store_new(5,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_STRING,G_TYPE_POINTER,G_TYPE_DOUBLE);gtk_tree_sortable_set_sort_func(GTK_TREE_SORTABLE(s->store),4,linux_oc_compare,NULL,NULL);s->table=gtk_tree_view_new_with_model(GTK_TREE_MODEL(s->store));gtk_tree_selection_set_mode(gtk_tree_view_get_selection(GTK_TREE_VIEW(s->table)),GTK_SELECTION_MULTIPLE);

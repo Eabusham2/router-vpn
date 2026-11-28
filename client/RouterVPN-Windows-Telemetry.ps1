@@ -792,7 +792,17 @@ function TestOrderedCandidatePairedFinalDraft($S,$Value){
  }
  return $true
 }
-function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position){
+function TestOrderedCandidateConnectedHysteriaWGFinal($View,[int]$Position){
+ if($Position -ne 1 -or -not(TestOrderedCandidatePairedFinalEnvelope $View $Position) -or
+    (ExternalComparisonValue $View 'candidate_mode') -cne 'wg'){return $false}
+ $fields=if($View -is [Collections.IDictionary]){$View.Keys}else{$View.PSObject.Properties.Name}
+ foreach($field in @('scope','origin','proof_scope','application_open','dns_open')){if($field -cin $fields){return $false}}
+ $prefixes=ExternalComparisonValue $View 'prefixes'
+ return $prefixes -is [array] -and $prefixes.Count -eq 2 -and
+    (OrderedCandidateNumber $prefixes[0] 'position') -eq 0 -and (OrderedCandidateNumber $prefixes[1] 'position') -eq 1 -and
+    $prefixes[0].mode -cin @('wg','awg2-fast','awg2-strong') -and $prefixes[1].mode -ceq 'hysteria2'
+}
+function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position,[bool]$Connected=$false){
  $prefixes=$View.prefixes;$id=ExternalComparisonValue $Choice 'id'
  if($Position -lt 0 -or $Position -gt 6 -or $prefixes -isnot [array] -or $prefixes.Count -ne $Position+1 -or
     $Path -isnot [array] -or $Path.Count -ne $Position+2 -or $Choice.kind -cne 'router-vpn' -or
@@ -800,23 +810,24 @@ function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position)
  $fields=if($Choice -is [Collections.IDictionary]){$Choice.Keys}else{$Choice.PSObject.Properties.Name}
  if('draft_action' -cin $fields -or 'draft_path' -cin $fields -or
     ('proposal_action' -cin $fields -and $Choice.proposal_action -cne 'save-final-profile')){return $false}
+ $hysteria=$Connected -and (TestOrderedCandidateConnectedHysteriaWGFinal $View $Position)
  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i -lt $Path.Count;$i++){
   $node=$Path[$i];$keys=if($node -is [Collections.IDictionary]){$node.Keys}else{$node.PSObject.Properties.Name}
   if(@($keys).Count -ne 2 -or 'id' -cnotin $keys -or 'mode' -cnotin $keys -or $node.mode -isnot [string] -or $node.id -ceq $View.original_final.id -or $node.id -isnot [string] -or $node.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or -not $ids.Add($node.id)){return $false}
   if($i -eq $Position+1){if($node.id -cne $id -or $node.mode -cne $View.candidate_mode){return $false};continue}
   $prefix=$prefixes[$i]
-  if((OrderedCandidateNumber $prefix 'position') -ne $i -or $prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -or
+  if((OrderedCandidateNumber $prefix 'position') -ne $i -or ($prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -and -not($hysteria -and $i -eq 1)) -or
      $node.id -cne $prefix.id -or $node.mode -cne $prefix.mode){return $false}
  }
  return $true
 }
-function TestOrderedCandidatePairedFinalCatalog($Value,[int]$Position){
+function TestOrderedCandidatePairedFinalCatalog($Value,[int]$Position,[bool]$Connected=$false){
  if(-not(TestOrderedCandidatePairedFinalEnvelope $Value $Position) -or (OrderedCandidateNumber $Value 'schema') -ne 1 -or (OrderedCandidateNumber $Value 'samples') -ne 50){return $false}
  $choices=$Value.candidates
  if($choices -isnot [array] -or $choices.Count -eq 0){return $false}
  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
- foreach($choice in $choices){if(-not(TestOrderedCandidatePairedFinalPath $Value $choice (ExternalComparisonValue $choice 'proposed_path') $Position) -or -not $ids.Add($choice.id)){return $false}}
+ foreach($choice in $choices){if(-not(TestOrderedCandidatePairedFinalPath $Value $choice (ExternalComparisonValue $choice 'proposed_path') $Position $Connected) -or -not $ids.Add($choice.id)){return $false}}
  for($i=0;$i -le $Position;$i++){
   $metric=ExternalComparisonValue $Value.prefixes[$i] 'measurement'
   if($i -eq $Position){if($metric -cne 'routed-candidate-response'){return $false}}
@@ -1134,7 +1145,7 @@ function OrderedCandidateViewMetric($S,$View){
   if($null -eq (ExternalComparisonValue $View 'original_final')){
    if(TestOrderedCandidatePreparedCatalog $S $View){return $metric}
    if(-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq (ExternalComparisonValue $S 'Draft') -and (TestOrderedCandidatePacketCatalog $View $S.Position)){return $metric}
-  }elseif((TestOrderedCandidatePairedFinalCatalog $View $S.Position) -and (TestOrderedCandidatePairedFinalDraft $S $View)){return $metric}
+  }elseif((TestOrderedCandidatePairedFinalCatalog $View $S.Position (-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq (ExternalComparisonValue $S 'Draft'))) -and (TestOrderedCandidatePairedFinalDraft $S $View)){return $metric}
   return ''
  }
  $prefix=@($View.prefixes | Where-Object {(OrderedCandidateNumber $_ 'position') -eq $S.Position})
@@ -1259,7 +1270,13 @@ function OrderedCandidateBase($S){
  if([bool](ExternalComparisonValue $S 'SavedPath')){return '/api/multihop/saved-candidates'};return '/api/multihop/prefix-candidates'
 }
 function OrderedCandidateScope($S){$purpose=ExternalComparisonValue (ExternalComparisonValue $S 'Draft') 'purpose';if($purpose-cin@('draft-prefix-append','draft-prefix-append-execution')){return $purpose};if([string](ExternalComparisonValue (ExternalComparisonValue $S 'Draft') 'execution')-cin@('server','auto')){return 'draft-complete-selected'};if([bool](ExternalComparisonValue $S 'SavedPrefix')){return 'saved-prefix-local'};return 'saved-complete-local'}
-function OrderedCandidateCatalogPath($S){$Path=(OrderedCandidateBase $S)+'/catalog?prefix_position='+$S.Position;if([bool](ExternalComparisonValue $S 'SavedPrefix')){$Path+='&scope='+(OrderedCandidateScope $S)};if(-not [bool](ExternalComparisonValue $S 'SavedPath') -or (OrderedCandidateScope $S) -ceq 'draft-complete-selected'){$Path+='&server_response=true'};return $Path}
+function OrderedCandidateCatalogPath($S){
+ $position=if([bool](ExternalComparisonValue $S 'InitialCatalog')){'initial'}else{$S.Position}
+ $Path=(OrderedCandidateBase $S)+'/catalog?prefix_position='+$position
+ if([bool](ExternalComparisonValue $S 'SavedPrefix')){$Path+='&scope='+(OrderedCandidateScope $S)}
+ if(-not [bool](ExternalComparisonValue $S 'SavedPath') -or (OrderedCandidateScope $S) -ceq 'draft-complete-selected'){$Path+='&server_response=true'}
+ return $Path
+}
 function OrderedCandidateScopedBody($S,[hashtable]$Body){$Captured=@{}+$Body;if([bool](ExternalComparisonValue $S 'SavedPrefix')){$Captured.scope=OrderedCandidateScope $S};return $Captured}
 function OrderedCandidateNumber($Value,[string]$Key){
  $N=ExternalComparisonValue $Value $Key
@@ -1337,14 +1354,38 @@ function SetOrderedCandidateControls($S){
 }
 function StartOrderedCandidateRequest($S,[string]$Phase,[string]$Path,$Body=$null){
  if($S.Closed-or$null-ne$S.Task){return};$S.Phase=$Phase
+ $initial=$Phase -ceq 'catalog' -and [bool](ExternalComparisonValue $S 'InitialCatalog')
+ $S.InitialCatalogRequest=$null
+ if($initial){$S.InitialCatalog=$false}
  $Timeout=if($Phase-ceq'run'){180000}elseif($Phase-ceq'save'){25000}else{20000}
- try{$Verb=if($null-eq$Body){[System.Net.Http.HttpMethod]::Get}else{[System.Net.Http.HttpMethod]::Post};$S.Request=[System.Net.Http.HttpRequestMessage]::new($Verb,([string]$BaseUrl).TrimEnd('/')+$Path);Set-RouterVPNControllerRequestTimeout $S.Request $Timeout
+ try{
+ if($initial -and ([bool](ExternalComparisonValue $S 'SavedPath') -or [bool](ExternalComparisonValue $S 'SavedPrefix') -or
+    $null -ne $S.Draft -or $null -ne $S.View -or $null -ne $S.Receipt -or $S.RequestID -cne '' -or $null -ne $Body -or
+    $Path -cne '/api/multihop/prefix-candidates/catalog?prefix_position=initial&server_response=true')){
+  throw 'Initial candidate discovery requires the original connected dialog.'
+ }
+ $Verb=if($null-eq$Body){[System.Net.Http.HttpMethod]::Get}else{[System.Net.Http.HttpMethod]::Post};$S.Request=[System.Net.Http.HttpRequestMessage]::new($Verb,([string]$BaseUrl).TrimEnd('/')+$Path);Set-RouterVPNControllerRequestTimeout $S.Request $Timeout
+ if($initial){$S.InitialCatalogRequest=$S.Request}
  if($null-ne$Body){$S.Request.Content=[System.Net.Http.StringContent]::new(($Body|ConvertTo-Json -Depth 12 -Compress),[System.Text.Encoding]::UTF8,'application/json')}
  $S.Cts=[System.Threading.CancellationTokenSource]::new();$S.Cts.CancelAfter($Timeout);$S.Task=$S.Client.SendAsync($S.Request,$S.Cts.Token)
  }catch{$S.Status.Text=$_.Exception.Message;if($Phase-ceq'run'){$S.PendingDrain=$true};$S.Task=$null}
  SetOrderedCandidateControls $S
 }
 function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
+ $initial=ExternalComparisonValue $S 'InitialCatalogRequest'
+ if($null -ne $initial){
+  if($Phase -cne 'catalog' -or -not[object]::ReferenceEquals($initial,$S.Request) -or $null -eq $S.Task -or
+     [bool](ExternalComparisonValue $S 'SavedPath') -or [bool](ExternalComparisonValue $S 'SavedPrefix') -or
+     $null -ne $S.Draft -or $null -ne $S.View -or $null -ne $S.Receipt -or $S.RequestID -cne ''){
+   throw 'Initial candidate response changed its original connected request.'
+  }
+  $position=ExternalComparisonValue $Value 'prefix_position'
+  if(($position -isnot [int] -and $position -isnot [long]) -or $position -notin @(0,1) -or
+     ($position -eq 1 -and -not(TestOrderedCandidateConnectedHysteriaWGFinal $Value 1))){
+   throw 'Initial candidate discovery changed its captured prefix.'
+  }
+  $S.Position=[int]$position
+ }
  $priorMode=ExternalComparisonValue (ExternalComparisonValue $S 'View') 'candidate_mode'
  $modeFields=if($Value -is [Collections.IDictionary]){$Value.Keys}else{$Value.PSObject.Properties.Name}
  $packetMode=if($Phase -ceq 'catalog'){
@@ -1413,7 +1454,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
    if(-not(OrderedCandidateSavedEnvelope $S $Value ($Phase -ceq 'catalog'))){throw 'Paired final responses changed their original Local measurement purpose.'}
   }elseif('scope' -cin $modeFields -or 'origin' -cin $modeFields -or $null -ne (ExternalComparisonValue $S 'Draft')){throw 'Paired final responses changed their original connected Local purpose.'}
   if($Phase -ceq 'catalog'){
-   if(-not(TestOrderedCandidatePairedFinalCatalog $Value $S.Position) -or -not(TestOrderedCandidatePairedFinalDraft $S $Value)){throw 'The paired final catalog changed its original packet prefix or final mode.'}
+   if(-not(TestOrderedCandidatePairedFinalCatalog $Value $S.Position (-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq (ExternalComparisonValue $S 'Draft'))) -or -not(TestOrderedCandidatePairedFinalDraft $S $Value)){throw 'The paired final catalog changed its original packet prefix or final mode.'}
   }else{
    if(-not(TestOrderedCandidatePairedFinalEnvelope $Value $S.Position) -or $Value.candidate_mode -cne $priorMode -or
       $Value.original_final.id -cne $S.View.original_final.id -or
@@ -1422,7 +1463,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
     $choices=@($S.View.candidates | Where-Object {$_.id -ceq $S.ChoiceID})
     if($choices.Count -ne 1 -or $Value.candidate_id -cne $S.ChoiceID -or $Value.proposal_action -cne 'save-final-profile' -or
        $Value.active_path_changed -isnot [bool] -or $Value.active_path_changed -or
-       -not(TestOrderedCandidatePairedFinalPath $S.View $choices[0] (ExternalComparisonValue $Value 'proposed_path') $S.Position)){throw 'The saved final changed the measured prefix or candidate mode.'}
+       -not(TestOrderedCandidatePairedFinalPath $S.View $choices[0] (ExternalComparisonValue $Value 'proposed_path') $S.Position (-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq (ExternalComparisonValue $S 'Draft')))){throw 'The saved final changed the measured prefix or candidate mode.'}
    }
   }
  }
@@ -1637,7 +1678,7 @@ function TickOrderedCandidates($S){
  if($S.Closed){return}
  if($null-ne$S.Task-and$S.Task.IsCompleted){$Phase=$S.Phase;$Response=$null
   try{$Response=$S.Task.GetAwaiter().GetResult();$Text=$Response.Content.ReadAsStringAsync().GetAwaiter().GetResult();if(-not$Response.IsSuccessStatusCode){throw ('HTTP '+[int]$Response.StatusCode+' '+$Text)};$Value=$Text|ConvertFrom-Json;ReceiveOrderedCandidates $S $Value $Phase}catch{$S.Status.Text=$_.Exception.Message;if($Phase-ceq'run'-or$Phase-ceq'cancel'-or([bool](ExternalComparisonValue $S 'SavedPath')-and$Phase-in@('poll','save','choose'))){$S.PendingDrain=$true;$S.CancelWanted=$true};$S.Receipt=$null;if($Phase-ceq'run'-or$Phase-ceq'poll'){$S.Rows=@();$S.Table.ItemsSource=$S.Rows}}
-  finally{if($null-ne$Response){$Response.Dispose()};if($null-ne$S.Request){$S.Request.Dispose()};if($null-ne$S.Cts){$S.Cts.Dispose()};$S.Task=$null;$S.Request=$null;$S.Cts=$null;$S.Next=[DateTime]::UtcNow.AddSeconds(1)}
+  finally{if($null-ne$Response){$Response.Dispose()};if($null-ne$S.Request){$S.Request.Dispose()};if($null-ne$S.Cts){$S.Cts.Dispose()};$S.Task=$null;$S.Request=$null;$S.Cts=$null;$S.InitialCatalogRequest=$null;$S.Next=[DateTime]::UtcNow.AddSeconds(1)}
  }
  if((ExternalComparisonValue $S 'AutoRun')-and$null-eq$S.Task){
   $S.AutoRun=$false
@@ -1670,15 +1711,15 @@ function ShowOrderedCandidates{
  $Existing=Get-Variable RouterVPNOrderedCandidates -Scope Script -ValueOnly -ErrorAction SilentlyContinue
  if(UseExistingOrderedCandidateDialog $Existing $SavedPath $SavedPrefix $Draft){return}
  [xml]$X=@"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Candidates through connected prefix" Width="850" Height="600" MinWidth="700" MinHeight="500" WindowStartupLocation="CenterOwner"><Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Name="PurposeNote" TextWrapping="Wrap" Text="Candidate timings measure TCP connections, authenticated private-agent responses, or HTTPS exit responses. Connected Local Hysteria2, WireGuard and AWG2 finals support authenticated responses through their paired packet prefix. A Server trial requires a separately provisioned candidate. Save a measured choice for the next connection."/><StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12"><ComboBox Name="Prefix" Width="520" DisplayMemberPath="display" SelectedValuePath="position"/><Button Name="Refresh" Content="Capture this prefix" Margin="8,0"/></StackPanel><DataGrid Name="Candidates" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"><DataGrid.Columns><DataGridTextColumn Header="Saved candidate" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Timing" Binding="{Binding Timing}" Width="300"/></DataGrid.Columns></DataGrid><TextBox Name="Preview" Grid.Row="3" Margin="0,10" IsReadOnly="True" TextWrapping="Wrap"/><StackPanel Grid.Row="4" Orientation="Horizontal"><TextBlock Text="Next-connection profile name" VerticalAlignment="Center"/><TextBox Name="ProfileName" Width="320" Margin="10,0" MaxLength="64"/></StackPanel><StackPanel Grid.Row="5"><TextBlock Name="Status" TextWrapping="Wrap" Margin="0,10"/><WrapPanel><Button Name="Run" Content="Test selected candidates" Margin="4" Padding="10,6"/><Button Name="UseDraft" Content="Use in draft" Visibility="Collapsed" Margin="4" Padding="10,6"/><Button Name="Save" Content="Save next-connection profile" Margin="4" Padding="10,6"/><Button Name="Cancel" Content="Cancel test" Margin="4" Padding="10,6"/><Button Name="Close" Content="Close" Margin="4" Padding="10,6"/></WrapPanel></StackPanel></Grid></Window>
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Candidates through connected prefix" Width="850" Height="600" MinWidth="700" MinHeight="500" WindowStartupLocation="CenterOwner"><Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Name="PurposeNote" TextWrapping="Wrap" Text="Candidate timings measure TCP connections, authenticated private-agent responses, or HTTPS exit responses. Connected Local Hysteria2, WireGuard and AWG2 finals support authenticated responses through their paired packet prefix. A connected three-node packet → Hysteria2 → WireGuard route can also measure a different WireGuard final. A Server trial requires a separately provisioned candidate. Save a measured choice for the next connection."/><StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12"><ComboBox Name="Prefix" Width="520" DisplayMemberPath="display" SelectedValuePath="position"/><Button Name="Refresh" Content="Capture this prefix" Margin="8,0"/></StackPanel><DataGrid Name="Candidates" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"><DataGrid.Columns><DataGridTextColumn Header="Saved candidate" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Timing" Binding="{Binding Timing}" Width="300"/></DataGrid.Columns></DataGrid><TextBox Name="Preview" Grid.Row="3" Margin="0,10" IsReadOnly="True" TextWrapping="Wrap"/><StackPanel Grid.Row="4" Orientation="Horizontal"><TextBlock Text="Next-connection profile name" VerticalAlignment="Center"/><TextBox Name="ProfileName" Width="320" Margin="10,0" MaxLength="64"/></StackPanel><StackPanel Grid.Row="5"><TextBlock Name="Status" TextWrapping="Wrap" Margin="0,10"/><WrapPanel><Button Name="Run" Content="Test selected candidates" Margin="4" Padding="10,6"/><Button Name="UseDraft" Content="Use in draft" Visibility="Collapsed" Margin="4" Padding="10,6"/><Button Name="Save" Content="Save next-connection profile" Margin="4" Padding="10,6"/><Button Name="Cancel" Content="Cancel test" Margin="4" Padding="10,6"/><Button Name="Close" Content="Close" Margin="4" Padding="10,6"/></WrapPanel></StackPanel></Grid></Window>
 "@
  $Reader=New-Object System.Xml.XmlNodeReader $X;$D=[Windows.Markup.XamlReader]::Load($Reader);$D.Owner=$Window
- $S=@{Dialog=$D;Table=$D.FindName('Candidates');Prefix=$D.FindName('Prefix');Refresh=$D.FindName('Refresh');Run=$D.FindName('Run');UseDraft=$D.FindName('UseDraft');Save=$D.FindName('Save');Cancel=$D.FindName('Cancel');Status=$D.FindName('Status');Preview=$D.FindName('Preview');ProfileName=$D.FindName('ProfileName');Client=(New-RouterVPNControllerClient -TimeoutMilliseconds 180000 -ResponseLimit 2097152);Task=$null;Request=$null;Cts=$null;Phase='';Position=$Position;Draft=$Draft;AutoRun=$false;ChoiceID='';View=$null;Rows=@();Receipt=$null;RequestID='';SavedPath=$SavedPath;SavedPrefix=$SavedPrefix;SavedProfileID='';SavedAdmitted=$false;PendingDrain=$false;CancelWanted=$false;CloseWanted=$false;AllowClose=$false;Closed=$false;Next=[DateTime]::UtcNow;Timer=(New-Object Windows.Threading.DispatcherTimer)}
+ $S=@{Dialog=$D;Table=$D.FindName('Candidates');Prefix=$D.FindName('Prefix');Refresh=$D.FindName('Refresh');Run=$D.FindName('Run');UseDraft=$D.FindName('UseDraft');Save=$D.FindName('Save');Cancel=$D.FindName('Cancel');Status=$D.FindName('Status');Preview=$D.FindName('Preview');ProfileName=$D.FindName('ProfileName');Client=(New-RouterVPNControllerClient -TimeoutMilliseconds 180000 -ResponseLimit 2097152);Task=$null;Request=$null;Cts=$null;Phase='';Position=$Position;Draft=$Draft;InitialCatalog=(-not $SavedPath -and $null -eq $Draft);InitialCatalogRequest=$null;AutoRun=$false;ChoiceID='';View=$null;Rows=@();Receipt=$null;RequestID='';SavedPath=$SavedPath;SavedPrefix=$SavedPrefix;SavedProfileID='';SavedAdmitted=$false;PendingDrain=$false;CancelWanted=$false;CloseWanted=$false;AllowClose=$false;Closed=$false;Next=[DateTime]::UtcNow;Timer=(New-Object Windows.Threading.DispatcherTimer)}
  $S.Client.Timeout=[System.Threading.Timeout]::InfiniteTimeSpan;$script:RouterVPNOrderedCandidates=$S
  if($SavedPrefix){$D.Title='Test saved prefix';$D.FindName('PurposeNote').Text='Temporarily measure each supported candidate through the selected prefix. Packet prefixes time 50 TCP handshakes. Eligible Shadowsocks prefixes time 50 private-agent responses or HTTPS responses through an independent imported candidate. HTTPS timing starts after TLS and verifies the expected exit IP. The current exit does not need to respond. The VPN returns to Disconnected before choices appear. Choose a measured candidate to save a future profile.'}elseif($SavedPath){$D.Title='Test saved Local path';$D.FindName('PurposeNote').Text='Temporarily prove the complete saved Local path. For each eligible candidate, measure 50 TCP handshakes through a packet prefix or 50 responses through a Shadowsocks prefix. Paired candidates answer private-agent challenges; imported candidates use HTTPS after TLS with their expected exit IP. The path returns to Disconnected before future-profile choices appear. Choose a measured candidate to save a future profile.'}
  if($null-ne$Draft){$D.Owner=$Editor;$D.Title='Measure the next hop';$S.ProfileName.Parent.Visibility='Collapsed';$S.Save.Content='Add measured hop to draft';$D.FindName('PurposeNote').Text='Measure 50 samples per eligible linked candidate through the selected draft prefix. The captured prefix determines whether each sample times a TCP handshake, a private-agent response, or HTTPS through an imported candidate after TLS and exit-IP verification. Add one measured hop after the temporary route closes.'}
  if((OrderedCandidateAppendScope $S)){$D.Title='Measure next node';$D.FindName('PurposeNote').Text=if((OrderedCandidateScope $S)-ceq'draft-prefix-append-execution'){'Measure this captured prefix through Server, or compare Local and Server using the same private last-node and HTTPS target. Each candidate then needs 50 fresh private responses. Choose appends one node after shutdown; the draft remains Local.'}elseif((ExternalComparisonValue $Draft 'next_kind')-ceq'external'){'Measure 50 verified public HTTPS responses through this incomplete prefix. Each response must match the expected exit captured from the import. Application traffic and DNS remain closed. Choose appends only after the temporary path fully stops.'}else{'Measure 50 authenticated responses through this incomplete prefix. Application traffic and DNS remain closed. Choose appends the measured node only after the temporary path fully stops. Select a real final before saving a connection.'};$S.Save.Visibility='Collapsed'}
- $S.Refresh.Add_Click({if($null-ne$S.Prefix.SelectedValue){$S.Position=[int]$S.Prefix.SelectedValue};$S.View=$null;$S.Receipt=$null;StartOrderedCandidateRequest $S 'catalog' (OrderedCandidateCatalogPath $S) $S.Draft}.GetNewClosure())
+ $S.Refresh.Add_Click({if(-not$S.SavedPath-and$null-eq$S.Draft-and$null-eq$S.Prefix.SelectedValue){$S.Status.Text='No captured prefix is available. Close and reopen this chooser for a fresh connected capture.';return};if($null-ne$S.Prefix.SelectedValue){$S.Position=[int]$S.Prefix.SelectedValue};$S.View=$null;$S.Receipt=$null;StartOrderedCandidateRequest $S 'catalog' (OrderedCandidateCatalogPath $S) $S.Draft}.GetNewClosure())
  $S.Run.Add_Click({SetOrderedCandidateControls $S;if(-not$S.Run.IsEnabled){$S.Status.Text='Capture the selected prefix before testing.';return};if([long]$S.View.expires_at-le[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){$S.Status.Text='The catalog expired. Capture this prefix again before testing.';return};$IDs=@($S.Table.SelectedItems|ForEach-Object{[string]$_.ID});if($IDs.Count-lt1){$S.Status.Text='Select at least one candidate row.';return};$S.RequestID=[Guid]::NewGuid().ToString('N');$S.SelectedWinner='';$S.SelectedEpoch=0;$S.Receipt=$null;$S.PendingDrain=$true;$S.CancelWanted=$false;$S.SavedAdmitted=$false;StartOrderedCandidateRequest $S 'run' (OrderedCandidateBase $S) (OrderedCandidateScopedBody $S @{request_id=$S.RequestID;view_token=[string]$S.View.view_token;prefix_position=$S.Position;candidate_ids=$IDs;samples=50})}.GetNewClosure())
  $S.Prefix.Add_SelectionChanged({SetOrderedCandidateControls $S}.GetNewClosure())
  $S.Table.Add_SelectionChanged({

@@ -128,7 +128,10 @@ final class RouterVPNMacSpeedLabTransport: NSObject, URLSessionDataDelegate, @un
         let prefixCatalog = candidateBase == savedBase && canonicalPosition && parts.count == 2 && parts[1] == "scope=saved-prefix-local"
         let serverQueryAllowed = !serverResponse || (candidateBase == "/api/multihop/prefix-candidates" && parts.count == 1) ||
             (isDraft && draftCatalog && parts.last == "scope=draft-complete-selected")
-        let candidateCatalog = serverQueryAllowed && url.path == candidateBase + "/catalog" && (draftCatalog || appendCatalog || prefixCatalog || !isDraft && canonicalPosition && parts.count == 1)
+        let initialCatalog = candidateBase == "/api/multihop/prefix-candidates" && body == nil &&
+            parts == ["prefix_position=initial"]
+        let candidateCatalog = serverQueryAllowed && url.path == candidateBase + "/catalog" &&
+            (draftCatalog || appendCatalog || prefixCatalog || !isDraft && canonicalPosition && parts.count == 1 || initialCatalog)
         let candidateStatus = url.path == candidateBase && url.query?.range(of: "^request_id=[a-f0-9]{32}$", options: .regularExpression) != nil
         let orderedBase = "/api/speed-lab/ordered-latency"
         let orderedStatus = url.path == orderedBase && url.query?.range(of: "^request_id=[a-f0-9]{32}$", options: .regularExpression) != nil

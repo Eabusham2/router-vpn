@@ -38,6 +38,7 @@ COMPLETE_CASE_CONTRACT = {
     "execution": "local", "modes": ["wg", "hysteria2", "wg"], "live_prefixes": 3,
     "idle_samples_per_prefix": 6, "transfer_bytes_per_prefix": 65536,
     "startup_tls_probes": {"1.1.1.1": 1, "1.0.0.1": 0},
+    "connected_candidate": {"prefix_position": 1, "candidate_mode": "wg", "samples": 50},
 }
 COMPLETE_SCOPE = "common complete Local native engine; separate from desktop controller qualification"
 TAGS = "with_wireguard,with_gvisor,with_quic,with_utls,with_openvpn,with_purego"
@@ -557,7 +558,7 @@ def complete_receipt(raw, head, projection):
     fields(value, "schema case scope source_head projection_sha256 modes source_sha256 config_sha256 "
            "launch_input_sha256 proofs physical_egress ready measurement before selected live "
            "live_download_bytes live_upload_bytes retirement closed owners_joined namespace_ports_retired "
-           "namespace_identity_unchanged network_restored", "receipt")
+           "namespace_identity_unchanged network_restored connected_candidate", "receipt")
     require(type(value["schema"]) is int and value["schema"] == 1
             and value["case"] == COMPLETE_CASE_CONTRACT["case"] and value["scope"] == COMPLETE_SCOPE
             and value["source_head"] == head and value["projection_sha256"] == projection
@@ -577,10 +578,49 @@ def complete_receipt(raw, head, projection):
                 "Complete Local proof does not match its actual paired source")
     require(all(len({proof[key] for proof in proofs}) == 3 for key in ("node_id", "source_sha256", "tag")),
             "Complete Local sources or node identities are not distinct")
+    candidate = fields(value["connected_candidate"], "measurement profile_id node_id source_sha256 api packet_endpoint "
+                       "before after path_before path_after authenticated_responses original_final_id "
+                       "original_final_source_sha256 closed", "connected candidate")
+    require(candidate["profile_id"] == "complete-wg-candidate" and hexsha(candidate["node_id"])
+            and candidate["node_id"] not in {proof["node_id"] for proof in proofs}
+            and hexsha(candidate["source_sha256"])
+            and candidate["source_sha256"] not in {proof["source_sha256"] for proof in proofs}
+            and candidate["original_final_id"] == ids[-1]
+            and candidate["original_final_source_sha256"] == proofs[-1]["source_sha256"]
+            and type(candidate["authenticated_responses"]) is int and candidate["authenticated_responses"] == 50
+            and candidate["path_before"] == value["live"],
+            "Connected candidate lost its independent source or original selected final")
+    endpoint(candidate["api"], "http://10.79.0.1")
+    candidate_api = candidate["api"][7:]
+    candidate_port = endpoint(candidate["packet_endpoint"], "198.19.100.1")
     measurement = fields(value["measurement"], "request_id bytes before status after", "live measurement")
     require(hexsha(measurement["request_id"], 32) and type(measurement["bytes"]) is int
             and measurement["bytes"] == 65536, "Complete Local live request differs")
-    readbacks = [value["ready"], measurement["before"], measurement["after"]]
+    candidate_measurement = fields(candidate["measurement"], "request_id candidate_id candidate_source_sha256 "
+                                   "inventory_sha256 started_at metadata before status after service_joined "
+                                   "measurement_holds native", "connected candidate measurement")
+    require(hexsha(candidate_measurement["request_id"], 32)
+            and candidate_measurement["request_id"] != measurement["request_id"]
+            and candidate_measurement["candidate_id"] == candidate["profile_id"]
+            and candidate_measurement["candidate_source_sha256"] == candidate["source_sha256"]
+            and hexsha(candidate_measurement["inventory_sha256"]) and integer(candidate_measurement["started_at"], 1)
+            and candidate_measurement["service_joined"] is True
+            and type(candidate_measurement["measurement_holds"]) is int and candidate_measurement["measurement_holds"] == 0,
+            "Connected candidate original plan, request or service join differs")
+    metadata = fields(candidate_measurement["metadata"], "schema capture_sha256 prefix_position prefix_id "
+                      "source_sha256 config_sha256 targets measurement candidate_mode", "connected candidate metadata")
+    require(type(metadata["schema"]) is int and metadata["schema"] == 1 and hexsha(metadata["capture_sha256"])
+            and type(metadata["prefix_position"]) is int and metadata["prefix_position"] == 1
+            and metadata["prefix_id"] == ids[1] and metadata["source_sha256"] == value["source_sha256"]
+            and metadata["config_sha256"] == value["config_sha256"] and metadata["candidate_mode"] == "wg"
+            and metadata["measurement"] == "routed-candidate-response"
+            and isinstance(metadata["targets"], list) and len(metadata["targets"]) == 1,
+            "Connected candidate metadata does not bind the actual complete HY2 prefix")
+    target = fields(metadata["targets"][0], "id source_sha256", "connected candidate target")
+    require(target == {"id": candidate["profile_id"], "source_sha256": candidate["source_sha256"]},
+            "Connected candidate public target differs from its original pair")
+    readbacks = [value["ready"], measurement["before"], measurement["after"],
+                 candidate_measurement["before"], candidate_measurement["after"]]
     captures, identities, tuns = [], [], []
     for readback in readbacks:
         fields(readback, "chain tun plan_ceiling", "native readback")
@@ -631,8 +671,10 @@ def complete_receipt(raw, head, projection):
         captures.append(capture)
         identities.append(identity)
         tuns.append(tun)
-    require(captures[0] == captures[1] == captures[2] and identities[0] == identities[1] == identities[2]
-            and tuns[0] == tuns[1] == tuns[2], "Original complete source/native TUN changed during live measurement")
+    require(all(capture == captures[0] for capture in captures)
+            and all(identity == identities[0] for identity in identities)
+            and all(tun == tuns[0] for tun in tuns),
+            "Original complete source/native TUN changed during live or candidate measurement")
     def latency(row, samples=None):
         fields(row, "samples min_ms median_ms average_ms p90_ms max_ms jitter_ms", "live latency")
         require(integer(row["samples"], 1) and (samples is None or row["samples"] == samples)
@@ -671,6 +713,82 @@ def complete_receipt(raw, head, projection):
         latency(result["idle"], 6)
         transfer(result["download"], result["idle"])
         transfer(result["upload"], result["idle"])
+    candidate_status = fields(candidate_measurement["status"], "request_id stage complete drained results schema measurement "
+                              "prefix_position prefix_id capture_sha256 candidate_id candidate_source_sha256 measured_at expires_at",
+                              "connected candidate service status")
+    require(type(candidate_status["schema"]) is int and candidate_status["schema"] == 1
+            and candidate_status["request_id"] == candidate_measurement["request_id"]
+            and candidate_status["stage"] == "complete" and candidate_status["complete"] is True
+            and candidate_status["drained"] is True and candidate_status["measurement"] == metadata["measurement"]
+            and type(candidate_status["prefix_position"]) is int and candidate_status["prefix_position"] == 1
+            and candidate_status["prefix_id"] == metadata["prefix_id"]
+            and candidate_status["capture_sha256"] == metadata["capture_sha256"]
+            and candidate_status["candidate_id"] == candidate["profile_id"]
+            and candidate_status["candidate_source_sha256"] == candidate["source_sha256"]
+            and integer(candidate_status["measured_at"], candidate_measurement["started_at"])
+            and integer(candidate_status["expires_at"], 1)
+            and candidate_status["expires_at"] - candidate_status["measured_at"] == 120000
+            and isinstance(candidate_status["results"], list) and len(candidate_status["results"]) == 1,
+            "Connected candidate did not complete and drain its original fresh operation")
+    # Freshness was checked by the original owner at publication. An archived
+    # receipt is bound to that operation; review time cannot renew or expire it.
+    candidate_result = fields(candidate_status["results"][0], "node_id role kind label ready benchmark",
+                              "connected candidate result")
+    require(candidate_result["node_id"] == candidate["profile_id"] and candidate_result["role"] == "candidate"
+            and candidate_result["kind"] == "private-agent-response" and text(candidate_result["label"])
+            and candidate_result["ready"] is True, "Connected candidate scored a different or unready source")
+    benchmark = fields(candidate_result["benchmark"], "schema measurement endpoint attempts failed distribution trimmed_mean_ms",
+                       "connected candidate benchmark")
+    require(type(benchmark["schema"]) is int and benchmark["schema"] == 1
+            and benchmark["measurement"] == metadata["measurement"] and benchmark["endpoint"] == ""
+            and type(benchmark["attempts"]) is int and benchmark["attempts"] == 50
+            and type(benchmark["failed"]) is int and benchmark["failed"] == 0
+            and finite(benchmark["trimmed_mean_ms"], True),
+            "Connected candidate lacks its complete private 50-response benchmark")
+    latency(benchmark["distribution"], 50)
+    require(benchmark["distribution"]["min_ms"] <= benchmark["trimmed_mean_ms"] <= benchmark["distribution"]["max_ms"],
+            "Connected candidate trimmed mean is outside its actual distribution")
+    native = fields(candidate_measurement["native"], "schema owners sockets joined", "connected candidate native observation")
+    require(type(native["schema"]) is int and native["schema"] == 1 and native["joined"] is True
+            and isinstance(native["owners"], list) and len(native["owners"]) == 1
+            and isinstance(native["sockets"], list) and len(native["sockets"]) > 0,
+            "Connected candidate original native owner or sockets did not join")
+    owner = fields(native["owners"][0], "id kind role candidate_id candidate_source_sha256 options_sha256 pair_sha256 "
+                   "compare_pair factory_returned closed identity_changed private_streams public_streams failed_streams",
+                   "connected candidate native owner")
+    require(type(owner["id"]) is int and owner["id"] == 1 and owner["kind"] == "packet"
+            and owner["role"] == "connected-local" and owner["candidate_id"] == candidate["profile_id"]
+            and owner["candidate_source_sha256"] == candidate["source_sha256"] and hexsha(owner["options_sha256"])
+            and owner["pair_sha256"] == "" and owner["compare_pair"] is False
+            and owner["factory_returned"] is True and owner["closed"] is True and owner["identity_changed"] is False
+            and type(owner["private_streams"]) is int and owner["private_streams"] == 50
+            and type(owner["public_streams"]) is int and owner["public_streams"] == 0
+            and type(owner["failed_streams"]) is int and owner["failed_streams"] == 0,
+            "Connected candidate native owner is not the original joined private packet operation")
+    native_totals = {"read": 0, "write": 0}
+    for index, socket in enumerate(native["sockets"], 1):
+        fields(socket, "id owner remote_schema prefix_source_sha256 prefix_config_sha256 retained_hysteria_sources "
+               "closed original_dialer_joined identity_changed successful_read_bytes successful_write_bytes "
+               "maximum_read maximum_write successful_large_reads successful_large_writes", "connected candidate native socket")
+        require(type(socket["id"]) is int and socket["id"] == index and type(socket["owner"]) is int and socket["owner"] == 1
+                and type(socket["remote_schema"]) is int and socket["remote_schema"] == 0
+                and socket["prefix_source_sha256"] == value["source_sha256"]
+                and socket["prefix_config_sha256"] == value["config_sha256"]
+                and socket["retained_hysteria_sources"] == [proofs[1]["source_sha256"]]
+                and socket["closed"] is True and socket["original_dialer_joined"] is True
+                and socket["identity_changed"] is False,
+                "Connected candidate socket lost its actual complete source, HY2 prefix or original join")
+        for direction in native_totals:
+            total = socket["successful_" + direction + "_bytes"]
+            maximum = socket["maximum_" + direction]
+            large = socket["successful_large_" + direction + "s"]
+            require(integer(total, 0, (1 << 64) - 1) and integer(maximum, 0, total) and integer(large)
+                    and (total == 0) == (maximum == 0) and (large == 0) == (maximum <= 1197)
+                    and large * 1198 <= total,
+                    "Connected candidate original successful socket counters are inconsistent")
+            native_totals[direction] += total
+    require(all(0 < total < (1 << 64) for total in native_totals.values()),
+            "Connected candidate original sockets carried no fresh bytes or overflowed")
     retirement = fields(value["retirement"], "service_joined measurement_holds chain_joined identity box_joined "
                         "tun_retired namespace_identity_unchanged network_restored", "retirement")
     require(type(retirement["measurement_holds"]) is int and retirement["measurement_holds"] == 0
@@ -678,7 +796,8 @@ def complete_receipt(raw, head, projection):
             and all(retirement[key] is True for key in ("service_joined", "chain_joined", "box_joined", "tun_retired",
                                                         "namespace_identity_unchanged", "network_restored")),
             "Original complete service, chain, Box/TUN or network retirement is incomplete")
-    snapshots = [value[name] for name in ("before", "selected", "live", "closed")]
+    snapshots = [value["before"], value["selected"], value["live"], candidate["path_after"], value["closed"]]
+    closed_phase = len(snapshots) - 1
     private_counters = ("health", "download_calls", "upload_calls", "download_bytes", "upload_bytes", "failed")
     public_counters = ("health", "authenticated", "tls")
     for index, snapshot in enumerate(snapshots):
@@ -702,7 +821,7 @@ def complete_receipt(raw, head, projection):
         for host, row in snapshot["public"].items():
             fields(row, "health authenticated tls bad open_connections", "public TLS handler")
             require(all(integer(row[key]) for key in (*public_counters, "open_connections"))
-                    and row["bad"] is False and (index != 3 or row["open_connections"] == 0),
+                    and row["bad"] is False and (index != closed_phase or row["open_connections"] == 0),
                     "Complete Local public handler failed or did not join")
             if index:
                 monotonic(snapshots[index - 1]["public"][host], row, public_counters, "public handler")
@@ -710,7 +829,7 @@ def complete_receipt(raw, head, projection):
         endpoint(dns["address"], "10.80.0.1")
         require(integer(dns["responses"], 0, 128) and isinstance(dns["questions"], list)
                 and len(dns["questions"]) == dns["responses"] and dns["bad"] is False
-                and dns["failed"] is False and dns["joined"] is (index == 3),
+                and dns["failed"] is False and dns["joined"] is (index == closed_phase),
                 "Complete Local DNS response or original socket join failed")
         for question in dns["questions"]:
             fields(question, "id question type class source_ip source_port answer request_sha256 response_sha256 "
@@ -727,14 +846,14 @@ def complete_receipt(raw, head, projection):
             require(dns["address"] == previous["address"] and dns["responses"] >= previous["responses"]
                     and dns["questions"][:len(previous["questions"])] == previous["questions"],
                     "Original complete DNS listener or exchange history changed")
-    before, selected, live, closed = snapshots
+    before, selected, live, connected, closed = snapshots
     for profile in ids:
-        start, ready, measured, retired = [snapshot["private"][profile] for snapshot in snapshots]
+        start, ready, measured, after_candidate, retired = [snapshot["private"][profile] for snapshot in snapshots]
         require(start["health"] == 0 and ready["health"] >= 2 and measured["health"] - ready["health"] >= 7
                 and all(row[key] == 0 for row in (start, ready)
                         for key in ("download_calls", "upload_calls", "download_bytes", "upload_bytes"))
                 and all(row["download_calls"] == row["upload_calls"] == 1
-                        and row["download_bytes"] == row["upload_bytes"] == 65536 for row in (measured, retired)),
+                        and row["download_bytes"] == row["upload_bytes"] == 65536 for row in (measured, after_candidate, retired)),
                 "Complete Local live traffic was not one actual download and upload through every prefix")
     for host, expected in COMPLETE_CASE_CONTRACT["startup_tls_probes"].items():
         require(before["public"][host]["tls"] == 0
@@ -754,7 +873,7 @@ def complete_receipt(raw, head, projection):
             "Complete Local independent peer inventory differs")
     base_peers = before["peers"]
     ports = [row.get("physical_port") if isinstance(row, dict) else None for row in base_peers]
-    require(all(integer(port, 1, 65535) for port in ports) and len(set(ports)) == 3,
+    require(all(integer(port, 1, 65535) for port in ports) and len(set(ports)) == 3 and candidate_port not in ports,
             "Complete Local physical peer listeners differ")
     physical = value["physical_egress"]
     require(physical == [{"host": "198.19.100.1", "port": ports[0], "network": "udp"}],
@@ -764,7 +883,7 @@ def complete_receipt(raw, head, projection):
     for phase, snapshot in enumerate(snapshots):
         for i, peer in enumerate(snapshot["peers"]):
             packet = i != 1
-            names = ("id mode physical_port owner_joined box_joined packet_owner flows allowed_targets" if phase == 3 else
+            names = ("id mode physical_port owner_joined box_joined packet_owner flows allowed_targets" if phase == closed_phase else
                      "id mode physical_port tcp udp read_bytes write_bytes large_flows bad flows allowed_targets"
                      + (" packet rejected" if packet else ""))
             fields(peer, names, "independent peer")
@@ -783,6 +902,8 @@ def complete_receipt(raw, head, projection):
                 expected_targets.add("udp/198.19.100.1:" + str(ports[i + 1]))
             else:
                 expected_targets.update(("tcp/1.1.1.1:443", "tcp/1.0.0.1:443", "udp/" + before["dns"]["address"]))
+            if i == 1:
+                expected_targets.add("udp/" + candidate["packet_endpoint"])
             require(set(targets) == expected_targets and targets == base_peers[i]["allowed_targets"],
                     "Complete Local peer grants differ from the captured next/private/public/DNS tuples")
             flows = peer["flows"]
@@ -799,7 +920,7 @@ def complete_receipt(raw, head, projection):
                         and type(flow["closing"]) is bool and type(flow["closed"]) is bool
                         and (not flow["closed"] or flow["closing"]) and flow["close_failed"] is False,
                         "Complete Local original flow target/counters/close result differs")
-                if phase == 3:
+                if phase == closed_phase:
                     require(flow["closing"] is True and flow["closed"] is True,
                             "An original complete Local peer flow did not close and join")
             if phase:
@@ -810,7 +931,7 @@ def complete_receipt(raw, head, projection):
                             and (not old["closing"] or new["closing"]) and (not old["closed"] or new["closed"]),
                             "Complete Local original peer flow changed identity")
                     monotonic(old, new, flow_counters, "original peer flow")
-            if phase == 3:
+            if phase == closed_phase:
                 require(peer["owner_joined"] is True and peer["box_joined"] is True
                         and peer["packet_owner"] is packet,
                         "Complete Local independent native/packet peer did not join")
@@ -827,8 +948,9 @@ def complete_receipt(raw, head, projection):
             if phase:
                 previous = snapshots[phase - 1]["peers"][i]
                 monotonic(previous, peer, peer_counters, "independent peer")
-                require(peer["read_bytes"] > previous["read_bytes"] and peer["write_bytes"] > previous["write_bytes"],
-                        "An original complete Local peer carried no fresh ready/live bytes")
+                if phase in (1, 2) or phase == 3 and i < 2:
+                    require(peer["read_bytes"] > previous["read_bytes"] and peer["write_bytes"] > previous["write_bytes"],
+                            "An original complete Local peer carried no fresh ready/live/candidate-prefix bytes")
             if packet:
                 require(integer(peer["rejected"]), "Complete Local original packet rejection count is invalid")
                 wire = fields(peer["packet"], "Mode Port MTU PeerPublicKey Clients", "original packet device")
@@ -853,9 +975,112 @@ def complete_receipt(raw, head, projection):
                             "Complete Local original packet device/key identity changed")
                     for old, new in zip(old_wire["Clients"], wire["Clients"]):
                         monotonic(old, new, ("Received", "Sent", "HandshakeSeconds"), "original packet client")
-                    require(all(sum(client[key] for client in wire["Clients"]) >
-                                sum(client[key] for client in old_wire["Clients"]) for key in ("Received", "Sent")),
-                            "An original complete Local packet device carried no fresh ready/live traffic")
+                    if phase in (1, 2) or phase == 3 and i == 0:
+                        require(all(sum(client[key] for client in wire["Clients"]) >
+                                    sum(client[key] for client in old_wire["Clients"]) for key in ("Received", "Sent")),
+                                "An original complete Local packet device carried no fresh ready/live/candidate-prefix traffic")
+    candidate_snapshots = [fields(candidate[name], "private peer", "connected candidate peer snapshot")
+                           for name in ("before", "after", "closed")]
+    candidate_targets = ["tcp/" + candidate_api]
+    require(all(candidate_targets[0] not in peer["allowed_targets"] for peer in base_peers),
+            "Connected candidate API is not independent of the original three private handlers")
+    candidate_wires = []
+    original_keys = set()
+    for i in (0, 2):
+        original_keys.add(base_peers[i]["packet"]["PeerPublicKey"])
+        original_keys.update(row["PublicKey"] for row in base_peers[i]["packet"]["Clients"])
+    for phase, snapshot in enumerate(candidate_snapshots):
+        private = fields(snapshot["private"], "health authenticated tls bad open_connections", "connected candidate private handler")
+        require(all(integer(private[key]) for key in ("health", "authenticated", "tls", "open_connections"))
+                and private["health"] == private["tls"] == private["open_connections"] == 0
+                and private["authenticated"] == (0 if phase == 0 else 50) and private["bad"] is False,
+                "Connected candidate original handler did not prove exactly 50 fresh authenticated responses and drain")
+        peer = fields(snapshot["peer"],
+                      "id mode physical_port owner_joined box_joined packet_owner flows allowed_targets" if phase == 2 else
+                      "id mode physical_port tcp udp read_bytes write_bytes large_flows bad flows allowed_targets packet rejected",
+                      "connected candidate independent peer")
+        require(peer["id"] == candidate["profile_id"] and peer["mode"] == "wg"
+                and type(peer["physical_port"]) is int and peer["physical_port"] == candidate_port
+                and peer["allowed_targets"] == candidate_targets,
+                "Connected candidate peer identity, listener or exclusive private target changed")
+        flows = peer["flows"]
+        require(isinstance(flows, list), "Connected candidate original flow observations are missing")
+        for flow in flows:
+            fields(flow, "network target read_bytes write_bytes maximum_read maximum_write closing closed close_failed",
+                   "connected candidate original flow")
+            require(flow["network"] == "tcp" and flow["target"] == candidate_api
+                    and all(integer(flow[key], 0, (1 << 64) - 1) for key in flow_counters)
+                    and flow["maximum_read"] <= flow["read_bytes"] and flow["maximum_write"] <= flow["write_bytes"]
+                    and (flow["read_bytes"] == 0) == (flow["maximum_read"] == 0)
+                    and (flow["write_bytes"] == 0) == (flow["maximum_write"] == 0)
+                    and type(flow["closing"]) is bool and type(flow["closed"]) is bool
+                    and (not flow["closed"] or flow["closing"]) and flow["close_failed"] is False,
+                    "Connected candidate original flow used a different endpoint or retained a close error")
+            if phase == 2:
+                require(flow["closing"] is True and flow["closed"] is True,
+                        "Connected candidate original forwarded flow did not close and join")
+        if phase:
+            previous = candidate_snapshots[phase - 1]["peer"]
+            require(len(flows) >= len(previous["flows"]), "Connected candidate original flow inventory shrank")
+            for old, new in zip(previous["flows"], flows):
+                require(new["network"] == old["network"] and new["target"] == old["target"]
+                        and (not old["closing"] or new["closing"]) and (not old["closed"] or new["closed"]),
+                        "Connected candidate original flow identity changed")
+                monotonic(old, new, flow_counters, "connected candidate original flow")
+        if phase == 2:
+            require(peer["owner_joined"] is True and peer["box_joined"] is True and peer["packet_owner"] is True,
+                    "Connected candidate independent native/packet peer did not join")
+            continue
+        require(peer["bad"] is False and type(peer["rejected"]) is int and peer["rejected"] == 0
+                and all(integer(peer[key]) for key in peer_counters) and peer["udp"] == 0
+                and peer["large_flows"] <= peer["tcp"]
+                and peer["tcp"] <= len(flows)
+                and all(peer[key] <= sum(flow[key] for flow in flows) for key in ("read_bytes", "write_bytes")),
+                "Connected candidate original forwarding counters differ")
+        if phase == 0:
+            require(not flows and all(peer[key] == 0 for key in peer_counters),
+                    "Connected candidate peer carried traffic before its original candidate operation")
+        else:
+            monotonic(candidate_snapshots[0]["peer"], peer, peer_counters, "connected candidate peer")
+            require(peer["tcp"] > 0 and peer["read_bytes"] > 0 and peer["write_bytes"] > 0,
+                    "Connected candidate independent peer carried no measured private bytes")
+        wire = fields(peer["packet"], "Mode Port MTU PeerPublicKey Clients", "connected candidate original packet device")
+        require(wire["Mode"] == "wg" and type(wire["Port"]) is int and wire["Port"] == candidate_port
+                and type(wire["MTU"]) is int and wire["MTU"] == base_peers[2]["packet"]["MTU"] == 1800
+                and hexsha(wire["PeerPublicKey"]) and isinstance(wire["Clients"], list) and len(wire["Clients"]) == 2,
+                "Connected candidate original packet device differs")
+        for client in wire["Clients"]:
+            fields(client, "PublicKey Received Sent HandshakeSeconds", "connected candidate packet client")
+            require(hexsha(client["PublicKey"])
+                    and all(integer(client[key], 0, (1 << 64) - 1) for key in ("Received", "Sent"))
+                    and integer(client["HandshakeSeconds"], 0, (1 << 63) - 1),
+                    "Connected candidate original packet client counter is invalid")
+        keys = [client["PublicKey"] for client in wire["Clients"]]
+        require(keys == sorted(set(keys)) and wire["PeerPublicKey"] not in keys
+                and not ({wire["PeerPublicKey"], *keys} & original_keys),
+                "Connected candidate packet keys are not independent of the original complete path")
+        if phase == 0:
+            require(all(client[key] == 0 for client in wire["Clients"] for key in ("Received", "Sent", "HandshakeSeconds")),
+                    "Connected candidate packet device was already used")
+        else:
+            old_wire = candidate_wires[0]
+            require(all(wire[key] == old_wire[key] for key in ("Mode", "Port", "MTU", "PeerPublicKey"))
+                    and keys == [client["PublicKey"] for client in old_wire["Clients"]],
+                    "Connected candidate original device/key identity changed")
+            active = [client for client in wire["Clients"] if any(client[key] != 0 for key in ("Received", "Sent", "HandshakeSeconds"))]
+            require(len(active) == 1 and all(active[0][key] > 0 for key in ("Received", "Sent", "HandshakeSeconds")),
+                    "Connected candidate did not use exactly one original fresh WG client")
+        candidate_wires.append(wire)
+    require(candidate_snapshots[2]["private"] == candidate_snapshots[1]["private"]
+            and candidate_snapshots[1]["private"]["authenticated"] - candidate_snapshots[0]["private"]["authenticated"]
+                == candidate["authenticated_responses"] == owner["private_streams"] == benchmark["attempts"],
+            "Connected candidate reported response count differs from its original handler/native/service receipts")
+    for snapshot, expected in ((live, False), (connected, True)):
+        carried = [flow for flow in snapshot["peers"][1]["flows"]
+                   if flow["network"] == "udp" and flow["target"] == candidate["packet_endpoint"]]
+        totals = [sum(flow[key] for flow in carried) for key in ("read_bytes", "write_bytes")]
+        require(all(total > 0 for total in totals) if expected else all(total == 0 for total in totals),
+                "Connected candidate traffic did not newly traverse the original retained HY2 outbound")
     return {
         "case": value["case"], "scope": COMPLETE_SCOPE, "receipt_sha256": sha(raw),
         "source_sha256": value["source_sha256"], "config_sha256": value["config_sha256"],
@@ -863,6 +1088,12 @@ def complete_receipt(raw, head, projection):
         "live_prefixes": 3, "live_download_bytes": downloads, "live_upload_bytes": uploads,
         "startup_tls_probes": COMPLETE_CASE_CONTRACT["startup_tls_probes"],
         "dns_responses": closed["dns"]["responses"], "tun": tuns[0], "owners_joined": True,
+        "connected_candidate": {
+            "request_id": candidate_measurement["request_id"], "profile_id": candidate["profile_id"],
+            "source_sha256": candidate["source_sha256"], "capture_sha256": metadata["capture_sha256"],
+            "inventory_sha256": candidate_measurement["inventory_sha256"], "prefix_position": 1, "candidate_mode": "wg",
+            "authenticated_responses": candidate["authenticated_responses"], "service_joined": True, "owners_joined": True,
+        },
     }
 
 NFT_SCRIPT = """add table ip rv_selected

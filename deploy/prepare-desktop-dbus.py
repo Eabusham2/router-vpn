@@ -7,6 +7,7 @@ import json
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+CORE = '1ac1a339cb1223e9c70eae14c44411c75033c02d'
 MODULE = 'github.com/godbus/dbus/v5'
 VERSION = 'v5.2.2'
 SUM = 'h1:TUR3TgtSVDmjiXOgAAyaZbYmIeP3DPkld3jgKGV8mXQ='
@@ -133,11 +134,37 @@ def verify(vendor, go='go'):
         records['gate/mobile/desktop/'+name] = hashlib.sha256((ROOT/'mobile'/'desktop'/name).read_bytes()).hexdigest()
     return records
 
+def archive_sums(source):
+    sums = []
+    for line in source.splitlines():
+        fields = line.split()
+        if fields[:2] == [MODULE, VERSION]:
+            if len(fields) != 3:
+                raise ValueError('Malformed pinned godbus archive checksum')
+            sums.append(fields[2])
+    return sums
+
+
 def prepare(vendor):
     vendor = Path(vendor).resolve()
+    # The original peer replaces godbus with this owned local projection.
+    # Its later tidy can remove the upstream archive row from working go.sum.
+    # The immutable core and complete pinned module remain the authority;
+    # an absent working row never supplies or changes the expected checksum.
+    actual_core = subprocess.check_output(
+        ['git', '--no-replace-objects', '-C', str(vendor), 'rev-parse', 'HEAD'],
+        text=True).strip()
+    if actual_core != CORE:
+        raise ValueError('Desktop resolver requires the original pinned native core')
+    original = subprocess.check_output(
+        ['git', '--no-replace-objects', '-C', str(vendor), 'show', CORE+':go.sum'],
+        text=True)
+    if archive_sums(original) != [SUM]:
+        raise ValueError('Pinned native core has no exact unique godbus archive checksum')
     module = json.loads(subprocess.check_output(['go', 'mod', 'download', '-json', MODULE+'@'+VERSION], cwd=vendor, text=True))
-    expected = [line.split()[2] for line in (vendor/'go.sum').read_text().splitlines() if line.startswith(MODULE+' '+VERSION+' ')]
-    if expected != [SUM] or module.get('Sum') != SUM or module.get('Version') != VERSION:
+    recorded = archive_sums((vendor/'go.sum').read_text())
+    if ((recorded and recorded != [SUM]) or module.get('Path') != MODULE
+            or module.get('Sum') != SUM or module.get('Version') != VERSION):
         raise ValueError('Desktop resolver requires exact checksum-pinned godbus v5.2.2')
     source = Path(module['Dir']).resolve()
     expected_projection = expected_files(source)
