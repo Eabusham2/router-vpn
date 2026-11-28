@@ -84,13 +84,19 @@ func (a *app) validateConnectionProfileSetupExpectationsLocked(expected desktopP
 // Path-token bounds remain unchanged; the independent device has its own token.
 const connectionProfileCompletionPurpose = "draft-last-ss-final"
 const connectionProfileHY2CompletionPurpose = "draft-last-hy2-final"
+const connectionProfilePacketCompletionPurpose = "draft-last-packet-final"
 
-func connectionProfileCompletionMode(purpose string) string {
+func connectionProfileCompletionMode(purpose string, nodes []common.MultihopNodeSelection) string {
 	switch purpose {
 	case connectionProfileCompletionPurpose:
 		return "shadowsocks"
 	case connectionProfileHY2CompletionPurpose:
 		return "hysteria2"
+	case connectionProfilePacketCompletionPurpose:
+		if common.PairedHysteriaPacketFinalMultihopSelection(nodes) {
+			return nodes[2].Mode
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -153,7 +159,7 @@ func decodeConnectionProfileCompletion(raw []byte, saving bool) (connectionProfi
 		return q, bad
 	}
 	q.desktopProfileExpectations = expected
-	finalMode := connectionProfileCompletionMode(q.Purpose)
+	finalMode := connectionProfileCompletionMode(q.Purpose, q.Nodes)
 	if q.Schema != 1 || finalMode == "" || q.Execution != "local" ||
 		!validViaEntryRequestID(q.DraftRevision) || !validProfileID(q.DeviceID) || !validProfileID(q.FinalID) ||
 		!validExternalProfileExpectationToken(q.DeviceRevision) || q.ExpectedSelectedNodeID == nil ||

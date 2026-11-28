@@ -1,0 +1,572 @@
+//go:build linux
+
+package main
+
+// Complete-Local qualification retains its own source, native engine and live
+// service. It borrows only concrete Box/TUN observations from append fixtures.
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"net"
+	"os"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	HM "github.com/sagernet/sing-box/experimental/libbox/routervpn/hopmeasure"
+	MM "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	qualificationtun "github.com/sagernet/sing-box/protocol/tun"
+)
+
+const compactCompleteBytes = 64 << 10
+
+type compactCompleteTUNReadback struct {
+	Tag   string `json:"tag"`
+	Name  string `json:"name"`
+	Index int    `json:"index"`
+	MTU   int    `json:"mtu"`
+}
+
+type compactCompleteReadback struct {
+	Chain       MM.QualificationCompactCompleteObservation `json:"chain"`
+	TUN         compactCompleteTUNReadback                 `json:"tun"`
+	PlanCeiling int                                        `json:"plan_ceiling"`
+}
+
+type compactCompleteMeasurement struct {
+	Request string                  `json:"request_id"`
+	Bytes   int                     `json:"bytes"`
+	Before  compactCompleteReadback `json:"before"`
+	Status  HM.Status               `json:"status"`
+	After   compactCompleteReadback `json:"after"`
+}
+
+type compactCompleteRetirement struct {
+	ServiceJoined              bool                 `json:"service_joined"`
+	MeasurementHolds           int                  `json:"measurement_holds"`
+	ChainJoined                bool                 `json:"chain_joined"`
+	Identity                   MM.NodeChainIdentity `json:"identity"`
+	BoxJoined                  bool                 `json:"box_joined"`
+	TUNRetired                 bool                 `json:"tun_retired"`
+	NamespaceIdentityUnchanged bool                 `json:"namespace_identity_unchanged"`
+	NetworkRestored            bool                 `json:"network_restored"`
+}
+
+type compactCompleteNative struct {
+	chain                                             *MM.NodeChain
+	binding                                           *MM.QualificationCompactCompleteBinding
+	capture                                           MM.QualificationCompactCompleteCapture
+	native                                            *compactNativeBox
+	engine                                            *box.RouterVPNNodeChainEngine
+	service                                           *HM.Service
+	inbound                                           adapter.Inbound
+	tun                                               *qualificationtun.QualificationOriginalTUN
+	namespace                                         os.FileInfo
+	interfaces                                        []net.Interface
+	launch, source, config, network, name             string
+	index, mtu                                        int
+	mu                                                sync.Mutex
+	holds                                             int
+	runCalled, measureCalled, readyObserved, measured bool
+	identity                                          MM.NodeChainIdentity
+	deny, retiring                                    atomic.Bool
+	closeGate                                         chan struct{}
+	nativeJoined                                      bool
+	retirement                                        compactCompleteRetirement
+	closeFailure                                      error
+}
+
+// Bind the generated fixture CA to the exact fresh complete chain before Box
+// startup. Retain every partial original owner before checking its error.
+func compactOpenCompleteNative(ctx, lifetime context.Context, chain *MM.NodeChain, certificatePEM []byte) (*compactCompleteNative, error) {
+	if ctx == nil || lifetime == nil || chain == nil || ctx.Err() != nil || lifetime.Err() != nil {
+		return nil, compactNativeError
+	}
+	o := &compactCompleteNative{chain: chain, closeGate: make(chan struct{}, 1)}
+	var err error
+	o.binding, err = MM.QualificationCompactCompleteBind(ctx, chain, certificatePEM)
+	if err != nil {
+		return o, err
+	}
+	o.capture, err = o.binding.Capture(ctx)
+	if err != nil {
+		return o, err
+	}
+	o.launch, err = chain.LaunchInput()
+	if err != nil {
+		return o, err
+	}
+	o.source, o.config = chain.SourceSHA256(), chain.Config()
+	if o.launch == "" || o.source == "" || o.config == "" || o.capture.SourceSHA256 != o.source {
+		return o, compactNativeError
+	}
+	o.namespace, err = os.Stat("/proc/self/ns/net")
+	if err != nil {
+		return o, err
+	}
+	o.network, err = compactNetwork(ctx)
+	if err != nil {
+		return o, err
+	}
+	o.interfaces, err = net.Interfaces()
+	if err != nil {
+		return o, err
+	}
+	bound, err := chain.MTUPlan()
+	if err != nil || !reflect.DeepEqual(bound, o.capture.MTU) || bound.Original < 1280 ||
+		bound.Original > bound.Ceiling || len(bound.Prefixes) != 3 {
+		return o, errors.Join(err, compactNativeError)
+	}
+	// A fixture-authored MTU cannot replace the actual compiled source.
+	if plan, err := chain.PlanForMTU(o.config, bound.Original); err != nil ||
+		plan == nil || plan.Ceiling != bound.Ceiling || plan.TunTag != bound.TUNTag {
+		return o, errors.Join(err, compactNativeError)
+	}
+	o.native, err = compactOpenBox(ctx, lifetime, o.config)
+	if err != nil {
+		return o, err
+	}
+	after, err := net.Interfaces()
+	if err != nil {
+		return o, err
+	}
+	known := map[int]bool{}
+	for _, dev := range o.interfaces {
+		known[dev.Index] = true
+	}
+	var created []net.Interface
+	for _, dev := range after {
+		if !known[dev.Index] {
+			created = append(created, dev)
+		}
+	}
+	if len(created) != 1 || created[0].MTU != bound.Original || created[0].Flags&net.FlagUp == 0 {
+		return o, compactNativeError
+	}
+	o.name, o.index, o.mtu = created[0].Name, created[0].Index, created[0].MTU
+	inbounds, err := adapter.RouterVPNInboundsContext(ctx, o.native.instance.Inbound())
+	if err != nil || len(inbounds) != 1 || inbounds[0].Type() != "tun" || inbounds[0].Tag() != bound.TUNTag {
+		return o, errors.Join(err, compactNativeError)
+	}
+	o.inbound = inbounds[0]
+	o.tun, err = qualificationtun.QualificationObserveOriginalTUN(ctx, o.inbound, bound.TUNTag, o.name, o.mtu)
+	if err != nil {
+		return o, err
+	}
+	session, err := compactNonce()
+	if err != nil {
+		return o, err
+	}
+	o.engine, err = o.native.instance.RouterVPNNewNodeChainEngine(ctx, chain, session, o.current)
+	if err != nil {
+		return o, err
+	}
+	return o, ctx.Err()
+}
+
+// This callback is pure capture/currentness: it must not recursively invoke
+// HealthyContext, the native proof engine, or a measurement service.
+func (o *compactCompleteNative) current(ctx context.Context) error {
+	if o == nil || ctx == nil || ctx.Err() != nil || o.deny.Load() || o.chain == nil ||
+		o.binding == nil || o.native == nil || o.native.current(ctx) != nil || o.tun == nil {
+		return compactNativeError
+	}
+	capture, err := o.binding.Capture(ctx)
+	if err != nil || !reflect.DeepEqual(capture, o.capture) {
+		return errors.Join(err, compactNativeError)
+	}
+	launch, err := o.chain.LaunchInput()
+	if err != nil || launch != o.launch || o.chain.SourceSHA256() != o.source || o.chain.Config() != o.config {
+		return errors.Join(err, compactNativeError)
+	}
+	namespace, err := os.Stat("/proc/self/ns/net")
+	if err != nil || o.namespace == nil || !os.SameFile(namespace, o.namespace) {
+		return errors.Join(err, compactNativeError)
+	}
+	inbounds, err := adapter.RouterVPNInboundsContext(ctx, o.native.instance.Inbound())
+	if err != nil || len(inbounds) != 1 || inbounds[0] != o.inbound {
+		return errors.Join(err, compactNativeError)
+	}
+	name, index, mtu, err := o.tun.ReadContext(ctx)
+	if err != nil || name != o.name || index != o.index || mtu != o.mtu {
+		return errors.Join(err, compactNativeError)
+	}
+	return ctx.Err()
+}
+
+func (o *compactCompleteNative) observe(ctx context.Context) (MM.NodeChainIdentity, error) {
+	if o.current(ctx) != nil || o.engine == nil {
+		return MM.NodeChainIdentity{}, compactNativeError
+	}
+	return o.engine.ObserveChainContext(ctx)
+}
+func (o *compactCompleteNative) MeasurementChainContext(ctx context.Context) (*MM.NodeChain, error) {
+	if _, err := o.observe(ctx); err != nil {
+		return nil, err
+	}
+	if err := o.chain.HealthyContext(ctx); err != nil {
+		return nil, err
+	}
+	return o.chain, ctx.Err()
+}
+func (o *compactCompleteNative) BeginMeasurementContext(ctx context.Context) (func(), error) {
+	if _, err := o.MeasurementChainContext(ctx); err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	if o.deny.Load() || o.retiring.Load() || ctx.Err() != nil {
+		o.mu.Unlock()
+		return nil, compactNativeError
+	}
+	o.holds++
+	o.mu.Unlock()
+	var once sync.Once
+	return func() { once.Do(func() { o.mu.Lock(); o.holds--; o.mu.Unlock() }) }, nil
+}
+func (o *compactCompleteNative) acquire(ctx context.Context) error {
+	if o == nil || ctx == nil {
+		return compactNativeError
+	}
+	select {
+	case o.closeGate <- struct{}{}:
+		if ctx.Err() != nil {
+			<-o.closeGate
+			return ctx.Err()
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// The original complete Run performs its startup proofs under its unchanged
+// 40-second bound. This never promotes an append measurement into readiness.
+func (o *compactCompleteNative) RunContext(ctx context.Context) (compactCompleteReadback, error) {
+	var out compactCompleteReadback
+	if err := o.acquire(ctx); err != nil {
+		return out, err
+	}
+	defer func() { <-o.closeGate }()
+	if o.runCalled || o.retiring.Load() || o.engine == nil || o.current(ctx) != nil {
+		return out, compactNativeError
+	}
+	o.runCalled = true
+	if err := o.chain.Run(ctx, o.engine); err != nil {
+		return out, err
+	}
+	return o.Readback(ctx)
+}
+func (o *compactCompleteNative) Readback(ctx context.Context) (compactCompleteReadback, error) {
+	var out compactCompleteReadback
+	if o == nil || ctx == nil || o.binding == nil || o.retiring.Load() {
+		return out, compactNativeError
+	}
+	observed, err := o.binding.Observe(ctx)
+	if err != nil || !reflect.DeepEqual(observed.Capture, o.capture) {
+		return out, errors.Join(err, compactNativeError)
+	}
+	identity, err := o.observe(ctx)
+	if err != nil || identity != observed.Identity {
+		return out, errors.Join(err, compactNativeError)
+	}
+	name, index, mtu, err := o.tun.ReadContext(ctx)
+	if err != nil || name != o.name || index != o.index || mtu != o.mtu || mtu != o.capture.MTU.Original {
+		return out, errors.Join(err, compactNativeError)
+	}
+	plan, err := o.chain.PlanForMTU(o.config, mtu)
+	if err != nil || plan == nil || plan.Ceiling != o.capture.MTU.Ceiling || plan.TunTag != o.capture.MTU.TUNTag {
+		return out, errors.Join(err, compactNativeError)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.retiring.Load() || o.deny.Load() || ctx.Err() != nil || o.readyObserved && o.identity != identity {
+		return out, compactNativeError
+	}
+	o.identity, o.readyObserved = identity, true
+	out = compactCompleteReadback{Chain: observed,
+		TUN:         compactCompleteTUNReadback{Tag: o.capture.MTU.TUNTag, Name: name, Index: index, MTU: mtu},
+		PlanCeiling: plan.Ceiling}
+	return out, nil
+}
+
+func compactCompletePositive(n float64) bool {
+	return n > 0 && !math.IsNaN(n) && !math.IsInf(n, 0)
+}
+func compactCompleteLatency(value *HM.Latency, samples int) bool {
+	if value == nil || value.Samples != samples || samples < 1 ||
+		!compactCompletePositive(value.Min) || !compactCompletePositive(value.Median) ||
+		!compactCompletePositive(value.Average) || !compactCompletePositive(value.P90) ||
+		!compactCompletePositive(value.Max) || math.IsNaN(value.Jitter) || math.IsInf(value.Jitter, 0) || value.Jitter < 0 {
+		return false
+	}
+	return value.Min <= value.Median && value.Median <= value.Max &&
+		value.Min <= value.Average && value.Average <= value.Max &&
+		value.Min <= value.P90 && value.P90 <= value.Max
+}
+func compactCompleteTransfer(value *HM.Transfer, idle *HM.Latency) bool {
+	if value == nil || value.Bytes != compactCompleteBytes || !compactCompletePositive(value.Seconds) ||
+		!compactCompletePositive(value.Mbps) {
+		return false
+	}
+	expected := float64(value.Bytes) * 8 / value.Seconds / 1e6
+	if math.Abs(value.Mbps-expected) > expected*1e-9 {
+		return false
+	}
+	if value.Loaded == nil {
+		return value.LoadedReason != "" && value.Bufferbloat == nil
+	}
+	return compactCompleteLatency(value.Loaded, value.Loaded.Samples) && value.LoadedReason == "" &&
+		value.Bufferbloat != nil && !math.IsNaN(*value.Bufferbloat) && !math.IsInf(*value.Bufferbloat, 0) &&
+		math.Abs(*value.Bufferbloat-(value.Loaded.Average-idle.Average)) <= 1e-9
+}
+func (o *compactCompleteNative) validateMeasurement(status HM.Status, request string) error {
+	if status.Request != request || status.Stage != "complete" || !status.Complete || !status.Drained ||
+		status.Failure != "" || len(status.Results) != 3 {
+		return compactNativeError
+	}
+	roles := []string{"entry", "intermediate", "exit"}
+	for i, result := range status.Results {
+		if result.ID != o.capture.Proofs[i].ProfileID || result.Role != roles[i] || result.Kind != "private-node" ||
+			result.Label == "" || !result.Ready || result.Failure != "" || result.CandidateDisposition != "" ||
+			result.Benchmark != nil || result.Response != nil || !compactCompleteLatency(result.Idle, 6) ||
+			!compactCompleteTransfer(result.Download, result.Idle) || !compactCompleteTransfer(result.Upload, result.Idle) {
+			return compactNativeError
+		}
+	}
+	return nil
+}
+func (o *compactCompleteNative) readStatus(ctx context.Context) (HM.Status, error) {
+	var status HM.Status
+	read, cancel := context.WithTimeout(ctx, HM.ObservationTimeout)
+	raw := o.service.StatusContextJSON(read)
+	readErr := read.Err()
+	cancel()
+	if readErr != nil || len(raw) == 0 || len(raw) > 64<<10 {
+		return status, errors.Join(readErr, compactNativeError)
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&status) != nil || decoder.Decode(new(any)) != io.EOF {
+		return status, compactNativeError
+	}
+	return status, ctx.Err()
+}
+
+// Only the original live service generates traffic. Its 90-second request
+// budget stays inside the existing 120-second operation ceiling.
+func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactCompleteMeasurement, error) {
+	var out compactCompleteMeasurement
+	if parent == nil {
+		return out, compactNativeError
+	}
+	operation, cancel := context.WithTimeout(parent, 120*time.Second)
+	defer cancel()
+	var err error
+	out.Before, err = o.Readback(operation)
+	if err != nil {
+		return out, err
+	}
+	if err := o.acquire(operation); err != nil {
+		return out, err
+	}
+	if o.measureCalled || o.service != nil || o.retiring.Load() {
+		<-o.closeGate
+		return out, compactNativeError
+	}
+	o.measureCalled = true
+	o.service, err = o.chain.NewHopMeasurementContext(operation, o)
+	if err != nil {
+		<-o.closeGate
+		return out, err
+	}
+	nonce, err := compactNonce()
+	if err != nil || len(nonce) != 64 {
+		<-o.closeGate
+		return out, errors.Join(err, compactNativeError)
+	}
+	out.Request, out.Bytes = nonce[:32], compactCompleteBytes
+	err = o.service.StartContext(operation, out.Request, out.Bytes)
+	<-o.closeGate
+	if err != nil {
+		return out, err
+	}
+	for {
+		status, err := o.readStatus(operation)
+		if err != nil {
+			return out, err
+		}
+		if status.Request != out.Request || status.Failure != "" {
+			return out, compactNativeError
+		}
+		if status.Complete && status.Drained {
+			break
+		}
+		gap := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-operation.Done():
+			err = operation.Err()
+		case <-gap.C:
+		}
+		gap.Stop()
+		if err != nil {
+			return out, err
+		}
+	}
+	// A final fresh status read follows the actual worker/socket drain.
+	out.Status, err = o.readStatus(operation)
+	if err != nil || o.validateMeasurement(out.Status, out.Request) != nil {
+		return out, errors.Join(err, compactNativeError)
+	}
+	out.After, err = o.Readback(operation)
+	if err != nil || out.Before.Chain.Identity != out.After.Chain.Identity ||
+		!reflect.DeepEqual(out.Before.Chain.Capture, out.After.Chain.Capture) ||
+		out.Before.TUN != out.After.TUN || out.Before.PlanCeiling != out.After.PlanCeiling {
+		return out, errors.Join(err, compactNativeError)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.holds != 0 || o.retiring.Load() || operation.Err() != nil {
+		return out, compactNativeError
+	}
+	o.measured = true
+	return out, nil
+}
+
+func compactCompleteInterfacesEqual(before, after []net.Interface) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	original := map[int]net.Interface{}
+	for _, dev := range before {
+		original[dev.Index] = dev
+	}
+	for _, dev := range after {
+		old, ok := original[dev.Index]
+		if !ok || old.Name != dev.Name || old.MTU != dev.MTU || old.Flags != dev.Flags ||
+			string(old.HardwareAddr) != string(dev.HardwareAddr) {
+			return false
+		}
+	}
+	return true
+}
+
+// No later native retirement follows a failed service/chain join. Partial
+// startup is cleaned up but can never produce a positive complete receipt.
+func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	if err := o.acquire(ctx); err != nil {
+		return err
+	}
+	defer func() { <-o.closeGate }()
+	if o.nativeJoined {
+		return errors.Join(o.closeFailure, ctx.Err())
+	}
+	o.retiring.Store(true)
+	if o.service != nil {
+		if err := o.service.CloseContext(ctx); err != nil {
+			return err
+		}
+		o.retirement.ServiceJoined = true
+	}
+	o.mu.Lock()
+	held, ready, identity := o.holds, o.readyObserved, o.identity
+	o.mu.Unlock()
+	if held != 0 {
+		return compactNativeError
+	}
+	if o.chain != nil {
+		if err := o.chain.CloseContext(ctx); err != nil {
+			return err
+		}
+	}
+	// Failed Run may never create an observer; require both original joins for
+	// positive evidence without stranding that failed startup's actual Box.
+	if ready {
+		joined, err := o.binding.Joined(ctx)
+		if err != nil || joined != identity {
+			o.closeFailure = errors.Join(o.closeFailure, err, compactNativeError)
+		} else {
+			o.retirement.ChainJoined, o.retirement.Identity = true, joined
+		}
+	}
+	o.mu.Lock()
+	if o.holds != 0 {
+		o.mu.Unlock()
+		return compactNativeError
+	}
+	o.deny.Store(true)
+	o.mu.Unlock()
+	if o.native != nil {
+		if err := o.native.CloseContext(ctx); err != nil {
+			return err
+		}
+		o.retirement.BoxJoined = compactDone(o.native.startDone) && compactDone(o.native.closeDone)
+		if !o.retirement.BoxJoined {
+			return compactNativeError
+		}
+	}
+	namespace, err := os.Stat("/proc/self/ns/net")
+	if err != nil || o.namespace != nil && !os.SameFile(namespace, o.namespace) {
+		return errors.Join(err, compactNativeError)
+	}
+	o.retirement.NamespaceIdentityUnchanged = o.namespace != nil
+	devices, err := net.Interfaces()
+	if err != nil {
+		return err
+	}
+	if o.interfaces != nil && !compactCompleteInterfacesEqual(o.interfaces, devices) {
+		return compactNativeError
+	}
+	for _, dev := range devices {
+		if o.index != 0 && dev.Index == o.index || o.name != "" && dev.Name == o.name {
+			return compactNativeError
+		}
+	}
+	if o.tun != nil {
+		if _, _, _, err := o.tun.ReadContext(ctx); err == nil || ctx.Err() != nil {
+			return errors.Join(ctx.Err(), compactNativeError)
+		}
+		o.retirement.TUNRetired = true
+	}
+	if o.network != "" {
+		network, err := compactNetwork(ctx)
+		if err != nil || network != o.network || ctx.Err() != nil {
+			return errors.Join(err, compactNativeError)
+		}
+		o.retirement.NetworkRestored = true
+	}
+	o.nativeJoined = true
+	return errors.Join(o.closeFailure, ctx.Err())
+}
+
+// Peer/HTTP/DNS/namespace-port retirement remains the enclosing case's duty.
+func (o *compactCompleteNative) Retirement(ctx context.Context) (compactCompleteRetirement, error) {
+	var out compactCompleteRetirement
+	if err := o.acquire(ctx); err != nil {
+		return out, err
+	}
+	defer func() { <-o.closeGate }()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.nativeJoined || o.closeFailure != nil || !o.measured || !o.readyObserved ||
+		o.holds != 0 || !o.deny.Load() || !o.retiring.Load() ||
+		!o.retirement.ServiceJoined || !o.retirement.ChainJoined || !o.retirement.BoxJoined ||
+		!o.retirement.TUNRetired || !o.retirement.NamespaceIdentityUnchanged || !o.retirement.NetworkRestored ||
+		o.retirement.Identity != o.identity {
+		return out, errors.Join(o.closeFailure, compactNativeError)
+	}
+	out = o.retirement
+	out.MeasurementHolds = o.holds
+	return out, ctx.Err()
+}
+
+var _ MM.NodeChainMeasurementOwner = (*compactCompleteNative)(nil)

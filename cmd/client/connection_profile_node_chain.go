@@ -87,7 +87,7 @@ func validateSavedNodeChain(record connectionProfileRecord) error {
 		return validateSavedExternalFinalNodeChain(record)
 	}
 	packetFinal := mobilemultihop.NodeChainPrefixMode(record.Prefs.MultihopNodes[len(record.Prefs.MultihopNodes)-1].Mode)
-	if packetFinal && (record.Prefs.MultihopExecution != "local" || !common.PairedPacketLocalMultihopSelection(record.Prefs.MultihopNodes)) {
+	if packetFinal && (record.Prefs.MultihopExecution != "local" || !common.PairedPacketLocalMultihopSelection(record.Prefs.MultihopNodes) && !common.PairedHysteriaPacketFinalMultihopSelection(record.Prefs.MultihopNodes)) {
 		return errors.New("saved packet final requires its complete bounded paired Local selection")
 	}
 	pairedHysteria := common.PairedHysteriaLocalMultihopSelection(record.Prefs.MultihopNodes)

@@ -72,7 +72,8 @@ struct IOSNodeChainEditorView: View {
     }
     private var lastPairedFinal: RouterProfile? {
         guard draft.unfinished, draft.nodes.count >= 2, let last = draft.nodes.last,
-              ["shadowsocks", "hysteria2"].contains(last.mode) else { return nil }
+              ["shadowsocks", "hysteria2"].contains(last.mode) || IOSMultihopNodeSelection.pairedHysteriaPacketFinalModes(draft.nodes.map(\.mode), execution: execution) &&
+                IOSMultihopNodeSelection.pairedHysteriaLocalSource(draft.nodes, execution: execution, profiles: available) else { return nil }
         let originals = available.filter { $0.id == last.id }
         guard originals.count == 1, originals[0].normalizedNodeKind == "router-vpn", originals[0].external == nil,
               IOSNodeCandidateAppendSource.prefixModes(originals[0], position: draft.nodes.count - 1, proxyEntry: proxyEntry).contains(last.mode) else { return nil }

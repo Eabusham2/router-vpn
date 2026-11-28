@@ -99,7 +99,9 @@ func routerVPNDesktopNodeChainPhysicalTarget(policy *mobilemultihop.DesktopNodeC
 		}
 		if position == len(meta.Prefixes)-1 {
 			modeSupported = prefix.Mode == "shadowsocks" ||
-				((target == "linux" || target == "windows" || target == "darwin") && prefix.Mode == "hysteria2")
+				((target == "linux" || target == "windows" || target == "darwin") && (prefix.Mode == "hysteria2" ||
+					pairedHysteriaCount == 3 && len(captured) == 3 && mobilemultihop.NodeChainPrefixMode(captured[0].Mode) &&
+						captured[1].Mode == "hysteria2" && mobilemultihop.NodeChainPrefixMode(prefix.Mode)))
 		}
 		if prefix.Position != position || !modeSupported ||
 			!mobilemultihop.DesktopNodePhysicalGraphSupported(prefix.Mode, prefix.StartLayer) {

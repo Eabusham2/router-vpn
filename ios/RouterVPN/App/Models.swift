@@ -740,16 +740,25 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
         return prefix
     }
 
+    static func pairedHysteriaPacketFinalModes(_ modes: [String], execution: String?) -> Bool {
+        execution == "local" && modes.count == 3 && supportsNativePrefix(modes[0]) &&
+            modes[1] == "hysteria2" && supportsNativePrefix(modes[2])
+    }
+
     /// Complete Local family only; the native source getter is authoritative.
     static func pairedHysteriaLocalModes(_ modes: [String], execution: String?) -> Bool {
         execution == "local" && (3...physicalTraversalDepth).contains(modes.count) &&
-            supportsNativePrefix(modes.first ?? "") && nativeFinalModes.contains(modes.last ?? "") &&
+            supportsNativePrefix(modes.first ?? "") && (nativeFinalModes.contains(modes.last ?? "") || pairedHysteriaPacketFinalModes(modes, execution: execution)) &&
             modes.dropFirst().dropLast().contains("hysteria2") &&
             modes.dropFirst().dropLast().allSatisfy { supportsNativePrefix($0) || nativeFinalModes.contains($0) }
     }
 
     static func pairedHysteriaLocalSource(_ nodes: [Self], execution: String?, profiles: [RouterProfile]) -> Bool {
         guard pairedHysteriaLocalModes(nodes.map(\.mode), execution: execution) else { return false }
+        if pairedHysteriaPacketFinalModes(nodes.map(\.mode), execution: execution) {
+            let middle = profiles.filter { $0.id == nodes[1].id }
+            guard middle.count == 1, IOSImportedShadowsocksSource.literal(middle[0].endpoint) else { return false }
+        }
         return nodes.allSatisfy { node in
             let matches = profiles.filter { $0.id == node.id }
             guard matches.count == 1, let profile = matches.first else { return false }

@@ -289,7 +289,10 @@ final class AndroidOrderedPathSelection {
                 Member prefix=members.get(i);
                 packetPrefix=AndroidNodeChainCapture.pairedPacketWithoutStartLayer(prefix.source,prefix.mode);
             }
-            if(packetPrefix)for(String mode:PREFIX_MODES) {
+            boolean hysteriaPacketPrefix="local".equals(execution)&&members.size()-(unfinished?0:1)==2
+                    &&PREFIX_MODES.contains(members.get(0).mode)&&"hysteria2".equals(members.get(1).mode);
+            if(packetPrefix||hysteriaPacketPrefix)for(String mode:PREFIX_MODES) {
+                if(!packetPrefix&&!pairedHysteriaPacketFinal(List.of(members.get(0),members.get(1),new Member(source,mode))))continue;
                 if(!AndroidNodeChainCapture.pairedPacketWithoutStartLayer(source,mode)||!hasMode(source,mode))continue;
                 try {
                     String input=AndroidNodeChainCapture.memberInput(source,mode,source.profile());
@@ -557,14 +560,22 @@ final class AndroidOrderedPathSelection {
             description=text.toString();
         }
     }
+    private boolean pairedHysteriaPacketFinal(List<Member> path) throws Exception {
+        if(path.size()!=3)return false;
+        List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
+        for(Member member:path){sources.add(member.source);modes.add(member.mode);}
+        return AndroidNodeChainCapture.pairedHysteriaPacketFinalModes(modes,execution)
+                &&AndroidNodeChainCapture.pairedHysteriaLocalSource(sources,modes,execution);
+    }
     boolean canCompleteAppend() {
         if(!unfinished||!"local".equals(execution)||members.size()<2||members.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH)return false;
         Member last=members.get(members.size()-1);
-        return !last.source.imported&&List.of("shadowsocks","hysteria2").contains(last.mode);
+        if(!last.source.imported&&List.of("shadowsocks","hysteria2").contains(last.mode))return true;
+        try{return pairedHysteriaPacketFinal(members);}catch(Exception unavailable){return false;}
     }
     AppendCompletion prepareAppendCompletion(Runnable current) throws Exception {
         current.run();requireCurrent();requireBound();
-        if(!canCompleteAppend())throw new IllegalStateException("Keep the actual last paired Shadowsocks or Hysteria2 node as the final.");
+        if(!canCompleteAppend())throw new IllegalStateException("Keep an eligible actual last paired node as the final.");
         long expected=revision;String source=compileCompletePath();
         current.run();requireCurrent();
         if(revision!=expected)throw new IllegalStateException("The original prefix changed before completion.");

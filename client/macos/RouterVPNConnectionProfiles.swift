@@ -29,9 +29,9 @@ enum RouterVPNOrderedNodes {
         return ["", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(hysteriaFinalLayer)
     }
     static func supportsPacketFinal(_ rows: [[String:String]], execution: String, profiles: [[String:Any]]) -> Bool {
-        execution == "local" && (2...8).contains(rows.count) &&
-            rows.dropLast().allSatisfy { prefixModes.contains($0["mode"] ?? "") } &&
-            pairedMembersOff(rows, profiles: profiles)
+        guard execution == "local", (2...8).contains(rows.count), pairedMembersOff(rows, profiles: profiles) else { return false }
+        return rows.dropLast().allSatisfy { prefixModes.contains($0["mode"] ?? "") } ||
+            pairedHysteriaPacketFinalShape(rows) && pairedHysteriaLocalPath(rows, execution: execution, profiles: profiles)
     }
     static func pairedHysteriaExecutionPath(_ rows: [[String: String]], profiles: [[String: Any]]) -> Bool {
         guard (2...8).contains(rows.count), rows.last?["mode"] == "hysteria2",
@@ -94,14 +94,23 @@ enum RouterVPNOrderedNodes {
         guard execution == "local", extendedPairedShape(rows) else { return false }
         return pairedMembersOff(rows, profiles: profiles)
     }
+    static func pairedHysteriaPacketFinalShape(_ rows: [[String: String]]) -> Bool {
+        rows.count == 3 && prefixModes.contains(rows[0]["mode"] ?? "") &&
+            rows[1]["mode"] == "hysteria2" && prefixModes.contains(rows[2]["mode"] ?? "")
+    }
     static func pairedHysteriaLocalShape(_ rows: [[String: String]]) -> Bool {
         (3...physicalTraversalDepth).contains(rows.count) && prefixModes.contains(rows.first?["mode"] ?? "") &&
-            ["shadowsocks", "hysteria2"].contains(rows.last?["mode"] ?? "") &&
+            (["shadowsocks", "hysteria2"].contains(rows.last?["mode"] ?? "") || pairedHysteriaPacketFinalShape(rows)) &&
             rows.dropFirst().dropLast().contains { $0["mode"] == "hysteria2" } &&
             rows.dropLast().allSatisfy { prefixModes.contains($0["mode"] ?? "") || ["shadowsocks", "hysteria2"].contains($0["mode"] ?? "") }
     }
     static func pairedHysteriaLocalPath(_ rows: [[String: String]], execution: String, profiles: [[String: Any]]) -> Bool {
-        execution == "local" && pairedHysteriaLocalShape(rows) && pairedMembersOff(rows, profiles: profiles)
+        guard execution == "local", pairedHysteriaLocalShape(rows), pairedMembersOff(rows, profiles: profiles) else { return false }
+        if pairedHysteriaPacketFinalShape(rows) {
+            let middle = profiles.filter { $0["id"] as? String == rows[1]["id"] }
+            return middle.count == 1 && pairedLiteralOff(middle[0])
+        }
+        return true
     }
     static func pairedProxyEntryLocalShape(_ rows: [[String: String]]) -> Bool {
         (2...physicalTraversalDepth).contains(rows.count) && ["shadowsocks", "hysteria2"].contains(rows.first?["mode"] ?? "") &&
@@ -428,7 +437,7 @@ enum RouterVPNOrderedNodes {
             throw issue("The ordered path or selected exit changed. Reopen its editor.")
         }
         if prefixModes.contains(rows.last?["mode"] ?? "") && !supportsPacketFinal(rows, execution: selection.execution, profiles: profiles) {
-            throw issue("A WireGuard or AWG2 final requires two to eight paired Local packet nodes with Start Layer Off throughout.")
+            throw issue("A WireGuard or AWG2 final requires a paired Local packet path or exactly packet, literal Hysteria2, packet, with Start Layer Off throughout.")
         }
         let externalFinal = rows.first?["id"] == selection.selectedNodeID
         if externalFinal && !externalFinalPath(rows, control: selection.selectedNodeID, profiles: profiles) {
@@ -612,17 +621,28 @@ struct RouterVPNOrderedNodeDraft {
 
     var canCompleteWithLastPairedFinal: Bool {
         guard prefixOnly, execution == "local", externalExit == nil, prefixes.count >= 2,
-              validAppendPrefix(prefixNodes), ["shadowsocks","hysteria2"].contains(modes.last ?? ""), let id=prefixes.last,
+              validAppendPrefix(prefixNodes),
+              ["shadowsocks","hysteria2"].contains(modes.last ?? "") ||
+                RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(prefixNodes) &&
+                RouterVPNOrderedNodes.pairedHysteriaLocalPath(prefixNodes, execution: execution, profiles: capturedCatalog),
+              let id=prefixes.last,
               !importedIDs.contains(id), let row=capturedCatalog.first(where:{$0["id"] as? String == id}) else { return false }
         return RouterVPNOrderedNodes.externalFinalEntry(row) && RouterVPNOrderedNodes.startLayerOff(row)
     }
     var completionTitle: String {
-        modes.last == "hysteria2" ? "Use last Hysteria2 node as final" : "Use last Shadowsocks node as final"
+        if let mode=modes.last, RouterVPNOrderedNodes.prefixModes.contains(mode) {
+            return "Use last \(RouterVPNOrderedNodes.modeName(mode)) node as final"
+        }
+        return modes.last == "hysteria2" ? "Use last Hysteria2 node as final" : "Use last Shadowsocks node as final"
     }
     func completionBody(revision: UUID, current: [String:Any]) throws -> [String:Any] {
         guard canCompleteWithLastPairedFinal, current["selected_id"] as? String == control,
               let profiles=current["profiles"] as? [[String:Any]], let deviceToken=tokens[control], let final=prefixes.last else {
-            throw RouterVPNOrderedNodes.issue("Keep the unchanged Local prefix, actual last paired Shadowsocks or Hysteria2 node and original device selection.")
+            throw RouterVPNOrderedNodes.issue("Keep the unchanged Local prefix, eligible actual last paired node and original device selection.")
+        }
+        if RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(prefixNodes),
+           !RouterVPNOrderedNodes.pairedHysteriaLocalPath(prefixNodes, execution: execution, profiles: profiles) {
+            throw RouterVPNOrderedNodes.issue("The original paired packet, literal Hysteria2, packet sources changed.")
         }
         var expected:[String:String]=[:]
         for id in Set(prefixes+[control]) {
@@ -635,9 +655,10 @@ struct RouterVPNOrderedNodeDraft {
                 guard RouterVPNOrderedNodes.appendPrefixModes(matches[0],position:position,pairedProxyEntry:pairedProxyEntryPrefix).contains(modes[position]) else { throw RouterVPNOrderedNodes.issue("An original prefix transport changed.") }
                 expected[id]=token
             }
-            if id == final && (!RouterVPNOrderedNodes.externalFinalEntry(matches[0]) || !RouterVPNOrderedNodes.startLayerOff(matches[0])) { throw RouterVPNOrderedNodes.issue("Keep the actual last paired Shadowsocks or Hysteria2 node with Start Layer Off.") }
+            if id == final && (!RouterVPNOrderedNodes.externalFinalEntry(matches[0]) || !RouterVPNOrderedNodes.startLayerOff(matches[0])) { throw RouterVPNOrderedNodes.issue("Keep the eligible actual last paired node with Start Layer Off.") }
         }
-        let purpose = modes.last == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
+        let purpose = RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(prefixNodes) ? "draft-last-packet-final" :
+            modes.last == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
         return ["schema":1,"purpose":purpose,"execution":"local",
                 "draft_revision":revision.uuidString.replacingOccurrences(of:"-",with:"").lowercased(),
                 "device_id":control,"device_revision":deviceToken,"final_id":final,"nodes":prefixNodes,
@@ -645,10 +666,12 @@ struct RouterVPNOrderedNodeDraft {
     }
     static func validateCompletion(_ value:[String:Any], body:[String:Any], saved:Bool=false) throws {
         guard let original=body["nodes"] as? [[String:String]], original.count >= 2,
-              let finalMode=original.last?["mode"], ["shadowsocks","hysteria2"].contains(finalMode) else {
+              let finalMode=original.last?["mode"],
+              ["shadowsocks","hysteria2"].contains(finalMode) || RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(original) else {
             throw RouterVPNOrderedNodes.issue("The completion lost its actual final transport.")
         }
-        let purpose = finalMode == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
+        let purpose = RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(original) ? "draft-last-packet-final" :
+            finalMode == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
         var fields=Set(["schema","purpose","compiled","draft_revision","device_id","device_revision","final_id","nodes",
                         "source_sha256","device_source_sha256","device_mtu_revision","completion_sha256","active_path_changed"])
         if saved { fields.formUnion(["profile_id","profile_name"]) }

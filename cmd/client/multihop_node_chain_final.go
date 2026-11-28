@@ -17,7 +17,8 @@ func desktopNodeChainFinalSupported(mode, startLayer string) bool {
 // Packet finals retain the bounded all-paired Local graph. This descriptive
 // check never authorizes a native endpoint, key, socket or measurement owner.
 func desktopPacketFinalMembersSupported(members []desktopNodeChainMember, execution string) bool {
-	if execution != "local" || !common.PairedPacketLocalMultihopSelection(nodeChainSelectedReferences(members)) {
+	refs := nodeChainSelectedReferences(members)
+	if execution != "local" || !common.PairedPacketLocalMultihopSelection(refs) && !common.PairedHysteriaPacketFinalMultihopSelection(refs) {
 		return false
 	}
 	for _, member := range members {

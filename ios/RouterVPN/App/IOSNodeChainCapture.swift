@@ -335,11 +335,13 @@ struct IOSNodeChainCapture {
             }
         }
         if let packet = members.last, IOSMultihopNodeSelection.supportsNativePrefix(packet.mode) {
+            let hysteriaPacket = IOSMultihopNodeSelection.pairedHysteriaPacketFinalModes(members.map(\.mode), execution: selectionExecution) &&
+                Int(plan.pairedHysteriaLocalNodeCount()) == members.count
             guard schema == 1, selectionExecution == "local", (2...IOSMultihopNodeSelection.maximumNodes).contains(members.count),
-                  members.allSatisfy({ IOSMultihopNodeSelection.supportsNativePrefix($0.mode) && $0.profile["node_kind"] as? String == "router-vpn" &&
+                  members.allSatisfy({ (hysteriaPacket || IOSMultihopNodeSelection.supportsNativePrefix($0.mode)) && $0.profile["node_kind"] as? String == "router-vpn" &&
                     ($0.profile["start_layer"] == nil || ($0.profile["start_layer"] as? String).map { ["", "off"].contains($0) } == true) }),
-                  LibboxRouterNodeChainConnectedFinalCandidateResponseMode(plan, Int32(members.count - 2)) == packet.mode else {
-                throw Self.issue("A packet final requires two to eight original paired Local WireGuard or AmneziaWG nodes with Start Layer off.")
+                  hysteriaPacket || LibboxRouterNodeChainConnectedFinalCandidateResponseMode(plan, Int32(members.count - 2)) == packet.mode else {
+                throw Self.issue("A packet final requires the original paired Local packet route, or the exact packet–Hysteria2–packet route, with Start Layer off.")
             }
         }
         let pairedProxyCount = Int(plan.pairedProxyEntryLocalNodeCount())

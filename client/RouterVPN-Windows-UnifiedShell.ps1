@@ -938,10 +938,10 @@ function ShowUnifiedOrderedNodes {
         $refresh={
             $dialog.FindName('CompletePrefix').Visibility=if($dialog.Tag.Append){'Visible'}else{'Collapsed'}
             $canComplete=$dialog.Tag.Append-and$rows.Count-ge2-and(Test-RouterVPNOrderedAppendNodes @($rows.ToArray()) $store.profiles 96)
-            if($canComplete){$last=$rows[$rows.Count-1];$source=@($store.profiles|Where-Object{[string]$_.id-ceq$last.id});$canComplete=$last.mode-cin@('shadowsocks','hysteria2')-and$source.Count-eq1-and(Test-RouterVPNOrderedPairedOff $source[0])}
+            if($canComplete){$last=$rows[$rows.Count-1];$source=@($store.profiles|Where-Object{[string]$_.id-ceq$last.id});$packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape @($rows.ToArray()))-and(Test-RouterVPNOrderedHysteriaLocalPath @($rows.ToArray()) 'local' (Get-RouterVPNOrderedProfileIndex $store.profiles));$canComplete=($last.mode-cin@('shadowsocks','hysteria2')-or$packetFinal)-and$source.Count-eq1-and(Test-RouterVPNOrderedPairedOff $source[0])}
             $dialog.FindName('CompletePrefix').IsEnabled=$canComplete
             $completeMode=if($rows.Count){[string]$rows[$rows.Count-1].mode}else{''}
-            $dialog.FindName('CompletePrefix').Content=if($completeMode-ceq'hysteria2'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
+            $dialog.FindName('CompletePrefix').Content=if(Test-RouterVPNOrderedPrefixMode $completeMode){'Use last '+(Get-RouterVPNOrderedModeTitle $completeMode)+' node as final'}elseif($completeMode-ceq'hysteria2'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
             if($dialog.Tag.Append){
                 $dialog.FindName('Final').Text='Incomplete prefix — select a real final before using this path.'
                 $finalMode.Visibility='Collapsed';$appendMode.Visibility='Visible';$dialog.FindName('Apply').IsEnabled=$false
@@ -1141,10 +1141,10 @@ if($dialog.FindName('Final').Tag -and ($list.SelectedIndex -ne 0 -or -not (Test-
             if(-not$dialog.IsVisible-or-not$dialog.Tag.Append-or[string]$RouterCombo.SelectedValue-cne$id-or[string](Control 'UnifiedExecution').SelectedItem.Tag-cne'local'-or$current.draft_revision-cne$captured.draft_revision-or(ConvertTo-Json @($current.nodes) -Compress)-cne(ConvertTo-Json @($captured.nodes) -Compress)){throw 'The original draft changed during complete-path compilation.'}
             [void](New-RouterVPNOrderedCompletionPayload $captured (Api '/api/profiles' -Timeout 5))
             [xml]$completeXaml=@"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Use last Shadowsocks node as final" Width="470" Height="260" MinWidth="420" MinHeight="240" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><StackPanel Margin="18"><TextBlock Text="The complete path compiled with every original node in order. Name this future profile, then Save explicitly. Load and Connect remain separate choices." TextWrapping="Wrap"/><TextBox Name="Name" Margin="0,12"/><TextBlock Name="Status" TextWrapping="Wrap" Foreground="#FFBD8D"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"><Button Name="Cancel" Content="Back" Padding="12,6" Margin="4"/><Button Name="Save" Content="Save profile" Padding="12,6" Margin="4"/></StackPanel></StackPanel></Window>
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Use last paired node as final" Width="470" Height="260" MinWidth="420" MinHeight="240" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><StackPanel Margin="18"><TextBlock Text="The complete path compiled with every original node in order. Name this future profile, then Save explicitly. Load and Connect remain separate choices." TextWrapping="Wrap"/><TextBox Name="Name" Margin="0,12"/><TextBlock Name="Status" TextWrapping="Wrap" Foreground="#FFBD8D"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"><Button Name="Cancel" Content="Back" Padding="12,6" Margin="4"/><Button Name="Save" Content="Save profile" Padding="12,6" Margin="4"/></StackPanel></StackPanel></Window>
 "@
             $completion=[Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $completeXaml));$completion.Owner=$dialog
-            $completion.Title=if($body.purpose-ceq'draft-last-hy2-final'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
+            $completion.Title=if($body.purpose-ceq'draft-last-packet-final'){'Use last '+(Get-RouterVPNOrderedModeTitle ([string]$body.nodes[-1].mode))+' node as final'}elseif($body.purpose-ceq'draft-last-hy2-final'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
             $completion.FindName('Cancel').Add_Click({$completion.Close()})
             $completion.FindName('Save').Add_Click({
                 $name=$completion.FindName('Name').Text.Trim()

@@ -21,10 +21,27 @@ PURPOSE = "native-prefix-qualification-projection"
 AGENT_PACKAGE = "./experimental/libbox/routervpn/qualificationagent"
 WORKER_PACKAGE = "./cmd/sing-box"
 MONITOR_SOURCE = "mobile/desktop/sing_tun_monitor_context.go.tmpl"
-MONITOR_TARGET = "routervpn-mobile-tun/routervpn_sing_tun_monitor_context.go"
+TUN_MODULE = "github.com/sagernet/sing-tun"
+TUN_DIRECTORY = "routervpn-desktop-tun"
+MONITOR_TARGET = TUN_DIRECTORY + "/routervpn_sing_tun_monitor_context.go"
 MONITOR_SHA256 = "afc175faab15da71a991fcdc85f8e6281d595bb3ed41c9d88a98826758f232c7"
 SELECTOR_SHA256 = "4f9d23ed82ca20fdc806cae283845f9ee6cef2b4eb47ea3da1560ab98cc200ec"
-CANONICAL = ("deploy/prepare-mobile-multihop.py", "deploy/prepare-server-node-chain.py")
+# Retain the original same-run peer's desktop TUN owner. The relay projection
+# supplies the shared policy packages; the desktop projection supplies the
+# complete client Box owners and dnsmeasure in that same Go type universe.
+CANONICAL = ("deploy/prepare-relay-core.py", "deploy/prepare-desktop-external.py",
+             "deploy/prepare-server-node-chain.py")
+CANONICAL_ENTRY = """from pathlib import Path
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("routervpn_qualification_canonical", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.prepare(Path(sys.argv[2]))
+"""
+TUN_BINDING = {"module": TUN_MODULE, "directory": TUN_DIRECTORY,
+               "replacement": {"Old": {"Path": TUN_MODULE}, "New": {"Path": "./" + TUN_DIRECTORY}},
+               "selector_sha256": SELECTOR_SHA256, "monitor_sha256": MONITOR_SHA256}
 NATIVE_ENV = {"GOMAXPROCS": "1", "GOGC": "40", "GOMEMLIMIT": "256MiB", "CGO_ENABLED": "0", "GOFLAGS": "", "GOTOOLCHAIN": "local"}
 TEMPLATES = {
   "mobile/qualification/compact/owner.go.tmpl": {
@@ -45,7 +62,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_test.go",
-    "sha256": "306b8eccbb40d0ed7ba74536472ef44b40cde5058f06e49029010c13def40bd9"
+    "sha256": "e146d9980a1d453334913504756f476ea90b5365be33892e89efc4cceeac4311"
   },
   "mobile/qualification/compact/capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_append.go",
@@ -66,6 +83,22 @@ TEMPLATES = {
   "mobile/qualification/compact/original_tun.go.tmpl": {
     "target": "protocol/tun/qualification_original_tun_linux.go",
     "sha256": "32e521307e5d59fb4f15bc91bdae6e2822bedf25ffcfa51a8b9a38438983e9db"
+  },
+  "mobile/qualification/compact/complete_capture.go.tmpl": {
+    "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_complete.go",
+    "sha256": "01c6450421671e8ecd145304eb7b1f293e57ce42dc6cb1a85f2af88afb9e3913"
+  },
+  "mobile/qualification/compact/complete_owner.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_owner_test.go",
+    "sha256": "2e5363373c32ca998347f0bcc246381057ad3c81def5ef9dc900eec09f17ab89"
+  },
+  "mobile/qualification/compact/complete_peers.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_peers_test.go",
+    "sha256": "34484a51df83cd059e1a887dd83540f40e41cd51ab64f3c4cb880d81e648d8ff"
+  },
+  "mobile/qualification/compact/complete_driver.go.tmpl": {
+    "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_test.go",
+    "sha256": "957171824502b7ddbadbd52717b2010846ad8c367a6862dce8b297ed8cd7a501"
   }
 }
 AGENT_FILES = [
@@ -468,6 +501,26 @@ CASE_CONTRACT = {
 }
 
 
+COMPLETE_CASE_CONTRACT = {
+  "schema": 1,
+  "case": "wg_hysteria_wg_complete_local",
+  "receipt": "compact-complete.json",
+  "execution": "local",
+  "modes": [
+    "wg",
+    "hysteria2",
+    "wg"
+  ],
+  "live_prefixes": 3,
+  "idle_samples_per_prefix": 6,
+  "transfer_bytes_per_prefix": 65536,
+  "startup_tls_probes": {
+    "1.1.1.1": 1,
+    "1.0.0.1": 0
+  }
+}
+
+
 def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -617,6 +670,31 @@ def _load(path, name):
     return module
 
 
+def _desktop_tun_binding(core, go):
+    """Observe the original desktop owner; never replace or adopt another one."""
+    directory = _directory(_path(core, TUN_DIRECTORY))
+    module = json.loads(subprocess.check_output(
+        [str(go), "mod", "edit", "-json"], cwd=core, text=True, timeout=30))
+    replacements = [row for row in module.get("Replace", [])
+                    if row.get("Old", {}).get("Path") == TUN_MODULE]
+    if replacements != [TUN_BINDING["replacement"]]:
+        raise ValueError("qualification lost the original desktop TUN replacement")
+    effective = json.loads(subprocess.check_output(
+        [str(go), "list", "-m", "-mod=readonly", "-json", TUN_MODULE],
+        cwd=core, text=True, timeout=30))
+    if (effective.get("Path") != TUN_MODULE
+            or Path(effective.get("Dir", "")).resolve(strict=True) != directory
+            or effective.get("Replace", {}).get("Path") != "./" + TUN_DIRECTORY):
+        raise ValueError("qualification compiled a different TUN dependency")
+    binding = {"module": effective["Path"], "directory": directory.relative_to(core).as_posix(),
+               "replacement": replacements[0],
+               "selector_sha256": _digest(_read(_path(core, TUN_DIRECTORY + "/flow_nat.go"))),
+               "monitor_sha256": _digest(_read(_path(core, MONITOR_TARGET)))}
+    if binding != TUN_BINDING:
+        raise ValueError("original desktop TUN selector or monitor changed")
+    return binding
+
+
 def native_source_map(core):
     """Hash the actual prepared compiler tree without adopting any process."""
     core = _directory(core)
@@ -677,8 +755,10 @@ def validate_projection(record, source_head, repo=None):
             or not re.fullmatch(r"[0-9a-f]{40}", record.get("source_tree", ""))
             or record.get("core_pin") != CORE or record.get("agent_package") != AGENT_PACKAGE
             or record.get("worker_package") != WORKER_PACKAGE or record.get("case_contract") != CASE_CONTRACT
+            or record.get("complete_case_contract") != COMPLETE_CASE_CONTRACT
             or record.get("native_environment") != NATIVE_ENV or record.get("template_targets") != TEMPLATES
-            or record.get("agent_sources") != AGENT_FILES or record.get("compiled") is not False):
+            or record.get("agent_sources") != AGENT_FILES or record.get("compiled") is not False
+            or record.get("original_desktop_tun") != TUN_BINDING):
         raise ValueError("foreign qualification projection manifest")
     source_inputs = record.get("source_inputs")
     outputs = record.get("outputs")
@@ -705,6 +785,9 @@ def validate_projection(record, source_head, repo=None):
                 or type(row["bytes"]) is not int or row["bytes"] < 0
                 or type(row["mode"]) is not int or row["mode"] & 0o022):
             raise ValueError("invalid native source-map member")
+    if (native.get(TUN_DIRECTORY + "/flow_nat.go", {}).get("sha256") != SELECTOR_SHA256
+            or native.get(MONITOR_TARGET, {}).get("sha256") != MONITOR_SHA256):
+        raise ValueError("qualification artifact lost its original desktop TUN owner")
     expected_sources = _expected_output_sources()
     required_sources = set(expected_sources.values()) | set(CANONICAL) | {
         "deploy/prepare-native-prefix-qualification.py", "deploy/prepare-server-tor.py"}
@@ -741,6 +824,7 @@ def validate_projection(record, source_head, repo=None):
         raise ValueError("qualification did not use the canonical preparation order")
     for row in steps:
         if (row.get("exit_code") != 0 or row.get("source_sha256") != source_inputs.get(row["source"])
+                or row.get("entrypoint_sha256") != _digest(CANONICAL_ENTRY.encode())
                 or not hexadecimal.fullmatch(row.get("source_digest", ""))):
             raise ValueError("canonical native preparation did not complete")
     return True
@@ -808,10 +892,13 @@ def prepare(repo, core, work):
         path = _path(core, target)
         if path.exists():
             raise ValueError("qualification cannot adopt an earlier fixture projection")
+    # The peer compiler's exact go.mod/go.sum binding is checked by our caller.
+    # Confirm its original effective TUN owner before any canonical mutation.
+    original_tun = _desktop_tun_binding(core, go)
     steps = []
     for index, name in enumerate(CANONICAL):
         raw = source(name)
-        command = [sys.executable, "-B", str(repo / name), str(core)]
+        command = [sys.executable, "-B", "-c", CANONICAL_ENTRY, str(repo / name), str(core)]
         completed = subprocess.run(command, check=True, timeout=240)
         module = _load(repo / name, "routervpn_compact_canonical_" + str(index))
         for path in module.inputs():
@@ -820,6 +907,7 @@ def prepare(repo, core, work):
                 raise ValueError("canonical source escaped the verified production copy")
             source(path.relative_to(repo).as_posix())
         steps.append({"source": name, "source_sha256": _digest(raw),
+                      "entrypoint_sha256": _digest(CANONICAL_ENTRY.encode()),
                       "source_digest": module.digest(), "exit_code": completed.returncode})
     # SERVER_TOR's unchanged canonical projection supplies the whole common and
     # mobiletor packages; no substitute implementation is copied into the agent.
@@ -835,16 +923,8 @@ def prepare(repo, core, work):
         if name.startswith(("routervpn/common/", "routervpn/mobiletor/", "routervpn/linuxprocess/", "routervpn/standardengine/")):
             if _read(_path(core, name)) != raw:
                 raise ValueError("original agent dependency is not the canonical Tor projection")
-    if _digest(_read(core / "routervpn-mobile-tun/flow_nat.go")) != SELECTOR_SHA256:
-        raise ValueError("qualification lost the original retained-TUN selector")
-    module_text = _read(core / "go.mod").decode()
-    if module_text.count("replace github.com/sagernet/sing-tun => ./routervpn-mobile-tun") != 1:
-        raise ValueError("qualification TUN replacement changed")
-    effective = json.loads(subprocess.check_output(
-        [str(go), "list", "-m", "-mod=readonly", "-json", "github.com/sagernet/sing-tun"],
-        cwd=core, text=True, timeout=30))
-    if Path(effective.get("Dir", "")).resolve() != (core / "routervpn-mobile-tun").resolve():
-        raise ValueError("qualification compiled a different TUN dependency")
+    if _desktop_tun_binding(core, go) != original_tun:
+        raise ValueError("canonical preparation changed the original desktop TUN owner")
     def install(name, target, raw):
         path = _path(core, target)
         _write_new(path, raw)
@@ -861,14 +941,10 @@ def prepare(repo, core, work):
         install(name, target, _rewrite(raw))
     for target, (name, raw) in staged_templates.items():
         install(name, target, raw)
-    monitor_path = _path(core, MONITOR_TARGET)
-    if monitor_path.exists():
-        if _read(monitor_path) != monitor:
-            raise ValueError("original native monitor projection differs")
-        outputs[MONITOR_TARGET] = {"source": MONITOR_SOURCE, "source_sha256": MONITOR_SHA256,
-                                   "sha256": MONITOR_SHA256, "bytes": len(monitor)}
-    else:
-        install(MONITOR_SOURCE, MONITOR_TARGET, monitor)
+    if _read(_path(core, MONITOR_TARGET)) != monitor:
+        raise ValueError("original native monitor projection differs")
+    outputs[MONITOR_TARGET] = {"source": MONITOR_SOURCE, "source_sha256": MONITOR_SHA256,
+                               "sha256": MONITOR_SHA256, "bytes": len(monitor)}
     for spec in HOOKS:
         before = hook_sources[spec["source"]]
         after = _hook(before, spec)
@@ -889,10 +965,12 @@ def prepare(repo, core, work):
     record = {"schema": 1, "purpose": PURPOSE, "source_head": source_head, "source_tree": source_tree,
               "core_pin": CORE, "agent_package": AGENT_PACKAGE, "worker_package": WORKER_PACKAGE,
               "compiled": False, "case_contract": CASE_CONTRACT, "native_environment": NATIVE_ENV,
+              "complete_case_contract": COMPLETE_CASE_CONTRACT,
               "template_targets": TEMPLATES, "agent_sources": AGENT_FILES,
               "source_inputs": dict(sorted(source_inputs.items())), "outputs": dict(sorted(outputs.items())),
               "native_source_files": native, "native_source_map_sha256": _digest(_canonical(native)),
-              "canonical_preparers": steps, "passive_hooks": passive_hooks}
+              "canonical_preparers": steps, "passive_hooks": passive_hooks,
+              "original_desktop_tun": original_tun}
     validate_projection(record, source_head, repo)
     raw = _canonical(record)
     manifest = work / "projection-manifest.json"

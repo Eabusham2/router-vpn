@@ -622,6 +622,51 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  android-native-smoke:
+    name: Android App VPN and OS lockdown
+    needs: [android, native-runtimes]
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-Android-release-candidate
+          path: dist/release-candidate/RouterVPN-Android-release-candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-native-runtime-linux-amd64-${{ github.sha }}
+          path: dist/android-connect-native-artifact
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - name: Prepare the original Android VPN qualification emulator
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'build-tools;36.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          python3 deploy/native-runtime-bundle.py extract linux/amd64 dist/android-connect-native-artifact/native-linux-amd64.tar.gz "$RUNNER_TEMP/routervpn-android-connect-native"
+      - name: Prove the actual Android App VPN and OS lockdown lifecycle
+        timeout-minutes: 18
+        run: |
+          python3 deploy/build-native-runtime.py --android-connect \
+            --native "$RUNNER_TEMP/routervpn-android-connect-native" \
+            --apk dist/release-candidate/RouterVPN-Android-release-candidate/app-debug.apk \
+            --evidence "$RUNNER_TEMP/routervpn-android-connect-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RouterVPN-Android-connection-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/routervpn-android-connect-evidence/*.json
+            ${{ runner.temp }}/routervpn-android-connect-evidence/*.png
+            ${{ runner.temp }}/routervpn-android-connect-evidence/*.xml
+            ${{ runner.temp }}/routervpn-android-connect-evidence/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
   ios:
     needs: source-snapshot
     name: iOS/iPadOS real WireGuard + Libbox PacketTunnel
@@ -775,6 +820,7 @@ jobs:
             dist/macos-native/RouterVPN-darwin-amd64.tar.gz
             dist/macos-native/RouterVPN-darwin-arm64.tar.gz
             dist/macos-native/SHA256SUMS
+            ${{ runner.temp }}/routervpn-ui/*.png
           if-no-files-found: error
           retention-days: 1
       - name: Connect the installed native macOS app through its real utun
@@ -936,8 +982,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: RouterVPN-Linux-${{ matrix.arch }}-release-candidate
+          name: ${{ job.status == 'success' && format('RouterVPN-Linux-{0}-release-candidate', matrix.arch) || format('RouterVPN-Linux-{0}-build-diagnostic-{1}', matrix.arch, github.sha) }}
           path: |
             dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.tar.gz
             dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.sha256
@@ -946,46 +993,59 @@ jobs:
 
   aggregate:
     name: Aggregate one-SHA native release candidate
-    needs: [generic-builds, windows-native-smoke, android, ios, macos, macos-intel-smoke, linux]
+    needs: [generic-builds, windows-native-smoke, android, android-native-smoke, ios, macos, macos-intel-smoke, linux]
     if: ${{ !cancelled() && needs.android.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: {pattern: '*-release-candidate', path: dist/release-candidate, merge-multiple: false}
-      - uses: actions/download-artifact@v4
-        with:
-          name: RouterVPN-native-runtime-linux-amd64-${{ github.sha }}
-          path: dist/android-connect-native-artifact
-      - uses: actions/setup-java@v5
-        with: {distribution: temurin, java-version: '17'}
-      - name: Prepare the original Android VPN qualification emulator
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'build-tools;36.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
-          test -e /dev/kvm
-          sudo chmod a+rw /dev/kvm
-          python3 deploy/native-runtime-bundle.py extract linux/amd64 dist/android-connect-native-artifact/native-linux-amd64.tar.gz "$RUNNER_TEMP/routervpn-android-connect-native"
-      - name: Prove the actual Android App VPN and OS lockdown lifecycle
-        timeout-minutes: 18
-        run: |
-          python3 deploy/build-native-runtime.py --android-connect \
-            --native "$RUNNER_TEMP/routervpn-android-connect-native" \
-            --apk dist/release-candidate/RouterVPN-Android-release-candidate/app-debug.apk \
-            --evidence "$RUNNER_TEMP/routervpn-android-connect-evidence"
-      - uses: actions/upload-artifact@v4
-        if: always()
+      - name: Download original Android VPN qualification
+        uses: actions/download-artifact@v4
         with:
           name: RouterVPN-Android-connection-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/routervpn-android-connect-evidence/*.json
-            ${{ runner.temp }}/routervpn-android-connect-evidence/*.png
-            ${{ runner.temp }}/routervpn-android-connect-evidence/*.xml
-            ${{ runner.temp }}/routervpn-android-connect-evidence/*.log
-          if-no-files-found: warn
-          retention-days: 7
+          path: dist/android-connection
+      - name: Verify original Android VPN qualification
+        env:
+          ROUTERVPN_ANDROID_RESULT: '${{ needs.android-native-smoke.result }}'
+        run: |
+          python3 - <<'PYANDROID'
+          import hashlib, importlib.util, json, os, re, stat
+          from pathlib import Path
+          if os.environ['ROUTERVPN_ANDROID_RESULT'] != 'success':
+              raise SystemExit('The original Android VPN qualification job did not pass')
+          path = Path('dist/android-connection/android-connect-qualification.json')
+          info = path.lstat()
+          if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 1 << 20:
+              raise SystemExit('The original Android VPN receipt is missing, redirected or excessive')
+          raw = path.read_bytes()
+          receipt = json.loads(raw)
+          if (type(receipt.get('schema')) is not int or receipt['schema'] != 1
+                  or receipt.get('kind') != 'routervpn-android-connect'
+                  or receipt.get('family') != 'android' or receipt.get('target') != 'linux/amd64'
+                  or receipt.get('source_sha') != os.environ['GITHUB_SHA']
+                  or not re.fullmatch('[0-9a-f]{32}', receipt.get('run_id', ''))
+                  or receipt.get('status') != 'passed'):
+              raise SystemExit('The original Android VPN receipt does not bind this source and successful run')
+          for key in ('cleanup_proved', 'restoration_proved', 'controller_cleanup_proved',
+                      'android_original_service_cleanup_proved', 'android_containment_proved'):
+              if receipt.get(key) is not True:
+                  raise SystemExit('The original Android VPN receipt lacks ' + key)
+          if receipt.get('cleanup_errors') != [] or receipt.get('android_cleanup_errors') != []:
+              raise SystemExit('The original Android VPN cleanup retained errors')
+          app = receipt.get('android_app_result', {})
+          if (app.get('run_id') != receipt['run_id'] or app.get('status') != 'passed'
+                  or any(app.get(key) is not True for key in
+                         ('connect', 'traffic', 'loss', 'disconnect', 'worker_joined', 'supervisor_joined', 'cleanup_proved'))
+                  or app.get('connect_clicks') != 2 or app.get('disconnect_clicks') != 1):
+              raise SystemExit('The original Android App lifecycle receipt is incomplete')
+          spec = importlib.util.spec_from_file_location('android_delivery', 'android/verify-delivery.py')
+          delivery = importlib.util.module_from_spec(spec); spec.loader.exec_module(delivery)
+          apk = Path('dist/release-candidate/RouterVPN-Android-release-candidate/app-debug.apk')
+          if receipt.get('android_delivery') != delivery.load_receipt(apk, os.environ['GITHUB_SHA']):
+              raise SystemExit('The Android VPN receipt belongs to different delivered APK bytes')
+          print('Original Android VPN lifecycle receipt: PASS (' + hashlib.sha256(raw).hexdigest() + ')')
+          PYANDROID
       - name: Download current-source native prefix qualification
         uses: actions/download-artifact@v4
         with:

@@ -315,7 +315,11 @@ function global:Get-RouterVPNOrderedFinalModes {
     if($null-eq$Profile-or[string](Get-RouterVPNOrderedValue $Profile 'node_kind' '')-cnotin@('','router-vpn')){return @()}
     $choices=@('shadowsocks')
     $retained=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='hysteria2'})
-    if((Test-RouterVPNOrderedHysteriaLocalPath $retained $Execution $ProfileIndex) -or (Test-RouterVPNOrderedPairedProxyEntryLocalPath $retained $Execution $ProfileIndex)){return @('shadowsocks','hysteria2')}
+    if((Test-RouterVPNOrderedHysteriaLocalPath $retained $Execution $ProfileIndex) -or (Test-RouterVPNOrderedPairedProxyEntryLocalPath $retained $Execution $ProfileIndex)){
+        $packet=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='wg'})
+        if((Test-RouterVPNOrderedHysteriaPacketFinalShape $packet) -and (Test-RouterVPNOrderedHysteriaLocalPath $packet $Execution $ProfileIndex)){return @('shadowsocks','hysteria2','wg','awg2-fast','awg2-strong')}
+        return @('shadowsocks','hysteria2')
+    }
     $layer=Get-RouterVPNOrderedValue $Profile 'start_layer' ''
     $imported=@($Prefixes|Where-Object{(Get-RouterVPNOrderedValue $_ 'mode')-cin@('shadowsocks','socks5','http-connect','https-connect','openvpn')}).Count-gt0
     if($Prefixes.Count -lt 8 -and $layer-is[string]-and$layer-cin@('','off','aes-256-gcm','aes-256-gcm+xor-whitening')-and-not$imported){$choices+='hysteria2'}
@@ -387,11 +391,19 @@ function global:Test-RouterVPNOrderedPairedShape {
     for($i=0;$i -lt $Nodes.Count-1;$i++){if($Nodes[$i].mode -cne 'wg'){return $false}}
     return $true
 }
+function global:Test-RouterVPNOrderedHysteriaPacketFinalShape {
+    param($Nodes)
+    return $Nodes -is [Collections.IList] -and $Nodes.Count -eq 3 -and
+        (Test-RouterVPNOrderedPrefixMode (Get-RouterVPNOrderedValue $Nodes[0] 'mode')) -and
+        (Get-RouterVPNOrderedValue $Nodes[1] 'mode') -ceq 'hysteria2' -and
+        (Test-RouterVPNOrderedPrefixMode (Get-RouterVPNOrderedValue $Nodes[2] 'mode'))
+}
+
 function global:Test-RouterVPNOrderedHysteriaLocalShape {
     param($Nodes)
     if($Nodes -isnot [Collections.IList] -or $Nodes.Count -lt 3 -or $Nodes.Count -gt (Get-RouterVPNOrderedPhysicalTraversalDepth) -or
        -not(Test-RouterVPNOrderedPrefixMode (Get-RouterVPNOrderedValue $Nodes[0] 'mode')) -or
-       (Get-RouterVPNOrderedValue $Nodes[-1] 'mode') -cnotin @('shadowsocks','hysteria2')){return $false}
+       ((Get-RouterVPNOrderedValue $Nodes[-1] 'mode') -cnotin @('shadowsocks','hysteria2') -and -not(Test-RouterVPNOrderedHysteriaPacketFinalShape $Nodes))){return $false}
     $retained=$false
     for($i=1;$i -lt $Nodes.Count-1;$i++){
         $mode=Get-RouterVPNOrderedValue $Nodes[$i] 'mode'
@@ -403,6 +415,7 @@ function global:Test-RouterVPNOrderedHysteriaLocalShape {
 function global:Test-RouterVPNOrderedHysteriaLocalPath {
     param($Nodes,[string]$Execution,$ProfileIndex)
     if($Execution -cne 'local' -or $null -eq $ProfileIndex -or -not(Test-RouterVPNOrderedHysteriaLocalShape $Nodes)){return $false}
+    if((Test-RouterVPNOrderedHysteriaPacketFinalShape $Nodes) -and -not(Test-RouterVPNOrderedPairedLiteralOff $ProfileIndex[[string]$Nodes[1].id])){return $false}
     foreach($node in $Nodes){if(-not(Test-RouterVPNOrderedPairedOff $ProfileIndex[[string]$node.id])){return $false}}
     return $true
 }
@@ -1676,9 +1689,10 @@ function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
   throw 'Recapture the unchanged Local prefix before choosing its last node as final.'
  }
  $index=Get-RouterVPNOrderedProfileIndex $Store.profiles;$last=$nodes[-1]
- if($last.mode-cnotin@('shadowsocks','hysteria2')-or-not(Test-RouterVPNOrderedPairedOff $index[[string]$last.id])-or
-    -not(Test-RouterVPNOrderedPairedLayer $index[$id] -AllowAuthenticated)){throw 'Keep the actual last paired Shadowsocks or Hysteria2 node and original device selection.'}
- $purpose=if($last.mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
+ $packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape $nodes)-and(Test-RouterVPNOrderedHysteriaLocalPath $nodes 'local' $index)
+ if(($last.mode-cnotin@('shadowsocks','hysteria2')-and-not$packetFinal)-or-not(Test-RouterVPNOrderedPairedOff $index[[string]$last.id])-or
+    -not(Test-RouterVPNOrderedPairedLayer $index[$id] -AllowAuthenticated)){throw 'Keep an eligible actual last paired node and the original device selection.'}
+ $purpose=if($packetFinal){'draft-last-packet-final'}elseif($last.mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
  $device=[string](Get-RouterVPNOrderedValue $Draft.profile_tokens $id)
  if($device-cnotmatch'\A[0-9a-f]{64}\z'-or$device-cne[string](Get-RouterVPNOrderedValue $index[$id] 'profile_token')){throw 'The original device profile changed.'}
  $tokens=[Collections.Hashtable]::new([StringComparer]::Ordinal)
@@ -1695,8 +1709,9 @@ function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
 
 function Confirm-RouterVPNOrderedCompletion($Body,$Reply,[switch]$Saved){
  $original=@($Body.nodes)
- if($original.Count-lt2-or$original[-1].mode-cnotin@('shadowsocks','hysteria2')){throw 'The completion lost its actual final transport.'}
- $purpose=if($original[-1].mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
+ $packetFinal=Test-RouterVPNOrderedHysteriaPacketFinalShape $original
+ if($original.Count-lt2-or($original[-1].mode-cnotin@('shadowsocks','hysteria2')-and-not$packetFinal)){throw 'The completion lost its actual final transport.'}
+ $purpose=if($packetFinal){'draft-last-packet-final'}elseif($original[-1].mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
  if($Body.purpose-cne$purpose){throw 'The completion request changed its final purpose.'}
  $fields=@('schema','purpose','compiled','draft_revision','device_id','device_revision','final_id','nodes','source_sha256','device_source_sha256','device_mtu_revision','completion_sha256','active_path_changed')
  if($Saved){$fields+=@('profile_id','profile_name')}

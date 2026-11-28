@@ -183,7 +183,7 @@ func validateStartupNodeChainSelection(selection startupSelection) error {
 		return bad
 	}
 	packetFinal := mobilemultihop.NodeChainPrefixMode(selection.RuntimeMode)
-	if packetFinal && (capture.Schema != 1 || capture.Execution != "local" || !common.PairedPacketLocalMultihopSelection(refs)) {
+	if packetFinal && (capture.Schema != 1 || capture.Execution != "local" || !common.PairedPacketLocalMultihopSelection(refs) && !common.PairedHysteriaPacketFinalMultihopSelection(refs)) {
 		return bad
 	}
 	imported := func(i int) bool { return capture.Nodes[i].NodeKind == "external" }

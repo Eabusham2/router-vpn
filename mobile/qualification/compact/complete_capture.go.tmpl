@@ -1,0 +1,229 @@
+package mobilemultihop
+
+// Disposable complete-Local qualification observation. Public production
+// constructors retain source and graph authority. This helper owns no Box,
+// socket, native TUN, measurement service or retirement operation.
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"reflect"
+)
+
+var qualificationCompactCompleteError = errors.New("compact complete qualification lost its original complete Local capture")
+
+type QualificationCompactCompleteCapture struct {
+	Schema            int                 `json:"schema"`
+	Execution         string              `json:"execution"`
+	SourceSHA256      string              `json:"source_sha256"`
+	ConfigSHA256      string              `json:"config_sha256"`
+	OriginalConfigSHA string              `json:"original_config_sha256"`
+	LaunchSHA256      string              `json:"launch_sha256"`
+	TLSRootSHA256     string              `json:"tls_root_sha256"`
+	TargetOS          string              `json:"target_os"`
+	RestoredMTU       int                 `json:"restored_mtu"`
+	Proofs            []NodeChainProof    `json:"proofs"`
+	DNS               NodeChainDNSCapture `json:"dns"`
+	MTU               NodeChainMTUPlan    `json:"mtu"`
+	Physical          []PhysicalEgress    `json:"physical"`
+}
+
+type QualificationCompactCompleteObservation struct {
+	Capture  QualificationCompactCompleteCapture `json:"capture"`
+	Progress NodeChainProgress                   `json:"progress"`
+	Identity NodeChainIdentity                   `json:"identity"`
+}
+
+type QualificationCompactCompleteBinding struct {
+	self    *QualificationCompactCompleteBinding
+	chain   *NodeChain
+	seal    string
+	launch  string
+	trust   *tls.Config
+	rootSHA string
+}
+
+func qualificationCompactCompleteCapture(c *NodeChain, rootSHA string) (QualificationCompactCompleteCapture, string, error) {
+	var out QualificationCompactCompleteCapture
+	if c == nil || c.validateCapture() != nil || c.PairedHysteriaLocalNodeCount() != 3 ||
+		c.projection != (nodeChainProjection{TargetOS: "linux"}) ||
+		len(c.nodes) != 3 || len(c.proofs) != 3 {
+		return out, "", qualificationCompactCompleteError
+	}
+	var source NodeChainSource
+	if exactJSON([]byte(c.sourceJSON), &source, NodeChainInputLimit) != nil ||
+		source.Schema != 1 || source.Execution != "local" || len(source.Nodes) != 3 ||
+		len(source.IdentitySources) != 3 {
+		return out, "", qualificationCompactCompleteError
+	}
+	modes := []string{"wg", "hysteria2", "wg"}
+	for i, proof := range c.proofs {
+		if source.IdentitySources[i] == "" || proof.Position != i || proof.Mode != modes[i] ||
+			proof.StartLayer != "off" || proof.SourceSHA256 == "" || proof.NodeID == "" ||
+			c.nodes[i] == nil {
+			return out, "", qualificationCompactCompleteError
+		}
+	}
+	launch, err := c.LaunchInput()
+	if err != nil {
+		return out, "", err
+	}
+	mtu, err := c.MTUPlan()
+	if err != nil || len(mtu.Prefixes) != 3 || mtu.Original < 1280 || mtu.Original > mtu.Ceiling {
+		return out, "", errors.Join(err, qualificationCompactCompleteError)
+	}
+	for i, prefix := range mtu.Prefixes {
+		if prefix.Position != i || prefix.Tag != c.proofs[i].Tag || mtu.Original > prefix.Ceiling {
+			return out, "", qualificationCompactCompleteError
+		}
+	}
+	physical, err := c.PhysicalEgress()
+	if err != nil || len(physical) == 0 {
+		return out, "", errors.Join(err, qualificationCompactCompleteError)
+	}
+	out = QualificationCompactCompleteCapture{
+		Schema: source.Schema, Execution: source.Execution, SourceSHA256: c.SourceSHA256(),
+		ConfigSHA256: c.ConfigSHA256(), OriginalConfigSHA: c.OriginalConfigSHA256(),
+		LaunchSHA256: externalDigest([]byte(launch)), TLSRootSHA256: rootSHA,
+		TargetOS: c.TargetOS(), RestoredMTU: c.RestoredMTU(), Proofs: c.ProofInventory(),
+		DNS: c.DNSCapture(), MTU: mtu, Physical: physical,
+	}
+	return out, launch, nil
+}
+
+// Bind only the actual generated fixture CA to this unstarted complete owner.
+// Normal certificate chains, hostname checks and TLS minimums remain enabled.
+func QualificationCompactCompleteBind(ctx context.Context, c *NodeChain, certificatePEM []byte) (*QualificationCompactCompleteBinding, error) {
+	if ctx == nil || ctx.Err() != nil || len(certificatePEM) == 0 || len(certificatePEM) > 64<<10 {
+		return nil, qualificationCompactCompleteError
+	}
+	block, rest := pem.Decode(certificatePEM)
+	if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return nil, qualificationCompactCompleteError
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !certificate.IsCA || !certificate.BasicConstraintsValid ||
+		certificate.KeyUsage&x509.KeyUsageCertSign == 0 || certificate.CheckSignatureFrom(certificate) != nil {
+		return nil, qualificationCompactCompleteError
+	}
+	rootSHA := externalDigest(certificatePEM)
+	capture, launch, err := qualificationCompactCompleteCapture(c, rootSHA)
+	if err != nil {
+		return nil, err
+	}
+	// Replay the original complete launch parser; no caller-authored graph,
+	// append preparation or cached measurement can substitute for this source.
+	replayed, err := ParseNodeChainLaunchInput(launch)
+	if err != nil || replayed == c {
+		return nil, errors.Join(err, qualificationCompactCompleteError)
+	}
+	replayedCapture, replayedLaunch, err := qualificationCompactCompleteCapture(replayed, rootSHA)
+	if err != nil || replayedLaunch != launch || !reflect.DeepEqual(capture, replayedCapture) {
+		return nil, errors.Join(err, qualificationCompactCompleteError)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(certificate)
+	trust := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	if err := externalObservationLock(ctx, &c.runtime.mu); err != nil {
+		return nil, err
+	}
+	defer c.runtime.mu.Unlock()
+	if c.runtime.generation.Load() != 0 || c.runtime.engine != nil || c.runtime.closed ||
+		c.runtime.cancel != nil || c.runtime.startDone != nil || c.runtime.observeDone != nil ||
+		c.runtime.testTLS != nil || c.runtime.testInterval != nil || ctx.Err() != nil {
+		return nil, qualificationCompactCompleteError
+	}
+	c.runtime.testTLS = trust
+	result := &QualificationCompactCompleteBinding{chain: c, seal: c.seal, launch: launch, trust: trust, rootSHA: rootSHA}
+	result.self = result
+	return result, nil
+}
+
+// Pure capture read for the original outer native owner's currentness callback.
+// It does not call HealthyContext or reenter that owner's native observation.
+func (b *QualificationCompactCompleteBinding) Capture(ctx context.Context) (QualificationCompactCompleteCapture, error) {
+	var out QualificationCompactCompleteCapture
+	if b == nil || b.self != b || ctx == nil || ctx.Err() != nil || b.chain == nil || b.chain.seal != b.seal {
+		return out, qualificationCompactCompleteError
+	}
+	out, launch, err := qualificationCompactCompleteCapture(b.chain, b.rootSHA)
+	if err != nil || launch != b.launch {
+		return out, errors.Join(err, qualificationCompactCompleteError)
+	}
+	if err := externalObservationLock(ctx, &b.chain.runtime.mu); err != nil {
+		return out, err
+	}
+	defer b.chain.runtime.mu.Unlock()
+	if b.chain.runtime.testTLS != b.trust || b.chain.runtime.testInterval != nil {
+		return out, qualificationCompactCompleteError
+	}
+	return out, ctx.Err()
+}
+
+func (b *QualificationCompactCompleteBinding) Observe(ctx context.Context) (QualificationCompactCompleteObservation, error) {
+	var out QualificationCompactCompleteObservation
+	capture, err := b.Capture(ctx)
+	if err != nil {
+		return out, err
+	}
+	c := b.chain
+	if err := c.HealthyContext(ctx); err != nil {
+		return out, err
+	}
+	progress := c.Progress()
+	if !progress.Ready || !progress.Complete || progress.Stage != "selected" ||
+		progress.Execution != "local" || !progress.DNSProven || !progress.PublicProven ||
+		progress.Failure != "" || len(progress.Prefixes) != 3 {
+		return out, qualificationCompactCompleteError
+	}
+	for i, prefix := range progress.Prefixes {
+		if prefix.Position != i || prefix.ProfileID != capture.Proofs[i].ProfileID || !prefix.Proven {
+			return out, qualificationCompactCompleteError
+		}
+	}
+	if err := externalObservationLock(ctx, &c.runtime.mu); err != nil {
+		return out, err
+	}
+	defer c.runtime.mu.Unlock()
+	if c.runtime.generation.Load() != 1 || c.runtime.closed || c.runtime.engine == nil ||
+		c.runtime.startDone == nil || c.runtime.observeDone == nil || !c.identityMatches(c.runtime.identity) {
+		return out, qualificationCompactCompleteError
+	}
+	select {
+	case <-c.runtime.startDone:
+	default:
+		return out, qualificationCompactCompleteError
+	}
+	out = QualificationCompactCompleteObservation{Capture: capture, Progress: progress, Identity: c.runtime.identity}
+	return out, ctx.Err()
+}
+
+// Read only the original chain proof/observer joins after CloseContext succeeds.
+// This grants no service, Box, socket or TUN close receipt; their original
+// owners must independently complete and be checked by the enclosing driver.
+func (b *QualificationCompactCompleteBinding) Joined(ctx context.Context) (NodeChainIdentity, error) {
+	if _, err := b.Capture(ctx); err != nil {
+		return NodeChainIdentity{}, err
+	}
+	c := b.chain
+	if err := externalObservationLock(ctx, &c.runtime.mu); err != nil {
+		return NodeChainIdentity{}, err
+	}
+	defer c.runtime.mu.Unlock()
+	if !c.runtime.closed || c.runtime.generation.Load() == 1 || c.runtime.progress.Ready ||
+		c.runtime.progress.Stage != "closed" || c.runtime.startDone == nil || c.runtime.observeDone == nil {
+		return NodeChainIdentity{}, qualificationCompactCompleteError
+	}
+	for _, done := range []chan struct{}{c.runtime.startDone, c.runtime.observeDone} {
+		select {
+		case <-done:
+		default:
+			return NodeChainIdentity{}, qualificationCompactCompleteError
+		}
+	}
+	return c.runtime.identity, ctx.Err()
+}

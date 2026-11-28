@@ -129,6 +129,17 @@ static gboolean linux_ordered_extended_paired_shape_v1(JsonArray *nodes) {
     return TRUE;
 }
 
+static gboolean linux_ordered_hysteria_packet_final_shape_v1(JsonArray *nodes) {
+    if (!nodes || json_array_get_length(nodes) != 3) return FALSE;
+    for (guint i = 0; i < 3; i++) {
+        JsonNode *row = json_array_get_element(nodes, i);
+        if (!row || !JSON_NODE_HOLDS_OBJECT(row)) return FALSE;
+        const char *mode = linux_ordered_string_v1(json_node_get_object(row), "mode");
+        if (i == 1 ? strcmp(mode, "hysteria2") != 0 : !linux_ordered_prefix_v1(mode)) return FALSE;
+    }
+    return TRUE;
+}
+
 static gboolean linux_ordered_hysteria_local_shape_v1(JsonArray *nodes) {
     guint count = nodes ? json_array_get_length(nodes) : 0;
     if (count < 3 || count > ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH) return FALSE;
@@ -140,7 +151,8 @@ static gboolean linux_ordered_hysteria_local_shape_v1(JsonArray *nodes) {
         if (i == 0) {
             if (!linux_ordered_prefix_v1(mode)) return FALSE;
         } else if (i + 1 == count) {
-            if (strcmp(mode, "shadowsocks") && strcmp(mode, "hysteria2")) return FALSE;
+            if (strcmp(mode, "shadowsocks") && strcmp(mode, "hysteria2") &&
+                !linux_ordered_hysteria_packet_final_shape_v1(nodes)) return FALSE;
         } else {
             if (!linux_ordered_prefix_v1(mode) && strcmp(mode, "shadowsocks") && strcmp(mode, "hysteria2")) return FALSE;
             retained = retained || !strcmp(mode, "hysteria2");
@@ -320,9 +332,12 @@ static gboolean linux_ordered_extended_paired_path_v1(const LinuxOrderedSelectio
 
 static gboolean linux_ordered_hysteria_local_path_v1(const LinuxOrderedSelectionV1 *selection, JsonObject *catalog) {
     if (!selection || g_strcmp0(selection->execution, "local") || !linux_ordered_hysteria_local_shape_v1(selection->nodes)) return FALSE;
+    gboolean packet_final = linux_ordered_hysteria_packet_final_shape_v1(selection->nodes);
     for (guint i = 0; i < json_array_get_length(selection->nodes); i++) {
         const char *id = linux_ordered_string_v1(json_array_get_object_element(selection->nodes, i), "id");
-        if (!linux_ordered_paired_off_v1(external_source_profile_v24(catalog, id))) return FALSE;
+        JsonObject *profile = external_source_profile_v24(catalog, id);
+        if (!linux_ordered_paired_off_v1(profile) ||
+            (packet_final && i == 1 && !linux_ordered_paired_proxy_member_v1(profile, "hysteria2"))) return FALSE;
     }
     return TRUE;
 }
@@ -543,7 +558,7 @@ static gboolean linux_ordered_current_v1(const LinuxOrderedSelectionV1 *selectio
         const char *id = linux_ordered_string_v1(json_array_get_object_element(selection->nodes, i), "id");
         JsonObject *profile = external_source_profile_v24(catalog, id);
         const char *mode = linux_ordered_string_v1(json_array_get_object_element(selection->nodes, i), "mode");
-        if (packet_final && (!linux_ordered_prefix_v1(mode) || !linux_ordered_paired_off_v1(profile))) return FALSE;
+        if (packet_final && ((!linux_ordered_prefix_v1(mode) && !paired_hysteria) || !linux_ordered_paired_off_v1(profile))) return FALSE;
         gboolean imported = linux_ordered_imported_v1(profile);
         gboolean connect_execution = strcmp(mode, "http-connect") == 0 || strcmp(mode, "https-connect") == 0;
         gboolean socks_execution = strcmp(mode, "socks5") == 0;
@@ -1267,6 +1282,8 @@ static void linux_ordered_render_v1(LinuxOrderedEditorV1 *editor, int selected) 
     gtk_widget_set_visible(editor->complete_prefix,editor->append_only);
     gtk_widget_set_sensitive(editor->complete_prefix,linux_ordered_can_complete_v1(editor));
     gtk_button_set_label(GTK_BUTTON(editor->complete_prefix),editor->modes->len &&
+        linux_ordered_prefix_v1(g_ptr_array_index(editor->modes,editor->modes->len-1)) ?
+        "Use last packet node as final" : editor->modes->len &&
         !g_strcmp0(g_ptr_array_index(editor->modes,editor->modes->len-1),"hysteria2") ?
         "Use last Hysteria2 node as final" : "Use last Shadowsocks node as final");
     gtk_widget_set_sensitive(editor->execution,!editor->append_only);
@@ -1471,9 +1488,25 @@ static char *linux_ordered_append_body_v1(LinuxOrderedEditorV1 *editor) {
 }
 
 
-static const char *linux_ordered_completion_purpose_v1(const char *mode) {
+static gboolean linux_ordered_editor_packet_final_v1(LinuxOrderedEditorV1 *editor) {
+    if (editor->ids->len != 3 || editor->modes->len != 3 ||
+        g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)), "local")) return FALSE;
+    g_autoptr(JsonArray) nodes = json_array_new();
+    for (guint i = 0; i < 3; i++) {
+        JsonObject *row = json_object_new();
+        json_object_set_string_member(row, "id", g_ptr_array_index(editor->ids, i));
+        json_object_set_string_member(row, "mode", g_ptr_array_index(editor->modes, i));
+        json_array_add_object_element(nodes, row);
+    }
+    LinuxOrderedSelectionV1 selection = {.nodes = nodes, .execution = "local"};
+    return linux_ordered_hysteria_packet_final_shape_v1(nodes) &&
+        linux_ordered_hysteria_local_path_v1(&selection, json_node_get_object(editor->catalog));
+}
+
+static const char *linux_ordered_completion_purpose_v1(const char *mode, gboolean packet_final) {
     if (!g_strcmp0(mode,"shadowsocks")) return "draft-last-ss-final";
     if (!g_strcmp0(mode,"hysteria2")) return "draft-last-hy2-final";
+    if (packet_final && linux_ordered_prefix_v1(mode)) return "draft-last-packet-final";
     return NULL;
 }
 
@@ -1481,7 +1514,7 @@ static gboolean linux_ordered_can_complete_v1(LinuxOrderedEditorV1 *editor) {
     if (!editor->append_only || editor->external_exit || editor->ids->len < 2 || editor->ids->len > 96 ||
         editor->ids->len != editor->modes->len || g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)),"local")) return FALSE;
     guint last=editor->ids->len-1;
-    return linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,last)) != NULL &&
+    return linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,last),linux_ordered_editor_packet_final_v1(editor)) != NULL &&
         linux_ordered_paired_off_v1(external_source_profile_v24(json_node_get_object(editor->catalog),g_ptr_array_index(editor->ids,last)));
 }
 
@@ -1497,8 +1530,12 @@ static char *linux_ordered_completion_body_v1(LinuxOrderedEditorV1 *editor, Json
     if (!linux_ordered_append_current_v1(editor,nodes,tokens,current)) return NULL;
     const char *last=g_ptr_array_index(editor->ids,editor->ids->len-1);
     if (!linux_ordered_paired_off_v1(external_source_profile_v24(current,last))) return NULL;
+    gboolean packet_final=linux_ordered_hysteria_packet_final_shape_v1(nodes);
+    LinuxOrderedSelectionV1 selection={.nodes=nodes,.execution="local"};
+    if (packet_final && !linux_ordered_hysteria_local_path_v1(&selection,current)) return NULL;
     g_autoptr(JsonObject) body=json_object_new();
-    const char *purpose=linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1));
+    const char *purpose=linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1),packet_final);
+    if (!purpose) return NULL;
     json_object_set_int_member(body,"schema",1);json_object_set_string_member(body,"purpose",purpose);json_object_set_string_member(body,"execution","local");
     json_object_set_string_member(body,"draft_revision",editor->append_revision);json_object_set_string_member(body,"device_id",editor->control);
     json_object_set_string_member(body,"device_revision",linux_ordered_string_v1(external_source_profile_v24(catalog,editor->control),"profile_token"));
@@ -1509,7 +1546,7 @@ static char *linux_ordered_completion_body_v1(LinuxOrderedEditorV1 *editor, Json
 
 static gboolean linux_ordered_completion_current_v1(LinuxOrderedEditorV1 *editor, JsonObject *body) {
     if (!linux_ordered_editable_v1(editor) || !linux_ordered_can_complete_v1(editor) ||
-        strcmp(linux_ordered_string_v1(body,"purpose"),linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1))) ||
+        strcmp(linux_ordered_string_v1(body,"purpose"),linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1),linux_ordered_editor_packet_final_v1(editor))) ||
         strcmp(linux_ordered_string_v1(body,"draft_revision"),editor->append_revision) ||
         strcmp(linux_ordered_string_v1(body,"device_id"),editor->control)) return FALSE;
     JsonArray *nodes=linux_ordered_array_v1(body,"nodes");
@@ -1533,7 +1570,7 @@ static gboolean linux_ordered_completion_response_v1(JsonObject *body, JsonObjec
     if (!original || json_array_get_length(original)<2) return FALSE;
     JsonNode *last=json_array_get_element(original,json_array_get_length(original)-1);
     if (!last || !JSON_NODE_HOLDS_OBJECT(last)) return FALSE;
-    const char *purpose=linux_ordered_completion_purpose_v1(linux_ordered_string_v1(json_node_get_object(last),"mode"));
+    const char *purpose=linux_ordered_completion_purpose_v1(linux_ordered_string_v1(json_node_get_object(last),"mode"),linux_ordered_hysteria_packet_final_shape_v1(original));
     if (!purpose || strcmp(linux_ordered_string_v1(body,"purpose"),purpose)) return FALSE;
     for (guint i=0;i<count;i++) if (!json_object_has_member(value,fields[i])) return FALSE;
     JsonNode *schema=json_object_get_member(value,"schema"),*changed=json_object_get_member(value,"active_path_changed");
@@ -1573,7 +1610,7 @@ static void linux_ordered_complete_prefix_v1(GtkButton *button, gpointer data) {
     g_autoptr(JsonNode) current=linux_ordered_read_v1("/api/profiles");
     g_autofree char *body=current?linux_ordered_completion_body_v1(editor,json_node_get_object(current)):NULL;
     g_autoptr(JsonNode) original=body?parse_json(body):NULL;
-    if (!original) { gtk_label_set_text(GTK_LABEL(editor->status),"Keep the actual last paired Shadowsocks or Hysteria2 node and original Local prefix.");return; }
+    if (!original) { gtk_label_set_text(GTK_LABEL(editor->status),"Keep the eligible actual last paired node and original Local prefix.");return; }
     g_autofree char *error=NULL;
     g_autoptr(JsonNode) preview=linux_ordered_completion_post_v1("/api/connection-profile/setup/complete-prefix",body,&error);
     if (!preview || !linux_ordered_completion_response_v1(json_node_get_object(original),json_node_get_object(preview),FALSE) ||
@@ -1583,7 +1620,8 @@ static void linux_ordered_complete_prefix_v1(GtkButton *button, gpointer data) {
         }
         return;
     }
-    const char *title=!strcmp(linux_ordered_string_v1(json_node_get_object(original),"purpose"),"draft-last-hy2-final") ?
+    const char *title=!strcmp(linux_ordered_string_v1(json_node_get_object(original),"purpose"),"draft-last-packet-final") ?
+        "Use last packet node as final" : !strcmp(linux_ordered_string_v1(json_node_get_object(original),"purpose"),"draft-last-hy2-final") ?
         "Use last Hysteria2 node as final" : "Use last Shadowsocks node as final";
     GtkWidget *dialog=gtk_dialog_new_with_buttons(title,GTK_WINDOW(editor->dialog),GTK_DIALOG_MODAL|GTK_DIALOG_DESTROY_WITH_PARENT,
         "Back",GTK_RESPONSE_CANCEL,"Save profile",GTK_RESPONSE_ACCEPT,NULL);

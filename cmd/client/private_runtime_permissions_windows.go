@@ -22,6 +22,7 @@ const (
 	windowsRuntimeDACLInformation   = 0x00000004
 	windowsRuntimeProtectedDACL     = 0x80000000
 	windowsRuntimeDACLPresent       = 0x0004
+	windowsRuntimeDACLProtectedBit  = 0x1000
 	windowsRuntimeFileObject        = 1
 	windowsRuntimeAllowACE          = 0
 	windowsRuntimeDenyACE           = 1
@@ -287,9 +288,94 @@ func windowsRuntimeSecurityFromSDDL(sddl string) (windowsRuntimeSecurity, error)
 	return security, nil
 }
 
+// Reuse only the exact private-directory policy already established by the
+// hardener. Asking for MAXIMUM_ALLOWED again would request DELETE and conflict
+// with the original controller's retained directory pin, which denies renames.
+func windowsRuntimeDirectoryAlreadyPrivate(path string, info os.FileInfo) (ready bool, err error) {
+	file, err := openPrivateRuntimeForRead(path, info)
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		err = errors.Join(err, file.Close())
+		if err != nil {
+			ready = false
+		}
+	}()
+	captured := windowsRuntimeOriginalOwnerCapture.Load()
+	user, err := windowsRuntimeCurrentUser()
+	if err != nil {
+		return false, err
+	}
+	security, err := windowsRuntimeInspectSecurity(file)
+	if err != nil {
+		return false, err
+	}
+	defer security.close()
+	owner, err := windowsRuntimeSIDString(security.owner)
+	if err != nil || !windowsRuntimeTrustedSID(owner, user) {
+		return false, errors.New("refusing to harden another Windows owner's runtime directory")
+	}
+	// Without the authenticated original-owner capture, the hardener must
+	// still normalize a different trusted owner to the current user.
+	if owner != user && captured == nil {
+		return false, nil
+	}
+	var control uint16
+	var revision uint32
+	ok, _, callErr := windowsRuntimeGetSDControl.Call(uintptr(security.descriptor), uintptr(unsafe.Pointer(&control)), uintptr(unsafe.Pointer(&revision)))
+	if ok == 0 {
+		return false, fmt.Errorf("read private runtime security control: %w", callErr)
+	}
+	if control&windowsRuntimeDACLProtectedBit == 0 || windowsRuntimeValidateSecurity(security, user) != nil {
+		return false, nil
+	}
+	canonical, err := windowsRuntimeSecurityFromSDDL("O:" + user + "D:P(A;OICI;FA;;;" + user + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return false, err
+	}
+	defer canonical.close()
+	if err := windowsRuntimeValidateSecurity(canonical, user); err != nil {
+		return false, err
+	}
+	// Both allocations have passed the complete bounded ACE/SID validator.
+	// Compare full ACEs, including effective rights and OI/CI inheritance,
+	// independently of order or duplicate identical grants. The installed
+	// hardener likewise normalizes duplicates for SYSTEM/Administrators.
+	grants := [2]map[string]bool{{}, {}}
+	for which, acl := range []*windowsRuntimeACL{canonical.dacl, security.dacl} {
+		for index := uint32(0); index < uint32(acl.Count); index++ {
+			var ace *windowsRuntimeACE
+			ok, _, callErr := windowsRuntimeGetACE.Call(uintptr(unsafe.Pointer(acl)), uintptr(index), uintptr(unsafe.Pointer(&ace)))
+			if ok == 0 {
+				return false, fmt.Errorf("read private runtime ACE: %w", callErr)
+			}
+			grants[which][string(unsafe.Slice((*byte)(unsafe.Pointer(ace)), int(ace.Size)))] = true
+		}
+	}
+	if len(grants[0]) != len(grants[1]) {
+		return false, nil
+	}
+	for grant := range grants[0] {
+		if !grants[1][grant] {
+			return false, nil
+		}
+	}
+	if windowsRuntimeOriginalOwnerCapture.Load() != captured {
+		return false, errors.New("private runtime original Windows owner changed")
+	}
+	if err := windowsRuntimeObjectUnchanged(file, info); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func preparePrivateRuntimeDirectoryPermissions(path string, info os.FileInfo) error {
 	if info == nil || !info.IsDir() {
 		return errors.New("private runtime preparation requires a captured directory")
+	}
+	if ready, err := windowsRuntimeDirectoryAlreadyPrivate(path, info); err != nil || ready {
+		return err
 	}
 	// SetSecurityInfo documents that a MAXIMUM_ALLOWED handle suppresses
 	// propagation to existing children. Update only this captured directory;

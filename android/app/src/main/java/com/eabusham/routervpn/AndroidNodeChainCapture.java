@@ -635,11 +635,17 @@ final class AndroidNodeChainCapture implements AutoCloseable {
                 && List.of("wg", "awg2-fast", "awg2-strong").contains(modes.get(0)) && modes.subList(1, modes.size()).stream().allMatch("shadowsocks"::equals);
     }
 
+    static boolean pairedHysteriaPacketFinalModes(List<String> modes,String execution) {
+        return "local".equals(execution)&&modes.size()==3
+                &&NativeSingBoxController.nativeWireGuardFamily(modes.get(0))
+                &&"hysteria2".equals(modes.get(1))&&NativeSingBoxController.nativeWireGuardFamily(modes.get(2));
+    }
+
     /** Shape only. The complete native compiler and its dedicated getter own admission. */
     static boolean pairedHysteriaLocalModes(List<String> modes,String execution) {
         if(!"local".equals(execution)||modes.size()<3||modes.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH
                 ||!NativeSingBoxController.nativeWireGuardFamily(modes.get(0))
-                ||!List.of("shadowsocks","hysteria2").contains(modes.get(modes.size()-1)))return false;
+                ||!List.of("shadowsocks","hysteria2").contains(modes.get(modes.size()-1))&&!pairedHysteriaPacketFinalModes(modes,execution))return false;
         boolean retained=false;
         for(int i=1;i<modes.size()-1;i++) {
             String mode=modes.get(i);
@@ -651,6 +657,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
 
     static boolean pairedHysteriaLocalSource(List<AndroidNodeStore.ChainSource> members,List<String> modes,String execution) throws Exception {
         if(members.size()!=modes.size()||!pairedHysteriaLocalModes(modes,execution))return false;
+        if(pairedHysteriaPacketFinalModes(modes,execution))AndroidNumericAddress.parse(members.get(1).profile().getString("endpoint"));
         for(AndroidNodeStore.ChainSource member:members) {
             if(member.imported)return false;
             member.requirePairedIdentity();
@@ -754,7 +761,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
                 throw new IllegalStateException("The complete Local graph lost its retained Hysteria2 source family.");
             if((pairedProxy?members.size():0)!=preview.pairedProxyEntryLocalNodeCount())
                 throw new IllegalStateException("The complete Local graph lost its original paired proxy entry.");
-            if(packetFinal&&!modes.get(modes.size()-1).equals(Libbox.routerNodeChainConnectedFinalCandidateResponseMode(preview,modes.size()-2)))
+            if(packetFinal&&!pairedHysteria&&!modes.get(modes.size()-1).equals(Libbox.routerNodeChainConnectedFinalCandidateResponseMode(preview,modes.size()-2)))
                 throw new IllegalStateException("The compiled Local path lost its original selected packet final.");
             String launch=bounded(preview.launchInput(),MAX_INPUT);
             JSONObject returned=new JSONObject(launch);

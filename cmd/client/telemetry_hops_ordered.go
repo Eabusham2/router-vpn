@@ -226,11 +226,15 @@ func (a *app) orderedMultihopSpeedTest(w http.ResponseWriter, r *http.Request, q
 	defer cancel()
 	identity, _, err := captureSpeedLabIdentityContext(ctx, a)
 	if err != nil {
-		http.Error(w, "ordered native route is no longer proved for measurement", http.StatusConflict)
+		http.Error(w, "ordered native route is no longer proved for measurement: "+err.Error(), http.StatusConflict)
 		return
 	}
 	current, capture, count, err := captureOrderedThroughputContext(ctx, a)
-	if err != nil || identity.Ordered == nil || graph.ChainNodes > mobilemultihop.NodeChainMaximumNodes && identity.Ordered.execution != nil && current.orderedOriginalSource == nil || current.Ordered != identity.Ordered || current.SessionID != identity.SessionID || current.StateToken != identity.StateToken || identity.Graph != graph || current.Graph != graph || capture != q.OrderedCapture {
+	if err != nil {
+		http.Error(w, "ordered native route changed after preflight: "+err.Error(), http.StatusConflict)
+		return
+	}
+	if identity.Ordered == nil || graph.ChainNodes > mobilemultihop.NodeChainMaximumNodes && identity.Ordered.execution != nil && current.orderedOriginalSource == nil || current.Ordered != identity.Ordered || current.SessionID != identity.SessionID || current.StateToken != identity.StateToken || identity.Graph != graph || current.Graph != graph || capture != q.OrderedCapture {
 		http.Error(w, "ordered native route changed after preflight; capture the active route again", http.StatusConflict)
 		return
 	}

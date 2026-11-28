@@ -1666,8 +1666,7 @@ class AndroidConnectionQualification:
             script+='mkdir -p -m 700 files\ntest ! -e files/android-connect\nmkdir -m 700 files/android-connect\n'
         script+=('test ! -e files/android-connect/'+phase+'.json\n'
                  'test ! -e files/android-connect/.'+phase+'.tmp\n'
-                 "base64 -d > files/android-connect/."+phase+".tmp <<'ROUTERVPN_PHASE'\n"+
-                 encoded+'\nROUTERVPN_PHASE\n'
+                 "printf '%s' '"+encoded+"' | base64 -d > files/android-connect/."+phase+".tmp\n"
                  'chmod 600 files/android-connect/.'+phase+'.tmp\n'
                  'ln files/android-connect/.'+phase+'.tmp files/android-connect/'+phase+'.json\n'
                  'rm files/android-connect/.'+phase+'.tmp\n')

@@ -1,0 +1,470 @@
+//go:build linux && with_gvisor && with_wireguard && with_quic
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	HM "github.com/sagernet/sing-box/experimental/libbox/routervpn/hopmeasure"
+	MM "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+)
+
+const compactCompleteCase = "wg_hysteria_wg_complete_local"
+
+type compactCompleteSnapshot struct {
+	Private map[string]map[string]any `json:"private"`
+	Public  map[string]map[string]any `json:"public"`
+	DNS     map[string]any            `json:"dns"`
+	Peers   []map[string]any          `json:"peers"`
+}
+
+func compactCompleteFlowRows(p *compactPeer) ([]map[string]any, []string, error) {
+	t := p.tracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.bad {
+		return nil, nil, compactNativeError
+	}
+	targets := make([]string, 0, len(t.allowed))
+	for target, allowed := range t.allowed {
+		if !allowed {
+			return nil, nil, compactNativeError
+		}
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+	rows := make([]map[string]any, 0, len(t.flows))
+	for _, flow := range t.flows {
+		flow.mu.Lock()
+		row := map[string]any{"network": flow.network, "target": flow.target,
+			"read_bytes": flow.readBytes, "write_bytes": flow.writeBytes,
+			"maximum_read": flow.readMax, "maximum_write": flow.writeMax,
+			"closing": flow.closing, "closed": flow.closed, "close_failed": flow.err != nil}
+		permitted := t.allowed[flow.network+"/"+flow.target]
+		flow.mu.Unlock()
+		if !permitted {
+			return nil, nil, compactNativeError
+		}
+		rows = append(rows, row)
+	}
+	return rows, targets, nil
+}
+
+func compactCompleteObserve(ctx context.Context, private []*compactCompletePrivate, public map[string]*compactHTTP, resolver *compactCompleteDNS, peers []*compactPeer) (compactCompleteSnapshot, error) {
+	var out compactCompleteSnapshot
+	observe, cancel := context.WithTimeout(ctx, HM.ObservationTimeout)
+	defer cancel()
+	for {
+		out.Private = make(map[string]map[string]any, len(private))
+		active := false
+		for _, p := range private {
+			row := p.snapshot()
+			if row["bad"] != false || out.Private[p.pair.id] != nil {
+				return out, compactNativeError
+			}
+			out.Private[p.pair.id] = row
+			active = active || row["active"].(int) != 0
+		}
+		if !active {
+			break
+		}
+		gap := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-observe.Done():
+			gap.Stop()
+			return out, observe.Err()
+		case <-gap.C:
+		}
+	}
+	var err error
+	out.Peers, err = compactPeerEvidence(observe, peers)
+	if err != nil {
+		return out, err
+	}
+	for i, p := range peers {
+		rows, targets, err := compactCompleteFlowRows(p)
+		if err != nil {
+			return out, err
+		}
+		out.Peers[i]["flows"], out.Peers[i]["allowed_targets"] = rows, targets
+		if p.handler != nil {
+			out.Peers[i]["rejected"] = p.handler.rejected.Load()
+		}
+	}
+	out.Public = map[string]map[string]any{}
+	for host, p := range public {
+		row := p.snapshot()
+		if row["bad"] != false {
+			return out, compactNativeError
+		}
+		out.Public[host] = row
+	}
+	out.DNS = resolver.snapshot()
+	if out.DNS["bad"] != false || out.DNS["failed"] != false {
+		return out, compactNativeError
+	}
+	return out, observe.Err()
+}
+
+func compactCompleteValidateTraffic(before, ready, live compactCompleteSnapshot, pairs []*qCompactNodePair) error {
+	if len(pairs) != 3 || len(before.Private) != 3 || len(ready.Private) != 3 || len(live.Private) != 3 {
+		return compactNativeError
+	}
+	for _, pair := range pairs {
+		start, selected, measured := before.Private[pair.id], ready.Private[pair.id], live.Private[pair.id]
+		for _, row := range []map[string]any{start, selected, measured} {
+			if row == nil || row["profile_id"] != pair.id || row["node_id"] != pair.nodeID ||
+				row["source_sha256"] != pair.local.SourceSHA256() || row["bad"] != false {
+				return compactNativeError
+			}
+		}
+		if start["health"].(int) != 0 || selected["health"].(int) < 2 ||
+			measured["health"].(int)-selected["health"].(int) < 7 ||
+			start["download_calls"].(int) != 0 || start["upload_calls"].(int) != 0 ||
+			selected["download_calls"].(int) != 0 || selected["upload_calls"].(int) != 0 ||
+			measured["download_calls"].(int) != 1 || measured["upload_calls"].(int) != 1 ||
+			measured["download_bytes"].(int64) != 64<<10 || measured["upload_bytes"].(int64) != 64<<10 {
+			return compactNativeError
+		}
+	}
+	if before.Public["1.1.1.1"]["tls"].(int) != 0 || ready.Public["1.1.1.1"]["tls"].(int) != 1 ||
+		live.Public["1.1.1.1"]["tls"].(int) != 1 ||
+		before.Public["1.0.0.1"]["tls"].(int) != 0 || ready.Public["1.0.0.1"]["tls"].(int) != 0 ||
+		live.Public["1.0.0.1"]["tls"].(int) != 0 ||
+		before.DNS["responses"].(int) != 0 || ready.DNS["responses"].(int) < 1 ||
+		live.DNS["responses"].(int) < ready.DNS["responses"].(int) {
+		return compactNativeError
+	}
+	if err := compactPeerDelta(before.Peers, ready.Peers, 2); err != nil {
+		return err
+	}
+	return compactPeerDelta(ready.Peers, live.Peers, 2)
+}
+
+func compactCompletePeerRetirement(peers []*compactPeer) ([]map[string]any, error) {
+	rows := make([]map[string]any, 0, len(peers))
+	for _, p := range peers {
+		if p == nil || !compactDone(p.done) || p.err != nil || p.native == nil ||
+			!compactDone(p.native.startDone) || !compactDone(p.native.closeDone) {
+			return nil, compactNativeError
+		}
+		p.native.mu.Lock()
+		failure := errors.Join(p.native.startErr, p.native.closeErr)
+		p.native.mu.Unlock()
+		if failure != nil {
+			return nil, failure
+		}
+		flows, targets, err := compactCompleteFlowRows(p)
+		if err != nil {
+			return nil, err
+		}
+		for _, flow := range flows {
+			if flow["closing"] != true || flow["closed"] != true || flow["close_failed"] != false {
+				return nil, compactNativeError
+			}
+		}
+		if p.handler != nil {
+			p.handler.mu.Lock()
+			closed := p.handler.closed
+			p.handler.mu.Unlock()
+			if !closed {
+				return nil, compactNativeError
+			}
+		}
+		rows = append(rows, map[string]any{"id": p.spec.ID, "mode": p.spec.Mode, "physical_port": p.spec.ListenPort,
+			"owner_joined": true, "box_joined": true, "packet_owner": p.packet != nil,
+			"flows": flows, "allowed_targets": targets})
+	}
+	return rows, nil
+}
+
+func compactRunCompleteCase() (receipt map[string]any, failure error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+	defer cancel()
+	ports := &compactPorts{}
+	cleanup := []func(context.Context) error{func(c context.Context) error {
+		if ports.active {
+			return ports.change(c, false)
+		}
+		return nil
+	}}
+	var baseline string
+	var namespace os.FileInfo
+	var resolver *compactCompleteDNS
+	var native *compactCompleteNative
+	var peers []*compactPeer
+	var private []*compactCompletePrivate
+	public := map[string]*compactHTTP{}
+	defer func() {
+		closeContext, finish := context.WithTimeout(context.Background(), 30*time.Second)
+		defer finish()
+		for i := len(cleanup) - 1; i >= 0; i-- {
+			failure = errors.Join(failure, cleanup[i](closeContext))
+		}
+		if failure != nil {
+			return
+		}
+		retirement, err := native.Retirement(closeContext)
+		peerJoins, peerErr := compactCompletePeerRetirement(peers)
+		network, networkErr := compactNetwork(closeContext)
+		current, namespaceErr := os.Stat("/proc/self/ns/net")
+		if err != nil || peerErr != nil || networkErr != nil || namespaceErr != nil ||
+			namespace == nil || !os.SameFile(namespace, current) || network != baseline || ports.active {
+			failure = errors.Join(err, peerErr, networkErr, namespaceErr, compactNativeError)
+			return
+		}
+		closedPrivate, closedPublic := map[string]map[string]any{}, map[string]map[string]any{}
+		for _, p := range private {
+			row := p.snapshot()
+			if row["bad"] != false || row["active"].(int) != 0 {
+				failure = compactNativeError
+				return
+			}
+			closedPrivate[p.pair.id] = row
+		}
+		for host, p := range public {
+			row := p.snapshot()
+			if row["bad"] != false || row["open_connections"].(int) != 0 {
+				failure = compactNativeError
+				return
+			}
+			closedPublic[host] = row
+		}
+		dnsClosed := resolver.snapshot()
+		if dnsClosed["joined"] != true || dnsClosed["bad"] != false || dnsClosed["failed"] != false {
+			failure = compactNativeError
+			return
+		}
+		receipt["retirement"] = retirement
+		receipt["closed"] = map[string]any{"private": closedPrivate, "public": closedPublic, "dns": dnsClosed, "peers": peerJoins}
+		receipt["owners_joined"], receipt["namespace_ports_retired"], receipt["namespace_identity_unchanged"], receipt["network_restored"] = true, true, true, true
+	}()
+	var err error
+	baseline, err = compactNetwork(ctx)
+	if err != nil {
+		return nil, err
+	}
+	namespace, err = os.Stat("/proc/self/ns/net")
+	if err != nil {
+		return nil, err
+	}
+	certificate, trust, err := compactCertificate()
+	if err != nil {
+		return nil, err
+	}
+	resolver, err = compactCompleteDNSPeer()
+	if resolver != nil {
+		cleanup = append(cleanup, resolver.CloseContext)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, host := range []string{"1.1.1.1", "1.0.0.1"} {
+		p, err := compactPublicHTTP(host, certificate)
+		if p != nil {
+			public[host] = p
+			cleanup = append(cleanup, p.CloseContext)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	modes := []string{"wg", "hysteria2", "wg"}
+	peers, private = make([]*compactPeer, 3), make([]*compactCompletePrivate, 3)
+	pairs, listeners := make([]*qCompactNodePair, 3), make([]net.Listener, 3)
+	for i, mode := range modes {
+		host := "10.79.0.1"
+		local, remote := fmt.Sprintf("10.79.%d.2", i+1), fmt.Sprintf("10.79.%d.3", i+1)
+		if i == 0 {
+			host, local, remote = "10.77.1.1", "10.77.1.2", "10.77.1.3"
+		}
+		listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+		if err != nil {
+			return nil, err
+		}
+		listeners[i] = listener
+		cleanup = append(cleanup, func(context.Context) error {
+			err := listener.Close()
+			if errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		})
+		keys, err := compactTriple()
+		if err != nil {
+			return nil, err
+		}
+		companion, err := compactTriple()
+		if err != nil {
+			return nil, err
+		}
+		token, err := compactNonce()
+		if err != nil {
+			return nil, err
+		}
+		password, err := compactKey()
+		if err != nil {
+			return nil, err
+		}
+		spec := qCompactNodeSpec{ID: fmt.Sprintf("complete-node-%d", i), Mode: mode, PhysicalHost: "198.19.100.1",
+			ListenPort: uint16(30000 + i), CompanionPort: uint16(30000 + i), LocalAddress: local, ServerAddress: remote,
+			API: "http://" + listener.Addr().String(), APIToken: token, DNSHost: "10.80.0.1",
+			DNSPort: uint16(resolver.conn.LocalAddr().(*net.UDPAddr).Port), PacketKeys: keys, CompanionKeys: companion,
+			PacketMTU: 1800, CompanionMTU: 1800, PacketMTUPolicy: "auto",
+			SSPassword: base64.StdEncoding.EncodeToString(password[:]), HY2Password: base64.StdEncoding.EncodeToString(password[:]), TLSCertificatePEM: string(trust)}
+		var p *compactPeer
+		if mode == "wg" {
+			p, err = compactStartPacketPeer(ctx, spec)
+		} else {
+			p = &compactPeer{spec: spec, done: make(chan struct{}), tracker: &compactPeerTracker{allowed: map[string]bool{}}}
+		}
+		if p != nil {
+			peers[i] = p
+			cleanup = append(cleanup, p.CloseContext)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i, p := range peers {
+		allowed := map[string]bool{"tcp/" + strings.TrimPrefix(p.spec.API, "http://"): true}
+		if i < 2 {
+			next := peers[i+1]
+			allowed["udp/"+net.JoinHostPort("198.19.100.1", strconv.Itoa(int(next.spec.ListenPort)))] = true
+		} else {
+			allowed["tcp/1.1.1.1:443"], allowed["tcp/1.0.0.1:443"] = true, true
+			allowed["udp/"+resolver.conn.LocalAddr().String()] = true
+		}
+		forward := "10.79.0.1"
+		if i == 0 {
+			forward = "10.77.1.2"
+		}
+		if err := p.startRouter(ctx, ctx, allowed, forward, certificate); err != nil {
+			return nil, err
+		}
+		pair, err := qCompactBuildNodePair(p.spec)
+		if err != nil {
+			return nil, err
+		}
+		pairs[i] = pair
+		ports.udp = append(ports.udp, int(p.spec.ListenPort))
+		private[i] = compactCompleteAPI(listeners[i], pair)
+		cleanup = append(cleanup, private[i].CloseContext)
+	}
+	sort.Ints(ports.udp)
+	if err := ports.change(ctx, true); err != nil {
+		return nil, err
+	}
+	source := MM.NodeChainSource{Schema: 1, Execution: "local", Nodes: []string{}, IdentitySources: []string{}}
+	for _, pair := range pairs {
+		source.Nodes = append(source.Nodes, pair.localInput)
+		source.IdentitySources = append(source.IdentitySources, pair.localIdentity)
+	}
+	raw, err := json.Marshal(source)
+	if err != nil {
+		return nil, err
+	}
+	original, err := MM.NewNodeChain(string(raw))
+	clear(raw)
+	if err != nil {
+		return nil, err
+	}
+	chain, err := MM.ProjectNodeChain(original, "linux", 0)
+	if err != nil {
+		return nil, err
+	}
+	proofs := chain.ProofInventory()
+	if len(proofs) != 3 {
+		return nil, compactNativeError
+	}
+	for i, proof := range proofs {
+		if proof.ProfileID != pairs[i].id || proof.NodeID != pairs[i].nodeID ||
+			proof.Mode != modes[i] || proof.SourceSHA256 != pairs[i].local.SourceSHA256() || proof.StartLayer != "off" {
+			return nil, compactNativeError
+		}
+	}
+	before, err := compactCompleteObserve(ctx, private, public, resolver, peers)
+	if err != nil {
+		return nil, err
+	}
+	native, err = compactOpenCompleteNative(ctx, ctx, chain, trust)
+	if native != nil {
+		cleanup = append(cleanup, native.CloseContext)
+	}
+	if err != nil {
+		return nil, err
+	}
+	ready, err := native.RunContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := compactCompleteObserve(ctx, private, public, resolver, peers)
+	if err != nil {
+		return nil, err
+	}
+	measurement, err := native.MeasureContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	live, err := compactCompleteObserve(ctx, private, public, resolver, peers)
+	if err != nil {
+		return nil, err
+	}
+	if err := compactCompleteValidateTraffic(before, selected, live, pairs); err != nil {
+		return nil, err
+	}
+	launch, err := chain.LaunchInput()
+	if err != nil {
+		return nil, err
+	}
+	physical, err := chain.PhysicalEgress()
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256([]byte(launch))
+	return map[string]any{"schema": 1, "case": compactCompleteCase,
+		"scope":       "common complete Local native engine; separate from desktop controller qualification",
+		"source_head": os.Getenv("ROUTERVPN_COMPACT_SOURCE_HEAD"), "projection_sha256": os.Getenv("ROUTERVPN_COMPACT_PROJECTION_SHA256"),
+		"modes": modes, "source_sha256": chain.SourceSHA256(), "config_sha256": chain.ConfigSHA256(),
+		"launch_input_sha256": hex.EncodeToString(digest[:]), "proofs": proofs, "physical_egress": physical,
+		"ready": ready, "measurement": measurement, "before": before, "selected": selected, "live": live,
+		"live_download_bytes": 3 * (64 << 10), "live_upload_bytes": 3 * (64 << 10)}, nil
+}
+
+func compactCompleteReceipt() error {
+	receipt, err := compactRunCompleteCase()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	path := filepath.Join(os.Getenv("ROUTERVPN_COMPACT_RECEIPTS"), "compact-complete.json")
+	if !filepath.IsAbs(path) {
+		return compactNativeError
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	written, writeErr := file.Write(raw)
+	if writeErr == nil && written != len(raw) {
+		writeErr = compactNativeError
+	}
+	return errors.Join(writeErr, file.Sync(), file.Close())
+}

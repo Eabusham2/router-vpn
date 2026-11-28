@@ -75,11 +75,12 @@ def diagnostic_markers():
     for directory, pattern in (
         ("cmd/client", "*.go"), ("internal/linuxprocess", "*.go"),
         ("internal/linuxprotection", "*.go"), ("internal/mobiletor", "*linux*.go"),
-        ("internal/mobilemultihop", "desktop*.go"), ("mobile/desktop", "*.tmpl"),
+        ("internal/mobilemultihop", "*.go"), ("internal/hopmeasure", "*.go"),
+        ("mobile/desktop", "*.tmpl"),
     ):
         paths.update((REPO / directory).glob(pattern))
     markers = {}
-    expression = re.compile(r'(?:errors\.New|fmt\.Errorf|E\.New)\(\s*("(?:[^"\\]|\\.)*")')
+    expression = re.compile(r'(?:(?:errors\.New|fmt\.Errorf|E\.New)\(|http\.Error\(\s*\w+,\s*)\s*("(?:[^"\\]|\\.)*")')
     for path in sorted(paths):
         if path.name.endswith("_test.go"):
             continue
@@ -206,7 +207,8 @@ def api(path, *, method="GET", headers, timeout=20, body=None):
                 attempts = attempt_summary(json.loads(body))
             except ValueError:
                 pass
-            raise RuntimeError(f"{path} returned HTTP {response.status}, attempts={attempts}")
+            detail = diagnostic_error(body.decode("utf-8", errors="replace"))
+            raise RuntimeError(f"{path} returned HTTP {response.status}, attempts={attempts}, error={detail}")
         return json.loads(body)
     finally:
         connection.close()
@@ -2071,7 +2073,9 @@ def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline):
                     if observer is not None:
                         result['native_retirement']=observer.retired()
                     ordered_require(control.wait(5),'Automatic Last did not restore the original physical control')
-                    ordered_require(ordered_host_snapshot()==baseline,'Automatic Last did not restore client routing/DNS')
+                    restored=ordered_host_snapshot()
+                    result['host_restoration']={'matched':restored==baseline,'before':baseline,'after':restored}
+                    ordered_require(restored==baseline,'Automatic Last did not restore client routing/DNS')
                 except BaseException as error:
                     errors.append('disconnect:'+type(error).__name__)
                     if primary is None:primary=error
@@ -2238,7 +2242,9 @@ def qualify_ordered(work,user,password,topology_file):
                             disconnect_stage='physical-control-restoration'
                             ordered_require(control.wait(5), 'Normal Disconnect did not restore the independent physical control')
                             disconnect_stage='host-snapshot-restoration'
-                            ordered_require(ordered_host_snapshot()==baseline,
+                            restored=ordered_host_snapshot()
+                            result['host_restoration']={'matched':restored==baseline,'before':baseline,'after':restored}
+                            ordered_require(restored==baseline,
                                             'Normal Disconnect did not restore original client routes, TUN and DNS')
                         except BaseException as error:
                             result['disconnect_failure_stage']=disconnect_stage

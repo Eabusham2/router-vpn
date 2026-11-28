@@ -44,7 +44,7 @@ func desktopOrderedExecutionSelection(nodes []common.MultihopNodeSelection, requ
 		return err
 	}
 	if mobilemultihop.NodeChainPrefixMode(nodes[len(nodes)-1].Mode) &&
-		(requested != "local" || !common.PairedPacketLocalMultihopSelection(nodes)) {
+		(requested != "local" || !common.PairedPacketLocalMultihopSelection(nodes) && !common.PairedHysteriaPacketFinalMultihopSelection(nodes)) {
 		return errors.New("a packet final requires the complete bounded paired Local selection")
 	}
 	if requested != "local" && common.PairedHysteriaLocalMultihopSelection(nodes) {

@@ -937,4 +937,11 @@ func TestCompactAppend(t *testing.T) {
 			break
 		}
 	}
+	if !t.Failed() {
+		t.Run(compactCompleteCase, func(t *testing.T) {
+			if err := compactCompleteReceipt(); err != nil {
+				t.Fatal("original complete Local native case failed:", err)
+			}
+		})
+	}
 }

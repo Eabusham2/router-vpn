@@ -95,6 +95,22 @@ func ExtendedMixedLocalPacketCount(nodes []MultihopNodeSelection) int {
 	return p
 }
 
+// PairedHysteriaPacketFinalMultihopSelection is the exact three-node shape
+// packet -> Hysteria2 -> packet. It grants no source or native authority.
+func PairedHysteriaPacketFinalMultihopSelection(nodes []MultihopNodeSelection) bool {
+	if len(nodes) != 3 || nodes[1].Mode != "hysteria2" {
+		return false
+	}
+	for _, position := range []int{0, 2} {
+		switch nodes[position].Mode {
+		case "wg", "awg2-fast", "awg2-strong":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // PairedHysteriaLocalMultihopSelection describes a complete Local path with
 // a retained Hysteria2 interior. This mode shape grants no source authority:
 // the compiler proves every original paired identity, Off layer and endpoint.
@@ -108,7 +124,7 @@ func PairedHysteriaLocalMultihopSelection(nodes []MultihopNodeSelection) bool {
 		return false
 	}
 	final := nodes[len(nodes)-1].Mode
-	if final != "shadowsocks" && final != "hysteria2" {
+	if final != "shadowsocks" && final != "hysteria2" && !PairedHysteriaPacketFinalMultihopSelection(nodes) {
 		return false
 	}
 	retained := false
