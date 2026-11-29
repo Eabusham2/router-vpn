@@ -119,7 +119,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/pq_driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_pq_driver_test.go",
-    "sha256": "41fa2be18221ebe9412db5276e1b9a101ca30a16a5155909fd75c4083706f053"
+    "sha256": "d85dbbede0cd48cd8d663b82f73cd1113d8739e46e2005c5da835af986919a47"
   },
   "mobile/qualification/compact/pq_evidence.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_pq_evidence_test.go",
@@ -135,7 +135,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/pq_observe.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_pq_observe_test.go",
-    "sha256": "60c4ac6f52c5f90c85adf59beda6b3f11c593523d2c940af723e3cc7652c74a9"
+    "sha256": "8e6d6f11261fb082efdc8427de4710fd0b620361214e46f07c89431e275c5a63"
   },
   "mobile/qualification/compact/pq_wg_protocol.go.tmpl": {
     "target": "protocol/wireguard/routervpn_qualification_pq_linux.go",
