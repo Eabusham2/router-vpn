@@ -2209,10 +2209,27 @@ class AndroidConnectionQualification:
         underlay = previous = accepted = None
         stable = observations = 0
         stable_since = None
+        startup_started = time.monotonic()
+        startup = {'snapshots': []}
+        self.result['android_underlay_startup'] = startup
         while time.monotonic() < underlay_deadline:
             if self.emulator.poll() is not None:
                 raise ValueError('The original emulator exited before network readiness')
+            startup['elapsed_seconds'] = time.monotonic()-startup_started
             observed = self.snapshot('startup', persist=False, deadline=underlay_deadline)
+            # Keep only the last two original readbacks. This evidence never
+            # supplies readiness and performs no additional device query.
+            raw_startup = json.dumps(observed,sort_keys=True,separators=(',',':')).encode()
+            observation = {'elapsed_seconds':time.monotonic()-startup_started,
+                           'bytes':len(raw_startup),'sha256':hashlib.sha256(raw_startup).hexdigest(),
+                           'evaluated':False,'accepted':False}
+            if len(raw_startup)<=262144:
+                observation['snapshot']=observed
+            else:
+                observation['snapshot_unavailable']='readback-bound'
+            startup['snapshots'].append(observation)
+            del startup['snapshots'][:-2]
+            startup['elapsed_seconds']=observation['elapsed_seconds']
             if time.monotonic() >= underlay_deadline:
                 break
             observations += 1
@@ -2230,14 +2247,20 @@ class AndroidConnectionQualification:
                         re.search(r'\b(?:tentative|optimistic|dadfailed)\b', row) for row in rows)):
                     ready.append({'interface':interface,'address':addresses[0],'route':routes[0]})
             current = json.dumps(self.network_identity(observed),sort_keys=True,separators=(',',':'))
+            observation.update(evaluated=True,observations=observations,interfaces=sorted(set(names)),
+                               ready_interfaces=sorted({row['interface'] for row in ready}),
+                               settings_equal=observed['settings']==self.original_settings,
+                               topology_equal_previous=current==previous)
             if names and len(ready)==len(names) and observed['settings']==self.original_settings:
                 if current == previous:
                     stable += 1
                 else:
                     stable, stable_since = 1, time.monotonic()
                 previous = current
+                observation.update(stable_observations=stable,stable_seconds=time.monotonic()-stable_since)
                 if stable>=3 and time.monotonic()-stable_since>=2:
                     underlay, accepted = ready[0], observed
+                    observation['accepted']=True
                     self.result['android_underlay_readiness']={
                         'interfaces':names,'observations':observations,'stable_observations':stable,
                         'stable_seconds':time.monotonic()-stable_since,
@@ -2245,6 +2268,7 @@ class AndroidConnectionQualification:
                     break
             else:
                 previous, stable, stable_since = None, 0, None
+                observation.update(stable_observations=0,stable_seconds=0)
             if time.monotonic() < underlay_deadline:
                 time.sleep(min(1,underlay_deadline-time.monotonic()))
         if accepted is None:
