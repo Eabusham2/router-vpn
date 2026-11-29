@@ -94,6 +94,10 @@ remain further implementation work. Application and native runtime acceptance
 must be established for the exact release source; source eligibility alone is
 not runtime evidence.
 
+For [f0c9de3][f0c9-source], the [native run][f0c9-native] accepted all 24 two-round recursive cases: 48 original operations and 2,400 fresh authenticated responses, with 72 private probes, 72 TLS probes, original native/TUN/agent joins and refusal of all 48 retired original runtimes. The first subsequent complete Local case, `wg_hysteria_wg_complete_local`, failed after 1.01 seconds with a generic guard error and no complete-route receipt. Its exact failed guard was not established, and this qualifier did not reach the following MAX/PQ groups. This accepts the recursive group for that source, not the full recursive/complete/MAX/PQ gate.
+
+The later [199574c native run][current-native] accepted 22 recursive case receipts, 44 original operations and 2,200 fresh authenticated responses, with 66 private probes, 66 TLS probes and all 44 completed native/TUN/agent joins and retired-runtime refusals. Its original 600-second qualification timeout interrupted case 23, `proxy_retained_hy2_packet_server`. No acceptance or native-owner retirement is claimed for that interrupted case. The full 24-case group remains unaccepted; complete-route diagnostics and the subsequent MAX/PQ groups were not reached. The timeout does not establish a unique performance cause or repair the earlier complete-route failure.
+
 ## Provisioning a server-owned exit
 
 Server execution requires an operator-paired exit registry on the entry node.
@@ -2711,3 +2715,8 @@ At the final CI review of source `35e72a44c1df446b57d71d94d3725c23f51757ab`,
 [Native Rosenpass protocol and ownership run 42402763402](https://github.com/Eabusham2/router-vpn/actions/runs/42402763402)
 had succeeded, while the relevant auxiliary ARM64 and Windows PQ/MAX runs
 remained pending. That published source predates this diagnostic.
+
+[f0c9-source]: https://github.com/Eabusham2/router-vpn/commit/f0c9de316045fe16ac37a62cca43d2244759af82
+[f0c9-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46303392086
+[current-source]: https://github.com/Eabusham2/router-vpn/commit/199574cfb021531e80b4ff40685aa0d638633c87
+[current-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46310761347

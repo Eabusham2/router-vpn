@@ -2660,6 +2660,7 @@ NATIVE_FILES = {
     "runtime/runtime-owner/owner.json", "runtime/runtime-owner/original-compiler-start.json",
     "runtime/runtime-owner/original-compiler.log", "runtime/runtime-owner/original-compiler-join.json",
     "runtime/results/native.log", "runtime/results/test-join.json", "runtime/results/holder-join.json",
+    "runtime/results/compact-first-two.cpu.pprof",
     "runtime/results/pq-native.log", "runtime/results/pq-test-join.json",
     "runtime/results/pq-inputs.json", "runtime/results/pq-tools.json", "runtime/results/compact-pq.json",
     "runtime/results/compact-cases.jsonl", "runtime/results/compact-complete.json",

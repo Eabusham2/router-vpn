@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -1213,6 +1215,57 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 		"actual_fresh_hmac_responses": totalHMAC, "actual_compare_private_probes": totalPrivate, "actual_compare_tls_probes": totalTLS}
 	return receipt, nil
 }
+
+// compactCPUProfileWriter retains the original file and its first write failure.
+// Its fields are read only after StopCPUProfile has joined the profile writer.
+type compactCPUProfileWriter struct {
+	file       *os.File
+	firstError error
+	bytes      int64
+}
+
+func (w *compactCPUProfileWriter) Write(raw []byte) (int, error) {
+	if w.firstError != nil {
+		return 0, w.firstError
+	}
+	n, err := w.file.Write(raw)
+	w.bytes += int64(n)
+	if err == nil && n != len(raw) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.firstError = err
+	}
+	return n, err
+}
+
+// compactStartCPUProfile samples only this test process during the first two
+// existing cases. It adds no case or timer and never supplies VPN proof.
+func compactStartCPUProfile(directory string) func() {
+	file, err := os.OpenFile(filepath.Join(directory, "compact-first-two.cpu.pprof"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		fmt.Printf("passive first-two CPU profile unavailable: create_failed=true\n")
+		return func() {}
+	}
+	writer := &compactCPUProfileWriter{file: file}
+	if err := pprof.StartCPUProfile(writer); err != nil {
+		closeErr := file.Close()
+		fmt.Printf("passive first-two CPU profile unavailable: start_failed=true close_failed=%t\n", closeErr != nil)
+		return func() {}
+	}
+	stopped := false
+	return func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		pprof.StopCPUProfile()
+		syncErr := file.Sync()
+		closeErr := file.Close()
+		fmt.Printf("passive first-two CPU profile: writer_joined=true bytes=%d write_failed=%t sync_failed=%t close_failed=%t\n", writer.bytes, writer.firstError != nil, syncErr != nil, closeErr != nil)
+	}
+}
+
 func TestCompactAppend(t *testing.T) {
 	if os.Geteuid() != 0 || len(os.Getenv("ROUTERVPN_COMPACT_SOURCE_HEAD")) != 40 || len(os.Getenv("ROUTERVPN_COMPACT_PROJECTION_SHA256")) != 64 {
 		t.Fatal("fixed original qualification plan is required")
@@ -1241,7 +1294,9 @@ func TestCompactAppend(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	for _, spec := range compactCases {
+	stopProfile := compactStartCPUProfile(filepath.Dir(path))
+	defer stopProfile()
+	for i, spec := range compactCases {
 		if !t.Run(spec.Name, func(t *testing.T) {
 			receipt, err := compactRunCase(spec)
 			if err != nil {
@@ -1260,6 +1315,9 @@ func TestCompactAppend(t *testing.T) {
 			}
 		}) {
 			break
+		}
+		if i == 1 {
+			stopProfile()
 		}
 	}
 	if !t.Failed() {
