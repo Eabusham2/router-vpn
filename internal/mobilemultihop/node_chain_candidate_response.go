@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"reflect"
 	"strings"
 	"sync"
@@ -205,6 +206,161 @@ func (c *NodeChain) connectedHysteriaWGFinalGraph(position int, input string, ca
 	return prospective, nil
 }
 
+// A complete paired proxy graph already owns its exact UDP path through each
+// retained SS/HY2 stop. Only that connected Local owner may measure a HY2 final
+// replacement; this source description grants no temporary or selected route.
+func (c *NodeChain) connectedPairedHysteriaFinalCandidate(position int) bool {
+	return c != nil && len(c.nodes) >= 2 && position == len(c.nodes)-2 &&
+		c.connectedPairedLocalCandidateDepth() == len(c.nodes) &&
+		c.nodes[len(c.nodes)-1] != nil && c.nodes[len(c.nodes)-1].mode == "hysteria2"
+}
+
+// Preserve the candidate's original companion while compiling the entire
+// future source. Prefix transports, resolver closures and physical egress must
+// remain byte-for-byte equivalent; only its final HY2 outbound may change.
+func (c *NodeChain) candidateHysteriaFinalResponse(position int, input, identity string) (candidateResponseSource, error) {
+	var empty candidateResponseSource
+	if c.ConnectedFinalCandidateResponseMode(position) != "hysteria2" || identity == "" {
+		return empty, nodeChainCandidatePreparationError
+	}
+	candidate, err := ParseNodeLaunchInput(input)
+	if err != nil || candidate == nil || validateNodeChainIdentity(identity, candidate) != nil {
+		return empty, nodeChainCandidatePreparationError
+	}
+	response, err := parseCandidateNativeResponseSource(input, "hysteria2")
+	if err != nil {
+		return empty, err
+	}
+	var source NodeChainSource
+	if exactJSON([]byte(c.sourceJSON), &source, NodeChainInputLimit) != nil || source.Schema != 1 ||
+		source.Execution != "local" || len(source.Nodes) != len(c.nodes) ||
+		len(source.IdentitySources) != 0 && len(source.IdentitySources) != len(source.Nodes) ||
+		c.connectedPairedHysteriaFinalCandidate(position) && len(source.IdentitySources) != len(source.Nodes) {
+		return empty, nodeChainCandidatePreparationError
+	}
+	successor := position + 1
+	source.Nodes[successor] = input
+	if len(source.IdentitySources) != 0 {
+		source.IdentitySources[successor] = identity
+	}
+	raw, err := json.Marshal(source)
+	if err != nil || len(raw) > NodeChainInputLimit {
+		return empty, nodeChainCandidatePreparationError
+	}
+	defer clear(raw)
+	prospective, err := NewNodeChain(string(raw))
+	if err != nil || prospective == nil || len(prospective.proofs) != len(c.proofs) ||
+		prospective.ConnectedFinalCandidateResponseMode(position) != "hysteria2" ||
+		(c.pairedHysteria != nil) != (prospective.pairedHysteria != nil) ||
+		(c.pairedProxyEntry != nil) != (prospective.pairedProxyEntry != nil) ||
+		!reflect.DeepEqual(prospective.physical, c.physical) ||
+		!reflect.DeepEqual(prospective.proofs[:successor], c.proofs[:successor]) {
+		return empty, errors.Join(err, nodeChainCandidatePreparationError)
+	}
+	originalPrefix, err := candidatePrefixClosure(c.config, c.proofs[:successor])
+	if err != nil {
+		return empty, err
+	}
+	prospectivePrefix, err := candidatePrefixClosure(prospective.config, prospective.proofs[:successor])
+	if err != nil || !reflect.DeepEqual(originalPrefix, prospectivePrefix) {
+		return empty, nodeChainCandidatePreparationError
+	}
+	proof := prospective.proofs[successor]
+	if proof.ProfileID != response.Target.ID || proof.SourceSHA256 != response.Target.SourceSHA256 ||
+		proof.NodeID != response.NodeID || proof.Mode != "hysteria2" || proof.StartLayer != "off" ||
+		proof.NodeKind != "" || proof.Kind != "" {
+		return empty, nodeChainCandidatePreparationError
+	}
+	projected, err := candidatePrefixClosure(prospective.config, prospective.proofs)
+	var expected map[string]any
+	if err != nil || json.Unmarshal([]byte(response.Hysteria2Options), &expected) != nil {
+		return empty, nodeChainCandidatePreparationError
+	}
+	expected["tag"], expected["detour"] = proof.Tag, c.proofs[position].Tag
+	if !reflect.DeepEqual(projected["outbounds/"+proof.Tag], expected) {
+		return empty, nodeChainCandidatePreparationError
+	}
+	return response, nil
+}
+
+// The active final remains alive during measurement. A replacement and every
+// other offered row therefore need independent endpoints, selected transport
+// secrets and paired companions across the complete original inventory.
+func (c *NodeChain) validateHysteriaFinalCandidateInventory(record NodeChainCandidateInventory) error {
+	var original NodeChainSource
+	if c == nil || c.validateCapture() != nil || exactJSON([]byte(c.sourceJSON), &original, NodeChainInputLimit) != nil ||
+		original.Schema != 1 || original.Execution != "local" || len(original.Nodes) != len(c.nodes) ||
+		len(record.IdentitySources) != len(record.Inputs) {
+		return nodeChainCandidatePreparationError
+	}
+	keys := make(map[string]bool)
+	targets := make(map[netip.AddrPort]bool)
+	var closures, proxies []*externalPredecessor
+	remember := func(node *NodeProfile, identity string, candidate bool) error {
+		closure, err := nodeMultihopPredecessor(node)
+		if err != nil || closure == nil {
+			return nodeChainCandidatePreparationError
+		}
+		closures = append(closures, closure)
+		if NodeChainPrefixMode(node.mode) {
+			client, server, err := nodeChainPacketKeys(node)
+			if err != nil {
+				return err
+			}
+			keys[client], keys[server] = true, true
+			sockets, err := node.PhysicalEgress()
+			if err != nil {
+				return err
+			}
+			for _, socket := range sockets {
+				ip, err := netip.ParseAddr(socket.Host)
+				if err != nil || socket.Port < 1 || socket.Port > 65535 {
+					return nodeChainCandidatePreparationError
+				}
+				target := netip.AddrPortFrom(ip, uint16(socket.Port))
+				if targets[target] {
+					return pairedStreamConflict
+				}
+				targets[target] = true
+			}
+		} else {
+			proxies = append(proxies, closure)
+		}
+		if identity != "" {
+			client, server, err := chainCompanionKeys(identity, node.profile)
+			if err != nil || candidate && (keys[client] || keys[server]) {
+				return errors.Join(err, nodeChainCandidatePreparationError)
+			}
+			keys[client], keys[server] = true, true
+		} else if candidate {
+			return nodeChainCandidatePreparationError
+		}
+		return nil
+	}
+	for position, node := range c.nodes {
+		identity := ""
+		if len(original.IdentitySources) != 0 {
+			identity = original.IdentitySources[position]
+		}
+		if err := remember(node, identity, false); err != nil {
+			return err
+		}
+	}
+	for position, input := range record.Inputs {
+		node, err := ParseNodeLaunchInput(input)
+		if err != nil || node == nil || node.mode != "hysteria2" || validateNodeChainIdentity(record.IdentitySources[position], node) != nil {
+			return nodeChainCandidatePreparationError
+		}
+		if err := remember(node, record.IdentitySources[position], true); err != nil {
+			return err
+		}
+	}
+	if err := validateNodeChainCapturedProxyTargets(proxies, targets); err != nil {
+		return err
+	}
+	return validateNodeChainCapturedTransportKeys(closures)
+}
+
 // Compare complete compiler-owned prefix transport and resolver closures. An
 // imported SS proof is an outbound, and a packet's Start Layer has its own
 // outbound and credentials; neither can be reduced to an endpoint MTU check.
@@ -343,6 +499,9 @@ func nodeChainNativeResponseMode(mode string) bool {
 func (c *NodeChain) ConnectedFinalCandidateResponseMode(position int) string {
 	if c.connectedHysteriaWGFinalCandidate(position) {
 		return "wg"
+	}
+	if c.connectedPairedHysteriaFinalCandidate(position) {
+		return "hysteria2"
 	}
 	return c.nativeFinalCandidateMode(position)
 }
@@ -670,7 +829,7 @@ func (c *NodeChain) ConnectedCandidatePrefixMeasurement(position int) string {
 	if metric := c.connectedOriginalPrefixMeasurement(position); metric != "" {
 		return metric
 	}
-	if c.connectedHysteriaWGFinalCandidate(position) {
+	if c.connectedHysteriaWGFinalCandidate(position) || c.connectedPairedHysteriaFinalCandidate(position) {
 		return hopmeasure.CandidatePrivateResponseMeasurement
 	}
 	return c.candidatePrefixMeasurementValidated(position)
@@ -853,6 +1012,10 @@ func (p *NodeChainCandidatePlan) ResponseCandidateDepth(position int, id, tag st
 		p.chain.connectedOriginalPrefixMeasurement(position) == p.measurement {
 		return p.chain.connectedPairedLocalCandidateDepth()
 	}
+	if p.responseMode == "hysteria2" && !p.preparedNativeResponse && p.multiple == nil &&
+		p.chain.connectedPairedHysteriaFinalCandidate(position) {
+		return p.chain.connectedPairedLocalCandidateDepth()
+	}
 	// Only the existing independently owned all-WG-to-SS Local capture grants
 	// a deeper native packet session. Its complete original compiler and
 	// replacement compiler retain every prefix, suffix and MTU policy.
@@ -985,7 +1148,9 @@ func (p *NodeChainCandidatePlan) newService(ctx context.Context, engine hopmeasu
 				return openCandidateHysteria2(call, request, destination)
 			}, p.prefix.Tag, nonce, func(string) error { return complete() })
 		}
-		if p.appendSource != nil && len(p.appendSource.nodes)+1 > NodeChainMaximumNodes {
+		if p.appendSource != nil && len(p.appendSource.nodes)+1 > NodeChainMaximumNodes ||
+			p.chain != nil && len(p.chain.proofs) > NodeChainMaximumNodes &&
+				p.chain.connectedPairedHysteriaFinalCandidate(p.prefix.Position) {
 			return hopmeasure.NewExtendedResponseCandidatesContext(ctx, engine, prefix, p.targets, NodeChainInputLimit, p, respond)
 		}
 		return hopmeasure.NewCapturedResponseCandidatesContext(ctx, engine, prefix, p.targets, NodeChainInputLimit, respond)

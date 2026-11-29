@@ -24,6 +24,20 @@ final class AndroidPathProbe {
     private static final int MAX_BUNDLE = 64 * 1024 * 1024;
     private static final int MAX_RESPONSE = 16 * 1024;
     private static final String PROOF_KIND = "router-vpn-private-agent-v1";
+    private static final class Failure extends Exception {
+        final String phase;
+        Failure(String phase,Exception cause){super("Selected-node private proof failed at "+phase+".",cause);this.phase=phase;}
+    }
+    /** Fixed phase and exception classes retain diagnostic cause without
+     * exposing the private endpoint, profile content or socket error text. */
+    static String failureSummary(Throwable failure) {
+        String phase=failure instanceof Failure?((Failure)failure).phase:"native-start";
+        Throwable cause=failure;
+        for(int i=0;i<8&&cause!=null&&cause.getCause()!=null&&cause.getCause()!=cause;i++)cause=cause.getCause();
+        String kind=cause==null?"Unknown":cause.getClass().getSimpleName();
+        if(!kind.matches("[A-Za-z][A-Za-z0-9_]{0,63}"))kind="Unknown";
+        return phase+"/"+kind;
+    }
 
     static boolean prove(File privateBundle, int timeoutMillis) throws Exception {
         return prove(privateBundle, timeoutMillis, null);
@@ -31,6 +45,8 @@ final class AndroidPathProbe {
 
     /** A temporary measurement supplies its retained VPN network and socket owner. */
     static boolean prove(File privateBundle, int timeoutMillis, Route route) throws Exception {
+        String phase="source";
+        try {
         if (route != null) route.check();
         JSONObject bundle = load(privateBundle);
         AndroidNodeStore.validateBundle(bundle);
@@ -43,6 +59,7 @@ final class AndroidPathProbe {
         if (!"http".equalsIgnoreCase(uri.getScheme())) throw new IllegalStateException("Android selected-node proof currently requires the private HTTP health endpoint.");
         String host = uri.getHost();
         if (host == null || host.trim().isEmpty()) throw new IllegalStateException("Selected-node proof URL has no host.");
+        phase="resolve";
         InetAddress[] addresses = route == null ? InetAddress.getAllByName(host) : route.resolve(host);
         if (addresses == null || addresses.length == 0) throw new IllegalStateException("Selected-node proof host did not resolve on its captured path.");
         InetAddress address = addresses[0];
@@ -50,26 +67,32 @@ final class AndroidPathProbe {
         int port = uri.getPort() > 0 ? uri.getPort() : 80;
         String path = uri.getRawPath(); if (path == null || path.isEmpty()) path = "/";
         if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) path += "?" + uri.getRawQuery();
+        phase="socket";
         Socket owned = route == null ? new Socket() : route.open();
         try (Socket socket = owned) {
             if (route != null) route.check();
+            phase="connect";
             socket.connect(new InetSocketAddress(address, port), timeoutMillis);
             socket.setSoTimeout(timeoutMillis);
+            phase="request";
             OutputStream out = socket.getOutputStream();
             String request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\nAccept: application/json\r\n\r\n";
             out.write(request.getBytes(StandardCharsets.US_ASCII)); out.flush();
+            phase="response";
             byte[] response = readLimited(socket.getInputStream(), MAX_RESPONSE);
             String text = new String(response, StandardCharsets.UTF_8);
             int split = text.indexOf("\r\n\r\n");
             if (split < 0) return false;
             String headers = text.substring(0, split);
             if (!(headers.startsWith("HTTP/1.1 200 ") || headers.startsWith("HTTP/1.0 200 "))) return false;
+            phase="identity";
             JSONObject body = new JSONObject(text.substring(split + 4).trim());
             if (route != null) route.check();
             return body.optBoolean("ok", false)
                     && expectedNode.equals(body.optString("node_id", "").trim())
                     && PROOF_KIND.equals(body.optString("proof", "").trim());
         } finally { if (route != null) route.release(owned); }
+        } catch(Exception failure) { throw new Failure(phase,failure); }
     }
 
     private static boolean isPrivate(InetAddress value) {

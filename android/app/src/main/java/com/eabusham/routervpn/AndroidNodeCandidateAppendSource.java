@@ -40,11 +40,11 @@ final class AndroidNodeCandidateAppendSource {
                 ||members.isEmpty()||members.size()>95||members.size()!=modes.size())return false;
         try {
             boolean serverProxyEntry=proxyEntryMode(modes.get(0));
-            if(serverProxyEntry&&!"shadowsocks".equals(mode))return false;
+            if(serverProxyEntry&&!proxyEntryMode(mode))return false;
             for(int i=0;i<members.size();i++) {
                 AndroidNodeStore.ChainSource member=members.get(i);String retainedMode=modes.get(i);
                 boolean packet=List.of("wg","awg2-fast","awg2-strong").contains(retainedMode);
-                if(serverProxyEntry){if(i>0&&!"shadowsocks".equals(retainedMode))return false;}
+                if(serverProxyEntry){if(!proxyEntryMode(retainedMode))return false;}
                 else if(!packet&&(i==0||!proxyEntryMode(retainedMode)))return false;
                 if(member.imported||!List.of("","off").contains(member.profile().optString("start_layer","off")))return false;
                 member.requirePairedIdentity();AndroidNumericAddress.parse(member.profile().getString("endpoint"));

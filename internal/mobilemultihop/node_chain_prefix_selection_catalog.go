@@ -76,7 +76,7 @@ func NewNodeChainServerPrefixCatalog(input string) (*NodeChainServerPrefixCatalo
 			return nil, errNodeChainAppendExecution
 		}
 		paired, err := nodeChainPlanCapture(pairedRaw)
-		if err != nil || paired.node == nil || !packetPairLayerOff(paired.node) || proxyEntry && paired.mode != "shadowsocks" ||
+		if err != nil || paired.node == nil || !packetPairLayerOff(paired.node) || proxyEntry && !nodeChainAppendProxyMode(paired.mode) ||
 			!NodeChainPrefixMode(paired.mode) && paired.mode != "shadowsocks" && paired.mode != "hysteria2" {
 			return nil, errNodeChainAppendExecution
 		}
@@ -163,7 +163,7 @@ func (c *NodeChainServerPrefixCatalog) valid() bool {
 	}
 	if c.record.Schema == 2 {
 		peers, err := nodeChainPrefixProxyEntryPeers(c.entry)
-		if err != nil || len(c.peers) != 1 || c.peers[0] != peers[0] || c.entryMember.Mode != "shadowsocks" {
+		if err != nil || len(c.peers) != 1 || c.peers[0] != peers[0] || c.entryMember.Mode != c.entry.mode {
 			return false
 		}
 	}

@@ -125,7 +125,7 @@ func (s *NodeChainServerPrefixSession) bindConfig() error {
 		if err != nil || target != s.carrier.target || s.policy.prefix.record.Schema != 3 {
 			return nodeChainServerCarrierError
 		}
-	} else if (s.policy.record.Schema == 5 || s.policy.record.Schema == 6) && s.policy.nodes[0].mode == "hysteria2" {
+	} else if (s.policy.record.Schema == 5 || s.policy.record.Schema == 6 || s.policy.record.Schema == 7) && s.policy.nodes[0].mode == "hysteria2" {
 		// HY2 retains its actual UDP carrier and exact QUIC options. It is not
 		// a packet ancestor and supplies no synthetic endpoint MTU allowance.
 		closure, err := nodeMultihopPredecessor(s.policy.nodes[0])

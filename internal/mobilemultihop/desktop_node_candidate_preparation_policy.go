@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 )
 
@@ -247,7 +248,7 @@ func captureDesktopCandidatePrefix(p *NodeChainCandidatePreparation, graph map[s
 		lan = lan && capture.HomeLANAccess
 	}
 	resolverPosition := p.position
-	if p.candidates.measurement != "" && (p.appendSource == nil || p.appendSource.record.Schema == 2) {
+	if p.candidates.measurement != "" && (p.appendSource == nil || p.appendSource.record.Schema == 2 || p.appendSource.record.Schema == 3) {
 		resolverPosition = 0
 	}
 	selectedCapture, err := p.prefixNode(resolverPosition).DesktopCapture()
@@ -260,10 +261,26 @@ func captureDesktopCandidatePrefix(p *NodeChainCandidatePreparation, graph map[s
 	if err != nil {
 		return bad()
 	}
+	// The validated proxy append owner retains its complete first root even
+	// when a later HY2 proof traverses only the UDP half of an SS transport.
+	aggregateProxy := p.appendSource != nil && p.appendSource.record.Schema == 3 && len(p.proofs) > 1
+	if aggregateProxy && (p.appendSource.validate() != nil || !slices.Equal(p.proofs, p.appendSource.proofs) ||
+		!nodeChainSamePhysical(p.physical, p.appendSource.physical)) {
+		return bad()
+	}
+	var projections [][]PhysicalEgress
 	collector := &externalDesktopRecorder{families: map[string]string{}, roots: map[string]*ExternalDesktopPhysicalRoot{}, bootstrap: map[string]ExternalDesktopDNS{}}
 	for _, proof := range p.proofs {
 		tuples, err := compiledPhysicalEgressWithDesktopProof(string(raw), []string{"tcp", "udp"}, collector, proof.Tag)
-		if err != nil || !nodeChainSamePhysical(tuples, p.physical) {
+		if err != nil || !aggregateProxy && !nodeChainSamePhysical(tuples, p.physical) {
+			return bad()
+		}
+		if aggregateProxy {
+			projections = append(projections, tuples)
+		}
+	}
+	if aggregateProxy {
+		if _, err = nodeChainPairedProxyPhysical(projections, p.physical, len(p.proofs)); err != nil {
 			return bad()
 		}
 	}

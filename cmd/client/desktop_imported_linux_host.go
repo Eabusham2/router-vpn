@@ -93,7 +93,7 @@ func captureDesktopLinuxImportedForApp(ctx context.Context, a *app, sel multihop
 func captureDesktopLinuxImportedForAppWith(parentContext context.Context, a *app, sel multihopSelection, modes []string,
 	verify func(context.Context, string) (string, error), lookup applexray.Lookup) (multihopSelection, error) {
 	if parentContext == nil || a == nil || verify == nil || !desktopLinuxImportedEligible(sel) || len(modes) != 1 || modes[0] != sel.ExitMode {
-		return sel, errors.New("Linux imported capture requires its bounded original protected WG-to-SS selection")
+		return sel, errors.New("Linux imported capture requires its original protected WG entry and paired SS or ordinary REALITY final")
 	}
 	ctx, cancel := context.WithTimeout(parentContext, 30*time.Second)
 	defer cancel()

@@ -274,8 +274,8 @@ func nodeChainPhysicalProxyRoot(members []nodeChainGraphMember, closures []*exte
 }
 
 // Each projection contains the actual application paths, selected DNS and one
-// original private proof. Only callers holding the validated complete proxy
-// owner use this union. Every individual tuple must remain inside the captured
+// original private proof. Only callers holding the validated complete or
+// append proxy owner use this union. Every tuple must remain inside the captured
 // first root, and all actual projections together must account for that root.
 func nodeChainPairedProxyPhysical(projections [][]PhysicalEgress, expected []PhysicalEgress, count int) ([]PhysicalEgress, error) {
 	if count < 2 || count > NodeChainExtendedLocalMaximumNodes || len(projections) != count || len(expected) < 1 || len(expected) > 2 {

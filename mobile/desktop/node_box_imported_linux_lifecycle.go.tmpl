@@ -24,11 +24,11 @@ func routerVPNDesktopLinuxImportedLifecycleAvailable(policy *mobilemultihop.Desk
 		return false
 	}
 	meta := policy.Metadata()
-	// Only the bounded imported WireGuard entry and paired Shadowsocks final
-	// enter this native TUN/nft/DNS lifecycle. The seal rederives each actual
-	// endpoint/outbound, credential, port and physical lower.
-	return meta.TargetOS == "linux" && meta.EntryMode == "wireguard" && meta.ExitMode == "shadowsocks" &&
-		meta.EntryStartLayer == "" && meta.ExitStartLayer == ""
+	// The sealed constructor rederives each actual endpoint, final transport,
+	// credential, selected resolver and physical lower. The same bounded family
+	// enters the application's retained TUN/nft/DNS lifecycle and this child.
+	return meta.TargetOS == "linux" && mobilemultihop.DesktopLinuxImportedPair(meta.EntryMode, meta.ExitMode,
+		meta.EntryStartLayer, meta.ExitStartLayer)
 }
 
 func (s *Box) RouterVPNDesktopLinuxImportedPreparePhysicalOwned(policy *mobilemultihop.DesktopImportedPolicy) (*RouterVPNDesktopLinuxImportedPreparation, error) {

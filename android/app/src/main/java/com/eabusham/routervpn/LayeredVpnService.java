@@ -11,6 +11,7 @@ import android.net.IpPrefix;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -155,6 +156,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         boolean admissionClosed, admissionPolicyRead, admissionAlwaysOn, admissionLockdown;
         boolean strictMarker, strictRefused, ready, finished, closeFailed;
         boolean serverServiceClosed, serverClosed, descriptorClosed, alwaysOn, lockdown;
+        String tunConfiguration;
         long stopCommand, acknowledged;
         QualificationAttempt(LayeredVpnService host, long generation, String session, String mode) {
             this.host=host; this.generation=generation; this.session=session; this.mode=mode;
@@ -166,6 +168,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         synchronized void descriptor(ParcelFileDescriptor value) {
             if (descriptor != null && descriptor != value) closeFailed=true;
             descriptor=value;
+        }
+        synchronized void tunConfiguration(int mtu,List<String> addresses,List<String> dns,List<String> routes,List<String> excluded) throws Exception {
+            if(tunConfiguration!=null)throw new IllegalStateException("The observed original TUN configuration was replaced.");
+            tunConfiguration=new JSONObject().put("mtu",mtu)
+                .put("addresses",new org.json.JSONArray(addresses)).put("dns",new org.json.JSONArray(dns))
+                .put("routes",new org.json.JSONArray(routes)).put("excluded_routes",new org.json.JSONArray(excluded)).toString();
         }
         synchronized void admission(ParcelFileDescriptor value) {
             if (admissionDescriptor != null && admissionDescriptor != value) closeFailed=true;
@@ -201,6 +209,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                     .put("ready", ready).put("always_on", alwaysOn).put("lockdown", lockdown)
                     .put("start_returned", finished).put("native_created", server!=null)
                     .put("tun_created", descriptor!=null).put("native_closed", nativeClosed)
+                    .put("tun_configuration",tunConfiguration==null?JSONObject.NULL:new JSONObject(tunConfiguration))
                     .put("admission_created", admissionDescriptor!=null).put("admission_closed", admissionRetired)
                     .put("admission_policy_read", admissionPolicyRead).put("admission_always_on", admissionAlwaysOn)
                     .put("admission_lockdown", admissionLockdown)
@@ -405,6 +414,49 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             if(ordered!=null&&(ordered!=service.nodeChainSession||ordered.candidatePrefix!=null))
                 throw new IllegalStateException("The complete ordered VPN path no longer owns this response.");
         });
+    }
+    /** One native startup owner, retained while Android publishes the final
+     * Network after its unread lockdown admission is retired. */
+    static final class StartupProof {
+        final LayeredVpnService service;
+        final CommandServer core;
+        final AndroidMTUSession mtu;
+        final ParcelFileDescriptor descriptor;
+        final File session;
+        final String mode, config, tunIdentity;
+        final long generation;
+        StartupProof(LayeredVpnService service, String sessionID, String mode) throws Exception {
+            this.service=service;this.mode=mode;core=service.commandServer;mtu=service.mtuSession;
+            descriptor=service.tunDescriptor;session=service.activeSession;config=service.activeConfig;
+            generation=service.lifecycle.get();tunIdentity=mtu==null?"":mtu.startupIdentity();
+            if(session==null||!sessionID.equals(session.getName())||tunIdentity.isEmpty())
+                throw new IllegalStateException("The requested native startup owner is unavailable.");
+            check();
+        }
+        void check() throws Exception {
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException("Native startup proof was cancelled.");
+            if(currentService.get()!=service||service.hostDestroyed||service.explicitStop||!"UP".equals(service.state)
+                    ||generation!=service.lifecycle.get()||core==null||core!=service.commandServer
+                    ||mtu==null||mtu!=service.mtuSession||session!=service.activeSession||!mode.equals(service.activeMode)
+                    ||config==null||config.isEmpty()||config!=service.activeConfig
+                    ||descriptor==null||descriptor!=service.tunDescriptor||!descriptor.getFileDescriptor().valid()
+                    ||service.lockdownAdmissionDescriptor!=null||!tunIdentity.equals(mtu.startupIdentity()))
+                throw new IllegalStateException("The original native startup service or TUN was stopped or replaced.");
+        }
+        AndroidTelemetryNetwork network() throws Exception {
+            check();Network published=mtu.startupNetwork(tunIdentity);
+            if(published==null)return null;
+            AndroidTelemetryNetwork captured=mtu.captureTelemetryNetwork().retaining(this::check);
+            if(!published.equals(captured.network))throw new IllegalStateException("The original startup VPN Network changed during capture.");
+            check();return captured;
+        }
+    }
+    static StartupProof captureStartupProof(String sessionID,String mode) throws Exception {
+        LayeredVpnService service=currentService.get();
+        if(service==null||!"UP".equals(service.state))return null;
+        AndroidMTUSession mtu=service.mtuSession;
+        if(mtu==null||mtu.startupIdentity().isEmpty())return null;
+        return new StartupProof(service,sessionID,mode);
     }
     static String mtuRequest(String operation,String session,String request)throws Exception{
         LayeredVpnService service=currentService.get();if(service==null)throw new IllegalStateException("No live Router VPN session.");
@@ -1220,7 +1272,23 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         if(captured==null||!"UP".equals(service.state)||service.explicitStop)throw new IllegalStateException("The captured external execution receipt is unavailable.");
         return captured.execution(sessionID,externalID);
     }
-    private void cancelMultihopComparison(){AndroidNodeChainSession chain=nodeChainSession;if(chain!=null)chain.cancel();AndroidMAXProfilePreparation.Adopted max=maxSession;if(max!=null)max.cancel();AndroidTorSession tor=torSession;if(tor!=null)tor.cancel();AndroidExternalSession external=externalSession;if(external!=null)external.cancel();AndroidMTUSession mtu=mtuSession;if(mtu!=null)mtu.networkChanged();CommandServer owned=commandServer;if(owned!=null)Libbox.routerInvalidatePerformance(owned);io.nekohasekai.libbox.RouterHopMeasurement probe=hopMeasurement;if(probe!=null)probe.networkChanged();io.nekohasekai.libbox.RouterDNSMeasurement dns=dnsMeasurement;if(dns!=null)dns.networkChanged();io.nekohasekai.libbox.RouterMultihop plan=executionController;if(plan!=null)plan.networkChanged();}
+    private Runnable captureMultihopCancellation(){
+        final AndroidNodeChainSession chain=nodeChainSession;
+        final AndroidMAXProfilePreparation.Adopted max=maxSession;
+        final AndroidTorSession tor=torSession;
+        final AndroidExternalSession external=externalSession;
+        final AndroidMTUSession mtu=mtuSession;
+        final CommandServer owned=commandServer;
+        final io.nekohasekai.libbox.RouterHopMeasurement probe=hopMeasurement;
+        final io.nekohasekai.libbox.RouterDNSMeasurement dns=dnsMeasurement;
+        final io.nekohasekai.libbox.RouterMultihop plan=executionController;
+        return ()->{
+            if(chain!=null)chain.cancel();if(max!=null)max.cancel();if(tor!=null)tor.cancel();if(external!=null)external.cancel();
+            if(mtu!=null)mtu.networkChanged();if(owned!=null)Libbox.routerInvalidatePerformance(owned);
+            if(probe!=null)probe.networkChanged();if(dns!=null)dns.networkChanged();if(plan!=null)plan.networkChanged();
+        };
+    }
+    private void cancelMultihopComparison(){captureMultihopCancellation().run();}
     private String executionNetworkIdentity(){
         java.util.ArrayList<String> values=new java.util.ArrayList<>();
         try{for(Network network:connectivity.getAllNetworks()){
@@ -1272,8 +1340,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     private volatile boolean explicitStop;
 
     private ConnectivityManager connectivity;
-    private InterfaceUpdateListener interfaceListener;
-    private ConnectivityManager.NetworkCallback interfaceCallback;
+    private Network initialPhysicalNetwork;
+    private volatile PhysicalInterfaceMonitor interfaceMonitor;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -1587,6 +1655,10 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 else if(preparedChain!=null)executionNetwork=chainNetwork;
                 else if(preparedMAX!=null)executionNetwork=executionNetworkIdentity();
                 torOwner = torMetadata != null;
+                initialPhysicalNetwork=connectivity.getActiveNetwork();
+                NetworkCapabilities initialCapabilities=initialPhysicalNetwork==null?null:connectivity.getNetworkCapabilities(initialPhysicalNetwork);
+                if(initialCapabilities==null||initialCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                    throw new IllegalStateException("The native transport requires its original physical default before VPN admission.");
                 openLockdownAdmission(generation);
                 startLayerRelay = AndroidStartLayerRelay.prepareIfConfigured(this, session, message -> executor.execute(() -> {
                     if (!explicitStop && activeSession == session) shutdownRetainingOwner("FAILED", message);
@@ -2333,10 +2405,14 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         Builder builder = new Builder().setSession("Router VPN — " + (activeMode.isEmpty() ? "layered" : activeMode)).setMtu(options.getMTU());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false);
 
+        QualificationAttempt observed=qualificationAttempt;
+        List<String> configuredAddresses=new ArrayList<>(),observedDNS=observed==null?null:new ArrayList<>();
+        List<String> observedRoutes=observed==null?null:new ArrayList<>(),observedExcluded=observed==null?null:new ArrayList<>();
+
         RoutePrefixIterator inet4 = options.getInet4Address();
-        while (inet4.hasNext()) { RoutePrefix route = inet4.next(); builder.addAddress(route.address(), route.prefix()); }
+        while (inet4.hasNext()) { RoutePrefix route = inet4.next(); builder.addAddress(route.address(), route.prefix()); configuredAddresses.add(route.address()+"/"+route.prefix()); }
         RoutePrefixIterator inet6 = options.getInet6Address();
-        while (inet6.hasNext()) { RoutePrefix route = inet6.next(); builder.addAddress(route.address(), route.prefix()); }
+        while (inet6.hasNext()) { RoutePrefix route = inet6.next(); builder.addAddress(route.address(), route.prefix()); configuredAddresses.add(route.address()+"/"+route.prefix()); }
 
         if (options.getAutoRoute()) {
             StringIterator dns = options.getDNSServerAddress();
@@ -2350,28 +2426,31 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 // Builder accepts numeric addresses; no hostname resolution or
                 // system-DNS fallback is introduced by this binding adapter.
                 builder.addDnsServer(address.trim());
+                if(observed!=null)observedDNS.add(address.trim());
             }
             if (dnsCount == 0) throw new IllegalStateException("Libbox did not provide in-tunnel DNS.");
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                boolean has4 = addRoutes33(builder, options.getInet4RouteAddress(), false);
-                boolean has6 = addRoutes33(builder, options.getInet6RouteAddress(), false);
-                if (!has4 && options.getInet4Address().hasNext()) builder.addRoute(new IpPrefix(InetAddress.getByName("0.0.0.0"), 0));
-                if (!has6 && options.getInet6Address().hasNext()) builder.addRoute(new IpPrefix(InetAddress.getByName("::"), 0));
-                addRoutes33(builder, options.getInet4RouteExcludeAddress(), true);
-                addRoutes33(builder, options.getInet6RouteExcludeAddress(), true);
+                boolean has4 = addRoutes33(builder, options.getInet4RouteAddress(), false,observedRoutes);
+                boolean has6 = addRoutes33(builder, options.getInet6RouteAddress(), false,observedRoutes);
+                if (!has4 && options.getInet4Address().hasNext()) {builder.addRoute(new IpPrefix(InetAddress.getByName("0.0.0.0"), 0));if(observed!=null)observedRoutes.add("0.0.0.0/0");}
+                if (!has6 && options.getInet6Address().hasNext()) {builder.addRoute(new IpPrefix(InetAddress.getByName("::"), 0));if(observed!=null)observedRoutes.add("::/0");}
+                addRoutes33(builder, options.getInet4RouteExcludeAddress(), true,observedExcluded);
+                addRoutes33(builder, options.getInet6RouteExcludeAddress(), true,observedExcluded);
             } else {
-                addLegacyRoutes(builder, options.getInet4RouteRange());
-                addLegacyRoutes(builder, options.getInet6RouteRange());
+                addLegacyRoutes(builder, options.getInet4RouteRange(),observedRoutes);
+                addLegacyRoutes(builder, options.getInet6RouteRange(),observedRoutes);
             }
             applyPackageRules(builder, options.getIncludePackage(), true);
             applyPackageRules(builder, options.getExcludePackage(), false);
         }
 
+        if(observed!=null)observed.tunConfiguration(options.getMTU(),configuredAddresses,observedDNS,observedRoutes,observedExcluded);
+
         ParcelFileDescriptor pfd = builder.establish();
         if (pfd == null) throw new RevokedException("Android refused to establish the VPN interface.");
         synchronized (tunAccess) {
             if(opening!=mtuSession||explicitStop){pfd.close();throw new IllegalStateException("TUN establishment became stale.");}
-            try{opening.established(options.getMTU());}catch(Exception error){pfd.close();throw error;}
+            try{opening.established(options.getMTU(),configuredAddresses);}catch(Exception error){pfd.close();throw error;}
             ParcelFileDescriptor previous=tunDescriptor;tunDescriptor=pfd;
             if(qualificationAttempt!=null)qualificationAttempt.descriptor(pfd);
             if(previous!=null)previous.close();
@@ -2383,19 +2462,20 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         }
     }
 
-    private static boolean addRoutes33(Builder builder, RoutePrefixIterator iterator, boolean exclude) throws Exception {
+    private static boolean addRoutes33(Builder builder, RoutePrefixIterator iterator, boolean exclude,List<String> observed) throws Exception {
         boolean any = false;
         while (iterator.hasNext()) {
             RoutePrefix route = iterator.next();
             IpPrefix prefix = new IpPrefix(InetAddress.getByName(route.address()), route.prefix());
             if (exclude) builder.excludeRoute(prefix); else builder.addRoute(prefix);
+            if(observed!=null)observed.add(route.address()+"/"+route.prefix());
             any = true;
         }
         return any;
     }
 
-    private static void addLegacyRoutes(Builder builder, RoutePrefixIterator iterator) {
-        while (iterator.hasNext()) { RoutePrefix route = iterator.next(); builder.addRoute(route.address(), route.prefix()); }
+    private static void addLegacyRoutes(Builder builder, RoutePrefixIterator iterator,List<String> observed) {
+        while (iterator.hasNext()) { RoutePrefix route = iterator.next(); builder.addRoute(route.address(), route.prefix());if(observed!=null)observed.add(route.address()+"/"+route.prefix()); }
     }
 
     private void applyPackageRules(Builder builder, StringIterator iterator, boolean include) {
@@ -2427,62 +2507,203 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
 
     @Override public void startDefaultInterfaceMonitor(InterfaceUpdateListener listener) throws Exception {
         synchronized (lock) {
-            interfaceListener = listener;
-            if (interfaceCallback == null) {
-                interfaceCallback = new ConnectivityManager.NetworkCallback() {
-                    @Override public void onAvailable(Network network) { pushDefaultInterface(); }
-                    @Override public void onLost(Network network) { pushDefaultInterface(); }
-                    @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) { pushDefaultInterface(); }
-                    @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) { pushDefaultInterface(); }
-                };
-                connectivity.registerDefaultNetworkCallback(interfaceCallback);
-            }
+            if(interfaceMonitor!=null)throw new IllegalStateException("The native interface monitor already has an owner.");
+            PhysicalInterfaceMonitor original=new PhysicalInterfaceMonitor(listener,initialPhysicalNetwork);
+            interfaceMonitor=original;
+            original.start();
         }
-        pushDefaultInterface();
     }
 
     @Override public void closeDefaultInterfaceMonitor(InterfaceUpdateListener listener) {
         synchronized (lock) {
-            if (interfaceListener == listener) interfaceListener = null;
-            unregisterInterfaceMonitorLocked();
+            PhysicalInterfaceMonitor original=interfaceMonitor;
+            // Gomobile can wrap the same Go listener in a new Java proxy.
+            // Native Close/Start is serialized by this retained server; Java
+            // proxy identity must not strand its monitor across a native reload.
+            if(original!=null&&original.server==commandServer)unregisterInterfaceMonitorLocked();
         }
     }
 
     private void unregisterInterfaceMonitorLocked() {
-        if (interfaceCallback != null) {
-            try { connectivity.unregisterNetworkCallback(interfaceCallback); } catch (Throwable ignored) { }
-            interfaceCallback = null;
-        }
-        interfaceListener = null;
+        PhysicalInterfaceMonitor original=interfaceMonitor;
+        if(original!=null)original.close();
+        interfaceMonitor=null;
     }
 
-    private void pushDefaultInterface() {
-        AndroidTorSession tor=torSession;
-        if(tor!=null&&!executionNetwork.equals(executionNetworkIdentity())){
-            tor.cancel();executor.execute(()->{if(torSession==tor)shutdownRetainingOwner("FAILED","The captured Tor network changed; reconnect to prove the path.");});return;
+    /** The platform's application default becomes our own VPN. It is not a
+     * physical-interface change and must not reset the first private proof. */
+    private final class PhysicalInterfaceMonitor extends ConnectivityManager.NetworkCallback {
+        final InterfaceUpdateListener listener;
+        final CommandServer server=commandServer;
+        final long generation=lifecycle.get();
+        final Map<Network,LinkProperties> links=new HashMap<>();
+        final Map<Network,NetworkCapabilities> capabilities=new HashMap<>();
+        final boolean best=Build.VERSION.SDK_INT>=Build.VERSION_CODES.S;
+        Network selected;
+        PhysicalInterfaceState announced;
+        volatile boolean closed;
+        boolean registered,defaultRegistered;
+        final ConnectivityManager.NetworkCallback defaults=new ConnectivityManager.NetworkCallback(){
+            @Override public void onCapabilitiesChanged(Network network,NetworkCapabilities caps){
+                // Legacy getActiveNetworkInfo exposes the VPN's underlying
+                // default, while this callback itself may name our own TUN.
+                changed();
+            }
+            @Override public void onLinkPropertiesChanged(Network network,LinkProperties properties){changed();}
+        };
+        PhysicalInterfaceMonitor(InterfaceUpdateListener listener,Network network)throws Exception{
+            this.listener=listener;selected=network;
+            NetworkCapabilities caps=network==null?null:connectivity.getNetworkCapabilities(network);
+            LinkProperties properties=network==null?null:connectivity.getLinkProperties(network);
+            if(server==null||caps==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||properties==null||properties.getInterfaceName()==null)
+                throw new IllegalStateException("The original physical interface disappeared before native startup.");
+            capabilities.put(network,caps);links.put(network,properties);
+            announced=new PhysicalInterfaceState(network,properties,caps);
         }
-        AndroidMTUSession mtu=mtuSession;
-        if(mtu!=null){
-            // Own VPN replacement is not a physical-interface transition.
-            if(mtu.unchangedPhysicalPath())return;
-            mtu.checkNetwork();
+        boolean current(){return !closed&&interfaceMonitor==this&&commandServer==server&&generation==lifecycle.get()&&!explicitStop;}
+        void start(){
+            NetworkRequest request=new NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
+            if(best)connectivity.registerBestMatchingNetworkCallback(request,this,executionHandler);
+            else connectivity.registerNetworkCallback(request,this);
+            registered=true;
+            if(!best){connectivity.registerDefaultNetworkCallback(defaults);defaultRegistered=true;}
+            deliver(announced,false);
         }
-        InterfaceUpdateListener listener = interfaceListener;
-        if (listener == null) return;
-        try {
-            Network network = connectivity.getActiveNetwork();
-            if (network == null) return;
-            LinkProperties links = connectivity.getLinkProperties(network);
-            NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-            if (links == null || links.getInterfaceName() == null) return;
-            java.net.NetworkInterface netIf = java.net.NetworkInterface.getByName(links.getInterfaceName());
-            int index = netIf == null ? 0 : netIf.getIndex();
-            boolean expensive = caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
-            boolean constrained = caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
-            listener.updateDefaultInterface(links.getInterfaceName(), index, expensive, constrained);
-            CommandServer server = commandServer;
-            if (server != null) server.resetNetwork();
-        } catch (Throwable error) { Log.w(TAG, "Default-interface update failed", error); }
+        @Override public void onAvailable(Network network){
+            boolean transition;
+            synchronized(this){
+                if(closed)return;
+                transition=best&&selected!=null&&!network.equals(selected);
+                // A best-match A -> B -> A transition need not lose A. Its old
+                // payloads cannot stand in for this new callback generation.
+                if(best){links.clear();capabilities.clear();selected=network;}
+                else{links.remove(network);capabilities.remove(network);}
+            }
+            if(transition){
+                final Runnable invalidate;
+                synchronized(lock){if(!current())return;invalidate=captureMultihopCancellation();}
+                invalidate.run();
+            }
+        }
+        @Override public void onCapabilitiesChanged(Network network,NetworkCapabilities caps){
+            synchronized(this){if(closed||caps==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return;capabilities.put(network,caps);}
+            changed();
+        }
+        @Override public void onLinkPropertiesChanged(Network network,LinkProperties properties){
+            synchronized(this){if(closed)return;links.put(network,properties);}
+            changed();
+        }
+        @Override public void onLost(Network network){
+            final boolean lostOriginal;
+            synchronized(this){
+                if(closed)return;
+                lostOriginal=network.equals(selected);
+                links.remove(network);capabilities.remove(network);if(lostOriginal)selected=null;
+            }
+            if(lostOriginal){
+                // Loss invalidates the old path immediately even while a
+                // replacement network still awaits its complete link payload.
+                final Runnable invalidate;
+                synchronized(lock){if(!current())return;invalidate=captureMultihopCancellation();}
+                invalidate.run();
+            }
+            changed();
+        }
+        void changed(){
+            final PhysicalInterfaceState next;
+            synchronized(this){
+                if(!current())return;
+                if(!best&&!selectLegacyPhysical())return;
+                LinkProperties properties=links.get(selected);NetworkCapabilities caps=capabilities.get(selected);
+                // Wait for both callback payloads for a new physical network.
+                if(selected!=null&&(properties==null||caps==null||properties.getInterfaceName()==null))return;
+                next=selected==null?null:new PhysicalInterfaceState(selected,properties,caps);
+                if(PhysicalInterfaceState.same(announced,next))return;
+                announced=next;
+            }
+            // Invalidate the captured source on every real transition, even if
+            // it returns before the retained service executor processes it.
+            final Runnable invalidate;
+            synchronized(lock){
+                if(!current())return;
+                // A late callback retains only these original owners. Native
+                // cancellation runs after releasing the service's monitor.
+                invalidate=captureMultihopCancellation();
+            }
+            invalidate.run();
+            try{executor.execute(()->deliver(next,true));}
+            catch(java.util.concurrent.RejectedExecutionException stopped){ }
+        }
+        @SuppressWarnings("deprecation")
+        boolean selectLegacyPhysical(){
+            android.net.NetworkInfo active=connectivity.getActiveNetworkInfo();
+            Network found=null;int matches=0;
+            if(active!=null&&active.isConnected()&&active.getType()!=ConnectivityManager.TYPE_VPN){
+                for(Map.Entry<Network,NetworkCapabilities> entry:capabilities.entrySet()){
+                    if(entry.getValue().hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
+                    android.net.NetworkInfo info=connectivity.getNetworkInfo(entry.getKey());
+                    if(info==null||!info.isConnected()||info.getType()!=active.getType()||info.getSubtype()!=active.getSubtype()
+                            ||!java.util.Objects.equals(info.getExtraInfo(),active.getExtraInfo()))continue;
+                    // Wait for its fresh link callback instead of publishing a
+                    // false loss while registration or handover is incomplete.
+                    if(!links.containsKey(entry.getKey()))return false;
+                    found=entry.getKey();matches++;
+                }
+                if(matches==0&&!links.containsKey(selected)&&selected!=null)return false;
+            }
+            // Never guess among multiple physical networks with the same
+            // legacy identity. Missing/ambiguous default remains unavailable.
+            selected=matches==1?found:null;return true;
+        }
+        void deliver(PhysicalInterfaceState value,boolean changed){
+            if(!current())return;
+            try{
+                if(value==null)listener.updateDefaultInterface("",-1,false,false);
+                else{
+                    java.net.NetworkInterface iface=java.net.NetworkInterface.getByName(value.links.getInterfaceName());
+                    if(iface==null||iface.getIndex()<=0)throw new IllegalStateException("The observed physical interface disappeared.");
+                    listener.updateDefaultInterface(value.links.getInterfaceName(),iface.getIndex(),value.expensive,value.constrained);
+                }
+                // Libbox deduplicates index/cost updates. A changed IP, route,
+                // DNS or MTU on that same index still needs its native reset.
+                if(changed&&current())server.resetNetwork();
+            }catch(Throwable error){Log.w(TAG,"Physical-interface update failed",error);}
+        }
+        void close(){
+            synchronized(this){closed=true;}
+            RuntimeException failure=null;
+            if(registered)try{connectivity.unregisterNetworkCallback(this);registered=false;}catch(RuntimeException error){failure=error;}
+            if(defaultRegistered)try{connectivity.unregisterNetworkCallback(defaults);defaultRegistered=false;}catch(RuntimeException error){if(failure==null)failure=error;else failure.addSuppressed(error);}
+            if(failure!=null)throw failure;
+        }
+    }
+    private static final class PhysicalInterfaceState {
+        final Network network;
+        final LinkProperties links;
+        final boolean expensive,constrained;
+        final int transports;
+        PhysicalInterfaceState(Network network,LinkProperties links,NetworkCapabilities caps){
+            this.network=network;
+            android.os.Parcel parcel=android.os.Parcel.obtain();
+            try{
+                links.writeToParcel(parcel,0);parcel.setDataPosition(0);
+                this.links=LinkProperties.CREATOR.createFromParcel(parcel);
+                if(!links.equals(this.links))throw new IllegalStateException("The complete physical link state could not be retained.");
+            }finally{parcel.recycle();}
+            expensive=!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+            constrained=!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
+            // The public API returns false for unknown transport values. Keep
+            // every current transport bit without the hidden getTransportTypes.
+            int transportBits=0;
+            for(int transport=0;transport<Integer.SIZE;transport++)
+                if(caps.hasTransport(transport))transportBits|=1<<transport;
+            transports=transportBits;
+        }
+        static boolean same(PhysicalInterfaceState a,PhysicalInterfaceState b){
+            return a==b||a!=null&&b!=null&&a.network.equals(b.network)&&a.links.equals(b.links)
+                &&a.expensive==b.expensive&&a.constrained==b.constrained&&a.transports==b.transports;
+        }
     }
 
     @Override public NetworkInterfaceIterator getInterfaces() throws Exception {

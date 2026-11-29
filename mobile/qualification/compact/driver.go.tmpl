@@ -48,10 +48,10 @@ var compactCases = []compactCase{
 	{"mixed_hy2_hy2_compare", "auto", []string{"wg", "shadowsocks", "wg"}, [2]string{"hysteria2", "hysteria2"}},
 	{"retained_hy2_packet_server", "server", []string{"wg", "hysteria2"}, [2]string{"wg", "shadowsocks"}},
 	{"retained_hy2_packet_compare", "auto", []string{"wg", "hysteria2"}, [2]string{"wg", "shadowsocks"}},
-	{"ss_entry_server", "server", []string{"shadowsocks"}, [2]string{"shadowsocks", "shadowsocks"}},
-	{"ss_entry_compare", "auto", []string{"shadowsocks"}, [2]string{"shadowsocks", "shadowsocks"}},
-	{"hy2_entry_server", "server", []string{"hysteria2"}, [2]string{"shadowsocks", "shadowsocks"}},
-	{"hy2_entry_compare", "auto", []string{"hysteria2"}, [2]string{"shadowsocks", "shadowsocks"}},
+	{"ss_entry_server", "server", []string{"shadowsocks", "shadowsocks"}, [2]string{"hysteria2", "shadowsocks"}},
+	{"ss_entry_compare", "auto", []string{"shadowsocks"}, [2]string{"shadowsocks", "hysteria2"}},
+	{"hy2_entry_server", "server", []string{"hysteria2"}, [2]string{"shadowsocks", "hysteria2"}},
+	{"hy2_entry_compare", "auto", []string{"hysteria2"}, [2]string{"hysteria2", "hysteria2"}},
 }
 
 func compactKey() ([32]byte, error) {
@@ -866,7 +866,19 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			failureObservation["status_return_sha256"] = compactDigest([]byte(raw))
 			failureObservation["status_caller_deadline"] = errors.Is(readErr, context.DeadlineExceeded)
 			failureObservation["status_caller_cancelled"] = errors.Is(readErr, context.Canceled)
-			if readErr != nil || json.Unmarshal([]byte(raw), &measured) != nil {
+			measured = nil
+			if json.Unmarshal([]byte(raw), &measured) != nil {
+				err = compactNativeError
+				break
+			}
+			observationPending := errors.Is(readErr, context.DeadlineExceeded) && operation.Err() == nil &&
+				measured["request_id"] == request && measured["stage"] == "observing" &&
+				measured["complete"] == false && measured["drained"] == false
+			if observationPending {
+				results, ok := measured["results"].([]any)
+				observationPending = ok && len(results) == 0
+			}
+			if readErr != nil && !observationPending {
 				err = compactNativeError
 				break
 			}

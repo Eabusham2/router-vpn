@@ -39,6 +39,7 @@ final class AndroidMTUSession implements RouterMTUPlatform {
     private final InterfaceReader interfaces;
     final String identity = UUID.randomUUID().toString();
     private String path = "", name = "", tun = "";
+    private java.util.Set<String> addresses = Collections.emptySet();
     private int requestedMTU;
     private volatile boolean invalid, closed;
     private boolean changing, activated, automaticDeferred;
@@ -98,8 +99,15 @@ final class AndroidMTUSession implements RouterMTUPlatform {
         if (closed || invalid || (!tun.isEmpty() && !changing)) throw new IllegalStateException("Unowned or stopped TUN replacement.");
         if (changing && !path.equals(physicalPath())) { invalid = true; throw new IllegalStateException("Physical path changed during MTU replacement."); }
     }
-    synchronized void established(int mtu) throws Exception {
+    synchronized void established(int mtu, java.util.Collection<String> configuredAddresses) throws Exception {
         if (closed || invalid || mtu < 1280 || mtu > 9000) throw new IllegalStateException("TUN establishment is stale or invalid.");
+        java.util.Set<String> captured = new java.util.HashSet<>();
+        for (String address : configuredAddresses) {
+            if (!captured.add(AndroidTelemetryNetwork.literalAddressIdentity(address)))
+                throw new IllegalStateException("The native TUN repeats a configured address.");
+        }
+        if (captured.isEmpty()) throw new IllegalStateException("The native TUN has no configured address.");
+        addresses = Collections.unmodifiableSet(captured);
         tun = UUID.randomUUID().toString(); requestedMTU = mtu;
     }
     synchronized void registered(String value) {
@@ -147,13 +155,43 @@ final class AndroidMTUSession implements RouterMTUPlatform {
         if (found == null) throw new IllegalStateException("Captured system VPN network is unavailable.");
         return found;
     }
+    /** The unread lockdown admission and native TUN are distinct owners. The
+     * final Android agent must publish this native interface before a proof
+     * socket or the physical-path baseline can be captured. */
+    private Network publishedVPN() throws Exception {
+        Network active = connectivity.getActiveNetwork();
+        NetworkCapabilities caps = active == null ? null : connectivity.getNetworkCapabilities(active);
+        LinkProperties links = active == null ? null : connectivity.getLinkProperties(active);
+        if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                || !name.equals(links.getInterfaceName())
+                || Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && links.getMtu() != requestedMTU) return null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && caps.getOwnerUid() != Process.myUid()) return null;
+        java.util.Set<String> actual = new java.util.HashSet<>();
+        for (android.net.LinkAddress address : links.getLinkAddresses())
+            actual.add(AndroidTelemetryNetwork.addressIdentity(address.getAddress().getAddress(), address.getPrefixLength()));
+        // Keep the actual interface MTU readback on every SDK. LinkProperties
+        // exposes its additional MTU observation publicly only from API 29.
+        if (addresses.isEmpty() || !addresses.equals(actual) || interfaces.mtu(name) != requestedMTU) return null;
+        if (!active.equals(vpnNetwork())) throw new IllegalStateException("The original native VPN network is ambiguous.");
+        return active;
+    }
+    synchronized String startupIdentity() throws Exception {
+        if (closed || invalid || changing || tun.isEmpty()) throw new IllegalStateException("The original native startup TUN changed.");
+        return name.isEmpty() ? "" : tun + ":" + name + ":" + requestedMTU;
+    }
+    synchronized Network startupNetwork(String captured) throws Exception {
+        if (captured == null || captured.isEmpty() || !captured.equals(startupIdentity()))
+            throw new IllegalStateException("The original startup interface or MTU generation changed.");
+        return publishedVPN();
+    }
     @Override public synchronized RouterMTUState captureMTU() {
         try {
             if (closed || invalid || name.isEmpty() || tun.isEmpty()) return null;
+            // Never pin the temporary admission's or physical default's path.
+            if (publishedVPN() == null) return null;
             String current = physicalPath(); if (current.isEmpty()) return null;
             if (path.isEmpty()) path = current;
             if (!path.equals(current)) { invalid = true; return null; }
-            vpnNetwork();
             int actual = interfaces.mtu(name);
             if (actual != requestedMTU) return null;
             RouterMTUState result = new RouterMTUState();

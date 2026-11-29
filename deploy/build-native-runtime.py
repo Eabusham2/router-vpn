@@ -145,6 +145,7 @@ def inputs():
              *sorted((ROOT/'cmd').rglob('*.go')), *sorted((ROOT/'internal').rglob('*.go')),
              *sorted((ROOT/'mobile').rglob('*.tmpl')), ROOT/'cmd/client/ui.html',
              ROOT/'cmd/client/logical_ui.js', ROOT/'.github/workflows/build-all.yml',
+             ROOT/'android/qualification/traffic/AndroidManifest.xml', ROOT/'android/qualification/traffic/TrafficProbe.java',
              *sorted((ROOT/'mobile/rosenpass').rglob('Cargo.*')),
              *sorted((ROOT/'mobile/rosenpass/src').rglob('*.rs'))]
     return sorted({path for path in files if not path.name.endswith(('_test.go','_test.go.tmpl')) and not path.name.startswith(('test_','test-'))}, key=lambda p:p.as_posix())
@@ -1949,6 +1950,68 @@ def build(target, destination, *, source=None, xray=None, pq=None, cache=None, t
 
 
 
+def validate_android_native_tun(connected, before, during, uid, client_address, private_address):
+    """Bind captured native Builder input to the original app and kernel TUN."""
+    import ipaddress
+    vpn = connected.get('vpn', {})
+    attempts = connected.get('service', {}).get('attempts', [])
+    configured = vpn.get('tun_configuration')
+    if (not isinstance(configured, dict) or set(configured) != {'mtu', 'addresses', 'dns', 'routes', 'excluded_routes'}
+            or len(attempts) != 2 or configured != attempts[1].get('tun_configuration')
+            or type(configured.get('mtu')) is not int or configured['mtu'] != 1280 or vpn.get('mtu') != 1280
+            or configured.get('excluded_routes') != [] or vpn.get('owner_uid') != uid
+            or type(vpn.get('network')) is not int or vpn['network'] <= 0
+            or vpn.get('wg_client_address') != client_address or vpn.get('selected_private_dns') != private_address
+            or vpn.get('default_ipv4_route') is not True or vpn.get('default_ipv6_route') is not True):
+        raise ValueError('The Android TUN differs from its original native configuration or application owner')
+    for key, maximum in (('addresses', 16), ('dns', 16), ('routes', 64)):
+        values = configured.get(key)
+        if type(values) is not list or not 1 <= len(values) <= maximum or any(type(value) is not str for value in values):
+            raise ValueError('The captured Android native TUN has an invalid '+key+' set')
+    addresses = {ipaddress.ip_interface(value) for value in configured['addresses']}
+    dns = {ipaddress.ip_address(value) for value in configured['dns']}
+    routes = {ipaddress.ip_network(value) for value in configured['routes']}
+    if (len(addresses) != len(configured['addresses']) or len(dns) != len(configured['dns'])
+            or {value.version for value in addresses} != {4, 6}
+            or not {ipaddress.ip_network('0.0.0.0/0'), ipaddress.ip_network('::/0')} <= routes):
+        raise ValueError('The original full-device Android TUN address, DNS or route coverage changed')
+    index, name = vpn.get('ifindex'), vpn.get('interface')
+    if (type(index) is not int or index <= 0 or type(name) is not str or not re.fullmatch(r'tun[0-9]+', name)
+            or any(row['index'] == index or row['name'] == name for row in before['interfaces'])
+            or len([row for row in during['interfaces'] if row['index'] == index and row['name'] == name and row['mtu'] == 1280]) != 1):
+        raise ValueError('Independent Android kernel TUN identity differs from the original native service')
+    actual_addresses = set()
+    for row in during['address_rows']:
+        if re.match(r'^[0-9]+: '+re.escape(name)+r'\s', row):
+            match = re.search(r'\binet6?\s+(\S+)', row)
+            if match is None:
+                raise ValueError('The original kernel TUN address row is unreadable')
+            actual_addresses.add(ipaddress.ip_interface(match[1]))
+    if actual_addresses != addresses:
+        raise ValueError('Independent Android kernel addresses differ from the native Builder')
+    actual_routes = set()
+    for family in (4, 6):
+        for row in during['route'+str(family)+'_rows']:
+            if not re.search(r'\bdev '+re.escape(name)+r'(?:\s|$)', row):
+                continue
+            fields = row.split()
+            if (fields.count('dev') != 1 or fields[fields.index('dev')+1] != name
+                    or {'via', 'nexthop', 'nhid', 'encap'} & set(fields)):
+                raise ValueError('The original kernel TUN route acquired a gateway or different forwarding path')
+            prefix = fields[0]
+            if prefix in ('local', 'broadcast', 'multicast'):
+                continue
+            if prefix == 'default':
+                prefix = '0.0.0.0/0' if family == 4 else '::/0'
+            route = ipaddress.ip_network(prefix)
+            if route.version != family:
+                raise ValueError('The original kernel TUN route changed address family')
+            actual_routes.add(route)
+    # Android derives these on-link subnet routes from the exact TUN addresses.
+    if actual_routes != routes | {value.network for value in addresses}:
+        raise ValueError('Independent Android kernel routes differ from the native Builder')
+
+
 class AndroidConnectionQualification:
     """One original emulator, normal app controls and OS VPN Settings UI.
 
@@ -1958,6 +2021,7 @@ class AndroidConnectionQualification:
     cannot replace the app's original service/descriptor join receipt.
     """
     package = 'com.eabusham.routervpn'
+    traffic_package = 'com.eabusham.routervpn.traffic'
     serial = 'emulator-5556'
     name = 'routervpn-connect'
 
@@ -1981,6 +2045,9 @@ class AndroidConnectionQualification:
                         ADB_VENDOR_KEYS=str(user/'keys'))
         self.adb_prefix = [self.adb_path, '-H', '127.0.0.1', '-P', '5038', '-s', self.serial]
         self.emulator = self.adb_server = None
+        self.traffic_uid = None
+        self.traffic_pending = False
+        self.result['android_traffic_probes'] = []
 
     def adb(self, *args, timeout=20, input_data=None, inspection=None):
         if inspection is not None:
@@ -2145,9 +2212,109 @@ class AndroidConnectionQualification:
         if not re.fullmatch(r'[0-9]+', uid):
             raise ValueError('The exact installed APK has no private observation owner')
         self.result['android_app_uid'] = int(uid)
+        self.install_traffic_probe()
         self.result['android_api'] = 35
         self.result['android_traffic_family'] = 'ipv4'
         return self.before
+
+    def install_traffic_probe(self):
+        """A separate ordinary UID is required: Android exempts the VPN app
+        itself from always-on lockdown so it can establish its transport."""
+        import zipfile
+        source = ROOT/'android/qualification/traffic'
+        build = self.work/'traffic-probe'
+        build.mkdir(mode=0o700)
+        classes, dex = build/'classes', build/'dex'
+        classes.mkdir(mode=0o700);dex.mkdir(mode=0o700)
+        android_jar = self.sdk/'platforms/android-36/android.jar'
+        build_tools = self.sdk/'build-tools/36.0.0'
+        if not android_jar.is_file() or any(not (build_tools/name).is_file() for name in ('aapt','d8','zipalign','apksigner')):
+            raise ValueError('Pinned Android tools for the independent ordinary application are unavailable')
+        sources = {name: hashlib.sha256(regular(source/name,65536)).hexdigest()
+                   for name in ('AndroidManifest.xml','TrafficProbe.java')}
+        self.command(['javac','-source','8','-target','8','-bootclasspath',android_jar,
+                      '-d',classes,source/'TrafficProbe.java'],60,env=self.env)
+        compiled = sorted(classes.rglob('*.class'))
+        if not compiled or len(compiled)>16:
+            raise ValueError('The independent traffic application has no bounded compiled source')
+        self.command([build_tools/'d8','--min-api','29','--lib',android_jar,'--output',dex,*compiled],60,env=self.env)
+        unsigned, aligned, apk, key = (build/name for name in ('unsigned.apk','aligned.apk','traffic.apk','key.p12'))
+        self.command([build_tools/'aapt','package','-f','-M',source/'AndroidManifest.xml',
+                      '-I',android_jar,'-F',unsigned],60,env=self.env)
+        regular(dex/'classes.dex',1<<20)
+        with zipfile.ZipFile(unsigned,'a',compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.write(dex/'classes.dex','classes.dex')
+        signing_env=self.env.copy();signing_env['ROUTERVPN_PROBE_KEY_PASSWORD']=os.urandom(32).hex()
+        self.command(['keytool','-genkeypair','-keystore',key,'-alias','qualification','-keyalg','RSA',
+                      '-keysize','2048','-validity','1','-dname','CN=Router VPN traffic qualification',
+                      '-storepass:env','ROUTERVPN_PROBE_KEY_PASSWORD','-keypass:env','ROUTERVPN_PROBE_KEY_PASSWORD'],60,env=signing_env)
+        self.command([build_tools/'zipalign','-f','4',unsigned,aligned],60,env=self.env)
+        self.command([build_tools/'apksigner','sign','--ks',key,'--ks-key-alias','qualification',
+                      '--ks-pass','env:ROUTERVPN_PROBE_KEY_PASSWORD','--out',apk,aligned],60,env=signing_env)
+        self.command([build_tools/'apksigner','verify',apk],60,env=self.env)
+        if ('package:'+self.traffic_package) in self.adb('shell','pm','list','packages',self.traffic_package).splitlines():
+            raise ValueError('The original emulator already has a traffic qualification application')
+        self.adb('install','--no-streaming',apk,timeout=60)
+        uid=self.adb('exec-out','run-as',self.traffic_package,'id','-u')
+        if not uid.isascii() or not uid.isdecimal() or not 10000<=int(uid)<20000 or int(uid)==self.result['android_app_uid']:
+            raise ValueError('The traffic probe is not an independent ordinary application UID')
+        self.traffic_uid=int(uid)
+        self.result['android_traffic_probe']={'package':self.traffic_package,'uid':self.traffic_uid,
+            'apk_sha256':hashlib.sha256(regular(apk,2<<20)).hexdigest(),'source_sha256':sources,
+            'permissions':['android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE']}
+
+    def traffic_probe(self, phase, kind, expected, network=0):
+        if self.traffic_uid is None or self.traffic_pending or phase not in ('before','strict-refused','connected','loss','disconnected','restored') or kind not in ('control','private'):
+            raise ValueError('The ordinary application probe lost its original phase or owner')
+        fixture={'schema':1,'run_id':self.run,'phase':phase,'kind':kind,'uid':self.traffic_uid,
+                 'private_address':self.traffic_private,'payload_sha256':self.traffic_payload,
+                 'port':self.traffic_control_port if kind=='control' else 8787,
+                 'expected':expected,'network':network}
+        encoded=base64.b64encode(json.dumps(fixture,sort_keys=True,separators=(',',':')).encode()).decode()
+        self.traffic_pending=True
+        raw=self.adb('shell','am','instrument','-w','-r','-e','fixture',encoded,
+                     self.traffic_package+'/.TrafficProbe',timeout=20)
+        rows=re.findall(r'^INSTRUMENTATION_RESULT: routervpn_probe=([A-Za-z0-9+/=]+)$',raw,re.M)
+        if len(rows)!=1 or not re.search(r'^INSTRUMENTATION_CODE: -1$',raw,re.M):
+            raise ValueError('The original ordinary application produced no completed probe')
+        value=json.loads(base64.b64decode(rows[0],validate=True),object_pairs_hook=unique_object)
+        if not isinstance(value,dict):
+            raise ValueError('The ordinary application probe returned an unknown receipt')
+        if (type(value.get('schema')) is not int or value['schema']!=1 or value.get('run_id')!=self.run or value.get('phase')!=phase or value.get('kind')!=kind
+                or value.get('uid')!=self.traffic_uid or value.get('network')!=network or value.get('status')!='passed'
+                or value.get('socket_closed') is not True or value.get('received') is not expected
+                or type(value.get('socket_connected')) is not bool or expected and value['socket_connected'] is not True
+                or phase=='disconnected' and value['socket_connected'] is not False
+                or (value.get('response_sha256')!=self.traffic_payload if expected else 'response_sha256' in value)
+                or type(value.get('pid')) is not int or value['pid']<=0
+                or value.get('dns_nonce') is not (phase=='connected' and kind=='private')):
+            self.result['android_traffic_probe_failure']=value
+            raise ValueError('The original ordinary application did not prove its traffic and socket retirement')
+        # Instrumentation.finish retires its own app process. Observe that exact
+        # PID and UID disappear before any subsequent phase can start.
+        end=min(self.deadline,time.monotonic()+10)
+        while True:
+            processes=self.adb('shell','ps','-A','-o','PID,UID,NAME',timeout=min(5,max(0.1,end-time.monotonic())))
+            lines=processes.splitlines()
+            if len(lines)<2 or lines[0].split()!=['PID','UID','NAME']:
+                raise ValueError('The ordinary application process inventory is unavailable')
+            present=False
+            for row in lines[1:]:
+                fields=row.split()
+                if len(fields)!=3 or not fields[0].isdecimal() or not fields[1].isdecimal():
+                    raise ValueError('The ordinary application process inventory is unrecognized')
+                if int(fields[0])==value['pid'] or int(fields[1])==self.traffic_uid:
+                    present=True
+            if not present:
+                break
+            if time.monotonic()>=end:
+                raise ValueError('The original ordinary application has not retired')
+            time.sleep(0.05)
+        value['process_retired']=True
+        self.traffic_pending=False
+        self.result['android_traffic_probes'].append(value)
+        self.publish(self.evidence/('android-traffic-'+phase+'-'+kind+'.json'),value)
+        return value
 
     def settings(self, deadline=None):
         raw = {}
@@ -2459,6 +2626,8 @@ rv_android_check_ready() {
     def arm(self,bundle,node_id,private,client,host,body_hash,control_port):
         if self.deadline-time.monotonic()<400:
             raise ValueError('Android setup left insufficient original app/cleanup budget')
+        self.traffic_private,self.traffic_payload,self.traffic_control_port=private,body_hash,control_port
+        self.traffic_probe('before','control',True)
         source=json.dumps(bundle,sort_keys=True,separators=(',',':')).encode()
         bundle_path=self.work/('routervpn-connect-'+self.run+'.json')
         fd=os.open(bundle_path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -2521,6 +2690,7 @@ rv_android_check_ready() {
         self.wait_phase('strict-refused',60)
         if self.settings()!=self.original_settings:
             raise ValueError('Strict refusal changed the OS VPN settings')
+        self.traffic_probe('strict-refused','control',True)
         self.enable_lockdown()
         self.tap(text='Connect')
         return self.wait_phase('connected',60)
@@ -2581,6 +2751,12 @@ rv_android_check_ready() {
     def close(self):
         import select
         failures=[]
+        if self.traffic_pending:
+            # Containment of a failed helper cannot become a successful traffic
+            # or original process-retirement receipt.
+            failures.append('ordinary-application-probe-incomplete')
+            try:self.adb('shell','am','force-stop',self.traffic_package,timeout=10)
+            except BaseException as failure:failures.append('ordinary-application-containment-'+type(failure).__name__)
         if self.app_started:
             try:
                 self.final=self.phase('result')
@@ -3084,6 +3260,9 @@ $v | ConvertTo-Json -Depth 6 -Compress
             def log_message(self, *_):
                 pass
             def do_GET(self):
+                if getattr(self.server,'routervpn_control_only',False) and self.path!='/control/'+run_id:
+                    self.send_error(404)
+                    return
                 if self.path == '/health':
                     data = json.dumps({'ok': True, 'node_id': node_id, 'proof': 'router-vpn-private-agent-v1'}).encode()
                     counted('health')
@@ -3115,14 +3294,15 @@ $v | ConvertTo-Json -Depth 6 -Compress
             if end > len(data):
                 raise ValueError('Truncated local DNS question')
             name, kind, cls = '.'.join(labels), *struct.unpack('!HH', data[cursor+1:end])
-            allowed = name in (host, 'example.com') and cls == 1
+            application_nonce = android and name == run_id+'.app.desktop-smoke.invalid'
+            allowed = (name in (host, 'example.com') or application_nonce) and cls == 1
             answer = b''
             if allowed and kind == 1:
                 # The native readiness proof requires a non-private A answer.
                 # It is DNS data only: no connection to this address is made.
-                address = private if name == host else '1.1.1.1'
+                address = private if name == host or application_nonce else '1.1.1.1'
                 answer = b'\xc0\x0c'+struct.pack('!HHIH', 1, 1, 0, 4)+socket.inet_aton(address)
-                counted('dns_nonce' if name == host else 'dns_readiness')
+                counted('dns_application_nonce' if application_nonce else 'dns_nonce' if name == host else 'dns_readiness')
             return (data[:2]+struct.pack('!HHHHH', 0x8180 if allowed else 0x8183, 1, bool(answer), 0, 0)+data[12:end]+answer)
         class UDPDNS(socketserver.BaseRequestHandler):
             def handle(self):
@@ -3152,6 +3332,19 @@ $v | ConvertTo-Json -Depth 6 -Compress
                     counted('dns_rejected')
         http_server = http.server.HTTPServer(('127.0.0.1', 0), HTTP)
         servers.append(http_server)
+        control_server = http_server
+        if android:
+            class ControlServer(http.server.HTTPServer):
+                routervpn_control_only = True
+                def get_request(self):
+                    accepted = super().get_request()
+                    counted('control_tcp_accepted')
+                    return accepted
+            # This physical destination is separate from the tunneled health
+            # and payload server, so legitimate in-tunnel polling cannot mask
+            # or be mistaken for a physical TCP escape without an HTTP body.
+            control_server = ControlServer(('127.0.0.1',0),HTTP)
+            servers.append(control_server)
         udp_dns = socketserver.UDPServer(('127.0.0.1', 0), UDPDNS)
         servers.append(udp_dns)
         tcp_dns = socketserver.TCPServer(('127.0.0.1', 0), TCPDNS)
@@ -3214,7 +3407,7 @@ $v | ConvertTo-Json -Depth 6 -Compress
         publish(work/'peer.json', config)
         log = (work/'peer.log').open('xb')
         logs.append(log)
-        if windows:
+        if windows or android:
             try:
                 peer_log_capture = (log, os.fstat(log.fileno()))
             except (OSError, ValueError):
@@ -3251,24 +3444,27 @@ $v | ConvertTo-Json -Depth 6 -Compress
             bundle['logicalModes']=[row for row in json.loads((ROOT/'configs/client/logical-modes.json').read_text()) if row['id']=='base-raw']
             if len(bundle['modes'])!=1 or len(bundle['logicalModes'])!=1:
                 raise ValueError('The captured ordinary Android WG catalog changed')
-            connected=android_session.arm(bundle,node_id,private,client_address,host,body_hash,http_server.server_address[1])
+            connected=android_session.arm(bundle,node_id,private,client_address,host,body_hash,control_server.server_address[1])
             if connected.get('runtime_mode')!='wg' or connected.get('payload_sha256')!=body_hash or connected.get('dns_nonce') is not True or connected.get('physical_denied') is not True:
                 raise ValueError('Actual Android connected evidence changed')
             during=android_session.snapshot('during');result['during']=during
             vpn=connected.get('vpn',{})
-            original_indices={row['index'] for row in before['interfaces']}
-            if vpn.get('ifindex') in original_indices or not any(row['index']==vpn.get('ifindex') and row['name']==vpn.get('interface') and row['mtu']==1280 for row in during['interfaces']):
-                raise ValueError('Independent Android kernel TUN readback differs from the original service')
+            validate_android_native_tun(connected,before,during,result['android_app_uid'],client_address,private)
             if during['settings']!={'package':android_session.package,'lockdown':True,'allowlist':''}:
                 raise ValueError('Actual Android kernel policy changed while connected')
+            android_session.traffic_probe('connected','private',True,network=vpn['network'])
+            android_session.traffic_probe('connected','control',False,network=vpn['network'])
             with lock:
                 first_counts=dict(counts)
-            if first_counts.get('health',0)<1 or first_counts.get('payload',0)!=1 or first_counts.get('dns_nonce',0)<1 or first_counts.get('control',0)!=2:
+            if (first_counts.get('health',0)<1 or first_counts.get('payload',0)!=2 or first_counts.get('dns_nonce',0)<1
+                    or first_counts.get('dns_application_nonce',0)<1 or first_counts.get('control',0)!=4):
                 raise ValueError('The original peer did not observe the exact Android private/control traffic')
+            if first_counts.get('control_tcp_accepted',0)!=4:
+                raise ValueError('Android application TCP escaped the connected original tunnel')
             result['connected_peer_counters']=first_counts
             android_session.capture('connected')
             def live_control():
-                control=http.client.HTTPConnection('127.0.0.1',http_server.server_address[1],timeout=5)
+                control=http.client.HTTPConnection('127.0.0.1',control_server.server_address[1],timeout=5)
                 try:
                     control.request('GET','/control/'+run_id)
                     response=control.getresponse()
@@ -3283,19 +3479,24 @@ $v | ConvertTo-Json -Depth 6 -Compress
             loss=android_session.wait_phase('loss',30)
             if loss.get('private_denied') is not True or loss.get('physical_denied') is not True:
                 raise ValueError('Actual Android fail-closed evidence is absent')
+            android_session.traffic_probe('loss','private',False)
+            android_session.traffic_probe('loss','control',False)
             with lock:
-                if counts['payload']!=first_counts['payload'] or counts['control']!=first_counts['control']+1:
+                if (counts['payload']!=first_counts['payload'] or counts['control']!=first_counts['control']+1
+                        or counts['control_tcp_accepted']!=first_counts['control_tcp_accepted']+1):
                     raise ValueError('Android application traffic bypassed the stopped original peer')
             live_control()
             stage='android-original-disconnect'
             android_session.foreground();android_session.tap(text='Disconnect')
             disconnected=android_session.wait_phase('disconnected',45)
-            if disconnected.get('owned_vpn_absent') is not True or disconnected.get('physical_still_denied') is not True:
-                raise ValueError('Actual Android disconnect/remaining lockdown is unproved')
+            if disconnected.get('owned_vpn_absent') is not True:
+                raise ValueError('Actual Android original service disconnect is unproved')
             if android_session.settings()!={'package':android_session.package,'lockdown':True,'allowlist':''}:
                 raise ValueError('OS lockdown was released before the original disconnect proof')
+            android_session.traffic_probe('disconnected','control',False)
             with lock:
-                if counts['control']!=first_counts['control']+2:
+                if (counts['control']!=first_counts['control']+2
+                        or counts['control_tcp_accepted']!=first_counts['control_tcp_accepted']+2):
                     raise ValueError('Android physical traffic escaped before OS lockdown restoration')
             android_session.capture('disconnected')
             stage='android-settings-restoration';android_session.restore_settings()
@@ -3306,8 +3507,10 @@ $v | ConvertTo-Json -Depth 6 -Compress
             after=android_session.snapshot('after');result['after']=after;result['android-network-after']=after
             if canonical(android_session.network_identity(before))!=canonical(android_session.network_identity(after)):
                 raise ValueError('Original emulator interfaces, routes or OS VPN settings did not return')
+            android_session.traffic_probe('restored','control',True)
             with lock:
-                if counts['payload']!=first_counts['payload'] or counts['control']!=first_counts['control']+3:
+                if (counts['payload']!=first_counts['payload'] or counts['control']!=first_counts['control']+4
+                        or counts['control_tcp_accepted']!=first_counts['control_tcp_accepted']+4):
                     raise ValueError('Fresh physical control did not resume exactly after OS policy restoration')
             result['controller_cleanup_proved']=True;result['status']='passed'
         else:
@@ -3480,7 +3683,7 @@ $v | ConvertTo-Json -Depth 6 -Compress
                                    result['restoration_proved'])
         if not result['cleanup_proved']:
             result['status'] = 'failed'
-        if windows and result['status'] == 'failed':
+        if (windows or android) and result['status'] == 'failed':
             try:
                 if peer is None or result.get('peer_exit_code') is None or peer_log_capture is None:
                     raise ValueError('The original peer join or log identity is unavailable')

@@ -195,7 +195,7 @@ final class RouterVPNMacSpeedLabTransport: NSObject, URLSessionDataDelegate, @un
         }
         func appendExecutionPath(_ nodes: [[String: String]], nextMode: String) -> Bool {
             if ["shadowsocks","hysteria2"].contains(nodes.first?["mode"] ?? "") {
-                return nextMode == "shadowsocks" && nodes.dropFirst().allSatisfy { $0["mode"] == "shadowsocks" }
+                return ["shadowsocks","hysteria2"].contains(nextMode) && nodes.dropFirst().allSatisfy { ["shadowsocks","hysteria2"].contains($0["mode"] ?? "") }
             }
             guard ["wg", "awg2-fast", "awg2-strong", "shadowsocks", "hysteria2"].contains(nextMode),
                   ["wg", "awg2-fast", "awg2-strong"].contains(nodes.first?["mode"] ?? "") else { return false }

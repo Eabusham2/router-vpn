@@ -13,6 +13,7 @@ type desktopWindowsPreparedCapture struct {
 	capture        DesktopSocketCapture
 	policy         string
 	baselineSHA256 string
+	running        bool
 }
 
 // ReadDesktopWindowsPreparedProtection independently proves the exact native
@@ -28,7 +29,25 @@ func readDesktopWindowsPreparedProtection(ctx context.Context, capture DesktopSo
 	if !capture.valid() || policy != "on-connect" && policy != "always" && policy != "off" || err != nil || len(decoded) != sha256.Size || hex.EncodeToString(decoded) != baselineSHA256 {
 		return errors.New("Windows prepared protection requires an exact captured owner and policy")
 	}
-	_, err = readDesktopWindowsProtectionRequest(ctx, scope, &desktopWindowsPreparedCapture{capture, policy, baselineSHA256})
+	_, err = readDesktopWindowsProtectionRequest(ctx, scope, &desktopWindowsPreparedCapture{
+		capture: capture, policy: policy, baselineSHA256: baselineSHA256,
+	})
+	return err
+}
+
+// ReadDesktopWindowsRunningProtection observes the original persistent deny
+// baseline and its still-live session lock after TUN/socket activation. It is
+// not the pre-TUN handoff barrier and cannot authorize admission or retirement.
+// The caller must also observe the captured native owner's fresh heartbeat:
+// only that owner holds the complete expected dynamic filter inventory, which
+// its policy gate continuously verifies without admitting unknown filters.
+func ReadDesktopWindowsRunningProtection(ctx context.Context, target DesktopWindowsProtectionTarget) error {
+	if err := target.Validate(); err != nil {
+		return err
+	}
+	_, err := readDesktopWindowsProtectionRequest(ctx, nil, &desktopWindowsPreparedCapture{
+		capture: target.Capture, policy: target.Policy, baselineSHA256: target.BaselineSHA256, running: true,
+	})
 	return err
 }
 

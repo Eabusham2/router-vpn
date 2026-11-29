@@ -243,10 +243,11 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	var physical []PhysicalEgress
 	var projections [][]PhysicalEgress
 	aggregate := server != nil && server.firstPacket > 0
-	// This exact complete owner was validated against its original members,
-	// closures and first physical root above. A later packet carrier may use
-	// only the UDP half of the first SS root; its own proof also needs TCP.
+	// These exact complete/append owners were validated against their original
+	// members, closures and first physical root above. A later packet or HY2
+	// carrier uses the UDP half of an SS root; the root's proof still uses TCP.
 	_, aggregateProxy := completeScope.(*nodeChainPairedProxyEntryGraphScope)
+	aggregateProxy = aggregateProxy || appendScope != nil && appendScope.owner.record.Schema == 3 && len(proofs) > 1
 	traversal, err := parseCapturedEgressGraph(string(projected), connectPhysical)
 	if err != nil {
 		return fail(err)

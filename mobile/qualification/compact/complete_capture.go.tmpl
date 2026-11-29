@@ -62,8 +62,8 @@ func qualificationCompactCompleteCapture(c *NodeChain, rootSHA string) (Qualific
 	}
 	if c.nodes[1] == nil || c.nodes[2] == nil ||
 		c.nodes[1].mode != "hysteria2" && c.nodes[1].mode != "shadowsocks" ||
-		c.nodes[2].mode != "wg" && c.nodes[2].mode != "shadowsocks" ||
-		c.nodes[1].mode == "shadowsocks" && c.nodes[2].mode != "shadowsocks" {
+		c.nodes[2].mode != "wg" && c.nodes[2].mode != "shadowsocks" && c.nodes[2].mode != "hysteria2" ||
+		c.nodes[1].mode == "shadowsocks" && c.nodes[2].mode == "wg" {
 		return out, "", qualificationCompactCompleteError
 	}
 	modes := []string{"wg", c.nodes[1].mode, c.nodes[2].mode}

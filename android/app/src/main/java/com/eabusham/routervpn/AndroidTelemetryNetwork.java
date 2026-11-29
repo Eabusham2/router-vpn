@@ -87,7 +87,7 @@ final class AndroidTelemetryNetwork {
         return named(context,found,owner);
     }
 
-    private static String literalAddressIdentity(String value) throws Exception {
+    static String literalAddressIdentity(String value) throws Exception {
         int slash=value==null?-1:value.indexOf('/');
         if(slash<=0||!value.substring(slash+1).matches("[0-9]{1,3}"))
             throw new IllegalArgumentException("Native tunnel address must include a numeric prefix length.");
@@ -95,7 +95,7 @@ final class AndroidTelemetryNetwork {
                 Integer.parseInt(value.substring(slash+1)));
     }
 
-    private static String addressIdentity(byte[] address,int prefix) {
+    static String addressIdentity(byte[] address,int prefix) {
         if((address.length!=4&&address.length!=16)||prefix<0||prefix>address.length*8)
             throw new IllegalArgumentException("Native tunnel address prefix is out of range.");
         // LinkAddress has no public CIDR-string constructor. Its API21 getters expose the
@@ -131,9 +131,19 @@ final class AndroidTelemetryNetwork {
 
     String pathIdentity(){return network.getNetworkHandle()+":"+interfaceName+":"+physical;}
     AndroidTelemetryNetwork retaining(Check extra)throws Exception{return new AndroidTelemetryNetwork(context,network,vpn,()->{owner.run();extra.run();});}
-    private static String linkIdentity(LinkProperties value){
+    private static String linkIdentity(LinkProperties value)throws Exception{
         ArrayList<String> addresses=new ArrayList<>();for(Object address:value.getLinkAddresses())addresses.add(address.toString());Collections.sort(addresses);
-        return value.getInterfaceName()+":"+addresses+":"+value.getRoutes()+":"+value.getDnsServers()+":"+value.getMtu();
+        final int mtu;
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q)mtu=value.getMtu();
+        else{
+            // API 24–28 exposes the exact kernel MTU through NetworkInterface.
+            String name=value.getInterfaceName();
+            NetworkInterface actual=name==null?null:NetworkInterface.getByName(name);
+            if(actual==null)throw new IllegalStateException("The captured Android interface is unavailable.");
+            mtu=actual.getMTU();
+            if(mtu<=0)throw new IllegalStateException("The captured Android interface MTU is unavailable.");
+        }
+        return value.getInterfaceName()+":"+addresses+":"+value.getRoutes()+":"+value.getDnsServers()+":"+mtu;
     }
     private static String physicalIdentity(ConnectivityManager connectivity) throws Exception {
         ArrayList<String> values=new ArrayList<>();

@@ -196,7 +196,7 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		(appendRequest.validate() != nil || appendRequest.NextMode != mode || appendRequest.candidateKind() != appendSource.CandidateKind()) {
 		return nil, errors.New("append inventory lost its original captured request")
 	}
-	companionInventory := appendRequest != nil && appendRequest.Purpose == orderedCandidateAppendExecutionScope && mode == "hysteria2"
+	companionInventory := mode == "hysteria2" && (appendRequest == nil || appendRequest.Purpose == orderedCandidateAppendExecutionScope)
 	publicAppend := appendSource != nil && appendSource.CandidateKind() == "external"
 	if publicAppend && (mode != "shadowsocks" || appendSource.CandidateMeasurement() != hopmeasure.CandidatePublicResponseMeasurement) {
 		return nil, errors.New("imported response inventory lost its original public append purpose")
@@ -216,7 +216,7 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 	for _, p := range profiles {
 		if companionInventory {
 			if _, err := netip.ParseAddr(p.Endpoint); err != nil {
-				return nil, errors.New("Hysteria2 Server and Compare candidates require original literal endpoints")
+				return nil, errors.New("Hysteria2 candidates require original literal endpoints")
 			}
 		}
 		if publicAppend {
@@ -307,7 +307,7 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		}
 		if companionInventory {
 			if identitySource == "" {
-				return nil, errors.New("Hysteria2 append candidate lost its original paired companion assets")
+				return nil, errors.New("Hysteria2 candidate lost its original paired companion assets")
 			}
 			inventory.IdentitySources = append(inventory.IdentitySources, identitySource)
 		}
@@ -437,8 +437,8 @@ func combineDesktopCandidateViewSources(ctx context.Context, parts []*desktopNod
 	first := parts[0]
 	result := &desktopNodeChainCandidateCatalog{serverResponse: first.serverResponse, app: first.app, launch: first.launch, revision: first.revision, candidateMode: first.candidateMode, appendCapture: first.appendCapture, profiles: map[string]string{}}
 	inventory := mobilemultihop.NodeChainCandidateInventory{Schema: 1, Revision: first.revision, ResponseMode: first.candidateMode}
-	companionInventory := first.appendCapture != nil && first.appendCapture.request != nil &&
-		first.appendCapture.request.Purpose == orderedCandidateAppendExecutionScope && first.candidateMode == "hysteria2"
+	companionInventory := first.candidateMode == "hysteria2" && (first.appendCapture == nil ||
+		first.appendCapture.request != nil && first.appendCapture.request.Purpose == orderedCandidateAppendExecutionScope)
 	total := 0
 	for _, part := range parts {
 		if ctx.Err() != nil || part == nil || part.app != first.app || part.launch != first.launch || part.serverResponse != first.serverResponse || part.revision != first.revision || part.candidateMode != first.candidateMode || part.appendCapture != first.appendCapture {

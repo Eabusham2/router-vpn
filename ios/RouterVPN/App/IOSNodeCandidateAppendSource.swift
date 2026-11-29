@@ -31,7 +31,7 @@ struct IOSNodeCandidateAppendSource {
         guard executionNextModes.contains(nextMode), (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(modes.count),
               let first = modes.first else { return nil }
         if proxyEntryMode(first) {
-            return nextMode == "shadowsocks" && modes.dropFirst().allSatisfy { $0 == "shadowsocks" } ? 3 : nil
+            return proxyEntryMode(nextMode) && modes.dropFirst().allSatisfy { proxyEntryMode($0) } ? 3 : nil
         }
         guard IOSMultihopNodeSelection.supportsNativePrefix(first) else { return nil }
         var hasProxy = false
@@ -74,7 +74,7 @@ struct IOSNodeCandidateAppendSource {
               }) else { throw Self.executionIssue() }
     }
     static func executionIssue() -> NSError { NSError(domain: "RouterVPN.CandidateAppendExecution", code: 1,
-        userInfo: [NSLocalizedDescriptionKey: "Server and Compare require paired literal nodes with Start Layer Off, starting with WireGuard or AmneziaWG, or a Shadowsocks or Hysteria2 entry followed only by Shadowsocks nodes and Shadowsocks NEXT. A proxy entry also requires matching authenticated private API discovery and a registered prefix. Choose Local explicitly for other prefixes."]) }
+        userInfo: [NSLocalizedDescriptionKey: "Server and Compare require paired literal nodes with Start Layer Off, starting with WireGuard or AmneziaWG, or a Shadowsocks or Hysteria2 entry with only Shadowsocks or Hysteria2 nodes and NEXT. A proxy entry also requires matching authenticated private API discovery and a registered prefix. Choose Local explicitly for other prefixes."]) }
 
     static func measurement(kind: String) -> String {
         kind == "external" ? "routed-public-candidate-response" : kind == "router-vpn" ? "routed-candidate-response" : ""

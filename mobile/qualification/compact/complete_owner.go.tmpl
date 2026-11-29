@@ -76,6 +76,7 @@ type compactCompleteRetirement struct {
 	TUNRetired                 bool                 `json:"tun_retired"`
 	NamespaceIdentityUnchanged bool                 `json:"namespace_identity_unchanged"`
 	NetworkRestored            bool                 `json:"network_restored"`
+	RetiredCandidateRejected   bool                 `json:"retired_candidate_rejected"`
 }
 
 type compactCompleteNative struct {
@@ -467,14 +468,14 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	return out, nil
 }
 
-// Both branches retain an already running complete Local graph. Empty public
+// Each branch retains an already running complete Local graph. Empty public
 // candidate_mode is the original generic Shadowsocks response convention.
 func (o *compactCompleteNative) candidateResponseMode(mode string) (string, bool) {
 	if o == nil || o.chain == nil || len(o.capture.Proofs) != 3 ||
 		o.capture.Proofs[2].Mode != mode {
 		return "", false
 	}
-	if mode == "wg" {
+	if mode == "wg" || mode == "hysteria2" {
 		return mode, o.chain.ConnectedFinalCandidateResponseMode(1) == mode
 	}
 	return "", mode == "shadowsocks" && o.chain.PairedHysteriaLocalNodeCount() == 3 &&
@@ -586,45 +587,62 @@ func (o *compactCompleteNative) validateCandidateNative(value map[string]any) er
 	}
 	owners, ownersOK := value["owners"].([]any)
 	sockets, socketsOK := value["sockets"].([]any)
-	if value["schema"] != 1 || value["joined"] != true || !ownersOK || !socketsOK || len(owners) != 1 || len(sockets) == 0 {
+	count, streams, kind := 1, HM.LatencyBenchmarkSamples, "packet"
+	if o.candidatePair != nil && o.candidatePair.mode == "hysteria2" {
+		count, streams, kind = HM.LatencyBenchmarkSamples, 1, "hysteria2"
+	}
+	if value["schema"] != 1 || value["joined"] != true || !ownersOK || !socketsOK || len(owners) != count || len(sockets) < count {
 		return compactNativeError
 	}
-	owner, ok := owners[0].(map[string]any)
-	if !ok || owner["id"] != 1 || owner["kind"] != "packet" || owner["role"] != "connected-local" ||
-		owner["candidate_id"] != o.candidatePair.id || owner["candidate_source_sha256"] != o.candidateSource ||
-		owner["pair_sha256"] != "" || owner["compare_pair"] != false ||
-		owner["factory_returned"] != true || owner["closed"] != true || owner["identity_changed"] != false ||
-		owner["private_streams"] != HM.LatencyBenchmarkSamples || owner["public_streams"] != 0 || owner["failed_streams"] != 0 {
-		return compactNativeError
+	options := ""
+	for i, item := range owners {
+		owner, ok := item.(map[string]any)
+		if !ok || owner["id"] != i+1 || owner["kind"] != kind || owner["role"] != "connected-local" ||
+			owner["candidate_id"] != o.candidatePair.id || owner["candidate_source_sha256"] != o.candidateSource ||
+			owner["pair_sha256"] != "" || owner["compare_pair"] != false ||
+			owner["factory_returned"] != true || owner["closed"] != true || owner["identity_changed"] != false ||
+			owner["private_streams"] != streams || owner["public_streams"] != 0 || owner["failed_streams"] != 0 {
+			return compactNativeError
+		}
+		captured, ok := owner["options_sha256"].(string)
+		decoded, err := hex.DecodeString(captured)
+		if !ok || err != nil || len(decoded) != sha256.Size || options != "" && options != captured {
+			return compactNativeError
+		}
+		options = captured
 	}
-	options, ok := owner["options_sha256"].(string)
-	decoded, err := hex.DecodeString(options)
-	if !ok || err != nil || len(decoded) != sha256.Size {
-		return compactNativeError
+	expectedSources := []string{}
+	for _, proof := range o.capture.Proofs[:2] {
+		if proof.Mode == "hysteria2" {
+			expectedSources = append(expectedSources, proof.SourceSHA256)
+		}
 	}
-	var readBytes, writeBytes uint64
+	readBytes, writeBytes := make([]uint64, count), make([]uint64, count)
 	for i, item := range sockets {
 		row, ok := item.(map[string]any)
-		if !ok || row["id"] != i+1 || row["owner"] != 1 || row["remote_schema"] != 0 ||
+		if !ok || row["id"] != i+1 || row["remote_schema"] != 0 ||
 			row["prefix_source_sha256"] != o.chain.SourceSHA256() || row["prefix_config_sha256"] != o.chain.ConfigSHA256() ||
 			row["closed"] != true || row["original_dialer_joined"] != true || row["identity_changed"] != false {
 			return compactNativeError
 		}
+		owner, ownerOK := row["owner"].(int)
 		sources, ok := row["retained_hysteria_sources"].([]string)
 		read, readOK := row["successful_read_bytes"].(uint64)
 		written, writeOK := row["successful_write_bytes"].(uint64)
-		if !ok || len(sources) != 1 || sources[0] != o.capture.Proofs[1].SourceSHA256 ||
+		if !ownerOK || owner < 1 || owner > count || !ok || !reflect.DeepEqual(sources, expectedSources) ||
 			!readOK || !writeOK {
 			return compactNativeError
 		}
-		if ^uint64(0)-readBytes < read || ^uint64(0)-writeBytes < written {
+		if ^uint64(0)-readBytes[owner-1] < read || ^uint64(0)-writeBytes[owner-1] < written {
 			return compactNativeError
 		}
-		readBytes += read
-		writeBytes += written
+		readBytes[owner-1] += read
+		writeBytes[owner-1] += written
 	}
-	if readBytes <= 0 || writeBytes <= 0 {
-		return compactNativeError
+	for i := range count {
+		if readBytes[i] == 0 || writeBytes[i] == 0 {
+			return compactNativeError
+		}
 	}
 	return nil
 }
@@ -659,7 +677,7 @@ func (o *compactCompleteNative) closeCandidateContext(ctx context.Context) error
 // execution, new chain, or active route replacement is created here.
 func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *qCompactNodePair, current func(context.Context) error) (compactCompleteCandidate, error) {
 	var out compactCompleteCandidate
-	if parent == nil || pair == nil || pair.local == nil || pair.mode != "wg" && pair.mode != "shadowsocks" || current == nil {
+	if parent == nil || pair == nil || pair.local == nil || pair.mode != "wg" && pair.mode != "shadowsocks" && pair.mode != "hysteria2" || current == nil {
 		return out, compactNativeError
 	}
 	operation, cancel := context.WithTimeout(parent, 120*time.Second)
@@ -694,8 +712,22 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	if err != nil {
 		return out, err
 	}
-	inventory, err := json.Marshal(MM.NodeChainCandidateInventory{Schema: 1, Revision: revision,
-		Inputs: []string{pair.localInput}, ResponseMode: mode})
+	offered := MM.NodeChainCandidateInventory{Schema: 1, Revision: revision, Inputs: []string{pair.localInput}, ResponseMode: mode}
+	if mode == "hysteria2" {
+		// These real complete owners must not accept a source-only row without
+		// its original companion or lend their authority to a temporary prefix.
+		missing, err := json.Marshal(offered)
+		if err != nil {
+			return out, err
+		}
+		_, missingErr := o.chain.NewCandidatePlan(1, string(missing))
+		clear(missing)
+		if missingErr == nil || o.chain.PreparedCandidateResponseMode(1) != "" {
+			return out, compactNativeError
+		}
+		offered.IdentitySources = []string{pair.localIdentity}
+	}
+	inventory, err := json.Marshal(offered)
 	if err != nil {
 		return out, err
 	}
@@ -939,17 +971,30 @@ func (o *compactCompleteNative) Retirement(ctx context.Context) (compactComplete
 	}
 	defer func() { <-o.closeGate }()
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	if !o.nativeJoined || o.closeFailure != nil || !o.measured || !o.readyObserved ||
 		!o.candidateMeasured || !o.candidateServiceJoined || !o.candidateNativeJoined ||
 		o.holds != 0 || !o.deny.Load() || !o.retiring.Load() ||
 		!o.retirement.ServiceJoined || !o.retirement.ChainJoined || !o.retirement.BoxJoined ||
 		!o.retirement.TUNRetired || !o.retirement.NamespaceIdentityUnchanged || !o.retirement.NetworkRestored ||
 		o.retirement.Identity != o.identity {
-		return out, errors.Join(o.closeFailure, compactNativeError)
+		failure := o.closeFailure
+		o.mu.Unlock()
+		return out, errors.Join(failure, compactNativeError)
 	}
 	out = o.retirement
 	out.MeasurementHolds = o.holds
+	plan := o.candidatePlan
+	o.mu.Unlock()
+	// The exact plan which completed fifty responses cannot reacquire the
+	// actual retired native owner, even while its immutable source still exists.
+	service, err := plan.NewMeasurementContext(ctx, o)
+	if service != nil {
+		return out, errors.Join(service.CloseContext(ctx), compactNativeError)
+	}
+	if err == nil || ctx.Err() != nil {
+		return out, errors.Join(ctx.Err(), compactNativeError)
+	}
+	out.RetiredCandidateRejected = true
 	return out, ctx.Err()
 }
 

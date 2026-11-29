@@ -109,7 +109,7 @@ public final class ProductActivity extends Activity {
         final Thread worker, supervisor;
         volatile boolean cancelled, destroyed, workerComplete, passed;
         volatile int connectClicks, disconnectClicks, failures, successes;
-        volatile String importedID="", stage="initial", failureStage="";
+        volatile String importedID="", stage="initial", failureStage="", failureMessage="", lastFailureCallback="", lastProgress="";
         volatile JSONObject completed;
         android.net.Network originalNetwork;
         String beforeNetwork;
@@ -250,7 +250,19 @@ public final class ProductActivity extends Activity {
             catch(Exception invalid){cancelled=true;}
         }
         synchronized void clicked(boolean disconnect) { if(disconnect)disconnectClicks++;else connectClicks++; }
-        synchronized void finished(boolean ok) { if(ok)successes++;else failures++; }
+        static String boundedMessage(String message) {
+            if(message==null)return "";
+            StringBuilder value=new StringBuilder();
+            for(int i=0;i<message.length()&&value.length()<512;i++){
+                char c=message.charAt(i);value.append(Character.isISOControl(c)?' ':c);
+            }
+            return value.toString();
+        }
+        synchronized void finished(boolean ok,String message) {
+            if(ok)successes++;
+            else{lastFailureCallback=boundedMessage(message);failures++;}
+        }
+        void progress(String message) { lastProgress=boundedMessage(message); }
         void requireSource()throws Exception {
             AndroidNodeStore.Node node=activity.nodeById(importedID);
             if(node==null||!importedID.equals(activity.nodeStore.activeId())||!"router-vpn".equals(activity.prefs().getString(SELECTED_KIND,""))
@@ -287,17 +299,48 @@ public final class ProductActivity extends Activity {
             android.net.LinkProperties properties=network==null?null:connectivity.getLinkProperties(network);
             if(!ownsVPN(network)||properties==null||properties.getMtu()!=1280||properties.getInterfaceName()==null)
                 throw new IllegalStateException("Actual owned VPN interface or MTU is missing.");
-            boolean address=false,dns=false,route=false;
-            for(android.net.LinkAddress value:properties.getLinkAddresses())address|=clientAddress.equals(value.getAddress().getHostAddress())&&value.getPrefixLength()==32;
-            for(java.net.InetAddress value:properties.getDnsServers())dns|=privateAddress.equals(value.getHostAddress());
-            for(android.net.RouteInfo value:properties.getRoutes())route|=value.isDefaultRoute()&&value.getDestination().getAddress() instanceof java.net.Inet4Address;
+            // The compiler's OS TUN and DNS ingress are separate from its
+            // userspace WireGuard endpoint and selected remote DNS resolver.
+            JSONObject configured=attempt(1).getJSONObject("tun_configuration");
+            java.util.Set<String> addresses=new java.util.HashSet<>(),actualAddresses=new java.util.HashSet<>();
+            java.util.Set<java.net.InetAddress> dns=new java.util.HashSet<>();
+            JSONArray configuredAddresses=configured.getJSONArray("addresses"),configuredDNS=configured.getJSONArray("dns");
+            for(int i=0;i<configuredAddresses.length();i++)addresses.add(AndroidTelemetryNetwork.literalAddressIdentity(configuredAddresses.getString(i)));
+            for(android.net.LinkAddress address:properties.getLinkAddresses())
+                actualAddresses.add(AndroidTelemetryNetwork.addressIdentity(address.getAddress().getAddress(),address.getPrefixLength()));
+            for(int i=0;i<configuredDNS.length();i++)dns.add(AndroidNumericAddress.parse(configuredDNS.getString(i)));
+            java.util.Set<String> routes=new java.util.HashSet<>(),actualRoutes=new java.util.HashSet<>();
+            JSONArray configuredRoutes=configured.getJSONArray("routes");
+            for(int i=0;i<configuredRoutes.length();i++)routes.add(AndroidTelemetryNetwork.literalAddressIdentity(configuredRoutes.getString(i)));
+            // ConnectivityService adds exactly these directly connected
+            // subnet routes to the captured Builder routes.
+            for(android.net.LinkAddress address:properties.getLinkAddresses()){
+                android.net.IpPrefix direct=new android.net.IpPrefix(address.getAddress(),address.getPrefixLength());
+                routes.add(AndroidTelemetryNetwork.addressIdentity(direct.getAddress().getAddress(),direct.getPrefixLength()));
+            }
+            boolean route4=false,route6=false;
+            for(android.net.RouteInfo value:properties.getRoutes()){
+                if((android.os.Build.VERSION.SDK_INT>=33&&value.getType()!=android.net.RouteInfo.RTN_UNICAST)
+                        ||!properties.getInterfaceName().equals(value.getInterface())||value.hasGateway())
+                    throw new IllegalStateException("Actual VPN route type, interface or gateway differs from its original Builder.");
+                actualRoutes.add(AndroidTelemetryNetwork.addressIdentity(value.getDestination().getAddress().getAddress(),value.getDestination().getPrefixLength()));
+                route4|=value.isDefaultRoute()&&value.getDestination().getAddress() instanceof java.net.Inet4Address;
+                route6|=value.isDefaultRoute()&&value.getDestination().getAddress() instanceof java.net.Inet6Address;
+            }
             java.net.NetworkInterface iface=java.net.NetworkInterface.getByName(properties.getInterfaceName());
-            if(!address||!dns||!route||iface==null||iface.getIndex()<=0)throw new IllegalStateException("Actual VPN address, DNS or route is missing.");
+            if(configured.getInt("mtu")!=1280||addresses.isEmpty()||dns.isEmpty()
+                    ||addresses.size()!=configuredAddresses.length()||dns.size()!=configuredDNS.length()
+                    ||!addresses.equals(actualAddresses)
+                    ||configured.getJSONArray("excluded_routes").length()!=0
+                    ||!routes.equals(actualRoutes)
+                    ||!dns.equals(new java.util.HashSet<>(properties.getDnsServers()))||!route4||!route6||iface==null||iface.getIndex()<=0)
+                throw new IllegalStateException("Actual VPN address, DNS or route differs from its original compiled TUN.");
             if(originalNetwork!=null&&!originalNetwork.equals(network))throw new IllegalStateException("The original VPN Network changed.");
             originalNetwork=network;
             return new JSONObject().put("network",network.getNetworkHandle()).put("interface",properties.getInterfaceName())
-                .put("ifindex",iface.getIndex()).put("mtu",properties.getMtu()).put("client_address",clientAddress)
-                .put("private_dns",privateAddress).put("default_ipv4_route",true).put("owner_uid",android.os.Process.myUid());
+                .put("ifindex",iface.getIndex()).put("mtu",properties.getMtu()).put("tun_configuration",configured)
+                .put("wg_client_address",clientAddress).put("selected_private_dns",privateAddress)
+                .put("default_ipv4_route",true).put("default_ipv6_route",true).put("owner_uid",android.os.Process.myUid());
         }
         boolean response(String address,int port,String path)throws Exception {
             java.net.Socket socket=new java.net.Socket();
@@ -355,7 +398,9 @@ public final class ProductActivity extends Activity {
                 stage="strict-control";requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
                 stage="strict-publication";publish("strict-refused",new JSONObject().put("service",service.snapshot()).put("physical_control",true));
                 stage="connected";
-                await(()->{AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(activity);JSONObject value=attempt(1);
+                await(()->{
+                    if(failures>1){stage="connected-callback";throw new IllegalStateException(lastFailureCallback);}
+                    AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(activity);JSONObject value=attempt(1);
                     return successes>0&&home.connected&&"passed".equals(home.pathProof)&&value!=null&&value.getBoolean("ready")&&value.getBoolean("start_returned");});
                 requireSource();JSONObject connected=attempt(1);AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(activity);
                 if(connectClicks!=2||failures!=1||successes!=1||!"base-raw".equals(home.logicalMode)||!"wg".equals(home.runtimeMode)||!importedID.equals(home.activeNodeId)
@@ -378,13 +423,16 @@ public final class ProductActivity extends Activity {
                 stage="disconnect";
                 await(()->{JSONObject value=attempt(1);return disconnectClicks==1&&successes==2&&failures==1&&value!=null&&value.getBoolean("stop_acknowledged")&&service.allJoined()
                     &&!AndroidHomeStateStore.snapshot(activity).connected&&!activity.connection.isActiveOrTransitioning()&&noOwnedVPN();});
-                requireSource();requireResponse("10.0.2.2",controlPort,"/control/"+run,false);
-                publish("disconnected",new JSONObject().put("service",service.snapshot()).put("owned_vpn_absent",true).put("physical_still_denied",true));
+                requireSource();
+                // Android exempts its VPN application's UID from lockdown so
+                // the next transport can start. The separate ordinary app
+                // proves remaining lockdown after this original owner retires.
+                publish("disconnected",new JSONObject().put("service",service.snapshot()).put("owned_vpn_absent",true));
                 stage="restoration";await(()->marker("settings-restored"));requireSource();
                 requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
                 if(!noOwnedVPN()||!beforeNetwork.equals(physicalSnapshot())||!service.allJoined())throw new IllegalStateException("Original service or physical network restoration is incomplete.");
                 passed=true;
-            }catch(Throwable failed){failureStage=stage;}
+            }catch(Throwable failed){failureStage=stage;failureMessage=boundedMessage(failed.getMessage());}
             finally{workerComplete=true;}
         }
         void supervise() {
@@ -406,7 +454,8 @@ public final class ProductActivity extends Activity {
                 synchronized(socketLock){cleanup=!retirementError&&workerJoined&&activeSocket==null&&service.allJoined()&&noOwnedVPN();}
             }catch(Throwable failed){if(failureStage.isEmpty())failureStage="original-owner-cleanup";}
             try {
-                completed=new JSONObject().put("status",passed&&cleanup?"passed":"failed").put("failure_stage",failureStage)
+                completed=new JSONObject().put("status",passed&&cleanup?"passed":"failed").put("failure_stage",failureStage).put("failure_message",failureMessage)
+                    .put("failure_progress",passed?"":lastProgress)
                     .put("connect",passed).put("traffic",passed).put("loss",passed).put("disconnect",passed)
                     .put("worker_joined",workerJoined).put("cleanup_proved",cleanup).put("service",service.snapshot())
                     .put("connect_clicks",connectClicks).put("disconnect_clicks",disconnectClicks).put("successful_callbacks",successes).put("failed_callbacks",failures);
@@ -614,7 +663,7 @@ public final class ProductActivity extends Activity {
         },"routervpn-ordered-choice-capture").start();
     }
 
-    private AndroidUnifiedConnectionController.Callback callback(){return new AndroidUnifiedConnectionController.Callback(){public boolean recordsNodeUsage(){return true;}public void progress(String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;statusView.setText(message);connectButton.setText("Disconnect");});}public void finished(boolean ok,String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.finished(ok);statusView.setText(message);String usageWarning=AndroidNodeUsage.saveWarning(message);if(!ok)toast(message);else if(!usageWarning.isEmpty())toast(usageWarning);refreshAll();refreshConnectionLater();});}};}
+    private AndroidUnifiedConnectionController.Callback callback(){return new AndroidUnifiedConnectionController.Callback(){public boolean recordsNodeUsage(){return true;}public void progress(String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.progress(message);statusView.setText(message);connectButton.setText("Disconnect");});}public void finished(boolean ok,String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.finished(ok,message);statusView.setText(message);String usageWarning=AndroidNodeUsage.saveWarning(message);if(!ok)toast(message);else if(!usageWarning.isEmpty())toast(usageWarning);refreshAll();refreshConnectionLater();});}};}
     private void refreshConnectionState(){boolean active=connection!=null&&connection.isActiveOrTransitioning(),busy=mutationBusy(),candidate=AndroidNodeCandidatePreparation.busy()||AndroidViaEntryLatencyProbe.hasActiveOperation()||AndroidExternalNodeComparison.hasActiveOperation(),startup=startupCapturePending||connection!=null&&connection.isStartupPending(),permission=orderedConnectCapturePending||connection!=null&&connection.isPermissionPending();connectButton.setText(startup?"Cancel startup":candidate?"Cancel test":permission?"Cancel connection":active?"Disconnect":"Connect");nodeButton.setEnabled(!busy);fastestButton.setEnabled((!busy||connection.isConnected())&&!candidate&&!permission&&!startup&&!AndroidMTUMeasurementGate.held());killSwitch.setEnabled(!busy);multihopToggle.setEnabled(!busy);modeSpinner.setEnabled(!busy&&!isExternalSelected()&&!(prefs().getBoolean(MULTI_ON,false)&&!prefs().getString("multihop_nodes","").isEmpty()));dnsSpinner.setEnabled(!busy&&!isExternalSelected());if(startupCapturePending)statusView.setText("Checking saved startup settings…");else if(startup)statusView.setText("Waiting for Android permission for the captured startup path. Cancel startup keeps the app disconnected.");else if(AndroidNodeCandidatePreparation.busy())statusView.setText("Testing saved path. Cancel test waits for the temporary VPN and candidate connections to stop.");else if(permission)statusView.setText("Waiting for Android permission for the captured connection. Cancel connection keeps the app disconnected.");else if(!candidate)statusView.setText(AndroidHomeSummary.status(this,nodeStore,isExternalSelected()));else if(AndroidExternalNodeComparison.hasActiveOperation())statusView.setText("Comparing captured external paths. Cancel test waits for native cleanup and original restoration.");else if(!viaEntryProbe.isBusy())statusView.setText("A captured candidate test is draining. Cancel test retries only its temporary entry cleanup.");if(!connection.isConnected()){liveLatency.setText("-- ms");}}
 
     private void showConnectionDetails(){String truth=AndroidHomeSummary.format(this,nodeStore)+multihopExecutionSummary();new AlertDialog.Builder(this).setTitle("Connection details & proof").setMessage(truth+"\n\nConnected is not treated as a proved public exit until the current app-owned VPN network, frozen session node/path and current-session exit proof all agree.").setPositiveButton("Prove actual exit",(d,w)->{statusView.setText("Proving actual public VPN exit for this session…");AndroidHomeSummary.proveActualExit(this,nodeStore,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();}));}).setNeutralButton("Emergency disconnect",(d,w)->{statusView.setText("Emergency disconnect requested…");AndroidHomeSummary.emergencyDisconnect(this,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();refreshConnectionLater();}));}).setNegativeButton("Close",null).show();}

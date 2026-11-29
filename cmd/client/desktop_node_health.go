@@ -8,7 +8,58 @@ import (
 	"time"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/desktopnetwork"
+	"router-vpn/internal/mobiletor"
 )
+
+// Running health cannot reuse the prepared handoff reader: that reader must
+// reject every dynamic permit before the native TUN is activated. Keep the
+// accepted target and generation locked while the running observer reads BFE.
+func (s *desktopNodeProtectionSlot) observeRunning(ctx context.Context, attempt *desktopNodeProtectionAttempt, generation uint64, target mobiletor.DesktopWindowsProtectionTarget) error {
+	if s == nil || attempt == nil || ctx == nil || target.Validate() != nil {
+		return errors.New("native Router proof has no captured running protection")
+	}
+	if err := desktopnetwork.LockContext(ctx, &s.mu); err != nil {
+		return err
+	}
+	defer s.mu.Unlock()
+	if s.generation != generation || s.active != attempt || s.retirement != nil || s.off != nil ||
+		attempt.prepared == nil || *attempt.prepared != target || s.backend.running == nil {
+		return errors.New("native Router proof changed its active protection generation")
+	}
+	return errors.Join(s.backend.running(ctx, target), ctx.Err())
+}
+
+// Each boundary waits for a newly observed heartbeat from the original native
+// process. Native publication checks its retained TUN, physical broker and WFP
+// policy owner; a stopped owner or an old ready/status file cannot refresh it.
+func (a *app) observeDesktopOwnedNodeHealthHeartbeat(parent context.Context, launch *desktopNodeLaunch) error {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	defer cancel()
+	after := time.Now().UnixMilli()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := a.readDesktopOwnedNodeReadyContext(ctx, launch, false); err != nil {
+			return err
+		}
+		live, err := readDesktopNodeMTUContext(ctx, launch)
+		if err != nil {
+			return err
+		}
+		if live.Heartbeat > time.Now().UnixMilli() {
+			return errors.New("native Router health heartbeat is ahead of its observation")
+		}
+		if live.Heartbeat > after {
+			return ctx.Err()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
 
 // The owned graph already captured and validated its private node, credentials
 // and selected DNS. Its HTTP proof must not reopen today's saved WG bundle or
@@ -61,20 +112,14 @@ func (a *app) testDesktopOwnedNodeHealth(parent, operation context.Context, prof
 		if err := parent.Err(); err != nil {
 			return err
 		}
-		if _, err := a.readDesktopOwnedNodeReady(launch, false); err != nil {
+		if err := a.observeDesktopOwnedNodeHealthHeartbeat(parent, launch); err != nil {
 			return err
 		}
-		slot.mu.Lock()
-		defer slot.mu.Unlock()
-		if slot.generation != generation || slot.active != owned.attempt || slot.retirement != nil || slot.off != nil ||
-			owned.attempt.prepared == nil || *owned.attempt.prepared != *target || slot.backend.prepared == nil {
-			return errors.New("native Router proof changed its active protection generation")
-		}
-		if err := slot.backend.prepared(parent, *target); err != nil {
+		if err := slot.observeRunning(parent, owned.attempt, generation, *target); err != nil {
 			return err
 		}
-		if !a.desktopOwnedNodeCurrent(launch, true) {
-			return errors.New("native Router proof lost its exact native owner")
+		if _, err := a.readDesktopOwnedNodeReadyContext(parent, launch, false); err != nil {
+			return err
 		}
 		return a.checkCapturedConnectionOperation(operation)
 	}

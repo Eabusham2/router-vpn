@@ -818,6 +818,7 @@ func (s *Service) statusJSON(ctx context.Context) string {
 	if observe {
 		identity, err = observedIdentity(ctx, s.engine)
 	}
+	observationUnavailable := observe && (ctx == nil || ctx.Err() != nil)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// A late status read cannot invalidate a replacement admission, worker,
@@ -826,7 +827,7 @@ func (s *Service) statusJSON(ctx context.Context) string {
 	same := request == s.state.Request && done == s.done && pending == s.pending
 	crossedRetirement := retirement != s.responseRetirementStarted
 	if observe && !s.closed && s.state.Stage != "cancelled" && s.state.Stage != "invalidated" &&
-		same && !crossedRetirement && (err != nil || identity != s.identity) {
+		same && !crossedRetirement && !observationUnavailable && (err != nil || identity != s.identity) {
 		if s.cancel != nil {
 			s.cancel()
 		}
@@ -855,6 +856,13 @@ func (s *Service) statusJSON(ctx context.Context) string {
 			view.Stage, view.Complete, view.Drained = "draining", false, false
 			view.Results = []Result{}
 		}
+	}
+	if observationUnavailable && !s.closed && view.Stage != "cancelled" && view.Stage != "invalidated" && view.Failure == "" {
+		// This reader owns only its short observation deadline. Expiring it
+		// cannot cancel the separately bounded original measurement worker.
+		// Publish no result or completion until a fresh read proves the owner.
+		view.Stage, view.Complete, view.Drained = "observing", false, false
+		view.Results = []Result{}
 	}
 	b, _ := json.Marshal(view)
 	return string(b)

@@ -27,6 +27,7 @@ func desktopOwnedNodeProtectionBackendFor(owner *windowsOwnedController) (deskto
 		prepared: func(ctx context.Context, target mobiletor.DesktopWindowsProtectionTarget) error {
 			return mobiletor.ReadDesktopWindowsPreparedProtection(ctx, target.Capture, target.Policy, target.BaselineSHA256)
 		},
+		running: mobiletor.ReadDesktopWindowsRunningProtection,
 		release: func(ctx context.Context, target mobiletor.DesktopWindowsProtectionTarget) (desktopNodeProtectionRelease, error) {
 			owner, err := mobiletor.NewDesktopWindowsProtectionReleaseTarget(ctx, target)
 			if owner == nil {

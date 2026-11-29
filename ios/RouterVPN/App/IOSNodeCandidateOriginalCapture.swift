@@ -29,6 +29,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         purpose == nil && candidate_kind == nil && (candidate_mode == "hysteria2" || IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "")) &&
             metric == "routed-candidate-response" &&
             (IOSMultihopNodeSelection.supportsNativePrefix(mode) && !node_id.isEmpty ||
+             candidate_mode == "hysteria2" && ["shadowsocks", "hysteria2"].contains(mode) && !node_id.isEmpty ||
              IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") && mode == "shadowsocks" && node_id.isEmpty ||
              position == 1 && mode == "hysteria2" && candidate_mode == "wg" && !node_id.isEmpty)
     }
@@ -63,7 +64,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
             if let mode = row.candidate_mode {
                 guard row.supported, row.pairedFinalResponse, mode == proofs[index + 1].mode else { return false }
                 return index == proofs.count - 2
-                    ? IOSMultihopNodeSelection.supportsNativePrefix(row.mode) || row.connectedHysteriaWGFinalResponse(in: proofs)
+                    ? mode == "hysteria2" || IOSMultihopNodeSelection.supportsNativePrefix(row.mode) || row.connectedHysteriaWGFinalResponse(in: proofs)
                     : row.packetSuccessorResponse(in: proofs)
             }
             if IOSMultihopNodeSelection.supportsNativePrefix(row.mode) {
@@ -76,6 +77,11 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         candidate_mode == nil && candidate_kind == nil && purpose == nil &&
             ["shadowsocks", "hysteria2"].contains(mode) && metric == "routed-candidate-response" &&
             position >= 0 && position < proofs.count - 1 && proofs[position] == self &&
+            Self.connectedPairedProofs(proofs)
+    }
+    func connectedPairedHysteriaFinalResponse(in proofs: [Self]) -> Bool {
+        pairedFinalResponse && candidate_mode == "hysteria2" && position == proofs.count - 2 &&
+            proofs.indices.contains(position) && proofs[position] == self && proofs.last?.mode == "hysteria2" &&
             Self.connectedPairedProofs(proofs)
     }
     var typedImportedResponse: Bool {
@@ -114,7 +120,8 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         }
         guard candidate_kind == nil else { return false }
         if candidate_mode != nil {
-            let limit = mode == "wg" && candidate_mode == "wg" ? IOSMultihopNodeSelection.physicalTraversalDepth - 2 : IOSMultihopNodeSelection.maximumNodes - 1
+            let limit = candidate_mode == "hysteria2" ? IOSMultihopNodeSelection.physicalTraversalDepth - 1 :
+                mode == "wg" && candidate_mode == "wg" ? IOSMultihopNodeSelection.physicalTraversalDepth - 2 : IOSMultihopNodeSelection.maximumNodes - 1
             return pairedFinalResponse && (0..<limit).contains(position)
         }
         switch metric {
@@ -156,6 +163,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         if proofs.contains(where: { $0.purpose != nil }) { return supported && appendResponse(in: proofs) }
         guard proofs.allSatisfy({ $0.candidate_kind == nil }), supported, proofs.indices.contains(position), position < proofs.count - 1, proofs[position] == self else { return false }
         if connectedStreamResponse(in: proofs) { return true }
+        if connectedPairedHysteriaFinalResponse(in: proofs) { return true }
         if mode == "hysteria2" && candidate_mode == nil { return false }
         if mode == "hysteria2" && pairedFinalResponse { return connectedHysteriaWGFinalResponse(in: proofs) }
         if pairedFinalResponse {

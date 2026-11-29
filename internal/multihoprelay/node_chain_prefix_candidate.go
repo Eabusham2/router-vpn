@@ -48,7 +48,7 @@ func (q NodeChainPrefixCandidateRequest) Validate() error {
 		return errNodeChainPrefix
 	}
 	if q.Schema == 3 {
-		if !q.IsHysteria() || q.Lease.Schema != 5 && q.Lease.Schema != 6 || q.CandidateClientPublicKey != "" || !proofID.MatchString(q.CandidateHysteriaSHA256) {
+		if !q.IsHysteria() || q.Lease.Schema != 5 && q.Lease.Schema != 6 && q.Lease.Schema != 7 || q.CandidateClientPublicKey != "" || !proofID.MatchString(q.CandidateHysteriaSHA256) {
 			return errNodeChainPrefix
 		}
 	} else if q.CandidateHysteriaSHA256 != "" {

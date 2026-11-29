@@ -1389,12 +1389,13 @@ private enum RouterVPNOrderedCandidateDisplay {
     static func sampleLabel(_ measurement: String) -> String {
         measurement == "routed-candidate-response" ? "private-agent responses" : measurement == "routed-public-candidate-response" ? "HTTPS exit responses after TLS" : "TCP connections"
     }
-    static func pairedFinalEnvelope(_ value: [String:Any], position: Int) -> Bool {
+    static func pairedFinalEnvelope(_ value: [String:Any], position: Int, source: [String:Any]? = nil) -> Bool {
         guard let mode=value["candidate_mode"] as? String, ["hysteria2","wg","awg2-fast","awg2-strong"].contains(mode),
               let original=value["original_final"] as? [String:String], original.count == 2, original["mode"] == mode,
               original["id"]?.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil,
               value["measurement"] as? String == "routed-candidate-response",
-              (0...6).contains(position), number(value,"prefix_position") == Double(position),
+              (0...6).contains(position) || connectedPairedHysteriaFinal(source ?? value,position:position),
+              number(value,"prefix_position") == Double(position),
               value["requested_execution"] == nil || value["requested_execution"] as? String == "local" else { return false }
         if let scope=value["scope"] as? String {
             guard ["saved-complete-local","saved-prefix-local"].contains(scope), purpose(value,scope:scope) else { return false }
@@ -1448,6 +1449,20 @@ private enum RouterVPNOrderedCandidateDisplay {
         }
         let entry=prefixes[0]["mode"] as? String ?? ""
         return ["shadowsocks","hysteria2"].contains(entry) || retainedStream ? prefixes : nil
+    }
+    // The immutable connected catalog retains the original native paired source
+    // and companions. Status envelopes reuse it without granting preparation.
+    static func connectedPairedHysteriaFinal(_ value: [String:Any], position: Int) -> Bool {
+        let excluded=["scope","origin","purpose","proof_scope","application_open","dns_open","candidate_kind",
+                      "selected_execution","selection_epoch","required_selected_execution","response_executions",
+                      "response_source_nodes","public_response_source_nodes","external_final"]
+        guard (0...94).contains(position), value["candidate_mode"] as? String == "hysteria2",
+              excluded.allSatisfy({ !value.keys.contains($0) }),
+              let prefixes=connectedPairedPrefixes(value), prefixes.count == position+1,
+              let original=value["original_final"] as? [String:String], original.count == 2,
+              original["mode"] == "hysteria2", let id=original["id"],
+              id.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil else { return false }
+        return !prefixes.contains { $0["id"] as? String == id }
     }
     static func connectedPairedStreamPosition(_ value: [String:Any], position: Int) -> Bool {
         guard !value.keys.contains("candidate_mode"), !value.keys.contains("original_final"),
@@ -1508,7 +1523,8 @@ private enum RouterVPNOrderedCandidateDisplay {
         return retainedFinal == nil || !ids.contains(retainedFinal?["id"] ?? "")
     }
     static func pairedFinalPath(_ choice: [String:Any], path: [[String:String]]?, view: [String:Any], position: Int) -> Bool {
-        guard (0...6).contains(position), let prefixes=view["prefixes"] as? [[String:Any]], prefixes.count == position+1,
+        let pairedHysteria=connectedPairedHysteriaFinal(view,position:position)
+        guard (0...6).contains(position) || pairedHysteria, let prefixes=view["prefixes"] as? [[String:Any]], prefixes.count == position+1,
               let original=view["original_final"] as? [String:String], let path, path.count == position+2, choice["kind"] as? String == "router-vpn", let id=choice["id"] as? String,
               id.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil,
               !choice.keys.contains("draft_action"), !choice.keys.contains("draft_path"),
@@ -1522,7 +1538,7 @@ private enum RouterVPNOrderedCandidateDisplay {
             } else {
                 let prefix=prefixes[i]
                 guard number(prefix,"position") == Double(i), let mode=prefix["mode"] as? String,
-                      (["wg","awg2-fast","awg2-strong"].contains(mode) ||
+                      (["wg","awg2-fast","awg2-strong"].contains(mode) || pairedHysteria ||
                         i == 1 && mode == "hysteria2" && connectedHysteriaFinal(view,position:position)),
                       node["mode"] == mode, nodeID == prefix["id"] as? String else { return false }
             }
@@ -1716,8 +1732,8 @@ private enum RouterVPNOrderedCandidateDisplay {
         guard !proxyEntry || !external else { return nil }
         if executionAppend {
             if proxyEntry {
-                guard mode == "shadowsocks", nodes.allSatisfy({$0["kind"] == "router-vpn"}),
-                      nodes.dropFirst().allSatisfy({$0["mode"] == "shadowsocks"}) else { return nil }
+                guard ["shadowsocks","hysteria2"].contains(mode), nodes.allSatisfy({$0["kind"] == "router-vpn"}),
+                      nodes.dropFirst().allSatisfy({["shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
             } else {
                 guard nodes[0]["kind"] == "router-vpn", ["wg","awg2-fast","awg2-strong"].contains(nodes[0]["mode"] ?? ""),
                       nodes.allSatisfy({$0["kind"] == "router-vpn" && ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
@@ -2132,6 +2148,7 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
                   let resolved=RouterVPNOrderedCandidateDisplay.number(value,"prefix_position"),
                   resolved >= 0, resolved < 95, resolved.rounded(.towardZero) == resolved,
                   resolved == 0 || resolved == 1 && RouterVPNOrderedCandidateDisplay.connectedHysteriaFinal(value,position:1) ||
+                    RouterVPNOrderedCandidateDisplay.connectedPairedHysteriaFinal(value,position:Int(resolved)) ||
                     RouterVPNOrderedCandidateDisplay.connectedPairedStreamCatalog(value,position:Int(resolved)) else {
                 throw Self.issue("Initial discovery did not return its original connected prefix.")
             }
@@ -2234,7 +2251,7 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
             } else {
                 guard let view, let mode=view["candidate_mode"] as? String, value["candidate_mode"] as? String == mode,
                       value["original_final"] as? [String:String] == view["original_final"] as? [String:String],
-                      RouterVPNOrderedCandidateDisplay.pairedFinalEnvelope(value,position:position),
+                      RouterVPNOrderedCandidateDisplay.pairedFinalEnvelope(value,position:position,source:view),
                       value["view_token"] as? String == view["view_token"] as? String, value["request_id"] as? String == requestID else {
                     throw Self.issue("The paired final response belongs to another captured path.")
                 }

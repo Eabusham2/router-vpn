@@ -6,15 +6,17 @@ import (
 	"router-vpn/internal/multihoprelay"
 )
 
-// Family 7 is a co-located paired SS or HY2 entry followed only by SS.
+// Family 7 is a co-located paired SS or HY2 entry followed by paired SS/HY2.
+// Its next candidate is SS or independently paired HY2; packet members and
+// candidates remain outside this packetless source family.
 // The original Local schema-3 capture owns the real TCP/UDP or QUIC entry.
 // Its companion identifies the node but is never an active packet pin.
 func nodeChainPrefixProxyEntrySchemas(nodes []*NodeProfile, nextMode string) (int, int, error) {
-	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || nextMode != "shadowsocks" {
+	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || nextMode != "shadowsocks" && nextMode != "hysteria2" {
 		return 0, 0, errNodeChainAppendExecution
 	}
-	for position, node := range nodes {
-		if node == nil || node.mode != "shadowsocks" && (position != 0 || node.mode != "hysteria2") ||
+	for _, node := range nodes {
+		if node == nil || !nodeChainAppendProxyMode(node.mode) ||
 			!packetPairLayerOff(node) || node.validateNodeDesktopCapture() != nil {
 			return 0, 0, errNodeChainAppendExecution
 		}

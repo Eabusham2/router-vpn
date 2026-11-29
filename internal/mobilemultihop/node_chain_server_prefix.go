@@ -170,7 +170,7 @@ func NewNodeChainServerPrefixPolicy(input string) (*NodeChainServerPrefixPolicy,
 	keySet, addressSet := map[string]bool{}, map[string]bool{}
 	for _, member := range source.LocalPrefix {
 		client, server := member.ClientPublicKey, member.ServerPublicKey
-		if member.Mode == "shadowsocks" || (source.Schema == 5 || source.Schema == 6) && member.Mode == "hysteria2" {
+		if nodeChainAppendProxyMode(member.Mode) {
 			client, server = member.CompanionClientPublicKey, member.CompanionServerPublicKey
 		}
 		keySet[client], keySet[server] = true, true
@@ -546,7 +546,7 @@ func NewNodeChainServerPrefixPlan(input string) (*NodeChainServerPrefixPolicy, e
 			return nil, errNodeChainAppendExecution
 		}
 		paired, err := nodeChainPlanCapture(pairedRaw)
-		if err != nil || (!NodeChainPrefixMode(paired.mode) && !(paired.mode == "shadowsocks" && (schema == 2 || schema == 4 || schema == 5 || schema == 6 || schema == 7) || paired.mode == "hysteria2" && (schema == 5 || schema == 6))) || !packetPairLayerOff(paired.node) {
+		if err != nil || (!NodeChainPrefixMode(paired.mode) && !(paired.mode == "shadowsocks" && (schema == 2 || schema == 4 || schema == 5 || schema == 6 || schema == 7) || paired.mode == "hysteria2" && (schema == 5 || schema == 6 || schema == 7))) || !packetPairLayerOff(paired.node) {
 			return nil, errNodeChainAppendExecution
 		}
 		bundle, profile, err := nodeChainPlanSelectedBundle(peerRaw["bundle"], peerRaw["profile_id"])
@@ -595,7 +595,7 @@ func NewNodeChainServerPrefixPlan(input string) (*NodeChainServerPrefixPolicy, e
 		packetCandidates = nodeChainPlanKeys(first, []string{"paired", "server_peer"}, nil)
 	}
 	hysteriaCandidates := false
-	if schema == 5 {
+	if schema == 5 || schema == 7 {
 		first, ok := candidates[0].(map[string]any)
 		if !ok {
 			return nil, errNodeChainAppendExecution
@@ -769,7 +769,7 @@ func (p *NodeChainServerPrefixPolicy) PacketRuntimeKeys() ([]string, error) {
 	keys := make([]string, 0, 2*len(p.nodes))
 	seen := map[string]bool{}
 	for _, node := range p.nodes {
-		if (p.record.Schema == 2 || p.record.Schema == 4 || p.record.Schema == 5 || p.record.Schema == 6 || p.record.Schema == 7) && node.mode == "shadowsocks" || (p.record.Schema == 5 || p.record.Schema == 6) && node.mode == "hysteria2" {
+		if (p.record.Schema == 2 || p.record.Schema == 4 || p.record.Schema == 5 || p.record.Schema == 6 || p.record.Schema == 7) && node.mode == "shadowsocks" || (p.record.Schema == 5 || p.record.Schema == 6 || p.record.Schema == 7) && node.mode == "hysteria2" {
 			continue
 		}
 		client, server, err := nodeChainPacketKeys(node)

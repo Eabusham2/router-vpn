@@ -754,16 +754,18 @@ function TestOrderedCandidatePublicPath($S,$View,$Choice,$Path){
  }
  return $true
 }
-function TestOrderedCandidatePairedFinalEnvelope($Value,[int]$Position){
+function TestOrderedCandidatePairedFinalEnvelope($Value,[int]$Position,$ConnectedSource=$null){
  $fields=if($Value -is [Collections.IDictionary]){$Value.Keys}else{$Value.PSObject.Properties.Name}
  $mode=ExternalComparisonValue $Value 'candidate_mode'
  $original=ExternalComparisonValue $Value 'original_final'
+ $source=if($null -ne $ConnectedSource){$ConnectedSource}else{$Value}
  $keys=if($original -is [Collections.IDictionary]){$original.Keys}elseif($null -ne $original){$original.PSObject.Properties.Name}
  if($mode -isnot [string] -or $mode -cnotin @('hysteria2','wg','awg2-fast','awg2-strong') -or
     'candidate_mode' -cnotin $fields -or 'original_final' -cnotin $fields -or
     @($keys).Count -ne 2 -or 'id' -cnotin $keys -or 'mode' -cnotin $keys -or $original.mode -isnot [string] -or $original.mode -cne $mode -or $original.id -isnot [string] -or $original.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
     (ExternalComparisonValue $Value 'measurement') -cne 'routed-candidate-response' -or
-    (OrderedCandidateNumber $Value 'prefix_position') -ne $Position -or $Position -lt 0 -or $Position -gt 6){return $false}
+    (OrderedCandidateNumber $Value 'prefix_position') -ne $Position -or $Position -lt 0 -or
+    ($Position -gt 6 -and -not(TestOrderedCandidateConnectedPairedHysteriaFinal $source $Position))){return $false}
  if('requested_execution' -cin $fields -and (ExternalComparisonValue $Value 'requested_execution') -cne 'local'){return $false}
  if('scope' -cin $fields){
   $scope=ExternalComparisonValue $Value 'scope'
@@ -801,6 +803,34 @@ function TestOrderedCandidateConnectedHysteriaWGFinal($View,[int]$Position){
  return $prefixes -is [array] -and $prefixes.Count -eq 2 -and
     (OrderedCandidateNumber $prefixes[0] 'position') -eq 0 -and (OrderedCandidateNumber $prefixes[1] 'position') -eq 1 -and
     $prefixes[0].mode -cin @('wg','awg2-fast','awg2-strong') -and $prefixes[1].mode -ceq 'hysteria2'
+}
+# The retained connected catalog binds the original native paired source and
+# companions. Receipt envelopes reuse that source without granting preparation.
+function TestOrderedCandidateConnectedPairedHysteriaFinal($View,[int]$Position){
+ if($null -eq $View -or $Position -lt 0 -or $Position -gt 94 -or
+    (ExternalComparisonValue $View 'candidate_mode') -cne 'hysteria2'){return $false}
+ $fields=if($View -is [Collections.IDictionary]){$View.Keys}else{$View.PSObject.Properties.Name}
+ foreach($field in @('scope','origin','purpose','proof_scope','application_open','dns_open','candidate_kind',
+     'selected_execution','selection_epoch','required_selected_execution','response_executions',
+     'response_source_nodes','public_response_source_nodes','external_final')){if($field -cin $fields){return $false}}
+ if('requested_execution' -cin $fields -and (ExternalComparisonValue $View 'requested_execution') -cne 'local'){return $false}
+ $prefixes=ExternalComparisonValue $View 'prefixes';$original=ExternalComparisonValue $View 'original_final'
+ $keys=if($original -is [Collections.IDictionary]){$original.Keys}elseif($null -ne $original){$original.PSObject.Properties.Name}
+ if($prefixes -isnot [array] -or $prefixes.Count -ne $Position+1 -or @($keys).Count -ne 2 -or
+    'id' -cnotin $keys -or 'mode' -cnotin $keys -or $original.mode -cne 'hysteria2' -or
+    $original.id -isnot [string] -or $original.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z'){return $false}
+ $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal);$retainedProxy=$false
+ for($i=0;$i -lt $prefixes.Count;$i++){
+  $prefix=$prefixes[$i];$metric=ExternalComparisonValue $prefix 'measurement'
+  if((OrderedCandidateNumber $prefix 'position') -ne $i -or $prefix.id -isnot [string] -or
+     $prefix.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or $prefix.id -ceq $original.id -or -not $ids.Add($prefix.id)){return $false}
+  if($prefix.mode -cin @('shadowsocks','hysteria2')){
+   if($metric -cne 'routed-candidate-response'){return $false}
+   $retainedProxy=$true
+  }elseif($prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -or
+          ($null -ne $metric -and $metric -cnotin @('routed-tcp-connect','routed-candidate-response'))){return $false}
+ }
+ return $retainedProxy
 }
 # These connected Local catalogs retain the complete original prefix inventory.
 function TestOrderedCandidateConnectedPairedSSEnvelope($Value){
@@ -926,7 +956,8 @@ function TestOrderedCandidateConnectedPairedSSSave($S,$Value){
 }
 function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position,[bool]$Connected=$false){
  $prefixes=$View.prefixes;$id=ExternalComparisonValue $Choice 'id'
- if($Position -lt 0 -or $Position -gt 6 -or $prefixes -isnot [array] -or $prefixes.Count -ne $Position+1 -or
+ $pairedHysteria=$Connected -and (TestOrderedCandidateConnectedPairedHysteriaFinal $View $Position)
+ if($Position -lt 0 -or ($Position -gt 6 -and -not $pairedHysteria) -or $prefixes -isnot [array] -or $prefixes.Count -ne $Position+1 -or
     $Path -isnot [array] -or $Path.Count -ne $Position+2 -or $Choice.kind -cne 'router-vpn' -or
     $id -isnot [string] -or $id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z'){return $false}
  $fields=if($Choice -is [Collections.IDictionary]){$Choice.Keys}else{$Choice.PSObject.Properties.Name}
@@ -939,7 +970,7 @@ function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position,
   if(@($keys).Count -ne 2 -or 'id' -cnotin $keys -or 'mode' -cnotin $keys -or $node.mode -isnot [string] -or $node.id -ceq $View.original_final.id -or $node.id -isnot [string] -or $node.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or -not $ids.Add($node.id)){return $false}
   if($i -eq $Position+1){if($node.id -cne $id -or $node.mode -cne $View.candidate_mode){return $false};continue}
   $prefix=$prefixes[$i]
-  if((OrderedCandidateNumber $prefix 'position') -ne $i -or ($prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -and -not($hysteria -and $i -eq 1)) -or
+  if((OrderedCandidateNumber $prefix 'position') -ne $i -or ($prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -and -not($hysteria -and $i -eq 1) -and -not $pairedHysteria) -or
      $node.id -cne $prefix.id -or $node.mode -cne $prefix.mode){return $false}
  }
  return $true
@@ -1134,7 +1165,7 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
   if($valueHash-isnot[string]-or$valueHash-cnotmatch'\A[0-9a-f]{64}\z'){return $false}
  }
  $proxyEntry=$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-cin@('shadowsocks','hysteria2')
- $serverProxyEntry=$executionAppend-and$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-cin@('shadowsocks','hysteria2')-and$mode-ceq'shadowsocks'
+ $serverProxyEntry=$executionAppend-and$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-cin@('shadowsocks','hysteria2')-and$mode-cin@('shadowsocks','hysteria2')
  if($proxyEntry-and$external){return $false}
  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i-lt$nodes.Count;$i++){
@@ -1149,7 +1180,7 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
      -not$ids.Add($node.id)-or-not($packet-or$stream-or$hy2)-or($proxyEntry-and$node.kind-cne'router-vpn')-or
      $original.id-cne$node.id-or$original.mode-cne$node.mode){return $false}
   if($executionAppend){
-   if($node.kind-cne'router-vpn'-or($serverProxyEntry-and$i-gt0-and$node.mode-cne'shadowsocks')-or(-not$serverProxyEntry-and$i-eq0-and-not$packet)){return $false}
+   if($node.kind-cne'router-vpn'-or($serverProxyEntry-and$node.mode-cnotin@('shadowsocks','hysteria2'))-or(-not$serverProxyEntry-and$i-eq0-and-not$packet)){return $false}
   }
  }
  return $true
@@ -1336,7 +1367,7 @@ function OrderedCandidateFinalProfileChoice($S,$Choice){
  if($null -ne (ExternalComparisonValue (ExternalComparisonValue $S 'View') 'original_final')){
   return (ExternalComparisonValue $Choice 'proposal_action') -ceq 'save-final-profile' -and
     (TestOrderedCandidatePairedFinalDraft $S $S.View) -and
-    (TestOrderedCandidatePairedFinalPath $S.View $Choice (ExternalComparisonValue $Choice 'proposed_path') $S.Position)
+    (TestOrderedCandidatePairedFinalPath $S.View $Choice (ExternalComparisonValue $Choice 'proposed_path') $S.Position (-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq $draft))
  }
  if($null -ne (ExternalComparisonValue $S.View 'candidate_mode')){return TestOrderedCandidatePreparedPath $S $S.View $Choice (ExternalComparisonValue $Choice 'proposed_path')}
  if($null -ne $draft -and (OrderedCandidateViewMetric $S $S.View) -ceq 'routed-public-candidate-response'){
@@ -1512,6 +1543,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
   $position=ExternalComparisonValue $Value 'prefix_position'
   if(($position -isnot [int] -and $position -isnot [long]) -or $position -lt 0 -or $position -ge 95 -or
      ($position -ne 0 -and -not(TestOrderedCandidateConnectedHysteriaWGFinal $Value ([int]$position)) -and
+      -not(TestOrderedCandidateConnectedPairedHysteriaFinal $Value ([int]$position)) -and
       -not(TestOrderedCandidateConnectedPairedSSCatalog $S $Value ([int]$position)))){
    throw 'Initial candidate discovery changed its captured prefix.'
   }
@@ -1589,7 +1621,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
   if($Phase -ceq 'catalog'){
    if(-not(TestOrderedCandidatePairedFinalCatalog $Value $S.Position (-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq (ExternalComparisonValue $S 'Draft'))) -or -not(TestOrderedCandidatePairedFinalDraft $S $Value)){throw 'The paired final catalog changed its original packet prefix or final mode.'}
   }else{
-   if(-not(TestOrderedCandidatePairedFinalEnvelope $Value $S.Position) -or $Value.candidate_mode -cne $priorMode -or
+   if(-not(TestOrderedCandidatePairedFinalEnvelope $Value $S.Position $S.View) -or $Value.candidate_mode -cne $priorMode -or
       $Value.original_final.id -cne $S.View.original_final.id -or
       $Value.view_token -cne $S.View.view_token -or $Value.request_id -cne $S.RequestID){throw 'The paired final response belongs to another captured path.'}
    if($Phase -ceq 'save' -or [string](ExternalComparisonValue $Value 'saved_profile_id')){

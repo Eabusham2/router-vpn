@@ -63,7 +63,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_test.go",
-    "sha256": "f1a24cb429860a54a44d639baaa9cc17a9ca7b7e01b3e0fd0c5e7b7907deeac0"
+    "sha256": "8f60d92b2a373e69466a7dbd4f50c63df3db06b13d2fe5362be21a44feddacbe"
   },
   "mobile/qualification/compact/capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_append.go",
@@ -71,7 +71,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/observer.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_observer.go",
-    "sha256": "bedca4de7e9389a8e4899c9d81c1c1be927b5ae74546366f00691b02977a0ab8"
+    "sha256": "d9f53a65fe7c5d81650e58f999bab085774b3d7f39aff0d59dd7540c5db8a563"
   },
   "mobile/qualification/compact/packet_peer.go.tmpl": {
     "target": "protocol/routervpnamnezia/qualification_peer_linux.go",
@@ -87,11 +87,11 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_complete.go",
-    "sha256": "e91f7fc08665cec0a9856b7acc3854abf443e53d3b17ac2d1d504d920841eb12"
+    "sha256": "5004bbd47ce5681a9a9bf16fb9399cb77baa1efeb6ef30e98d3df72db466196a"
   },
   "mobile/qualification/compact/complete_owner.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_owner_test.go",
-    "sha256": "4d5dbe8e30fda175ee06eda83507626157fe2b713fe48988667fa2d75c108ac0"
+    "sha256": "4d9f9d4ab78197ae101ea06167f8a1b776e9ab09447b49984539374d2d6f117e"
   },
   "mobile/qualification/compact/complete_peers.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_peers_test.go",
@@ -99,7 +99,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_test.go",
-    "sha256": "e0c9c1260d096bef90e62c8833b5a2061d1b62757971d70b9a353878fcf71bc9"
+    "sha256": "875980c8eddec60ed0f9d7789e66e0761d0a31021fe0f95346ef37990dd7716c"
   },
   "mobile/qualification/compact/max_inputs.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_max_inputs_test.go",
@@ -286,8 +286,24 @@ HOOKS = [
     "source": "mobile/chain/candidate_response_cipher.go.tmpl",
     "target": "experimental/libbox/routervpn/mobilemultihop/routervpn_candidate_response_cipher.go",
     "before_sha256": "4434fa9efb276edb1e8c928a54cc68f35dd30dbf2e39626fced4dd07d7259802",
-    "after_sha256": "497f214ab29fbf9c89f0f8e76cca42bce19af90e019fcb9ab9687f555286c605",
+    "after_sha256": "12199e3d0521cf415ec6117fdb9d4f8a80d8086a0e0ae2ff093417b059d38d61",
     "edits": [
+      {
+        "before": "\tdialer := &candidatePacketDialer{request: request, endpoint: endpoint, ctx: owned}\n",
+        "after": "\tdialer := &candidatePacketDialer{request: request, endpoint: endpoint, ctx: owned}\n\tqualificationObserveConnectedHysteriaOwner(request, dialer)\n"
+      },
+      {
+        "before": "\t})\n\tif err != nil {\n\t\tcancel()\n\t\treturn nil, errCandidateHysteria2\n\t}\n\tvar closeOnce sync.Once\n",
+        "after": "\t})\n\tqualificationObserveConnectedHysteriaClient(dialer, client, err)\n\tif err != nil {\n\t\tcancel()\n\t\treturn nil, errCandidateHysteria2\n\t}\n\tvar closeOnce sync.Once\n"
+      },
+      {
+        "before": "\tstream, err := client.DialConn(ctx, M.ParseSocksaddr(destination))\n",
+        "after": "\tstream, err := client.DialConn(ctx, M.ParseSocksaddr(destination))\n\tqualificationObserveConnectedHysteriaStream(dialer, client, destination, stream, err)\n"
+      },
+      {
+        "before": "\t\t\tcloseErr = errors.Join(closeErr, dialer.join())\n",
+        "after": "\t\t\tcloseErr = errors.Join(closeErr, dialer.join())\n\t\t\tqualificationObserveConnectedHysteriaClose(dialer, client, closeErr)\n"
+      },
       {
         "before": "\towner := &nativePacketCandidate{request: r, dialer: dialer, cancel: cancel}\n",
         "after": "\towner := &nativePacketCandidate{request: r, dialer: dialer, cancel: cancel}\n\tqualificationPacketObserveConstructed(owner)\n"
@@ -357,8 +373,8 @@ HOOKS = [
   {
     "source": "internal/mobilemultihop/node_chain_candidate_response.go",
     "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidate_response.go",
-    "before_sha256": "00bce7d864e2e67e4ce995e2fafcf0e71f5d3a526dfd2dc92900f30f4a9b789b",
-    "after_sha256": "2ce24f4131679f59bae496e9f81d35eb7cfb9aba739c421ca96b6aba06d64179",
+    "before_sha256": "3512a14cbed2b9b22ec4bb127b315f39f268085a5e049c36a805865774616fa9",
+    "after_sha256": "5e837d2b2c8013ea7c1000b6ff595111633746aec8dd487ba7f11d94d3f89df5",
     "edits": [
       {
         "before": "func (s candidateResponseSource) exchange(ctx context.Context, engine hopmeasure.CandidateEngine, tag string, complete func() error) error {\n",
@@ -373,8 +389,8 @@ HOOKS = [
   {
     "source": "internal/mobilemultihop/node_chain_candidates.go",
     "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidates.go",
-    "before_sha256": "ee1934436c2fa538db5c3b0d6559d3b25901af51254b2376b0c26b178b67a853",
-    "after_sha256": "b9e057dddd3aa98fb6541643269f8840a1798624b8eec43fd7a8591fb901d389",
+    "before_sha256": "0811a755cc4a985bc8db527b0e984a6c9d503394e6fe44faa8ec97ff31d85ee9",
+    "after_sha256": "8c9abbdadc515fbc1198218ba336205b1c142d5d8bcaebfdb9a3f620f2fdb3d7",
     "edits": [
       {
         "before": "\tconnection, err := active.dial(ctx, tag, address)\n\t_, observeErr := e.current(ctx)\n",
@@ -684,10 +700,11 @@ CASE_CONTRACT = {
       "name": "ss_entry_server",
       "execution": "server",
       "prefix": [
+        "shadowsocks",
         "shadowsocks"
       ],
       "next": [
-        "shadowsocks",
+        "hysteria2",
         "shadowsocks"
       ]
     },
@@ -699,7 +716,7 @@ CASE_CONTRACT = {
       ],
       "next": [
         "shadowsocks",
-        "shadowsocks"
+        "hysteria2"
       ]
     },
     {
@@ -710,7 +727,7 @@ CASE_CONTRACT = {
       ],
       "next": [
         "shadowsocks",
-        "shadowsocks"
+        "hysteria2"
       ]
     },
     {
@@ -720,8 +737,8 @@ CASE_CONTRACT = {
         "hysteria2"
       ],
       "next": [
-        "shadowsocks",
-        "shadowsocks"
+        "hysteria2",
+        "hysteria2"
       ]
     }
   ],
@@ -774,6 +791,19 @@ COMPLETE_SS_ONLY_CASE_CONTRACT = {
     **COMPLETE_SS_CASE_CONTRACT,
     "case": "wg_ss_ss_complete_local", "receipt": "compact-complete-ss-only.json",
     "modes": ["wg", "shadowsocks", "shadowsocks"],
+}
+
+
+COMPLETE_HY2_CASE_CONTRACT = {
+    **COMPLETE_CASE_CONTRACT,
+    "case": "wg_ss_hysteria_complete_local", "receipt": "compact-complete-hy2.json",
+    "modes": ["wg", "shadowsocks", "hysteria2"],
+    "connected_candidate": {"prefix_position": 1, "candidate_mode": "hysteria2", "samples": 50},
+}
+COMPLETE_HY2_RETAINED_CASE_CONTRACT = {
+    **COMPLETE_HY2_CASE_CONTRACT,
+    "case": "wg_hysteria_hysteria_complete_local", "receipt": "compact-complete-hy2-retained.json",
+    "modes": ["wg", "hysteria2", "hysteria2"],
 }
 
 def _digest(raw):
@@ -1056,6 +1086,8 @@ def validate_projection(record, source_head, repo=None):
             or record.get("complete_case_contract") != COMPLETE_CASE_CONTRACT
             or record.get("complete_ss_case_contract") != COMPLETE_SS_CASE_CONTRACT
             or record.get("complete_ss_only_case_contract") != COMPLETE_SS_ONLY_CASE_CONTRACT
+            or record.get("complete_hy2_case_contract") != COMPLETE_HY2_CASE_CONTRACT
+            or record.get("complete_hy2_retained_case_contract") != COMPLETE_HY2_RETAINED_CASE_CONTRACT
             or record.get("native_environment") != NATIVE_ENV or record.get("template_targets") != TEMPLATES
             or record.get("agent_sources") != AGENT_FILES or record.get("compiled") is not False
             or record.get("original_desktop_tun") != TUN_BINDING):
@@ -1310,6 +1342,8 @@ def prepare(repo, core, work, native_pq_link):
               "complete_case_contract": COMPLETE_CASE_CONTRACT,
               "complete_ss_case_contract": COMPLETE_SS_CASE_CONTRACT,
               "complete_ss_only_case_contract": COMPLETE_SS_ONLY_CASE_CONTRACT,
+              "complete_hy2_case_contract": COMPLETE_HY2_CASE_CONTRACT,
+              "complete_hy2_retained_case_contract": COMPLETE_HY2_RETAINED_CASE_CONTRACT,
               "template_targets": TEMPLATES, "agent_sources": AGENT_FILES,
               "source_inputs": dict(sorted(source_inputs.items())), "outputs": dict(sorted(outputs.items())),
               "native_source_files": native, "native_source_map_sha256": _digest(_canonical(native)),

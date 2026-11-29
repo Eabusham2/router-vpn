@@ -61,7 +61,7 @@ type NodeChainCandidatePlan struct {
 	prefix                 NodeChainProof
 	targets                []hopmeasure.CandidateTarget
 	measurement            string
-	connectedCapture bool
+	connectedCapture       bool
 	preparedNativeResponse bool
 	responseMode           string
 	responses              []candidateResponseSource
@@ -159,7 +159,9 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 	// target or grants a dormant preparation its native owner.
 	var record NodeChainCandidateInventory
 	if exactJSON([]byte(inventory), &record, NodeChainInputLimit) != nil || record.Schema != 1 ||
-		!nodeChainIdentityText(record.Revision) || len(record.Inputs) == 0 || record.ResponseMode != responseMode || record.IdentitySources != nil {
+		!nodeChainIdentityText(record.Revision) || len(record.Inputs) == 0 || record.ResponseMode != responseMode ||
+		record.IdentitySources != nil && (responseMode != "hysteria2" || len(record.IdentitySources) != len(record.Inputs)) ||
+		responseMode == "hysteria2" && c.connectedPairedHysteriaFinalCandidate(position) && record.IdentitySources == nil {
 		return nil, errors.New("candidate timing requires the complete original source inventory")
 	}
 	plan := &NodeChainCandidatePlan{metadataPages: &nodeChainCandidateMetadataCache{}, chain: c, multiple: multiple, inventory: inventory, revision: record.Revision, prefix: c.proofs[position]}
@@ -172,7 +174,7 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 	ids, proofs := map[string]bool{}, map[string]bool{}
 	members := c.proofs[:position+1]
 	var packetKeys map[string]bool
-	if prepared || NodeChainPrefixMode(responseMode) || connectedCapture && c.connectedPairedLocalCandidateDepth() != 0 {
+	if prepared || NodeChainPrefixMode(responseMode) || record.IdentitySources != nil || connectedCapture && c.connectedPairedLocalCandidateDepth() != 0 {
 		members = c.proofs
 	}
 	if NodeChainPrefixMode(responseMode) {
@@ -255,9 +257,20 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 					return nil, err
 				}
 			}
+			if record.IdentitySources != nil {
+				prospective, err := c.candidateHysteriaFinalResponse(position, input, record.IdentitySources[i])
+				if err != nil || prospective != source {
+					return nil, errors.Join(err, nodeChainCandidatePreparationError)
+				}
+			}
 			plan.responses = append(plan.responses, source)
 		}
 		plan.targets = append(plan.targets, target)
+	}
+	if record.IdentitySources != nil {
+		if err := c.validateHysteriaFinalCandidateInventory(record); err != nil {
+			return nil, err
+		}
 	}
 	if plan.measurement == hopmeasure.CandidatePublicResponseMeasurement {
 		if err := c.validatePublicCandidateInventory(plan.publicResponses); err != nil {

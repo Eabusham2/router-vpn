@@ -687,7 +687,7 @@ jobs:
         run: |
           set -euo pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'build-tools;36.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
           test -e /dev/kvm
           sudo chmod a+rw /dev/kvm
           python3 deploy/native-runtime-bundle.py extract linux/amd64 dist/android-connect-native-artifact/native-linux-amd64.tar.gz "$RUNNER_TEMP/routervpn-android-connect-native"
@@ -1079,7 +1079,7 @@ jobs:
           ROUTERVPN_ANDROID_RESULT: '${{ needs.android-native-smoke.result }}'
         run: |
           python3 - <<'PYANDROID'
-          import hashlib, importlib.util, json, os, re, stat
+          import hashlib, importlib.util, ipaddress, json, os, re, stat
           from pathlib import Path
           if os.environ['ROUTERVPN_ANDROID_RESULT'] != 'success':
               raise SystemExit('The original Android VPN qualification job did not pass')
@@ -1108,6 +1108,50 @@ jobs:
                          ('connect', 'traffic', 'loss', 'disconnect', 'worker_joined', 'supervisor_joined', 'cleanup_proved'))
                   or app.get('connect_clicks') != 2 or app.get('disconnect_clicks') != 1):
               raise SystemExit('The original Android App lifecycle receipt is incomplete')
+          probe = receipt.get('android_traffic_probe', {})
+          uid = probe.get('uid')
+          if (probe.get('package') != 'com.eabusham.routervpn.traffic' or type(uid) is not int
+                  or not 10000 <= uid < 20000 or uid == receipt.get('android_app_uid')
+                  or not re.fullmatch('[0-9a-f]{64}', probe.get('apk_sha256', ''))
+                  or probe.get('permissions') != ['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE']
+                  or probe.get('source_sha256') != {name: hashlib.sha256((Path('android/qualification/traffic') / name).read_bytes()).hexdigest()
+                                                   for name in ('AndroidManifest.xml', 'TrafficProbe.java')}):
+              raise SystemExit('Android lockdown was not observed by the same-source independent application UID')
+          connected = json.loads(Path('dist/android-connection/android-connect-connected.json').read_bytes())
+          if connected.get('run_id') != receipt['run_id'] or connected.get('phase') != 'connected':
+              raise SystemExit('The original connected Android network receipt changed')
+          runtime_spec = importlib.util.spec_from_file_location('android_native_gate', 'deploy/build-native-runtime.py')
+          runtime_gate = importlib.util.module_from_spec(runtime_spec)
+          runtime_spec.loader.exec_module(runtime_gate)
+          runtime_gate.validate_android_native_tun(connected, receipt['before'], receipt['during'], receipt['android_app_uid'],
+                                                   str(ipaddress.ip_network(receipt['private_subnet'])[2]), receipt['private_address'])
+          network = connected.get('vpn', {}).get('network')
+          payload = connected.get('payload_sha256')
+          if type(network) is not int or network <= 0 or not re.fullmatch('[0-9a-f]{64}', payload or ''):
+              raise SystemExit('The original Android network and response identity are missing')
+          probes = receipt.get('android_traffic_probes', [])
+          phases = [('before', 'control', True), ('strict-refused', 'control', True),
+                    ('connected', 'private', True), ('connected', 'control', False),
+                    ('loss', 'private', False), ('loss', 'control', False),
+                    ('disconnected', 'control', False), ('restored', 'control', True)]
+          if len(probes) != len(phases):
+              raise SystemExit('The ordinary Android application omitted a traffic phase')
+          for value, (phase, kind, received) in zip(probes, phases):
+              if (type(value.get('schema')) is not int or value['schema'] != 1 or value.get('run_id') != receipt['run_id'] or value.get('uid') != uid
+                      or value.get('phase') != phase or value.get('kind') != kind or value.get('status') != 'passed'
+                      or value.get('received') is not received or value.get('socket_closed') is not True
+                      or type(value.get('socket_connected')) is not bool or received and value['socket_connected'] is not True
+                      or phase == 'disconnected' and value['socket_connected'] is not False
+                      or value.get('process_retired') is not True or type(value.get('pid')) is not int or value['pid'] <= 0
+                      or value.get('network') != (network if phase == 'connected' else 0)
+                      or value.get('dns_nonce') is not (phase == 'connected' and kind == 'private')
+                      or (value.get('response_sha256') != payload if received else 'response_sha256' in value)):
+                  raise SystemExit('The ordinary Android application traffic or original retirement proof changed')
+          first, final = receipt.get('connected_peer_counters', {}), receipt.get('final_peer_counters', {})
+          if (first.get('payload') != 2 or first.get('control') != 4 or first.get('dns_application_nonce', 0) < 1
+                  or first.get('control_tcp_accepted') != 4 or final.get('payload') != 2
+                  or final.get('control') != 8 or final.get('control_tcp_accepted') != 8):
+              raise SystemExit('The independent peer did not observe the exact ordinary application traffic and restoration')
           spec = importlib.util.spec_from_file_location('android_delivery', 'android/verify-delivery.py')
           delivery = importlib.util.module_from_spec(spec); spec.loader.exec_module(delivery)
           apk = Path('dist/release-candidate/RouterVPN-Android-release-candidate/app-debug.apk')

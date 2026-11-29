@@ -58,7 +58,7 @@ import Libbox
         guard !connectedStream || !selectedResponse && !preparedResponse else { throw issue() }
         guard !selectedResponse || (!preparedResponse && (!pairedFinalResponse || selectedPacket != nil)) else { throw issue() }
         let candidateMode = proofs[prefixPosition].candidate_mode ?? "shadowsocks"
-        let companionInventory = appendResponse && candidateMode == "hysteria2" && ["server", "auto"].contains(appendExecution)
+        let companionInventory = candidateMode == "hysteria2" && (!appendResponse || ["server", "auto"].contains(appendExecution))
         let packetResponse = proofs[prefixPosition].packetSuccessorResponse(in: proofs)
         if let selectedPacket, let selectedWinner {
             guard selectedResponse, !preparedResponse, !appendResponse, packetResponse,
@@ -113,9 +113,14 @@ import Libbox
                 let name = profile["name"] as? String ?? id
                 var input = "", reason = "This saved transport or Start Layer cannot supply this measurement"
                 do {
+                    var identitySource = ""
                     if let appendSource { guard profile["node_kind"] as? String == appendSource.nextKind else { throw issue() } }
                     if companionInventory {
                         guard IOSImportedShadowsocksSource.literal(profile["endpoint"] as? String ?? "") else { throw issue() }
+                        guard let identity = files["wg"], !identity.isEmpty else { throw issue() }
+                        let original = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
+                        guard original.count <= 16 * 1024 * 1024 else { throw issue() }
+                        identitySource = String(decoding: original, as: UTF8.self)
                     }
                     input = try member(profile: profile, files: files, mode: candidateMode)
                     if let appendSource {
@@ -128,7 +133,11 @@ import Libbox
                         guard let packetPlan, LibboxRouterNodeChainPacketSuccessorCandidateInputSupported(input, candidateMode),
                               LibboxRouterNodeChainPacketSuccessorCandidateFitsSource(packetPlan, Int32(prefixPosition), input) else { throw issue() }
                     } else if pairedFinalResponse {
-                        guard let packetPlan, LibboxRouterNodeChainConnectedFinalCandidateFitsSource(packetPlan, Int32(prefixPosition), input) else { throw issue() }
+                        guard let packetPlan else { throw issue() }
+                        let fits = companionInventory ?
+                            LibboxRouterNodeChainConnectedFinalCandidateFitsSourceWithIdentity(packetPlan, Int32(prefixPosition), input, identitySource) :
+                            LibboxRouterNodeChainConnectedFinalCandidateFitsSource(packetPlan, Int32(prefixPosition), input)
+                        guard fits else { throw issue() }
                     } else {
                         guard LibboxRouterNodeChainCandidateInputSupported(input) else { throw issue() }
                     }
@@ -136,10 +145,7 @@ import Libbox
                         guard LibboxRouterNodeChainCandidateInputSupportedForMeasurement(input, proofs[prefixPosition].metric) else { throw issue() }
                     }
                     if companionInventory {
-                        guard let identity = files["wg"], !identity.isEmpty else { throw issue() }
-                        let original = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
-                        guard original.count <= 16 * 1024 * 1024 else { throw issue() }
-                        identitySources.append(String(decoding: original, as: UTF8.self))
+                        identitySources.append(identitySource)
                     }
                     reason = ""; inputs.append(input)
                 } catch { input = "" }

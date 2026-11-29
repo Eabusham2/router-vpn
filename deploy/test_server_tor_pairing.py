@@ -437,5 +437,89 @@ class ServerTorPairing(unittest.TestCase):
         self.assertEqual(self.previous_path.stat().st_ino, self.before_inode)
 
 
+class PrefixCompilerReadback(unittest.TestCase):
+    def test_proxy_compilers_retain_supported_modes_and_original_commitments(self):
+        # This checks the publication adapter's readback boundary. The compact
+        # native cases separately compile and execute the actual private peers.
+        def compiled(entry_mode, candidate_mode):
+            source = dict(schema=2, kind=PAIR.PREFIX_CATALOG_KIND,
+                          entry=dict(mode=entry_mode),
+                          pairs=[dict(paired=dict(mode=candidate_mode),
+                                      server_peer=dict(bundle={}, profile_id='candidate'))])
+            canonical = json.dumps(source, separators=(',', ':'))
+            digest = hashlib.sha256(b'routervpn-node-chain-prefix-selection-catalog-v2\x00' +
+                                    canonical.encode()).hexdigest()
+            reference = dict(schema=1, entry_node_id=NODE, source_sha256=digest)
+            return source, reference, json.dumps(dict(source_json=canonical, reference=reference)).encode()
+
+        for entry in ('shadowsocks', 'hysteria2'):
+            for candidate in ('shadowsocks', 'hysteria2'):
+                with self.subTest(entry=entry, candidate=candidate):
+                    source, reference, raw = compiled(entry, candidate)
+                    actual, body = PAIR.compiled_node_chain_prefix_catalog(raw, NODE, source)
+                    self.assertEqual(actual, reference)
+                    self.assertEqual(json.loads(body), source)
+                    changed = copy.deepcopy(source)
+                    changed['pairs'][0]['server_peer']['profile_id'] = 'changed-owner'
+                    with self.assertRaises(ValueError):
+                        PAIR.compiled_node_chain_prefix_catalog(raw, NODE, changed)
+                    stale = json.loads(raw)
+                    stale['reference']['source_sha256'] = '0' * 64
+                    with self.assertRaises(ValueError):
+                        PAIR.compiled_node_chain_prefix_catalog(json.dumps(stale).encode(), NODE)
+        for entry, candidate in (('wg', 'shadowsocks'), ('shadowsocks', 'wg'),
+                                 ('socks5', 'hysteria2'), ('hysteria2', 'naive-h3')):
+            _, _, raw = compiled(entry, candidate)
+            with self.assertRaises(ValueError):
+                PAIR.compiled_node_chain_prefix_catalog(raw, NODE)
+
+        def prefix(entry_mode, retained_mode):
+            def member(position, mode, server=False):
+                key = lambda n: base64.b64encode(bytes([n]) * 32).decode()
+                digest = lambda label: hashlib.sha256(label.encode()).hexdigest()
+                owner = str(position) + ('-server' if server else '-local')
+                value = dict(position=position, profile_id='node-' + str(position),
+                             node_id=NODE if position == 0 else '2' * 64, mode=mode,
+                             start_layer='off', source_sha256=digest('source-' + owner),
+                             client_public_key='', server_public_key='',
+                             transport_sha256=digest('transport-' + str(position)), companion_sha256=digest('companion-' + owner),
+                             companion_client_public_key=key(position * 3 + (3 if server else 2)), companion_server_public_key=key(position * 3 + 1))
+                if mode == 'wg':
+                    for field in ('transport_sha256', 'companion_sha256', 'companion_client_public_key', 'companion_server_public_key'):
+                        value.pop(field)
+                    value['client_public_key'], value['server_public_key'] = key(position * 3 + (3 if server else 2)), key(position * 3 + 1)
+                return value
+
+            local = [member(0, entry_mode), member(1, retained_mode)]
+            source = dict(kind='routervpn-server-node-chain-prefix-source', schema=7,
+                          local_prefix=local, entry_peer_addresses=['10.0.0.1'], nodes=['native-source'],
+                          identity_sources=['native-identity'], candidates=['native-candidate'],
+                          candidate_identity_sources=['native-candidate-identity'])
+            canonical = json.dumps(source, separators=(',', ':'))
+            reference = dict(schema=7, purpose=PAIR.PREFIX_PURPOSE,
+                             source_sha256=hashlib.sha256(b'routervpn-server-node-chain-prefix-source-v7\x00' + canonical.encode()).hexdigest(),
+                             entry_node_id=NODE, local_prefix=local, entry_peer_addresses=source['entry_peer_addresses'],
+                             members=[member(1, retained_mode, True)],
+                             candidates=[dict(profile_id='candidate', node_id='8' * 64, mode='shadowsocks',
+                                              start_layer='off', source_sha256='9' * 64)])
+            return source, reference, json.dumps(dict(source_json=canonical, reference=reference)).encode()
+
+        for entry in ('shadowsocks', 'hysteria2'):
+            for retained in ('shadowsocks', 'hysteria2'):
+                source, reference, raw = prefix(entry, retained)
+                actual, body = PAIR.compiled_node_chain_prefix_source(raw, NODE, source)
+                self.assertEqual(actual, reference)
+                self.assertEqual(json.loads(body), source)
+                for field in ('transport_sha256', 'companion_client_public_key'):
+                    changed = json.loads(raw)
+                    changed['reference']['members'][0][field] = source['local_prefix'][1][field] if field.startswith('companion') else '0' * 64
+                    with self.assertRaises(ValueError):
+                        PAIR.compiled_node_chain_prefix_source(json.dumps(changed).encode(), NODE)
+        for entry, retained in (('wg', 'shadowsocks'), ('shadowsocks', 'wg'), ('hysteria2', 'socks5')):
+            _, _, raw = prefix(entry, retained)
+            with self.assertRaises(ValueError):
+                PAIR.compiled_node_chain_prefix_source(raw, NODE)
+
+
 if __name__ == '__main__':
     unittest.main()

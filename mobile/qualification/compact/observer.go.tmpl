@@ -37,34 +37,34 @@ type compactObservedSocket struct {
 }
 
 type compactObservedSSOwner struct {
-	engine *nodeChainCandidateEngine
-	plan *NodeChainCandidatePlan
-	chain *NodeChain
-	identity NodeChainIdentity
-	reader NodeChainEngine
-	source candidateResponseSource
+	engine                                          *nodeChainCandidateEngine
+	plan                                            *NodeChainCandidatePlan
+	chain                                           *NodeChain
+	identity                                        NodeChainIdentity
+	reader                                          NodeChainEngine
+	source                                          candidateResponseSource
 	tag, prefix, config, carrierMode, carrierSource string
-	streams []*compactObservedSSStream
-	active *compactObservedSSStream
-	bad bool
+	streams                                         []*compactObservedSSStream
+	active                                          *compactObservedSSStream
+	bad                                             bool
 }
 type compactObservedSSStream struct {
-	id int
-	owner *compactObservedSSOwner
-	raw, cipher net.Conn
+	id                                      int
+	owner                                   *compactObservedSSOwner
+	raw, cipher                             net.Conn
 	dialed, wrapped, joined, completed, bad bool
 }
 
 var compactNativeObservation = struct {
 	sync.Mutex
-	active, bad bool
-	owners      []*compactObservedOwner
-	sockets     []*compactObservedSocket
-	byPacket    map[*nativePacketCandidate]*compactObservedOwner
-	byHysteria  map[*nativeAppendHysteriaCandidate]*compactObservedOwner
-	byDialer    map[*candidatePacketDialer]*compactObservedOwner
-	bySocket    map[*candidatePacketSocket]*compactObservedSocket
-	ss          *compactObservedSSOwner
+	active, bad         bool
+	owners              []*compactObservedOwner
+	sockets             []*compactObservedSocket
+	byPacket            map[*nativePacketCandidate]*compactObservedOwner
+	byHysteria          map[*nativeAppendHysteriaCandidate]*compactObservedOwner
+	byDialer            map[*candidatePacketDialer]*compactObservedOwner
+	bySocket            map[*candidatePacketSocket]*compactObservedSocket
+	ss                  *compactObservedSSOwner
 	ssByRaw, ssByCipher map[net.Conn]*compactObservedSSStream
 }{}
 
@@ -137,8 +137,66 @@ func compactConnectedCandidateObservation(q *NodeChainCandidatePacketRequest) bo
 	return q != nil && q.self == q && q.engine != nil && q.prepared == nil && q.preparedReader == nil &&
 		q.appendHysteria == nil && q.selected == nil && q.plan != nil && q.plan == q.engine.plan &&
 		q.plan.chain != nil && q.plan.chain == q.engine.active && q.plan.appendSource == nil &&
-		!q.plan.preparedNativeResponse && q.plan.responseMode == "wg" &&
-		q.plan.chain.connectedHysteriaWGFinalCandidate(q.plan.prefix.Position)
+		!q.plan.preparedNativeResponse &&
+		(q.plan.responseMode == "wg" && q.plan.chain.connectedHysteriaWGFinalCandidate(q.plan.prefix.Position) ||
+			q.plan.responseMode == "hysteria2" && q.plan.chain.connectedPairedHysteriaFinalCandidate(q.plan.prefix.Position))
+}
+
+// Connected HY2 samples each own an actual short-lived QUIC client. Observe
+// that client and its original UDP dialer after the production calls return;
+// these hooks provide no transport, authentication, result or close substitute.
+func qualificationObserveConnectedHysteriaOwner(request *NodeChainCandidatePacketRequest, dialer *candidatePacketDialer) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := compactObserveOwner(request, dialer, "hysteria2")
+	if r != nil {
+		r.bad = r.bad || !compactConnectedCandidateObservation(request) || request.plan.responseMode != "hysteria2"
+	}
+}
+
+func qualificationObserveConnectedHysteriaClient(dialer *candidatePacketDialer, client any, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byDialer[dialer]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.bad = r.bad || r.factory || r.request != dialer.request || err != nil || client == nil ||
+		reflect.TypeOf(client) == nil || !reflect.TypeOf(client).Comparable()
+	r.device, r.factory = client, true
+}
+
+func qualificationObserveConnectedHysteriaStream(dialer *candidatePacketDialer, client any, address string, conn net.Conn, err error) {
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byDialer[dialer]
+	if r != nil {
+		request, ok := dialer.request.(*NodeChainCandidatePacketRequest)
+		r.bad = r.bad || !ok || !compactConnectedCandidateObservation(request) || !r.factory ||
+			r.device != client || r.request != dialer.request || r.dialer != dialer
+	}
+	compactObserveStream(r, address, conn, err)
+}
+
+func qualificationObserveConnectedHysteriaClose(dialer *candidatePacketDialer, client any, err error) {
+	dialer.mu.Lock()
+	closing := dialer.closing
+	dialer.mu.Unlock()
+	o := &compactNativeObservation
+	o.Lock()
+	defer o.Unlock()
+	r := o.byDialer[dialer]
+	if r == nil {
+		o.bad = true
+		return
+	}
+	r.bad = r.bad || r.closed || !closing || dialer.ctx.Err() == nil || err != nil ||
+		r.device != client || r.request != dialer.request || r.dialer != dialer
+	r.closed = true
 }
 
 // The ordinary SS path has no packet endpoint owner. Record only the actual
@@ -188,7 +246,7 @@ func qualificationObserveSSBegin(engine any, source candidateResponseSource, tag
 		r.bad = true
 		return nil
 	}
-	stream := &compactObservedSSStream{id: len(r.streams)+1, owner: r}
+	stream := &compactObservedSSStream{id: len(r.streams) + 1, owner: r}
 	r.streams = append(r.streams, stream)
 	r.active = stream
 	return stream
@@ -425,6 +483,7 @@ func qualificationObserveNativeMessageSocket(d *candidatePacketDialer, s *candid
 				// There is no remote wire schema. Bind the original complete
 				// capture and its retained HY2 source, not an append descriptor.
 				r.prefix, r.config = q.plan.chain.SourceSHA256(), q.plan.chain.ConfigSHA256()
+				r.hysteria = []string{}
 				for _, n := range q.plan.chain.nodes[:q.plan.prefix.Position+1] {
 					if n != nil && n.mode == "hysteria2" {
 						r.hysteria = append(r.hysteria, n.source)

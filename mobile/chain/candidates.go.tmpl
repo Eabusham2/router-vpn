@@ -358,11 +358,22 @@ func RouterNodeChainConnectedFinalCandidateResponseMode(plan *RouterNodeChain, p
 // before it can invalidate an otherwise usable connected-final inventory. This
 // is a source-only compilation check; it does not grant a live prefix owner.
 func RouterNodeChainConnectedFinalCandidateFitsSource(plan *RouterNodeChain, position int32, input string) bool {
+	return RouterNodeChainConnectedFinalCandidateFitsSourceWithIdentity(plan, position, input, "")
+}
+
+// A paired SS/HY2 prefix requires the candidate's original standard-WG
+// companion for the complete prospective source. It is sealed with the private
+// inventory; it does not supply a packet endpoint or a selected Server owner.
+func RouterNodeChainConnectedFinalCandidateFitsSourceWithIdentity(plan *RouterNodeChain, position int32, input, identity string) bool {
 	mode := RouterNodeChainConnectedFinalCandidateResponseMode(plan, position)
-	if mode == "" || len(input) == 0 || len(input) > mobilemultihop.NodeChainInputLimit {
+	if mode == "" || len(input) == 0 || len(input) > mobilemultihop.NodeChainInputLimit || len(identity) > mobilemultihop.NodeChainInputLimit {
 		return false
 	}
-	inventory, err := json.Marshal(mobilemultihop.NodeChainCandidateInventory{Schema: 1, Revision: "connected-final-row-preflight", Inputs: []string{input}, ResponseMode: mode})
+	source := mobilemultihop.NodeChainCandidateInventory{Schema: 1, Revision: "connected-final-row-preflight", Inputs: []string{input}, ResponseMode: mode}
+	if identity != "" {
+		source.IdentitySources = []string{identity}
+	}
+	inventory, err := json.Marshal(source)
 	if err != nil {
 		return false
 	}

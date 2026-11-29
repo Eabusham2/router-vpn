@@ -28,6 +28,8 @@ import (
 const compactCompleteCase = "wg_hysteria_wg_complete_local"
 const compactCompleteSSCase = "wg_hysteria_ss_complete_local"
 const compactCompleteSSOnlyCase = "wg_ss_ss_complete_local"
+const compactCompleteHY2Case = "wg_ss_hysteria_complete_local"
+const compactCompleteHY2RetainedCase = "wg_hysteria_hysteria_complete_local"
 
 type compactCompleteSnapshot struct {
 	Private map[string]map[string]any `json:"private"`
@@ -285,8 +287,8 @@ func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCo
 
 func compactCompleteStreamCandidateCurrent(ctx context.Context, p *compactPeer, api *compactHTTP, pair *qCompactNodePair) (func(context.Context) error, error) {
 	if ctx == nil || ctx.Err() != nil || p == nil || api == nil || pair == nil || p.packet != nil ||
-		p.handler != nil || p.native == nil || p.tracker == nil || p.spec.Mode != "shadowsocks" ||
-		pair.mode != "shadowsocks" || pair.id != p.spec.ID || pair.api != p.spec.API || pair.local == nil {
+		p.handler != nil || p.native == nil || p.tracker == nil || p.spec.Mode != "shadowsocks" && p.spec.Mode != "hysteria2" ||
+		pair.mode != p.spec.Mode || pair.id != p.spec.ID || pair.api != p.spec.API || pair.local == nil {
 		return nil, compactNativeError
 	}
 	spec, originalPair := p.spec, *pair
@@ -307,7 +309,7 @@ func compactCompleteStreamCandidateCurrent(ctx context.Context, p *compactPeer, 
 	}
 	inbounds, err := adapter.RouterVPNInboundsContext(ctx, manager)
 	if err != nil || len(inbounds) != 1 || reflect.TypeOf(inbounds[0]) == nil ||
-		!reflect.TypeOf(inbounds[0]).Comparable() || inbounds[0].Type() != "shadowsocks" || inbounds[0].Tag() != "owned-peer" {
+		!reflect.TypeOf(inbounds[0]).Comparable() || inbounds[0].Type() != pair.mode || inbounds[0].Tag() != "owned-peer" {
 		return nil, errors.Join(err, compactNativeError)
 	}
 	inbound := inbounds[0]
@@ -401,7 +403,7 @@ func compactCompleteCandidateObserve(ctx context.Context, peer *compactPeer, api
 }
 
 func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *qCompactNodePair, prefix compactCompleteSnapshot) error {
-	if pair == nil || pair.mode != "shadowsocks" {
+	if pair == nil || pair.mode != "shadowsocks" && pair.mode != "hysteria2" {
 		return compactNativeError
 	}
 	first, last := before["private"].(map[string]any), after["private"].(map[string]any)
@@ -418,7 +420,7 @@ func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *q
 		_, packet := row["packet"]
 		_, rejected := row["rejected"]
 		targets, ok := row["allowed_targets"].([]string)
-		if packet || rejected || row["id"] != pair.id || row["mode"] != "shadowsocks" ||
+		if packet || rejected || row["id"] != pair.id || row["mode"] != pair.mode ||
 			!ok || len(targets) != 1 || targets[0] != "tcp/"+strings.TrimPrefix(pair.api, "http://") ||
 			row["udp"].(int) != 0 {
 			return compactNativeError
@@ -447,8 +449,12 @@ func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *q
 	if !ok {
 		return compactNativeError
 	}
+	carrier := "tcp"
+	if pair.mode == "hysteria2" {
+		carrier = "udp"
+	}
 	for _, flow := range carried {
-		if flow["network"] == "tcp" && flow["target"] == pair.target &&
+		if flow["network"] == carrier && flow["target"] == pair.target &&
 			flow["read_bytes"].(uint64) > 0 && flow["write_bytes"].(uint64) > 0 {
 			return nil
 		}
@@ -457,7 +463,7 @@ func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *q
 }
 
 func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompactNodePair, prefix compactCompleteSnapshot) error {
-	if pair.mode == "shadowsocks" {
+	if pair.mode == "shadowsocks" || pair.mode == "hysteria2" {
 		return compactCompleteStreamCandidateTraffic(before, after, pair, prefix)
 	}
 	first, last := before["private"].(map[string]any), after["private"].(map[string]any)
@@ -521,7 +527,7 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 
 func compactRunCompleteCase(parent context.Context, middleMode, finalMode string) (receipt map[string]any, failure error) {
 	if parent == nil || parent.Err() != nil || middleMode != "hysteria2" && middleMode != "shadowsocks" ||
-		finalMode != "wg" && finalMode != "shadowsocks" || middleMode == "shadowsocks" && finalMode != "shadowsocks" {
+		finalMode != "wg" && finalMode != "shadowsocks" && finalMode != "hysteria2" || middleMode == "shadowsocks" && finalMode == "wg" {
 		return nil, compactNativeError
 	}
 	if _, bounded := parent.Deadline(); !bounded {
@@ -534,6 +540,11 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		caseName = compactCompleteSSCase
 		if middleMode == "shadowsocks" {
 			caseName = compactCompleteSSOnlyCase
+		}
+	} else if finalMode == "hysteria2" {
+		caseName = compactCompleteHY2Case
+		if middleMode == "hysteria2" {
+			caseName = compactCompleteHY2RetainedCase
 		}
 	}
 	ports := &compactPorts{}
@@ -715,8 +726,11 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 	})
 	candidateSpec := peers[2].spec
 	candidateSpec.ID, candidateSpec.API = "complete-wg-candidate", "http://"+candidateListener.Addr().String()
-	if finalMode == "shadowsocks" {
+	if finalMode == "shadowsocks" || finalMode == "hysteria2" {
 		candidateSpec.ID = "complete-ss-candidate"
+		if finalMode == "hysteria2" {
+			candidateSpec.ID = "complete-hy2-candidate"
+		}
 		candidateSpec.ListenPort, candidateSpec.CompanionPort = 30003, 30003
 		for _, peer := range peers {
 			if peer.spec.ListenPort == candidateSpec.ListenPort {
@@ -728,8 +742,9 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 			return nil, err
 		}
 		candidateSpec.SSPassword = base64.StdEncoding.EncodeToString(password[:])
+		candidateSpec.HY2Password = base64.StdEncoding.EncodeToString(password[:])
 		clear(password[:])
-		if candidateSpec.SSPassword == peers[2].spec.SSPassword {
+		if candidateSpec.SSPassword == peers[2].spec.SSPassword || candidateSpec.HY2Password == peers[2].spec.HY2Password {
 			return nil, compactNativeError
 		}
 	}
@@ -780,7 +795,7 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		return nil, err
 	}
 	candidateNetwork, candidateEndpointKey := "udp", "packet_endpoint"
-	if finalMode == "wg" {
+	if finalMode == "wg" || finalMode == "hysteria2" {
 		ports.udp = append(ports.udp, int(candidatePeer.spec.ListenPort))
 	} else {
 		candidateNetwork, candidateEndpointKey = "tcp", "stream_endpoint"
@@ -940,7 +955,8 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 }
 
 func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
-	if name != "compact-complete.json" && name != "compact-complete-ss.json" && name != "compact-complete-ss-only.json" {
+	if name != "compact-complete.json" && name != "compact-complete-ss.json" && name != "compact-complete-ss-only.json" &&
+		name != "compact-complete-hy2.json" && name != "compact-complete-hy2-retained.json" {
 		return compactNativeError
 	}
 	raw, err := json.Marshal(receipt)
@@ -964,7 +980,7 @@ func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
 }
 
 func compactCompleteReceipt() error {
-	// All three original graphs share one lifetime. A case returns only after its
+	// All original graphs share one lifetime. A case returns only after its
 	// original native, peer, API, namespace and port owners have all joined.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
@@ -972,6 +988,8 @@ func compactCompleteReceipt() error {
 		{"hysteria2", "wg", "compact-complete.json"},
 		{"hysteria2", "shadowsocks", "compact-complete-ss.json"},
 		{"shadowsocks", "shadowsocks", "compact-complete-ss-only.json"},
+		{"shadowsocks", "hysteria2", "compact-complete-hy2.json"},
+		{"hysteria2", "hysteria2", "compact-complete-hy2-retained.json"},
 	} {
 		receipt, err := compactRunCompleteCase(ctx, lane.middle, lane.final)
 		if err != nil {

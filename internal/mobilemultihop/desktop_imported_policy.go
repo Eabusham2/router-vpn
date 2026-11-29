@@ -70,6 +70,15 @@ type DesktopImportedPolicy struct {
 
 var desktopImportedPolicyError = errors.New("protected desktop imported path requires its complete sealed entry and paired final")
 
+// DesktopLinuxImportedPair describes the transport family implemented by the
+// retained Linux imported lifecycle. This is selection eligibility only; the
+// original constructor, native physical owner and both path proofs still grant
+// admission. Ordinary Vision uses the same captured WG packet lower as SS2022.
+func DesktopLinuxImportedPair(entry, final, entryLayer, finalLayer string) bool {
+	return entry == "wireguard" && (final == "shadowsocks" || final == "reality-vision") &&
+		(entryLayer == "" || entryLayer == "off") && (finalLayer == "" || finalLayer == "off")
+}
+
 func NewDesktopImportedPolicy(original *Controller, sessionID, targetOS string) (*DesktopImportedPolicy, error) {
 	return NewDesktopImportedPolicyWithMTU(original, sessionID, targetOS, 0)
 }
@@ -96,10 +105,11 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 		len(capture.PhysicalRoots) == 0 || len(capture.PhysicalRoots) > 32 {
 		return nil, desktopImportedPolicyError
 	}
-	// Linux initially admits only the packet entry and paired final whose native
-	// retained lifecycle is implemented. Other graphs remain closed at compile.
-	if inputs.targetOS == "linux" && (capture.EntryMode != "wireguard" || capture.ExitMode != "shadowsocks" ||
-		capture.EntryStartLayer != "" || capture.ExitStartLayer != "") {
+	// The application, sealed compiler and native child share one Linux family
+	// boundary. The final's TCP carrier remains inside the original WG endpoint;
+	// it never becomes a physical exception or an ambient DNS path.
+	if inputs.targetOS == "linux" && !DesktopLinuxImportedPair(capture.EntryMode, capture.ExitMode,
+		capture.EntryStartLayer, capture.ExitStartLayer) {
 		return nil, desktopImportedPolicyError
 	}
 	if inputs.deviceRevision != "" || inputs.deviceFixed != 0 {
@@ -129,6 +139,17 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 		if err != nil || capture.MTUPolicy == "fixed" && inputs.restoredMTU != capture.ConfiguredMTU ||
 			jumbo && (capture.ConfiguredMTU != 9000 || inputs.restoredMTU != capture.ConfiguredMTU) {
 			return nil, desktopImportedPolicyError
+		}
+		if capture.MTUPolicy == "auto" {
+			// A cached value still belongs to the original Auto plan. Replaying
+			// it cannot enlarge the captured TUN budget or packet envelope.
+			plan, err := mobilemtu.NewPlan(original.config, capture.ConfiguredMTU)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := plan.Config(inputs.restoredMTU); err != nil {
+				return nil, err
+			}
 		}
 	}
 	var graph map[string]any

@@ -226,7 +226,7 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                     Libbox.routerNodeChainConnectedPacketSuccessorCandidateMode(originalPlan,prefix);
             if(!responseMode.equals(expected))throw new IllegalStateException("The original candidate measurement purpose changed.");
         }
-        boolean companionInventory=appendSource!=null&&source.appendExecutionDraft()&&"hysteria2".equals(responseMode);
+        boolean companionInventory="hysteria2".equals(responseMode)&&(appendSource==null||source.appendExecutionDraft());
         boolean publicResponse="routed-public-candidate-response".equals(metric);
         if(publicResponse && appendSource==null && (!java.util.List.of("local","server","auto").contains(source.execution) || !source.members.get(source.members.size()-1).imported))throw new IllegalStateException("A public exit response requires the original imported exit.");
         if(!publicResponse&&!"routed-candidate-response".equals(metric)&&!"routed-tcp-connect".equals(metric))throw new IllegalStateException("This prefix has no supported candidate measurement; no score is available.");
@@ -263,8 +263,10 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                     else AndroidNodeChainCapture.requireLiteralImportedSS(candidate);
                 }
                 if(companionInventory) {
-                    if(candidate.imported||!List.of("","off").contains(layer))throw new IllegalStateException("Hysteria2 Server and Compare candidates require paired sources with Start Layer Off.");
+                    if(candidate.imported||!List.of("","off").contains(layer))throw new IllegalStateException("Hysteria2 candidates require paired sources with Start Layer Off.");
                     AndroidNumericAddress.parse(profile.getString("endpoint"));
+                    identitySource=AndroidNodeChainCapture.identityInput(candidate);
+                    if(identitySource.isEmpty())throw new IllegalStateException("The Hysteria2 candidate lost its original paired companion assets.");
                 }
                 input=AndroidNodeChainCapture.memberInput(candidate,measuredMode(candidate),profile);
                 boolean supported;
@@ -276,6 +278,7 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                 else if(!responseMode.isEmpty() && prefix<source.members.size()-2)
                     supported=Libbox.routerNodeChainPacketSuccessorCandidateInputSupported(input,responseMode)
                             &&Libbox.routerNodeChainPacketSuccessorCandidateFitsSource(originalPlan,prefix,input);
+                else if(companionInventory)supported=Libbox.routerNodeChainConnectedFinalCandidateFitsSourceWithIdentity(originalPlan,prefix,input,identitySource);
                 else if(!responseMode.isEmpty())supported=Libbox.routerNodeChainConnectedFinalCandidateFitsSource(originalPlan,prefix,input);
                 else if(publicResponse||"routed-candidate-response".equals(measurement))
                     supported=Libbox.routerNodeChainCandidateInputSupportedForMeasurement(input,measurement);
@@ -283,10 +286,6 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                 if(!supported)throw new IllegalStateException("Unsupported original candidate source");
                 // The native validator retains the chosen paired response
                 // carrier or the original imported TCP candidate source.
-                if(companionInventory) {
-                    identitySource=AndroidNodeChainCapture.identityInput(candidate);
-                    if(identitySource.isEmpty())throw new IllegalStateException("The Hysteria2 candidate lost its original paired companion assets.");
-                }
                 if(!identities.add(id))throw new IllegalStateException("Duplicate candidate identity");
                 reason="";
             } catch(Exception unsupported) { input=""; }

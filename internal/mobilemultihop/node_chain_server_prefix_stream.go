@@ -33,8 +33,11 @@ func nodeChainPrefixCapturedMember(node *NodeProfile, identity string, position,
 		if position == 0 {
 			return nodeChainPrefixProxyEntryMember(node, identity)
 		}
-		if node == nil || node.mode != "shadowsocks" {
+		if node == nil || !nodeChainAppendProxyMode(node.mode) {
 			return multihoprelay.NodeChainPrefixMember{}, errNodeChainAppendExecution
+		}
+		if node.mode == "hysteria2" {
+			return nodeChainPrefixHysteriaMember(node, identity, position)
 		}
 		return nodeChainPrefixCapturedMember(node, identity, position, 2)
 	}

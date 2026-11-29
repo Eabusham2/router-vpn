@@ -107,7 +107,7 @@ func wait(t *testing.T, s *Service) Status {
 	t.Helper()
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		if result := status(t, s); result.Complete {
+		if result := status(t, s); result.Complete && result.Drained {
 			return result
 		}
 		time.Sleep(time.Millisecond)
@@ -148,6 +148,18 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 			t.Fatal("private control details leaked")
 		}
 	}
+	read, stop := context.WithCancel(context.Background())
+	stop()
+	var unavailable Status
+	if err := json.Unmarshal([]byte(s.StatusContextJSON(read)), &unavailable); err != nil {
+		t.Fatal(err)
+	}
+	if unavailable.Request != id || unavailable.Stage != "observing" || unavailable.Complete || unavailable.Drained || len(unavailable.Results) != 0 {
+		t.Fatal("expired reader published an unobserved result", unavailable)
+	}
+	if fresh := status(t, s); !fresh.Complete || !fresh.Drained || fresh.Stage != "complete" || len(fresh.Results) != 2 {
+		t.Fatal("expired reader destroyed the original completed measurement", fresh)
+	}
 	engine.mu.Lock()
 	engine.generation = "different-original-owner"
 	engine.mu.Unlock()
@@ -173,10 +185,14 @@ func TestFailedPrivateTransferNeverBecomesZeroSpeed(t *testing.T) {
 
 type heldCandidateTestEngine struct {
 	*testEngine
-	held atomic.Bool
+	held, blockObservation atomic.Bool
 }
 
 func (e *heldCandidateTestEngine) IdentityContext(ctx context.Context) (string, error) {
+	if e.blockObservation.Load() {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
 	return e.Identity(), ctx.Err()
 }
 func (e *heldCandidateTestEngine) VerifyMeasurement(ctx context.Context) error { return ctx.Err() }
@@ -188,12 +204,21 @@ func (e *heldCandidateTestEngine) BeginMeasurementContext(ctx context.Context) (
 }
 
 type heldCandidateResponse struct {
-	attempts         int
-	entered, release chan struct{}
+	attempts            int
+	entered, release    chan struct{}
+	responding, proceed chan struct{}
 }
 
 func (r *heldCandidateResponse) Respond(ctx context.Context, complete func() error) error {
 	r.attempts++
+	if r.attempts == 1 && r.responding != nil {
+		close(r.responding)
+		select {
+		case <-r.proceed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return errors.Join(ctx.Err(), complete())
 }
 func (r *heldCandidateResponse) Close() error {
@@ -204,7 +229,7 @@ func (r *heldCandidateResponse) Close() error {
 
 func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) {
 	engine := &heldCandidateTestEngine{testEngine: &testEngine{generation: "original"}}
-	run := &heldCandidateResponse{entered: make(chan struct{}), release: make(chan struct{})}
+	run := &heldCandidateResponse{entered: make(chan struct{}), release: make(chan struct{}), responding: make(chan struct{}), proceed: make(chan struct{})}
 	target := CandidateTarget{ID: "replacement", SourceSHA256: strings.Repeat("1", 64), Address: "192.0.2.17:51820"}
 	prefix := CandidatePrefix{ID: "entry", Tag: "routervpn-chain-0-123456789abc-node-123456789abc", CaptureSHA256: strings.Repeat("2", 64)}
 	service, err := NewCapturedResponseRunContext(context.Background(), engine, prefix, []CandidateTarget{target}, CandidateInventoryBytes,
@@ -228,6 +253,23 @@ func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) 
 	id := strings.Repeat("3", 32)
 	if err := service.Start(id, target.ID); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case <-run.responding:
+	case <-time.After(3 * time.Second):
+		t.Fatal("candidate did not start its original response")
+	}
+	engine.blockObservation.Store(true)
+	read, stop := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	var unavailable CandidateStatus
+	readErr := json.Unmarshal([]byte(service.StatusContextJSON(read)), &unavailable)
+	deadline := read.Err()
+	stop()
+	engine.blockObservation.Store(false)
+	close(run.proceed)
+	if readErr != nil || !errors.Is(deadline, context.DeadlineExceeded) || unavailable.Request != id ||
+		unavailable.Stage != "observing" || unavailable.Complete || unavailable.Drained || len(unavailable.Results) != 0 || !engine.held.Load() {
+		t.Fatal("short status observation retired or published the original response worker", unavailable, readErr, deadline)
 	}
 	select {
 	case <-run.entered:

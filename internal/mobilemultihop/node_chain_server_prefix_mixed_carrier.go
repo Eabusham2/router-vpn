@@ -8,11 +8,24 @@ import (
 	"router-vpn/internal/multihoprelay"
 )
 
-// Families4/5/6 retain separate real UDP ownership for an actual SS-root
-// suffix. Ordinary schema2 keeps its original TCP-only contract.
+// Families4/5/6 and family7 with retained or candidate HY2 retain separate real
+// UDP ownership for an actual SS-root suffix. SS-only sources stay TCP-only.
 func (s *NodeChainServerPrefixSession) mixedStreamRoot() bool {
-	return s != nil && s.policy != nil && (s.policy.record.Schema == 4 || s.policy.record.Schema == 5 || s.policy.record.Schema == 6) &&
+	return s != nil && s.policy != nil && (s.policy.record.Schema == 4 || s.policy.record.Schema == 5 || s.policy.record.Schema == 6 ||
+		s.policy.record.Schema == 7 && (nodeChainPrefixHasHysteriaCandidates(s.policy.record) || s.policy.proxyEntryHysteriaSuffix())) &&
 		len(s.policy.nodes) > 0 && s.policy.nodes[0] != nil && s.policy.nodes[0].mode == "shadowsocks"
+}
+
+func (p *NodeChainServerPrefixPolicy) proxyEntryHysteriaSuffix() bool {
+	if p == nil || p.record.Schema != 7 {
+		return false
+	}
+	for _, node := range p.nodes {
+		if node != nil && node.mode == "hysteria2" {
+			return true
+		}
+	}
+	return false
 }
 
 func nodeChainPrefixStreamUDPPhysical(node *NodeProfile) (PhysicalEgress, error) {
@@ -105,7 +118,8 @@ func (s *NodeChainServerPrefixSession) validateMixedStreamPacketBounds() error {
 			physicalPackets++
 		}
 	}
-	if physicalPackets == 0 && !nodeChainPrefixHasPacketCandidates(s.policy.record) && s.policy.record.Schema != 5 && s.policy.record.Schema != 6 {
+	if physicalPackets == 0 && !nodeChainPrefixHasPacketCandidates(s.policy.record) && s.policy.record.Schema != 5 && s.policy.record.Schema != 6 &&
+		!nodeChainPrefixHasHysteriaCandidates(s.policy.record) && !s.policy.proxyEntryHysteriaSuffix() {
 		return nodeChainServerCarrierError
 	}
 	return nil

@@ -178,7 +178,7 @@ final class AndroidViaEntryLatencyProbe {
             job.values=AndroidViaEntryPathMeter.measure(job.entry,wireGuard,job.candidates,job.samples,io,job.sources.imported);
             checkJob(job);job.sources.requireCurrent();
         }catch(Throwable error){job.failure=error;job.values=Collections.emptyList();}
-        finally{AndroidViaEntryProbeIO io=job.io;if(io!=null)io.drain();stop(job);}
+        finally{stop(job);}
     }
 
     private void checkJob(Job job)throws Exception{
@@ -188,8 +188,14 @@ final class AndroidViaEntryLatencyProbe {
 
     private void stop(Job job){
         synchronized(job){if(active!=job||job.stopping)return;job.stopping=true;job.cleanupFailed=false;}
-        progress(job,"Candidate sockets drained; disconnecting only the captured temporary entry…");
         try{
+            AndroidViaEntryProbeIO io=job.io;
+            if(io!=null){
+                io.drain();
+                if(io.failure()!=null){job.failure=io.failure();job.values=Collections.emptyList();}
+                if(job.io==io)job.io=null;
+            }
+            progress(job,"Candidate sockets drained; disconnecting only the captured temporary entry…");
             job.session.disconnect((state,message,error)->{
                 if(error instanceof NativeWireGuardController.SessionReplaced){finish(job,null,error);return;}
                 if(error!=null||state!=Tunnel.State.DOWN){
@@ -206,8 +212,8 @@ final class AndroidViaEntryLatencyProbe {
                 }catch(Throwable invalid){finish(job,null,invalid);}
             });
         }catch(Throwable error){
-            synchronized(job){job.stopping=false;job.cleanupFailed=true;job.failure=error;}
-            progress(job,"Temporary entry cleanup is still owned. Cancel retries its teardown.");
+            synchronized(job){job.stopping=false;job.cleanupFailed=true;job.failure=error;job.values=Collections.emptyList();}
+            progress(job,"Temporary sockets or entry cleanup are still owned. Cancel retries their original teardown.");
         }
     }
 

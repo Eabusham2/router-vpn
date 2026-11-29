@@ -120,20 +120,36 @@ func desktopWindowsProtectionReadRequest(ctx context.Context, scope []byte, prep
 		return snapshot, err
 	}
 	if prepared != nil {
-		// A handoff may retire only its old protection while this exact new
-		// native owner has a complete deny baseline and no active socket or
-		// TUN permits. A retained, preparing, changed or unknown state is not
-		// evidence of this barrier, even if ordinary status says Active.
+		// Both observations require the exact accepted target and its live
+		// session lock. Ordinary status or a matching policy name alone must
+		// never authorize either the handoff or a running health proof.
 		if lock == nil || baseline == nil || activeCapture != prepared.capture || baseline.capture != prepared.capture ||
 			baseline.options.KillSwitchPolicy != prepared.policy {
-			return snapshot, errors.New("Windows prepared protection differs from the captured handoff owner")
+			return snapshot, errors.New("Windows protection differs from the captured native owner")
 		}
 		digest := sha256.Sum256(baseline.metadata)
 		if hex.EncodeToString(digest[:]) != prepared.baselineSHA256 {
-			return snapshot, errors.New("Windows prepared protection changed its complete captured baseline")
+			return snapshot, errors.New("Windows protection changed its complete captured baseline")
 		}
-		if err := engine.assertCompleteWithEmptySublayer(baseline.sublayer, baseline.baseline, &lockKey); err != nil {
-			return snapshot, err
+		if prepared.running {
+			// The native owner retains every dynamic socket/TUN rule under
+			// its gate and checks that complete inventory. This independent
+			// read proves the unchanged persistent rules and empty lock; it
+			// must not mistake legitimate live permits for a closed handoff.
+			if err := engine.AssertComplete(lockKey, nil); err != nil {
+				return snapshot, err
+			}
+			for _, rule := range baseline.baseline {
+				if err := engine.Assert(rule); err != nil {
+					return snapshot, err
+				}
+			}
+		} else {
+			// Handoff still requires the complete baseline-only set: no
+			// TUN or socket permit may exist before old protection retires.
+			if err := engine.assertCompleteWithEmptySublayer(baseline.sublayer, baseline.baseline, &lockKey); err != nil {
+				return snapshot, err
+			}
 		}
 	}
 	snapshot = DesktopWindowsProtectionSnapshot{Schema: 1, Policy: "off", Phase: "off"}

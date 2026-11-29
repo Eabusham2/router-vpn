@@ -120,11 +120,18 @@ func desktopConnectedHysteriaWGFinalMembers(members []desktopNodeChainMember, ex
 		desktopPairedLocalCandidateMembers(members, execution, candidate)
 }
 
+func desktopConnectedPairedHysteriaFinalMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
+	return mode == "hysteria2" && len(members) >= 2 && position == len(members)-2 &&
+		members[len(members)-1].Mode == "hysteria2" &&
+		desktopPairedLocalCandidateMembers(members, execution, candidate)
+}
+
 // Packet successor proposals retain every original suffix member. This source
 // classifier grants no native or dormant measurement authority.
 func desktopConnectedResponseMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
 	if desktopFinalResponseMembers(members, execution, position, candidate, mode) ||
-		desktopConnectedHysteriaWGFinalMembers(members, execution, position, candidate, mode) {
+		desktopConnectedHysteriaWGFinalMembers(members, execution, position, candidate, mode) ||
+		desktopConnectedPairedHysteriaFinalMembers(members, execution, position, candidate, mode) {
 		return true
 	}
 	return execution == "local" && desktopPacketResponseMembers(members, position, candidate, mode)
@@ -390,11 +397,11 @@ func (q *orderedCandidateAppendRequest) validate() error {
 		// This checks only public row order. The original captured source
 		// still proves every member is paired, literal, Off and current.
 		if q.Nodes[0].Mode == "shadowsocks" || q.Nodes[0].Mode == "hysteria2" {
-			if q.NextMode != "shadowsocks" {
+			if q.NextMode != "shadowsocks" && q.NextMode != "hysteria2" {
 				return bad
 			}
-			for position, node := range q.Nodes {
-				if position > 0 && node.Mode != "shadowsocks" {
+			for _, node := range q.Nodes {
+				if node.Mode != "shadowsocks" && node.Mode != "hysteria2" {
 					return bad
 				}
 			}

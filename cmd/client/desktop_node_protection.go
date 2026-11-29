@@ -19,6 +19,7 @@ type desktopNodeProtectionBackend struct {
 	bootstrap          func(context.Context, string) (desktopNodeRecoveryBackend, error)
 	read               func(context.Context, *mobiletor.DesktopWindowsProtectionTarget) error
 	prepared           func(context.Context, mobiletor.DesktopWindowsProtectionTarget) error
+	running            func(context.Context, mobiletor.DesktopWindowsProtectionTarget) error
 	release            func(context.Context, mobiletor.DesktopWindowsProtectionTarget) (desktopNodeProtectionRelease, error)
 	recover            func(context.Context, mobiletor.DesktopWindowsProtectionTarget) (desktopNodeProtectionRelease, error)
 	releaseWithBarrier func(context.Context, mobiletor.DesktopWindowsProtectionTarget, mobiletor.DesktopWindowsProtectionCommitBarrier) (desktopNodeProtectionRelease, error)

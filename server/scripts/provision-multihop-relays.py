@@ -847,7 +847,7 @@ def node_chain_prefix_source_fields(source):
     fields = set(PREFIX_SOURCE_FIELDS)
     if source['schema'] == 3 or source['schema'] in (4, 6) and 'packet_candidate_pairs' in source:
         fields.add('packet_candidate_pairs')
-    if source['schema'] in (5, 6) and 'hysteria_candidate_pairs' in source:
+    if source['schema'] in (5, 6, 7) and 'hysteria_candidate_pairs' in source:
         fields.add('hysteria_candidate_pairs')
     return fields
 
@@ -882,7 +882,7 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
     packet_modes = ('wg', 'awg2-fast', 'awg2-strong')
     mode = candidates[0].get('mode')
     pair_name = ('packet_candidate_pairs' if schema in (3, 4, 6) and mode in packet_modes else
-                 'hysteria_candidate_pairs' if schema in (5, 6) and mode == 'hysteria2' else None)
+                 'hysteria_candidate_pairs' if schema in (5, 6, 7) and mode == 'hysteria2' else None)
     extra = {pair_name} if pair_name else set()
     descriptor_fields = {'schema', 'purpose', 'source_sha256', 'entry_node_id', 'entry_peer_addresses', 'local_prefix', 'members', 'candidates'}
     if set(source) != PREFIX_SOURCE_FIELDS | extra or set(reference) != descriptor_fields | extra:
@@ -925,7 +925,7 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
                         not public(member['server_public_key']) or member['client_public_key'] == member['server_public_key']):
                     raise bad
             elif (position == 0 and schema != 7 or member.get('mode') not in ('shadowsocks', 'hysteria2') or
-                    member['mode'] == 'hysteria2' and schema not in (5, 6) and not (schema == 7 and position == 0) or set(member) != stream_fields or
+                    member['mode'] == 'hysteria2' and schema not in (5, 6, 7) or set(member) != stream_fields or
                     member['client_public_key'] != '' or member['server_public_key'] != '' or
                     not all(digest(member[key]) for key in ('transport_sha256', 'companion_sha256')) or
                     not all(public(member[key]) for key in ('companion_client_public_key', 'companion_server_public_key')) or
@@ -953,8 +953,8 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
         if mode not in packet_modes and not any(value in packet_modes for value in modes[modes.index('hysteria2') + 1:]):
             raise bad
     else:
-        if (schema != 7 or mode != 'shadowsocks' or modes[0] not in ('shadowsocks', 'hysteria2') or
-                any(value != 'shadowsocks' for value in modes[1:]) or
+        if (schema != 7 or mode not in ('shadowsocks', 'hysteria2') or modes[0] not in ('shadowsocks', 'hysteria2') or
+                any(value not in ('shadowsocks', 'hysteria2') for value in modes[1:]) or
                 len(source['entry_peer_addresses']) != 1):
             raise bad
     for position, member in enumerate(members, 1):
@@ -1156,7 +1156,7 @@ def compile_node_chain_prefix_plan(path, node):
             if not isinstance(member, dict) or set(member) != {'paired', 'server_peer'}:
                 raise bad
             resolved['members'].append(dict(paired=selection(member['paired']), server_peer=selection(member['server_peer'], True)))
-        paired_candidates = plan['schema'] == 3 or (plan['schema'] in (4, 5, 6) and
+        paired_candidates = plan['schema'] == 3 or (plan['schema'] in (4, 5, 6, 7) and
                             isinstance(plan['candidates'][0], dict) and set(plan['candidates'][0]) == {'paired', 'server_peer'})
         if paired_candidates:
             for value in plan['candidates']:
@@ -1455,8 +1455,8 @@ def compiled_node_chain_prefix_catalog(raw, node, original=None):
                 not isinstance(pair['paired'], dict) or not isinstance(pair['server_peer'], dict) or
                 set(pair['server_peer']) != {'bundle', 'profile_id'}):
             raise bad
-    if source['schema'] == 2 and (source['entry'].get('mode') != 'shadowsocks' or
-            any(pair['paired'].get('mode') != 'shadowsocks' for pair in source['pairs'])):
+    if source['schema'] == 2 and (source['entry'].get('mode') not in ('shadowsocks', 'hysteria2') or
+            any(pair['paired'].get('mode') not in ('shadowsocks', 'hysteria2') for pair in source['pairs'])):
         raise bad
     domain = ('routervpn-node-chain-prefix-selection-catalog-v' + str(source['schema']) + '\x00').encode('ascii')
     digest = hashlib.sha256(domain + body).hexdigest()

@@ -54,6 +54,19 @@ COMPLETE_SS_ONLY_CASE_CONTRACT = {
     "case": "wg_ss_ss_complete_local", "receipt": "compact-complete-ss-only.json",
     "modes": ["wg", "shadowsocks", "shadowsocks"],
 }
+
+COMPLETE_HY2_CASE_CONTRACT = {
+    **COMPLETE_CASE_CONTRACT,
+    "case": "wg_ss_hysteria_complete_local", "receipt": "compact-complete-hy2.json",
+    "modes": ["wg", "shadowsocks", "hysteria2"],
+    "connected_candidate": {"prefix_position": 1, "candidate_mode": "hysteria2", "samples": 50},
+}
+COMPLETE_HY2_RETAINED_CASE_CONTRACT = {
+    **COMPLETE_HY2_CASE_CONTRACT,
+    "case": "wg_hysteria_hysteria_complete_local", "receipt": "compact-complete-hy2-retained.json",
+    "modes": ["wg", "hysteria2", "hysteria2"],
+}
+
 COMPLETE_SCOPE = "common complete Local native engine; separate from desktop controller qualification"
 TAGS = "with_wireguard,with_gvisor,with_quic,with_utls,with_openvpn,with_purego,routervpn_native_pq"
 NATIVE_LIMITS = {"GOMAXPROCS": "1", "GOGC": "40", "GOMEMLIMIT": "256MiB",
@@ -706,7 +719,9 @@ def compile_native(plan_path, plan_sha):
                 "Projection does not bind the original PQ archive and compiler environment")
         require(decode(projection_raw).get("complete_case_contract") == COMPLETE_CASE_CONTRACT
                 and decode(projection_raw).get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT
-                and decode(projection_raw).get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT,
+                and decode(projection_raw).get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT
+                and decode(projection_raw).get("complete_hy2_case_contract") == COMPLETE_HY2_CASE_CONTRACT
+                and decode(projection_raw).get("complete_hy2_retained_case_contract") == COMPLETE_HY2_RETAINED_CASE_CONTRACT,
                 "The fixed complete Local projection contracts differ")
         native_before = preparation.native_source_map(core)
         require(native_before == decode(projection_raw)["native_source_files"],
@@ -836,6 +851,8 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
             "The mandatory complete Local receipt is missing or exceeds its bound")
     value = decode(raw)
     packet_candidate = contract["modes"][-1] == "wg"
+    hysteria_candidate = contract["modes"][-1] == "hysteria2"
+    udp_candidate = packet_candidate or hysteria_candidate
     def fields(row, names, label):
         require(isinstance(row, dict) and set(row) == set(names.split()),
                 "Complete Local " + label + " fields differ")
@@ -877,11 +894,11 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
                 "Complete Local proof does not match its actual paired source")
     require(all(len({proof[key] for proof in proofs}) == 3 for key in ("node_id", "source_sha256", "tag")),
             "Complete Local sources or node identities are not distinct")
-    endpoint_field = "packet_endpoint" if packet_candidate else "stream_endpoint"
+    endpoint_field = "packet_endpoint" if udp_candidate else "stream_endpoint"
     candidate = fields(value["connected_candidate"], "measurement profile_id node_id source_sha256 api " + endpoint_field + " "
                        "before after path_before path_after authenticated_responses original_final_id "
                        "original_final_source_sha256 closed", "connected candidate")
-    require(candidate["profile_id"] == ("complete-wg-candidate" if packet_candidate else "complete-ss-candidate") and hexsha(candidate["node_id"])
+    require(candidate["profile_id"] == ("complete-wg-candidate" if packet_candidate else "complete-hy2-candidate" if hysteria_candidate else "complete-ss-candidate") and hexsha(candidate["node_id"])
             and candidate["node_id"] not in {proof["node_id"] for proof in proofs}
             and hexsha(candidate["source_sha256"])
             and candidate["source_sha256"] not in {proof["source_sha256"] for proof in proofs}
@@ -908,7 +925,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
             and type(candidate_measurement["measurement_holds"]) is int and candidate_measurement["measurement_holds"] == 0,
             "Connected candidate original plan, request or service join differs")
     metadata = fields(candidate_measurement["metadata"], "schema capture_sha256 prefix_position prefix_id "
-                      "source_sha256 config_sha256 targets measurement" + (" candidate_mode" if packet_candidate else ""),
+                      "source_sha256 config_sha256 targets measurement" + (" candidate_mode" if udp_candidate else ""),
                       "connected candidate metadata")
     require(type(metadata["schema"]) is int and metadata["schema"] == 1 and hexsha(metadata["capture_sha256"])
             and type(metadata["prefix_position"]) is int and metadata["prefix_position"] == 1
@@ -1050,37 +1067,45 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
     latency(benchmark["distribution"], 50)
     require(benchmark["distribution"]["min_ms"] <= benchmark["trimmed_mean_ms"] <= benchmark["distribution"]["max_ms"],
             "Connected candidate trimmed mean is outside its actual distribution")
-    if packet_candidate:
+    if udp_candidate:
         native = fields(candidate_measurement["native"], "schema owners sockets joined", "connected candidate native observation")
+        owner_count = 50 if hysteria_candidate else 1
+        owner_streams = 1 if hysteria_candidate else 50
+        owner_kind = "hysteria2" if hysteria_candidate else "packet"
         require(type(native["schema"]) is int and native["schema"] == 1 and native["joined"] is True
-                and isinstance(native["owners"], list) and len(native["owners"]) == 1
-                and isinstance(native["sockets"], list) and len(native["sockets"]) > 0,
-                "Connected candidate original native owner or sockets did not join")
-        owner = fields(native["owners"][0], "id kind role candidate_id candidate_source_sha256 options_sha256 pair_sha256 "
-                       "compare_pair factory_returned closed identity_changed private_streams public_streams failed_streams",
-                       "connected candidate native owner")
-        require(type(owner["id"]) is int and owner["id"] == 1 and owner["kind"] == "packet"
-                and owner["role"] == "connected-local" and owner["candidate_id"] == candidate["profile_id"]
-                and owner["candidate_source_sha256"] == candidate["source_sha256"] and hexsha(owner["options_sha256"])
-                and owner["pair_sha256"] == "" and owner["compare_pair"] is False
-                and owner["factory_returned"] is True and owner["closed"] is True and owner["identity_changed"] is False
-                and type(owner["private_streams"]) is int and owner["private_streams"] == 50
-                and type(owner["public_streams"]) is int and owner["public_streams"] == 0
-                and type(owner["failed_streams"]) is int and owner["failed_streams"] == 0,
-                "Connected candidate native owner is not the original joined private packet operation")
+                and isinstance(native["owners"], list) and len(native["owners"]) == owner_count
+                and isinstance(native["sockets"], list) and len(native["sockets"]) >= owner_count,
+                "Connected candidate original native owners or sockets did not join")
+        for index, owner in enumerate(native["owners"], 1):
+            fields(owner, "id kind role candidate_id candidate_source_sha256 options_sha256 pair_sha256 "
+                   "compare_pair factory_returned closed identity_changed private_streams public_streams failed_streams",
+                   "connected candidate native owner")
+            require(type(owner["id"]) is int and owner["id"] == index and owner["kind"] == owner_kind
+                    and owner["role"] == "connected-local" and owner["candidate_id"] == candidate["profile_id"]
+                    and owner["candidate_source_sha256"] == candidate["source_sha256"] and hexsha(owner["options_sha256"])
+                    and owner["pair_sha256"] == "" and owner["compare_pair"] is False
+                    and owner["factory_returned"] is True and owner["closed"] is True and owner["identity_changed"] is False
+                    and type(owner["private_streams"]) is int and owner["private_streams"] == owner_streams
+                    and type(owner["public_streams"]) is int and owner["public_streams"] == 0
+                    and type(owner["failed_streams"]) is int and owner["failed_streams"] == 0,
+                    "Connected candidate native owner is not the original joined private operation")
+        require(len({owner["options_sha256"] for owner in native["owners"]}) == 1,
+                "Connected candidate native samples changed captured transport or TLS options")
         native_totals = {"read": 0, "write": 0}
+        owner_totals = {index: {"read": 0, "write": 0} for index in range(1, owner_count + 1)}
+        retained_hysteria = [proof["source_sha256"] for proof in proofs[:2] if proof["mode"] == "hysteria2"]
         for index, socket in enumerate(native["sockets"], 1):
             fields(socket, "id owner remote_schema prefix_source_sha256 prefix_config_sha256 retained_hysteria_sources "
                    "closed original_dialer_joined identity_changed successful_read_bytes successful_write_bytes "
                    "maximum_read maximum_write successful_large_reads successful_large_writes", "connected candidate native socket")
-            require(type(socket["id"]) is int and socket["id"] == index and type(socket["owner"]) is int and socket["owner"] == 1
+            require(type(socket["id"]) is int and socket["id"] == index and integer(socket["owner"], 1, owner_count)
                     and type(socket["remote_schema"]) is int and socket["remote_schema"] == 0
                     and socket["prefix_source_sha256"] == value["source_sha256"]
                     and socket["prefix_config_sha256"] == value["config_sha256"]
-                    and socket["retained_hysteria_sources"] == [proofs[1]["source_sha256"]]
+                    and socket["retained_hysteria_sources"] == retained_hysteria
                     and socket["closed"] is True and socket["original_dialer_joined"] is True
                     and socket["identity_changed"] is False,
-                    "Connected candidate socket lost its actual complete source, HY2 prefix or original join")
+                    "Connected candidate socket lost its actual complete source, retained prefix or original join")
             for direction in native_totals:
                 total = socket["successful_" + direction + "_bytes"]
                 maximum = socket["maximum_" + direction]
@@ -1090,9 +1115,11 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
                         and large * 1198 <= total,
                         "Connected candidate original successful socket counters are inconsistent")
                 native_totals[direction] += total
-        require(all(0 < total < (1 << 64) for total in native_totals.values()),
-                "Connected candidate original sockets carried no fresh bytes or overflowed")
-        native_private_streams = owner["private_streams"]
+                owner_totals[socket["owner"]][direction] += total
+        require(all(0 < total < (1 << 64) for total in native_totals.values())
+                and all(0 < total < (1 << 64) for totals in owner_totals.values() for total in totals.values()),
+                "Connected candidate original socket owners carried no fresh bytes or overflowed")
+        native_private_streams = sum(owner["private_streams"] for owner in native["owners"])
     else:
         native = fields(candidate_measurement["native"], "schema owners sockets joined stream_owner streams",
                         "connected Shadowsocks native observation")
@@ -1126,11 +1153,11 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
                     "Connected Shadowsocks original dial, cipher, private exchange or close did not complete")
         native_private_streams = len(native["streams"])
     retirement = fields(value["retirement"], "service_joined measurement_holds chain_joined identity box_joined "
-                        "tun_retired namespace_identity_unchanged network_restored", "retirement")
+                        "tun_retired namespace_identity_unchanged network_restored retired_candidate_rejected", "retirement")
     require(type(retirement["measurement_holds"]) is int and retirement["measurement_holds"] == 0
             and retirement["identity"] == identities[0]
             and all(retirement[key] is True for key in ("service_joined", "chain_joined", "box_joined", "tun_retired",
-                                                        "namespace_identity_unchanged", "network_restored")),
+                                                        "namespace_identity_unchanged", "network_restored", "retired_candidate_rejected")),
             "Original complete service, chain, Box/TUN or network retirement is incomplete")
     snapshots = [value["before"], value["selected"], value["live"], candidate["path_after"], value["closed"]]
     closed_phase = len(snapshots) - 1
@@ -1241,7 +1268,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
             else:
                 expected_targets.update(("tcp/1.1.1.1:443", "tcp/1.0.0.1:443", "udp/" + before["dns"]["address"]))
             if i == 1:
-                expected_targets.add(("udp/" if packet_candidate else "tcp/") + candidate[endpoint_field])
+                expected_targets.add(("udp/" if udp_candidate else "tcp/") + candidate[endpoint_field])
             require(set(targets) == expected_targets and targets == base_peers[i]["allowed_targets"],
                     "Complete Local peer grants differ from the captured next/private/public/DNS tuples")
             flows = peer["flows"]
@@ -1418,7 +1445,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
             "Connected candidate reported response count differs from its original handler/native/service receipts")
     for snapshot, expected in ((live, False), (connected, True)):
         carried = [flow for flow in snapshot["peers"][1]["flows"]
-                   if flow["network"] == ("udp" if packet_candidate else "tcp")
+                   if flow["network"] == ("udp" if udp_candidate else "tcp")
                    and flow["target"] == candidate[endpoint_field]]
         totals = [sum(flow[key] for flow in carried) for key in ("read_bytes", "write_bytes")]
         require(all(total > 0 for total in totals) if expected else all(total == 0 for total in totals),
@@ -2054,6 +2081,12 @@ def runtime_child(plan_path, plan_sha):
         record["complete_ss_only_case"] = complete_receipt(
             read_file(results / "compact-complete-ss-only.json", limit=2 << 20)[0],
             plan["source_head"], plan["projection_sha256"], COMPLETE_SS_ONLY_CASE_CONTRACT)
+        record["complete_hy2_case"] = complete_receipt(
+            read_file(results / "compact-complete-hy2.json", limit=2 << 20)[0],
+            plan["source_head"], plan["projection_sha256"], COMPLETE_HY2_CASE_CONTRACT)
+        record["complete_hy2_retained_case"] = complete_receipt(
+            read_file(results / "compact-complete-hy2-retained.json", limit=2 << 20)[0],
+            plan["source_head"], plan["projection_sha256"], COMPLETE_HY2_RETAINED_CASE_CONTRACT)
         record["compact_final_topology"] = topology()
         require(record["compact_final_topology"] == baseline, "Original compact topology was not restored")
         record["compact_children_joined"] = runtime_children_joined(
@@ -2063,7 +2096,7 @@ def runtime_child(plan_path, plan_sha):
             sets = [row["set"] for row in data["nftables"] if "set" in row]
             require(len(sets) == 1 and sets[0].get("elem", []) == [],
                     "Original compact peer ports remain before PQ admission")
-        # The new phase follows the actual original 18+3 child/group join.
+        # The new phase follows the actual original append and complete child/group join.
         # Its 3600-second parent is inside a separate 3610-second test wait;
         # leave the enclosing owner its own restoration allowance.
         require(time.monotonic() + 3610 + 30 <= runtime_end,
@@ -2456,6 +2489,14 @@ def root_runtime(plan_path, plan_sha):
                                             handoff["source_head"], handoff["projection_sha256"], COMPLETE_SS_ONLY_CASE_CONTRACT)
         require(ns.get("complete_ss_only_case") == complete_ss_only,
                 "Original complete SS-only Local receipt changed after the namespace join")
+        complete_hy2 = complete_receipt(read_file(root / "results/compact-complete-hy2.json", limit=2 << 20)[0],
+                                        handoff["source_head"], handoff["projection_sha256"], COMPLETE_HY2_CASE_CONTRACT)
+        require(ns.get("complete_hy2_case") == complete_hy2,
+                "Original complete HY2 final receipt changed after the namespace join")
+        complete_hy2_retained = complete_receipt(read_file(root / "results/compact-complete-hy2-retained.json", limit=2 << 20)[0],
+                                                 handoff["source_head"], handoff["projection_sha256"], COMPLETE_HY2_RETAINED_CASE_CONTRACT)
+        require(ns.get("complete_hy2_retained_case") == complete_hy2_retained,
+                "Original complete retained-HY2 final receipt changed after the namespace join")
         input_raw, input_info = read_file(root / "results/pq-inputs.json", limit=4 << 20)
         tools_raw, _ = read_file(root / "results/pq-tools.json", limit=65536)
         admission = pq_admission(input_raw, tools_raw, info_record(input_info),
@@ -2472,7 +2513,8 @@ def root_runtime(plan_path, plan_sha):
         require([namespace_identity("/proc/self/ns/net"), namespace_identity("/proc/self/ns/mnt")] == host_ids,
                 "The privileged supervisor namespace changed")
         result.update(passed=True, runtime_qualified=True, totals=totals, complete_case=complete, complete_ss_case=complete_ss,
-                      complete_ss_only_case=complete_ss_only, pq_phase=pq,
+                      complete_ss_only_case=complete_ss_only, complete_hy2_case=complete_hy2,
+                      complete_hy2_retained_case=complete_hy2_retained, pq_phase=pq,
                       namespace_result_sha256=sha(ns_raw), namespace_users=users,
                       original_root_join_sha256=sha(read_file(root / "runtime-owner/original-compiler-join.json")[0]),
                       original_supervisor_namespace_unchanged=True)
@@ -2617,6 +2659,7 @@ NATIVE_FILES = {
     "runtime/results/pq-inputs.json", "runtime/results/pq-tools.json", "runtime/results/compact-pq.json",
     "runtime/results/compact-cases.jsonl", "runtime/results/compact-complete.json",
     "runtime/results/compact-complete-ss.json", "runtime/results/compact-complete-ss-only.json",
+    "runtime/results/compact-complete-hy2.json", "runtime/results/compact-complete-hy2-retained.json",
     "runtime/results/namespace-result.json",
 } | {"peer/" + name for name in PEER_METADATA}
 
@@ -2694,7 +2737,9 @@ def verify_payload(output, commit, owner):
             "Original native PQ compilation is not bound to the captured static archive")
     require(projection_record.get("complete_case_contract") == COMPLETE_CASE_CONTRACT
             and projection_record.get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT
-            and projection_record.get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT,
+            and projection_record.get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT
+            and projection_record.get("complete_hy2_case_contract") == COMPLETE_HY2_CASE_CONTRACT
+            and projection_record.get("complete_hy2_retained_case_contract") == COMPLETE_HY2_RETAINED_CASE_CONTRACT,
             "The verified projection lacks the fixed complete Local contracts")
     require(compiler.get("purpose") == "native-prefix-qualification-compile"
             and compiler.get("status") == "passed" and compiler.get("runtime_qualified") is False
@@ -2856,6 +2901,14 @@ def verify_payload(output, commit, owner):
                                         COMPLETE_SS_ONLY_CASE_CONTRACT)
     require(runtime.get("complete_ss_only_case") == ns.get("complete_ss_only_case") == complete_ss_only,
             "Original complete SS-only Local receipt/hash differs across runtime and namespace joins")
+    complete_hy2 = complete_receipt(raw["runtime/results/compact-complete-hy2.json"], commit, projection,
+                                    COMPLETE_HY2_CASE_CONTRACT)
+    require(runtime.get("complete_hy2_case") == ns.get("complete_hy2_case") == complete_hy2,
+            "Original complete HY2 final receipt/hash differs across runtime and namespace joins")
+    complete_hy2_retained = complete_receipt(raw["runtime/results/compact-complete-hy2-retained.json"], commit, projection,
+                                             COMPLETE_HY2_RETAINED_CASE_CONTRACT)
+    require(runtime.get("complete_hy2_retained_case") == ns.get("complete_hy2_retained_case") == complete_hy2_retained,
+            "Original complete retained-HY2 final receipt/hash differs across runtime and namespace joins")
     sudo = decode(raw["sudo-join.json"])
     require(sudo.get("purpose") == "native-prefix-privileged-handoff"
             and sudo.get("status") == "passed" and sudo.get("failure") is None
@@ -2886,7 +2939,8 @@ def verify_payload(output, commit, owner):
             "status": "passed", "runtime_qualified": True, "source_commit": commit,
             "source_tree": tree["source_tree"], "ci": ci, "projection_sha256": projection,
             "totals": totals, "complete_case": complete, "complete_ss_case": complete_ss,
-            "complete_ss_only_case": complete_ss_only, "pq_phase": pq,
+            "complete_ss_only_case": complete_ss_only, "complete_hy2_case": complete_hy2,
+            "complete_hy2_retained_case": complete_hy2_retained, "pq_phase": pq,
             "scope": "Fixed native prefix Server/Compare and complete Local matrix, then six actual two-epoch PQ/MAX rows in owned Linux namespaces; excludes RP-loss expiry",
             "historical_process_or_inode_claim": False,
             "identity_scope": "Actual original CI compile/root-runtime identities; artifact copies are evidence only."}

@@ -494,7 +494,8 @@ func orderedCandidateProposalForExecutionWithMode(members []desktopNodeChainMemb
 	packetResponse := candidateMode != ""
 	publicResponse := desktopPublicCandidateMembers(members, requested, position) && desktopNodeChainImportedExecutionMiddle(candidate)
 	typedFinal := desktopTypedFinalResponseMembers(members, requested, position)
-	pairedLocal := candidateMode == "" && desktopPairedLocalCandidateMembers(members, requested, candidate)
+	pairedLocal := candidateMode == "" && desktopPairedLocalCandidateMembers(members, requested, candidate) ||
+		desktopConnectedPairedHysteriaFinalMembers(members, requested, position, candidate, candidateMode)
 	pairedStream := pairedLocal && position >= 0 && position < len(members)-1 &&
 		(members[position].Mode == "shadowsocks" || members[position].Mode == "hysteria2")
 	if len(members) < 2 || (len(members) > common.MultihopMaximumNodes && !pairedLocal && !common.ExtendedLocalMultihopSelection(nodeChainSelectedReferences(members)) && !common.ExtendedAWGSelectedMultihopSelection(nodeChainSelectedReferences(members)) && !((requested == "local" || packetResponse) && (common.ExtendedPairedLocalMultihopSelection(nodeChainSelectedReferences(members)) || common.ExtendedMixedLocalPacketCount(nodeChainSelectedReferences(members)) > 0))) || position < 0 || position >= len(members)-1 || !(packetResponse || mobilemultihop.NodeChainPrefixMode(members[position].Mode) || publicResponse || (requested == "local" || desktopSelectedResponseProposal(members, requested, position, candidate)) && (members[position].Mode == "shadowsocks" || typedFinal || pairedStream) && candidate.External == nil) || !validDesktopOrderedExecution(requested) {

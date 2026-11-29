@@ -44,6 +44,7 @@ final class AndroidModeOrchestrator {
     private volatile boolean running, stopping;
     private boolean revalidationStopping;
     private volatile Thread selectionWorker;
+    private volatile AndroidViaEntryProbeIO selectionProof;
     private volatile String activeSource;
     private volatile Candidate current;
     private AndroidDeviceMTU selectionDeviceMTU;
@@ -56,9 +57,9 @@ final class AndroidModeOrchestrator {
     }
 
     AndroidModeOrchestrator(Context context,NativeWireGuardController wg,NativeAmneziaWGController awg,NativeSingBoxController sing,NativeXrayController xray){this.context=context.getApplicationContext();this.wg=wg;this.awg=awg;this.sing=sing;this.xray=xray;}
-    boolean isRunning(){return running||stopping;}
-    boolean isActive(){return current!=null||wg.getState()==Tunnel.State.UP||awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP||runtimeBusy(sing.getState())||runtimeBusy(xray.getState());}
-    void close(){executor.shutdownNow();}
+    boolean isRunning(){return running||stopping||selectionProof!=null;}
+    boolean isActive(){return selectionProof!=null||current!=null||wg.getState()==Tunnel.State.UP||awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP||runtimeBusy(sing.getState())||runtimeBusy(xray.getState());}
+    void close(){AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();executor.shutdownNow();}
 
     void auto(File bundle,boolean smart,Callback cb){run(bundle,smart,null,cb);}
     void startup(File bundle,String mode,String lastRaw,String capturedSource,Callback cb){
@@ -71,7 +72,10 @@ final class AndroidModeOrchestrator {
     void all(File bundle,Callback cb){runAll(bundle,cb);}
     void logical(File bundle,String logicalId,Callback cb){runLogical(bundle,logicalId,cb);}
     synchronized void disconnect(Callback cb){
-        if(stopping){cb.finished(false,"","The captured Router VPN transition is still draining.");return;}
+        if(stopping){
+            if(!revalidationStopping&&selectionProof!=null&&selectionWorker==null){disconnectCaptured(selectionSessionId,cb);return;}
+            cb.finished(false,"","The captured Router VPN transition is still draining.");return;
+        }
         if(running){
             AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
             if(!selectionSessionId.isEmpty()&&selectionSessionId.equals(home.sessionId)){
@@ -175,6 +179,7 @@ final class AndroidModeOrchestrator {
         }
         stopping=true;
         AndroidHomeStateStore.beginPathRevalidation(context,"Stopping the captured temporary Router VPN path and joining its native worker.");
+        AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();
         Thread worker=selectionWorker;if(worker!=null)worker.interrupt();
         executor.execute(()->{
             boolean stopped=false;
@@ -198,7 +203,7 @@ final class AndroidModeOrchestrator {
     }
 
     private synchronized void run(File bundle,boolean smart,List<String>custom,Callback cb,String capturedSource,String lastRaw){
-        if(running||stopping){cb.finished(false,"","Another Android mode selection is already running.");return;}
+        if(running||stopping||selectionProof!=null){cb.finished(false,"","Another Android mode selection or retained proof cleanup is already running.");return;}
         if(capturedSource!=null)try{if(!capturedSource.equals(load(bundle).toString()))throw new IllegalStateException("The captured startup node changed before strategy dispatch.");}
         catch(Exception changed){cb.finished(false,"",safe(changed));return;}
         running=true;
@@ -256,7 +261,7 @@ final class AndroidModeOrchestrator {
 
     private synchronized void runLogical(File bundle,String logicalId,Callback cb){
         if("all".equals(logicalId)){runAll(bundle,cb);return;}
-        if(running||stopping){cb.finished(false,"","Another Android mode selection is already running.");return;}
+        if(running||stopping||selectionProof!=null){cb.finished(false,"","Another Android mode selection or retained proof cleanup is already running.");return;}
         final String activeNodeId=nodeId(bundle);
         running=true;selectionNodeId=activeNodeId;selectionSource=null;
         beginSelection(logicalId,activeNodeId);
@@ -301,7 +306,7 @@ final class AndroidModeOrchestrator {
     }
 
     private synchronized void runAll(File bundle,Callback cb){
-        if(running||stopping){cb.finished(false,"","Another Android mode selection is already running.");return;}
+        if(running||stopping||selectionProof!=null){cb.finished(false,"","Another Android mode selection or retained proof cleanup is already running.");return;}
         final String activeNodeId=nodeId(bundle);
         running=true;selectionNodeId=activeNodeId;selectionSource=null;
         beginSelection("ALL",activeNodeId);
@@ -364,24 +369,45 @@ final class AndroidModeOrchestrator {
         if(!startReason.isEmpty()){cb.progress(c.name+" rejected before launch: "+startReason);return false;}
         // A teardown failure is an operation failure. It must never be caught
         // as an ordinary bad candidate and followed by another live engine.
-        stopCurrent(false);checkSelection();boolean up;
+        stopCurrent(false);checkSelection();boolean up;AndroidTelemetryNetwork capturedNetwork=null;
         try{
-            if(c.kind==Kind.WG)up=startWg(bundle);else if(c.kind==Kind.AWG)up=startAwg(bundle,c.id);else if(c.kind==Kind.XRAY)up=startXray(bundle,c.id);else up=startLibbox(bundle,c.id);
+            if(c.kind==Kind.WG)up=startWg(bundle);else if(c.kind==Kind.AWG)up=startAwg(bundle,c.id);else if(c.kind==Kind.XRAY)up=startXray(bundle,c.id);
+            else{capturedNetwork=startLibbox(bundle,c.id);up=capturedNetwork!=null;}
         }catch(Exception error){
             rethrowCancellation(error);checkedBundle(bundle);
             if(revoked(c))throw new SelectionAbortedException("Android VPN permission was revoked; mode selection stopped.");
             stopCurrent(false);checkedBundle(bundle);
-            cb.progress(c.name+" could not prepare or start its native transport; the failed attempt was stopped.");
+            cb.progress(c.name+" could not prepare or start its native transport ("+AndroidPathProbe.failureSummary(error)+"); the failed attempt was stopped.");
             return false;
         }
         checkedBundle(bundle);
         if(revoked(c))throw new SelectionAbortedException("Android VPN permission was revoked; mode selection stopped.");
         if(!up){cb.progress(c.name+" failed to establish a native VPN TUN.");stopCurrent(false);return false;}
-        boolean proof;try{proof=AndroidPathProbe.prove(bundle,8000);}catch(Exception error){rethrowCancellation(error);checkedBundle(bundle);cb.progress(c.name+" path proof failed.");proof=false;}
+        boolean proof;String proofFailure="response identity did not match";
+        try{
+            if(capturedNetwork==null)proof=AndroidPathProbe.prove(bundle,8000);
+            else{
+                final AndroidTelemetryNetwork retained=capturedNetwork;
+                AndroidViaEntryProbeIO route=new AndroidViaEntryProbeIO(()->{
+                    checkSelection();retained.check();
+                    if(!transportUp(c))throw new IllegalStateException("The original proof transport stopped.");
+                },retained.network::getAllByName,retained.network.getSocketFactory());
+                route.attach();selectionProof=route;
+                try{route.check();proof=AndroidPathProbe.prove(bundle,8000,route);}
+                finally{
+                    boolean interrupted=Thread.currentThread().isInterrupted();
+                    try{
+                        route.drain();
+                        if(selectionProof==route)selectionProof=null;
+                        if(route.failure()!=null)throw route.failure();
+                    }finally{if(interrupted)Thread.currentThread().interrupt();}
+                }
+            }
+        }catch(Exception error){rethrowCancellation(error);checkedBundle(bundle);proofFailure=AndroidPathProbe.failureSummary(error);proof=false;}
         checkedBundle(bundle);
         if(revoked(c))throw new SelectionAbortedException("Android VPN permission was revoked; mode selection stopped.");
         if(!transportUp(c))proof=false;
-        if(!proof){cb.progress(c.name+" did not reach the selected Router VPN health path; rejecting it.");stopCurrent(false);return false;}current=c;return true;
+        if(!proof){cb.progress(c.name+" did not prove the selected Router VPN health path ("+proofFailure+"); rejecting it.");stopCurrent(false);return false;}current=c;return true;
     }
     private boolean startWg(File bundle)throws Exception{CountDownLatch latch=new CountDownLatch(1);final Tunnel.State[]state={Tunnel.State.DOWN};final Throwable[]error={null};wg.connectManaged(bundle,(s,m,e)->{state[0]=s;error[0]=e;latch.countDown();});boolean completed=latch.await(20,TimeUnit.SECONDS);if(error[0]!=null)rethrowCancellation(error[0]);return completed&&error[0]==null&&state[0]==Tunnel.State.UP;}
     private boolean startAwg(File bundle,String rawProfileID)throws Exception{CountDownLatch latch=new CountDownLatch(1);final org.amnezia.awg.backend.Tunnel.State[]state={org.amnezia.awg.backend.Tunnel.State.DOWN};final Throwable[]error={null};awg.connectManaged(bundle,rawProfileID,(s,m,e)->{state[0]=s;error[0]=e;latch.countDown();});boolean completed=latch.await(20,TimeUnit.SECONDS);if(error[0]!=null)rethrowCancellation(error[0]);return completed&&error[0]==null&&state[0]==org.amnezia.awg.backend.Tunnel.State.UP;}
@@ -391,20 +417,31 @@ final class AndroidModeOrchestrator {
         boolean initialKey = java.util.Arrays.asList("wg-pq", "awg2-pq", "max-tls-wg", "max-tls-awg", "max-quic-wg", "max-quic-awg").contains(id);
         return 20_000L + (initialKey ? 30_000L : 0L);
     }
-    private boolean startLibbox(File bundle,String id)throws Exception{
+    private AndroidTelemetryNetwork startLibbox(File bundle,String id)throws Exception{
         NativeSingBoxController.SessionInfo session=sing.prepareSession(bundle,id);
         checkedBundle(bundle);
         final long timeout=TimeUnit.MILLISECONDS.toNanos(libboxStartupTimeoutMillis(id));
         final long started=System.nanoTime();
         sing.start(session);
+        LayeredVpnService.StartupProof captured=null;
         while(System.nanoTime()-started<timeout){
             checkSelection();
+            if(captured!=null)captured.check();
             String state=sing.getState();
-            if("UP".equals(state))return true;
-            if("FAILED".equals(state)||"REVOKED".equals(state))return false;
+            if("UP".equals(state)){
+                if(captured==null)captured=LayeredVpnService.captureStartupProof(session.sessionId,id);
+                AndroidTelemetryNetwork network=captured==null?null:captured.network();
+                checkSelection();
+                if(network!=null){
+                    network.check();
+                    if(System.nanoTime()-started>=timeout)break;
+                    return network;
+                }
+            }
+            if("FAILED".equals(state)||"REVOKED".equals(state))return null;
             Thread.sleep(200);
         }
-        return false;
+        throw new java.util.concurrent.TimeoutException("The original VPN Network was not ready within the native startup bound.");
     }
     private boolean startXray(File bundle,String id)throws Exception{NativeXrayController.SessionInfo session=xray.prepareSession(bundle,id);checkedBundle(bundle);xray.start(session);long end=System.currentTimeMillis()+25000L;while(System.currentTimeMillis()<end){checkSelection();String s=xray.getState();if("UP".equals(s))return true;if("FAILED".equals(s)||"REVOKED".equals(s))return false;Thread.sleep(200);}return false;}
 
@@ -412,6 +449,7 @@ final class AndroidModeOrchestrator {
     private boolean transportUp(Candidate c){if(c.kind==Kind.WG)return wg.getState()==Tunnel.State.UP;if(c.kind==Kind.AWG)return awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP;return"UP".equals(c.kind==Kind.XRAY?xray.getState():sing.getState());}
     private static void rethrowCancellation(Throwable error)throws Exception{
         for(int depth=0;error!=null&&depth<16;depth++,error=error.getCause()){
+            if(error instanceof AndroidViaEntryProbeIO.RetirementException)throw(AndroidViaEntryProbeIO.RetirementException)error;
             if(error instanceof InterruptedException){Thread.currentThread().interrupt();throw new InterruptedException("Android mode selection was interrupted.");}
             if(error instanceof SelectionAbortedException)throw(SelectionAbortedException)error;
             if(error instanceof CancellationException||error instanceof SecurityException)throw new SelectionAbortedException("Android mode selection was cancelled or VPN permission was lost.");
@@ -457,6 +495,13 @@ final class AndroidModeOrchestrator {
     }
 
     private void stopCurrent(boolean clearHomeState)throws Exception{
+        AndroidViaEntryProbeIO proof=selectionProof;
+        if(proof!=null){
+            // Native teardown and another candidate must wait for this exact
+            // proof worker and every socket whose earlier Close failed.
+            proof.drain();
+            if(selectionProof==proof)selectionProof=null;
+        }
         Candidate c=current;
         if(c==null){
             if(wg.getState()==Tunnel.State.UP)stopWg();
