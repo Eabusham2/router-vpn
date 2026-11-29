@@ -2,6 +2,12 @@ name: Router VPN Release
 
 on:
   workflow_dispatch:
+    inputs:
+      isolated_macos:
+        description: 'Use dedicated isolated self-hosted macOS ARM64 and X64 runners for real VPN qualification'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -824,7 +830,10 @@ jobs:
   macos:
     needs: native-runtimes
     name: macOS native AppKit amd64 + arm64
-    runs-on: macos-15
+    runs-on: ${{ fromJSON(inputs.isolated_macos && '["self-hosted","macOS","ARM64","routervpn-isolated"]' || '["macos-15"]') }}
+    permissions:
+      contents: read
+      actions: read
     outputs:
       build_diagnostic: ${{ steps.build_diagnostic.outcome }}
     timeout-minutes: 60
@@ -897,7 +906,10 @@ jobs:
     name: macOS packaged Intel AppKit launch
     needs: macos
     if: ${{ !cancelled() && needs.macos.outputs.build_diagnostic == 'success' }}
-    runs-on: macos-15-intel
+    runs-on: ${{ fromJSON(inputs.isolated_macos && '["self-hosted","macOS","X64","routervpn-isolated"]' || '["macos-15-intel"]') }}
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

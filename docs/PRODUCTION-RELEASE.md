@@ -25,6 +25,14 @@ Use a generated production compose only when all of these are true for the **sam
 
 Do not deploy the tracked baseline file merely because it is named `portainer-current.yaml`, and do not deploy an older generated RC after `main` has moved.
 
+## Isolated macOS connection qualification
+
+The ordinary GitHub-hosted macOS jobs can build and launch the native AppKit packages, but the real protected connection gate deliberately refuses their shared control network. Do not remove this admission check, allow GitHub traffic around the kill switch, or count a UI launch as VPN proof.
+
+To qualify both architectures in the existing manual Router VPN Release workflow, provision dedicated, disposable self-hosted macOS environments with the original build tools, a working GUI session, noninteractive administrative access for the native test, and independent out-of-band control/recovery. Register an ARM64 runner and an X64 runner with their normal self-hosted macOS architecture labels and the explicit `routervpn-isolated` label. Apply that label only after verifying isolation and recovery; a label alone is not proof of safe network separation. Do not use a daily-use Mac or a shared production host. Restrict runner access to trusted workflows and remove the runners after qualification.
+
+Dispatch the existing workflow on `main` with `isolated_macos=true`. The two macOS native package/connection jobs then select the respective dedicated runners. Both retain the existing package, provenance, UI, actual utun traffic, peer-loss and retirement checks. The other jobs and the exact-SHA release gate are unchanged. With the input off (default), hosted macOS build diagnostics remain available, but the protected connection gate cannot certify a release. A runner that is not available or cannot safely qualify the real VPN remains a release blocker; no successful receipt may be manufactured or substituted.
+
 ## Portainer
 
 For the deliberate release update, use the generated exact-SHA YAML as the Router VPN stack definition and configure the values for your installation, or preserve them during an upgrade. These are examples:
