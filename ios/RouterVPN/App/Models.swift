@@ -749,7 +749,7 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
     static func pairedHysteriaLocalModes(_ modes: [String], execution: String?) -> Bool {
         execution == "local" && (3...physicalTraversalDepth).contains(modes.count) &&
             supportsNativePrefix(modes.first ?? "") && (nativeFinalModes.contains(modes.last ?? "") || pairedHysteriaPacketFinalModes(modes, execution: execution)) &&
-            modes.dropFirst().dropLast().contains("hysteria2") &&
+            modes.dropFirst().dropLast().contains(where: { nativeFinalModes.contains($0) }) &&
             modes.dropFirst().dropLast().allSatisfy { supportsNativePrefix($0) || nativeFinalModes.contains($0) }
     }
 

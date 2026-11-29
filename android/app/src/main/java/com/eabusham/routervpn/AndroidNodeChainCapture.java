@@ -237,7 +237,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         this.original = original; this.plan = plan; append = null; socks = null; connect = null;
         int schema = sourceSchema(original.members,original.modes);
         if((pairedHysteriaLocalSource(original.members,original.modes,original.execution)?original.members.size():0)!=plan.pairedHysteriaLocalNodeCount())
-            throw new IllegalStateException("The native complete route lost its paired Local Hysteria2 source authority.");
+            throw new IllegalStateException("The native complete route lost its paired Local packet and proxy source authority.");
         if((pairedProxyEntryLocalSource(original.members,original.modes,original.execution)?original.members.size():0)!=plan.pairedProxyEntryLocalNodeCount())
             throw new IllegalStateException("The native complete route lost its original paired proxy entry authority.");
         openVPN = schema == 5; multipleImported = schema == 6; externalFinal = schema == 8; selectionExecution = original.execution;
@@ -650,7 +650,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         for(int i=1;i<modes.size()-1;i++) {
             String mode=modes.get(i);
             if(!NativeSingBoxController.nativeWireGuardFamily(mode)&&!List.of("shadowsocks","hysteria2").contains(mode))return false;
-            retained|="hysteria2".equals(mode);
+            retained|=List.of("shadowsocks","hysteria2").contains(mode);
         }
         return retained;
     }
@@ -697,9 +697,9 @@ final class AndroidNodeChainCapture implements AutoCloseable {
                 throw new IllegalStateException("A paired proxy entry requires its complete Local source with every original node paired and Start Layer Off.");
             return;
         }
-        if(pairedHysteriaLocalModes(modes,"local")) {
+        if(pairedHysteriaLocalModes(modes,"local")&&members.stream().noneMatch(member->member.imported)) {
             if(schema!=1||!pairedHysteriaLocalSource(members,modes,execution))
-                throw new IllegalStateException("A retained Hysteria2 path requires its complete paired Local source with every Start Layer Off.");
+                throw new IllegalStateException("A paired packet and proxy path requires its complete Local source with every Start Layer Off.");
             return;
         }
         if(!modes.isEmpty()&&NativeSingBoxController.nativeWireGuardFamily(modes.get(modes.size()-1))) {
@@ -758,7 +758,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         if(preview==null)throw new IllegalStateException("The native compiler returned no complete Local graph.");
         try {
             if((pairedHysteria?members.size():0)!=preview.pairedHysteriaLocalNodeCount())
-                throw new IllegalStateException("The complete Local graph lost its retained Hysteria2 source family.");
+                throw new IllegalStateException("The complete Local graph lost its paired packet and proxy source family.");
             if((pairedProxy?members.size():0)!=preview.pairedProxyEntryLocalNodeCount())
                 throw new IllegalStateException("The complete Local graph lost its original paired proxy entry.");
             if(packetFinal&&!pairedHysteria&&!modes.get(modes.size()-1).equals(Libbox.routerNodeChainConnectedFinalCandidateResponseMode(preview,modes.size()-2)))

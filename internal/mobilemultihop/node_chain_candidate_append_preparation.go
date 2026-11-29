@@ -173,7 +173,7 @@ func (p *NodeChainCandidatePlan) isAppendStreamResponse() bool {
 
 func (p *NodeChainCandidatePlan) validateAppend() error {
 	if p == nil || p.appendSource == nil || p.appendSource.validate() != nil ||
-		p.chain != nil || p.multiple != nil || p.multipleSeal != nil || p.connectedFinalResponse ||
+		p.chain != nil || p.multiple != nil || p.multipleSeal != nil || p.connectedCapture ||
 		p.preparedNativeResponse != nodeChainNativeResponseMode(p.responseMode) ||
 		p.responseMode != p.appendSource.record.NextMode || p.prefix != p.appendSource.proofs[len(p.appendSource.proofs)-1] ||
 		len(p.targets) == 0 || p.seal == "" || p.seal != p.appendDigest() {

@@ -61,7 +61,7 @@ type NodeChainCandidatePlan struct {
 	prefix                 NodeChainProof
 	targets                []hopmeasure.CandidateTarget
 	measurement            string
-	connectedFinalResponse bool
+	connectedCapture bool
 	preparedNativeResponse bool
 	responseMode           string
 	responses              []candidateResponseSource
@@ -107,7 +107,7 @@ func (c *NodeChain) NewCandidatePlanFromInputs(position int, inventory string, i
 		}
 		return c.newCandidatePlanInputs(position, inventory, multiple, inputs, false, requested, false)
 	}
-	if c != nil && c.validateCapture() == nil && c.connectedFinalResponsePrefix(position) {
+	if c != nil && c.validateCapture() == nil && c.connectedOriginalPrefixMeasurement(position) != "" {
 		return c.newCandidatePlanInputs(position, inventory, nil, inputs, true, "", false)
 	}
 	var multiple *nodeChainCandidateMultipleOriginal
@@ -124,29 +124,32 @@ func (c *NodeChain) newPacketCandidatePlanInputs(position int, inventory string,
 	return c.newCandidatePlanInputs(position, inventory, multiple, inputs, false, "", false)
 }
 
-func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multiple *nodeChainCandidateMultipleOriginal, inputs []*NodeChainCandidateInput, connectedFinalResponse bool, responseMode string, prepared bool) (*NodeChainCandidatePlan, error) {
+func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multiple *nodeChainCandidateMultipleOriginal, inputs []*NodeChainCandidateInput, connectedCapture bool, responseMode string, prepared bool) (*NodeChainCandidatePlan, error) {
 	requested, err := candidateInventoryResponseMode(inventory)
 	if err != nil || requested != responseMode {
 		return nil, nodeChainCandidatePreparationError
 	}
 	measurement := c.CandidatePrefixMeasurement(position)
 	if responseMode != "" {
-		if connectedFinalResponse || c.candidateNativeResponseModeAt(position) != responseMode ||
+		if connectedCapture || c.candidateNativeResponseModeAt(position) != responseMode ||
 			prepared && c.PreparedCandidateResponseMode(position) != responseMode {
 			return nil, nodeChainCandidatePreparationError
 		}
 		measurement = hopmeasure.CandidatePrivateResponseMeasurement
 	}
-	if connectedFinalResponse {
-		if multiple != nil || measurement != "" || c.ConnectedCandidatePrefixMeasurement(position) != hopmeasure.CandidatePrivateResponseMeasurement {
+	if connectedCapture {
+		if prepared || responseMode != "" || multiple != nil || measurement != "" {
 			return nil, nodeChainCandidatePreparationError
 		}
-		measurement = hopmeasure.CandidatePrivateResponseMeasurement
+		measurement = c.connectedOriginalPrefixMeasurement(position)
+		if measurement != hopmeasure.CandidateTCPMeasurement && measurement != hopmeasure.CandidatePrivateResponseMeasurement {
+			return nil, nodeChainCandidatePreparationError
+		}
 	}
 	if measurement == "" {
 		return nil, errors.New("candidate requires a captured packet prefix or a qualified routed response path")
 	}
-	if multiple == nil && c.importedNodes != nil && !connectedFinalResponse || multiple != nil && !multiple.currentValidated(c) {
+	if multiple == nil && c.importedNodes != nil && !connectedCapture || multiple != nil && !multiple.currentValidated(c) {
 		return nil, nodeChainCandidatePreparationError
 	}
 	// A temporary prefix stops before its saved OpenVPN, SOCKS or CONNECT hop.
@@ -160,7 +163,7 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 		return nil, errors.New("candidate timing requires the complete original source inventory")
 	}
 	plan := &NodeChainCandidatePlan{metadataPages: &nodeChainCandidateMetadataCache{}, chain: c, multiple: multiple, inventory: inventory, revision: record.Revision, prefix: c.proofs[position]}
-	plan.connectedFinalResponse = connectedFinalResponse
+	plan.connectedCapture = connectedCapture
 	plan.responseMode = responseMode
 	plan.preparedNativeResponse = prepared
 	if measurement != hopmeasure.CandidateTCPMeasurement {
@@ -169,7 +172,7 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 	ids, proofs := map[string]bool{}, map[string]bool{}
 	members := c.proofs[:position+1]
 	var packetKeys map[string]bool
-	if prepared || NodeChainPrefixMode(responseMode) || connectedFinalResponse && c.connectedHysteriaSSFinalCandidate(position) {
+	if prepared || NodeChainPrefixMode(responseMode) || connectedCapture && c.connectedPairedLocalCandidateDepth() != 0 {
 		members = c.proofs
 	}
 	if NodeChainPrefixMode(responseMode) {
@@ -262,8 +265,8 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 		}
 	}
 	domain := nodeChainMultipleCandidateDomain(multiple)
-	if connectedFinalResponse {
-		domain += "/connected-original-final-response"
+	if connectedCapture {
+		domain += "/connected-original-prefix"
 	}
 	if responseMode != "" {
 		if prepared && position < len(c.proofs)-2 {
@@ -573,7 +576,7 @@ func (p *NodeChainCandidatePlan) digest() string {
 	if p.publicResponses != nil {
 		fields = append(fields, p.publicResponses)
 	}
-	if p.connectedFinalResponse {
+	if p.connectedCapture {
 		fields = append(fields, true)
 	}
 	if p.preparedNativeResponse {
@@ -601,13 +604,20 @@ func (p *NodeChainCandidatePlan) validate() error {
 	if p.preparedNativeResponse && (p.responseMode == "" || p.chain.PreparedCandidateResponseMode(p.prefix.Position) != p.responseMode) {
 		return nodeChainCandidatePreparationError
 	}
-	if p.connectedFinalResponse && (p.multiple != nil || p.measurement != hopmeasure.CandidatePrivateResponseMeasurement || !p.chain.connectedFinalResponsePrefix(p.prefix.Position)) {
+	if p.connectedCapture {
+		metric := p.measurement
+		if metric == "" {
+			metric = hopmeasure.CandidateTCPMeasurement
+		}
+		if p.multiple != nil || p.preparedNativeResponse || p.responseMode != "" ||
+			p.chain.connectedOriginalPrefixMeasurement(p.prefix.Position) != metric {
+			return nodeChainCandidatePreparationError
+		}
+	}
+	if p.responseMode != "" && (p.connectedCapture || p.measurement != hopmeasure.CandidatePrivateResponseMeasurement || p.chain.candidateNativeResponseModeAt(p.prefix.Position) != p.responseMode) {
 		return nodeChainCandidatePreparationError
 	}
-	if p.responseMode != "" && (p.connectedFinalResponse || p.measurement != hopmeasure.CandidatePrivateResponseMeasurement || p.chain.candidateNativeResponseModeAt(p.prefix.Position) != p.responseMode) {
-		return nodeChainCandidatePreparationError
-	}
-	if p.multiple == nil && p.chain.importedNodes != nil && !p.connectedFinalResponse || p.multiple != nil && !p.multiple.currentValidated(p.chain) {
+	if p.multiple == nil && p.chain.importedNodes != nil && !p.connectedCapture || p.multiple != nil && !p.multiple.currentValidated(p.chain) {
 		return nodeChainCandidatePreparationError
 	}
 	return nil
@@ -625,7 +635,7 @@ func (p *NodeChainCandidatePlan) NewMeasurementContext(ctx context.Context, owne
 	}
 	active, err := owner.MeasurementChainContext(ctx)
 	if err != nil || active == nil || active.SourceSHA256() != p.chain.SourceSHA256() || active.ConfigSHA256() != p.chain.ConfigSHA256() ||
-		(p.multiple != nil || p.connectedFinalResponse || p.responseMode != "") && active != p.chain {
+		(p.multiple != nil || p.connectedCapture || p.responseMode != "") && active != p.chain {
 		return nil, errors.Join(err, hopmeasure.ErrStale)
 	}
 	if err := active.HealthyContext(ctx); err != nil {

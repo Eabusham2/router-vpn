@@ -59,6 +59,8 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                 ||connected&&!connectedResponseMode(session,position).isEmpty())return "routed-candidate-response";
         io.nekohasekai.libbox.RouterNodeChainExecution owner=session.candidateExecutionOwner();
         if(owner!=null&&owner.supportsSelectedFinalResponseCandidate(position))return "routed-candidate-response";
+        if((!connected||session.temporaryMeasurement())&&connectedPairedStreamSource(source,position,session.capture.plan))
+            return Libbox.routerNodeChainCandidatePrefixMeasurement(session.capture.plan,position);
         return candidateMeasurement(session.capture,source,position);
     }
     private static String selectedPacketResponseMode(AndroidNodeChainSession session,int position)throws Exception {
@@ -93,13 +95,31 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
         return position==last-1 && session.source.modes.get(last).equals(mode) ? mode : "";
     }
 
-    private static boolean connectedHysteriaSSFinalSource(AndroidNodeStore.ChainCapture source,int position,RouterNodeChain plan) throws Exception {
-        if(source==null||plan==null||position!=1||source.members.size()!=3||source.modes.size()!=3
-                ||!"local".equals(source.execution)||!NativeSingBoxController.nativeWireGuardFamily(source.modes.get(0))
-                ||!"hysteria2".equals(source.modes.get(1))||!"shadowsocks".equals(source.modes.get(2)))return false;
-        return AndroidNodeChainCapture.pairedHysteriaLocalSource(source.members,source.modes,source.execution)
-                &&plan.pairedHysteriaLocalNodeCount()==3
+    // The source family and native getter describe an existing complete Local
+    // owner. The bound session below supplies its live connected authority.
+    private static boolean connectedPairedStreamSource(AndroidNodeStore.ChainCapture source,int position,RouterNodeChain plan) throws Exception {
+        if(source==null||plan==null||!"local".equals(source.execution)
+                ||source.members.size()!=source.modes.size()||position<0||position>=source.members.size()-1
+                ||!List.of("shadowsocks","hysteria2").contains(source.modes.get(position)))return false;
+        int count=source.members.size();
+        boolean paired=plan.pairedHysteriaLocalNodeCount()==count
+                &&AndroidNodeChainCapture.pairedHysteriaLocalSource(source.members,source.modes,source.execution)
+                ||plan.pairedProxyEntryLocalNodeCount()==count
+                &&AndroidNodeChainCapture.pairedProxyEntryLocalSource(source.members,source.modes,source.execution);
+        String typed=position==count-2?Libbox.routerNodeChainConnectedFinalCandidateResponseMode(plan,position):
+                Libbox.routerNodeChainConnectedPacketSuccessorCandidateMode(plan,position);
+        return paired&&typed.isEmpty()&&Libbox.routerNodeChainCandidatePrefixMeasurement(plan,position).isEmpty()
                 &&"routed-candidate-response".equals(Libbox.routerNodeChainConnectedCandidatePrefixMeasurement(plan,position));
+    }
+
+    boolean connectedStreamResponse() throws Exception {
+        AndroidNodeChainSession retained=session;
+        if(preparedPurpose||appendSource!=null||selectedPacketOwner!=null||retained==null
+                ||retained.source!=originalSource||retained.candidatePrefix!=null||retained.execution!=null
+                ||executionOwner!=null||retained.temporaryMeasurement()||!responseMode.isEmpty()
+                ||!"routed-candidate-response".equals(measurement)||!retained.capture.ownsSource(originalSource))return false;
+        requireCurrent();
+        return connectedPairedStreamSource(originalSource,prefix,retained.capture.plan);
     }
 
     static String preparedResponseMode(AndroidNodeChainCapture original,AndroidNodeStore.ChainCapture source,int position) {
@@ -148,8 +168,7 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
             return executionOwner.supportsSelectedFinalResponseCandidate(prefix);
         }
         if(!responseMode.isEmpty())return responseMode.equals(connectedResponseMode(retained,prefix));
-        if(retained.execution==null&&!retained.temporaryMeasurement()&&retained.capture.ownsSource(originalSource)
-                &&connectedHysteriaSSFinalSource(originalSource,prefix,retained.capture.plan))return true;
+        if(connectedStreamResponse())return true;
         if(retained.execution!=null||!(retained.capture.socks!=null||retained.capture.connect!=null||retained.capture.openVPN
                 ||retained.capture.plan!=null&&retained.capture.plan.hasImportedEntry()))return false;
         return "routed-candidate-response".equals(candidateMeasurement(retained.capture,originalSource,prefix));
@@ -214,10 +233,10 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
         nodes=new AndroidNodeStore(context);external=new AndroidStandardExitStore(context);
         signature=currentSignature();
         Set<String> excluded=new HashSet<>(),proofs=new HashSet<>();
-        boolean connectedHysteriaFinal=!preparedPurpose&&appendSource==null&&selectedPacketOwner==null
+        boolean connectedStream=!preparedPurpose&&appendSource==null&&selectedPacketOwner==null
                 &&responseMode.isEmpty()&&"routed-candidate-response".equals(measurement)
-                &&connectedHysteriaSSFinalSource(source,prefix,originalPlan);
-        int lastExcluded = connectedHysteriaFinal || !responseMode.isEmpty() || publicResponse || ("auto".equals(source.execution) || "server".equals(source.execution)) && "routed-candidate-response".equals(measurement) ? source.members.size()-1 : prefix;
+                &&connectedPairedStreamSource(source,prefix,originalPlan);
+        int lastExcluded = connectedStream || !responseMode.isEmpty() || publicResponse || ("auto".equals(source.execution) || "server".equals(source.execution)) && "routed-candidate-response".equals(measurement) ? source.members.size()-1 : prefix;
         for(int i=0;i<=lastExcluded;i++){AndroidNodeStore.ChainSource member=source.members.get(i);excluded.add(member.id);excluded.add(member.profileId);if(!member.proofId.isEmpty())proofs.add(member.proofId);}
         List<Row> captured=new ArrayList<>();List<AndroidNodeStore.Node> available=new ArrayList<>(nodes.list());
         java.util.Map<String,AndroidStandardExitStore.Entry> imported=new java.util.HashMap<>();

@@ -95,7 +95,8 @@ func (s desktopMacOSNodeChainSelection) validMembers() bool {
 			}
 		}
 	}
-	pairedHysteria := common.PairedHysteriaLocalMultihopSelection(refs)
+	pairedHysteria := desktopPairedPacketProxySelection(refs, s.Family == macosprocess.NodeChainFamily,
+		func(i int) bool { return rows[i][2] == "router-vpn" })
 	pairedProxyEntry := common.PairedProxyEntryLocalMultihopSelection(refs) && rows[0][2] == "router-vpn"
 	if (pairedHysteria || pairedProxyEntry) && s.Family != macosprocess.NodeChainFamily {
 		return false

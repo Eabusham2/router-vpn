@@ -530,7 +530,7 @@ final class AndroidOrderedPathSelection {
             try {
                 if(preview.config()==null||preview.config().isEmpty())throw new IllegalStateException("The native compiler returned no complete ordered graph.");
                 if((AndroidNodeChainCapture.pairedHysteriaLocalSource(sources,modes,execution)?sources.size():0)!=preview.pairedHysteriaLocalNodeCount())
-                    throw new IllegalStateException("The complete preview lost its original paired Local Hysteria2 family.");
+                    throw new IllegalStateException("The complete preview lost its original paired Local packet and proxy family.");
                 if((AndroidNodeChainCapture.pairedProxyEntryLocalSource(sources,modes,execution)?sources.size():0)!=preview.pairedProxyEntryLocalNodeCount())
                     throw new IllegalStateException("The complete preview lost its original paired proxy entry.");
                 if(!"local".equals(execution))AndroidNodeChainCapture.validateExecutionPlan(preview,execution);

@@ -90,7 +90,9 @@ func validateSavedNodeChain(record connectionProfileRecord) error {
 	if packetFinal && (record.Prefs.MultihopExecution != "local" || !common.PairedPacketLocalMultihopSelection(record.Prefs.MultihopNodes) && !common.PairedHysteriaPacketFinalMultihopSelection(record.Prefs.MultihopNodes)) {
 		return errors.New("saved packet final requires its complete bounded paired Local selection")
 	}
-	pairedHysteria := common.PairedHysteriaLocalMultihopSelection(record.Prefs.MultihopNodes)
+	pairedHysteria := desktopPairedPacketProxySelection(record.Prefs.MultihopNodes, record.Prefs.MultihopExecution == "local", func(i int) bool {
+		return record.NodeChain[i].NodeKind == "" && record.NodeChain[i].External == nil
+	})
 	pairedProxyEntry := common.PairedProxyEntryLocalMultihopSelection(record.Prefs.MultihopNodes) && record.NodeChain[0].NodeKind == "" && record.NodeChain[0].External == nil
 	if (pairedHysteria || pairedProxyEntry) && record.Prefs.MultihopExecution != "local" {
 		return errors.New("this saved paired source family requires its complete Local route")
@@ -111,7 +113,7 @@ func validateSavedNodeChain(record connectionProfileRecord) error {
 			captured.Preferences.StartLayer != "" && captured.Preferences.StartLayer != "off") {
 			return errors.New("saved paired Local route lost an original member or its Off layer")
 		}
-		if mixed > 0 && !privateStreams && ((i >= mixed && i < len(record.NodeChain)-1) != (captured.NodeKind == "external")) {
+		if mixed > 0 && !pairedHysteria && !privateStreams && ((i >= mixed && i < len(record.NodeChain)-1) != (captured.NodeKind == "external")) {
 			return errors.New("saved mixed route changed an original paired or imported position")
 		}
 		if (paired || mixed > 0 && (i < mixed || i == len(record.NodeChain)-1)) && (captured.NodeKind != "" || captured.Preferences == nil || captured.Preferences.StartLayer != "" && captured.Preferences.StartLayer != "off") {

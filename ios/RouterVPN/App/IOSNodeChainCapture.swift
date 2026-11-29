@@ -105,25 +105,20 @@ struct IOSNodeChainCapture {
         if publicExit && !IOSMultihopNodeSelection.externalExitReferences(selectedNodes, controlID: finalID, execution: selectionExecution) {
             throw issue("An imported final requires the original paired packet entry and distinct literal Shadowsocks sources.")
         }
-        let pairedHysteria = IOSMultihopNodeSelection.pairedHysteriaLocalModes(selectedNodes.map(\.mode), execution: selectionExecution)
-        var pairedProxy = false
-        if IOSMultihopNodeSelection.pairedProxyEntryLocalModes(selectedNodes.map(\.mode), execution: selectionExecution), let firstData = bundles.first {
-            let first = try object(firstData, maximum: 32 * 1024 * 1024)
-            if let selected = first["selectedRouterID"] as? String,
-               let profiles = first["routerProfiles"] as? [[String: Any]],
-               profiles.filter({ $0["id"] as? String == selected }).count == 1,
-               let profile = profiles.first(where: { $0["id"] as? String == selected }),
-               profile["node_kind"] as? String == "router-vpn", profile["external"] == nil {
-                let capturedProfiles = try bundles.map { data -> RouterProfile in
-                    let captured = try object(data, maximum: 32 * 1024 * 1024)
-                    guard let selected = captured["selectedRouterID"] as? String,
-                          let profiles = captured["routerProfiles"] as? [[String: Any]],
-                          profiles.filter({ $0["id"] as? String == selected }).count == 1,
-                          let profile = profiles.first(where: { $0["id"] as? String == selected }) else { throw issue("A complete node lost its original source.") }
-                    return try JSONDecoder().decode(RouterProfile.self, from: Data(json(profile, maximum: 256 * 1024).utf8))
-                }
-                pairedProxy = IOSMultihopNodeSelection.pairedProxyEntryLocalSource(selectedNodes, execution: selectionExecution, profiles: capturedProfiles)
+        let pairedHysteriaModes = IOSMultihopNodeSelection.pairedHysteriaLocalModes(selectedNodes.map(\.mode), execution: selectionExecution)
+        let pairedProxyModes = IOSMultihopNodeSelection.pairedProxyEntryLocalModes(selectedNodes.map(\.mode), execution: selectionExecution)
+        var pairedHysteria = false, pairedProxy = false
+        if pairedHysteriaModes || pairedProxyModes {
+            let capturedProfiles = try bundles.map { data -> RouterProfile in
+                let captured = try object(data, maximum: 32 * 1024 * 1024)
+                guard let selected = captured["selectedRouterID"] as? String,
+                      let profiles = captured["routerProfiles"] as? [[String: Any]],
+                      profiles.filter({ $0["id"] as? String == selected }).count == 1,
+                      let profile = profiles.first(where: { $0["id"] as? String == selected }) else { throw issue("A complete node lost its original source.") }
+                return try JSONDecoder().decode(RouterProfile.self, from: Data(json(profile, maximum: 256 * 1024).utf8))
             }
+            pairedHysteria = pairedHysteriaModes && capturedProfiles.allSatisfy { $0.normalizedNodeKind == "router-vpn" && $0.external == nil }
+            pairedProxy = IOSMultihopNodeSelection.pairedProxyEntryLocalSource(selectedNodes, execution: selectionExecution, profiles: capturedProfiles)
         }
         if pairedHysteria || pairedProxy {
             for (position, data) in bundles.enumerated() {
@@ -134,7 +129,7 @@ struct IOSNodeChainCapture {
                       let profile = profiles.first(where: { $0["id"] as? String == selectedNodes[position].id }),
                       profile["node_kind"] as? String == "router-vpn", profile["external"] == nil,
                       profile["start_layer"] == nil || (profile["start_layer"] as? String).map({ ["", "off"].contains($0) }) == true else {
-                    throw issue("A retained Hysteria2 route needs every original paired source with Start Layer Off.")
+                    throw issue("A paired Local route needs every original source with Start Layer Off.")
                 }
             }
         }
@@ -354,12 +349,14 @@ struct IOSNodeChainCapture {
             }
         }
         let pairedHysteriaCount = Int(plan.pairedHysteriaLocalNodeCount())
-        if pairedHysteriaCount != 0 || pairedProxyCount == 0 && members.dropFirst().dropLast().contains(where: { $0.mode == "hysteria2" }) {
+        if pairedHysteriaCount != 0 || pairedProxyCount == 0 && members.dropFirst().dropLast().contains(where: {
+            $0.mode == "hysteria2" || schema == 1 && selectionExecution == "local" && $0.mode == "shadowsocks"
+        }) {
             let completeNodes = members.map { IOSMultihopNodeSelection(id: $0.id, mode: $0.mode) }
             let completeProfiles = try members.map { try JSONDecoder().decode(RouterProfile.self, from: Data($0.profileJSON.utf8)) }
             guard pairedHysteriaCount == members.count, schema == 1, identitySources.allSatisfy({ !$0.isEmpty }),
                   IOSMultihopNodeSelection.pairedHysteriaLocalSource(completeNodes, execution: selectionExecution, profiles: completeProfiles) else {
-                throw Self.issue("The complete native source lost its original paired Local Hysteria2 family.")
+                throw Self.issue("The complete native source lost its original paired Local packet and proxy family.")
             }
         }
         let selectedPrivate = multipleExecution && members.dropFirst().dropLast().contains { $0.mode == "shadowsocks" && $0.profile["node_kind"] as? String == "router-vpn" }

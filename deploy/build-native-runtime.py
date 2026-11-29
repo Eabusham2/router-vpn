@@ -644,6 +644,7 @@ import (
 
 	awg "github.com/amnezia-vpn/amneziawg-go/v3/device"
 	awgconn "github.com/amnezia-vpn/amneziawg-go/v3/conn"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/awgpolicy"
 	wg "github.com/sagernet/sing-box/transport/wireguard"
 	"github.com/sagernet/sing-tun"
 	"github.com/sagernet/sing/common/logger"
@@ -746,13 +747,9 @@ func peer() error {
 	if err != nil || !target.Addr().Is4() || (!target.Addr().IsGlobalUnicast() && !target.Addr().IsLinkLocalUnicast()) || target.Port() == 0 {
 		return errors.New("invalid smoke target")
 	}
-	var parameters strings.Builder
-	for _, key := range []string{"jc","jmin","jmax","s1","s2","s3","s4","h1","h2","h3","h4"} {
-		value := config.Parameters[key]
-		n, err := strconv.ParseUint(value, 10, 32)
-		if err != nil || strconv.FormatUint(n, 10) != value { return errors.New("invalid smoke padding") }
-		fmt.Fprintf(&parameters, "%s=%s\n", key, value)
-	}
+	// Use the shipping policy for scalar or ranged headers and padding.
+	parameters, err := awgpolicy.ParametersUAPI(config.Parameters)
+	if err != nil { return errors.New("invalid smoke padding or header policy") }
 	padding, err := strconv.Atoi(config.Parameters["s4"])
 	if err != nil || padding > 1280 { return errors.New("invalid smoke padding") }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -769,7 +766,7 @@ func peer() error {
 	defer func() { cancel(); handler.close(); device.Close() }()
 	// A genuine passive peer has no endpoint and no periodic initiation.
 	ipc := fmt.Sprintf("private_key=%x\nlisten_port=%d\n%sreplace_peers=true\npublic_key=%x\nallowed_ip=198.18.0.2/32\n",
-		private, config.ListenPort, parameters.String(), public)
+		private, config.ListenPort, parameters, public)
 	if device.IpcSet(ipc) != nil || wrapped.configuredPadding(padding) != nil || stack.Start() != nil || device.Up() != nil {
 		return errors.New("passive smoke peer failed")
 	}

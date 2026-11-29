@@ -126,6 +126,8 @@ import Libbox
                   IOSMultihopNodeSelection.supportsNativePrefix(selectedPacketMode),
                   original.members[position + 1].mode == selectedPacketMode else { throw IOSNodeCandidateCapture.issue() }
         }
+        let connectedStream = connectedLocal && !selectedExecution && preparedMode == nil &&
+            original.connectedStreamResponse(at: position)
         let finalResponse = selectedExecution && selectedResponse && selectedFinalResponse ||
             (connectedLocal || preparedMode != nil) && !selectedExecution && original.selectionExecution == "local" &&
             prefixes.indices.contains(position) && prefixes[position].connectedFinalResponse(in: prefixes)
@@ -139,7 +141,7 @@ import Libbox
               original.members.indices.contains(position),
               finalResponse || position < original.members.count - (original.requiresIndependentPrefix && !selectedExecution ? 2 : 1),
               !finalResponse || !retainFinal && position == original.members.count - 2,
-              selectedResponse || multipleImported || finalResponse || !selectedExecution && original.canPreparePrefix(at: position) || original.members.prefix(position + 1).allSatisfy({ ["wg", "awg2-fast", "awg2-strong"].contains($0.mode) }),
+              selectedResponse || multipleImported || finalResponse || connectedStream || !selectedExecution && original.canPreparePrefix(at: position) || original.members.prefix(position + 1).allSatisfy({ ["wg", "awg2-fast", "awg2-strong"].contains($0.mode) }),
               !measuredInput.isEmpty else { throw IOSNodeCandidateCapture.issue() }
         func source(_ id: String) throws -> (root: [String: Any], profile: [String: Any], files: [String: [String: String]]) {
             var found: ([String: Any], [String: Any], [String: [String: String]])?
@@ -212,7 +214,7 @@ import Libbox
         if insertStream {
             guard execution == "local" || selectedResponse && ["server", "auto"].contains(execution), selected.count < IOSMultihopNodeSelection.physicalTraversalDepth,
                   publicResponse ? candidate.profile["node_kind"] as? String == "external" && candidateMode == "shadowsocks" : candidate.profile["node_kind"] as? String == "router-vpn" && candidate.profile["external"] == nil,
-                  original.members[replacement].mode == "shadowsocks" else { throw IOSNodeCandidateCapture.issue() }
+                  connectedStream || original.members[replacement].mode == "shadowsocks" else { throw IOSNodeCandidateCapture.issue() }
             selected.insert((candidateID, candidateMode), at: replacement)
         } else {
             selected[replacement] = (candidateID, candidateMode)

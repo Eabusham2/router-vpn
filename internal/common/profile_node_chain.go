@@ -112,7 +112,7 @@ func PairedHysteriaPacketFinalMultihopSelection(nodes []MultihopNodeSelection) b
 }
 
 // PairedHysteriaLocalMultihopSelection describes a complete Local path with
-// a retained Hysteria2 interior. This mode shape grants no source authority:
+// a retained SS/HY2 interior. This mode shape grants no source authority:
 // the compiler proves every original paired identity, Off layer and endpoint.
 func PairedHysteriaLocalMultihopSelection(nodes []MultihopNodeSelection) bool {
 	if len(nodes) < 3 || len(nodes) > MultihopPhysicalTraversalDepth {
@@ -130,14 +130,29 @@ func PairedHysteriaLocalMultihopSelection(nodes []MultihopNodeSelection) bool {
 	retained := false
 	for _, node := range nodes[1 : len(nodes)-1] {
 		switch node.Mode {
-		case "wg", "awg2-fast", "awg2-strong", "shadowsocks":
-		case "hysteria2":
+		case "wg", "awg2-fast", "awg2-strong":
+		case "shadowsocks", "hysteria2":
 			retained = true
 		default:
 			return false
 		}
 	}
 	return retained
+}
+
+// RetainedHysteriaLocalMultihopSelection preserves the original mode-only
+// Local restriction. SS-only shapes also describe existing imported paths;
+// callers without captured source roles must not reclassify those selections.
+func RetainedHysteriaLocalMultihopSelection(nodes []MultihopNodeSelection) bool {
+	if !PairedHysteriaLocalMultihopSelection(nodes) {
+		return false
+	}
+	for _, node := range nodes[1 : len(nodes)-1] {
+		if node.Mode == "hysteria2" {
+			return true
+		}
+	}
+	return false
 }
 
 // PairedProxyEntryLocalMultihopSelection describes a complete paired Local
@@ -193,7 +208,7 @@ func validateRouterProfileNodeChain(p *RouterProfile) error {
 		if err := ValidateMultihopNodes(p.MultihopNodes); err != nil {
 			return err
 		}
-		if PairedHysteriaLocalMultihopSelection(p.MultihopNodes) && p.MultihopExecution != "local" {
+		if RetainedHysteriaLocalMultihopSelection(p.MultihopNodes) && p.MultihopExecution != "local" {
 			return errors.New("retained Hysteria2 interiors require their complete paired Local route")
 		}
 		if PairedPacketLocalMultihopSelection(p.MultihopNodes) && p.MultihopExecution != "local" {

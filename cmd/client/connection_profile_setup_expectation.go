@@ -220,7 +220,10 @@ func (a *app) validateConnectionProfileCompletionLocked(q connectionProfileCompl
 		}
 		seen[profile.ID] = true
 	}
-	pairedHysteria := common.PairedHysteriaLocalMultihopSelection(q.Nodes)
+	pairedHysteria := desktopPairedPacketProxySelection(q.Nodes, q.Execution == "local", func(i int) bool {
+		p, found := a.profileByIDLocked(q.Nodes[i].ID)
+		return found && p.External == nil && (p.NodeKind == "" || p.NodeKind == "router-vpn")
+	})
 	pairedProxyEntry := common.PairedProxyEntryLocalMultihopSelection(q.Nodes)
 	for position, row := range q.Nodes {
 		profile, ok := a.profileByIDLocked(row.ID)

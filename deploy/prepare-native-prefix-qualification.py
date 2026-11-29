@@ -70,7 +70,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/observer.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_observer.go",
-    "sha256": "9317f8b64ec4745fd647f32a8cc1a299bfd6397f6939cd6088cb28d254fe9dca"
+    "sha256": "bedca4de7e9389a8e4899c9d81c1c1be927b5ae74546366f00691b02977a0ab8"
   },
   "mobile/qualification/compact/packet_peer.go.tmpl": {
     "target": "protocol/routervpnamnezia/qualification_peer_linux.go",
@@ -86,11 +86,11 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_complete.go",
-    "sha256": "97d09b68684e2bad0bbc7153e4ca6413f92223ddef2c25cba069abd041b34627"
+    "sha256": "e91f7fc08665cec0a9856b7acc3854abf443e53d3b17ac2d1d504d920841eb12"
   },
   "mobile/qualification/compact/complete_owner.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_owner_test.go",
-    "sha256": "6b7433e9639f7a7647c8f45227909c292b6aa945e551c9a2956933ccf203ac46"
+    "sha256": "4d5dbe8e30fda175ee06eda83507626157fe2b713fe48988667fa2d75c108ac0"
   },
   "mobile/qualification/compact/complete_peers.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_peers_test.go",
@@ -98,7 +98,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_test.go",
-    "sha256": "aac19e9a7f42c5f7c4bbb5e03f3c4110144f02a6c69f9120c04ed17682a52ca9"
+    "sha256": "e0c9c1260d096bef90e62c8833b5a2061d1b62757971d70b9a353878fcf71bc9"
   }
 }
 AGENT_FILES = [
@@ -276,8 +276,8 @@ HOOKS = [
   {
     "source": "internal/mobilemultihop/node_chain_candidate_response.go",
     "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidate_response.go",
-    "before_sha256": "4c23111de1bbaf9f6882e886ef7df4f292f6169b14c17248f9ccd5aa6169148e",
-    "after_sha256": "7d80d8d8931cd832ad54fe01aae87da66321b4b886464cc7f573ae0f826e56a4",
+    "before_sha256": "00bce7d864e2e67e4ce995e2fafcf0e71f5d3a526dfd2dc92900f30f4a9b789b",
+    "after_sha256": "2ce24f4131679f59bae496e9f81d35eb7cfb9aba739c421ca96b6aba06d64179",
     "edits": [
       {
         "before": "func (s candidateResponseSource) exchange(ctx context.Context, engine hopmeasure.CandidateEngine, tag string, complete func() error) error {\n",
@@ -292,8 +292,8 @@ HOOKS = [
   {
     "source": "internal/mobilemultihop/node_chain_candidates.go",
     "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidates.go",
-    "before_sha256": "c04ee7a99a4fb42901ab7ad192dbca11be5825515066fddcc6d6a6ca5a4c90fe",
-    "after_sha256": "854d07057c86c03f5565d8a8d9db315d5148b2035c696a1e5b67e1e2bdbc1c04",
+    "before_sha256": "ee1934436c2fa538db5c3b0d6559d3b25901af51254b2376b0c26b178b67a853",
+    "after_sha256": "b9e057dddd3aa98fb6541643269f8840a1798624b8eec43fd7a8591fb901d389",
     "edits": [
       {
         "before": "\tconnection, err := active.dial(ctx, tag, address)\n\t_, observeErr := e.current(ctx)\n",
@@ -573,6 +573,12 @@ COMPLETE_SS_CASE_CONTRACT = {
 }
 
 
+COMPLETE_SS_ONLY_CASE_CONTRACT = {
+    **COMPLETE_SS_CASE_CONTRACT,
+    "case": "wg_ss_ss_complete_local", "receipt": "compact-complete-ss-only.json",
+    "modes": ["wg", "shadowsocks", "shadowsocks"],
+}
+
 def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -809,6 +815,7 @@ def validate_projection(record, source_head, repo=None):
             or record.get("worker_package") != WORKER_PACKAGE or record.get("case_contract") != CASE_CONTRACT
             or record.get("complete_case_contract") != COMPLETE_CASE_CONTRACT
             or record.get("complete_ss_case_contract") != COMPLETE_SS_CASE_CONTRACT
+            or record.get("complete_ss_only_case_contract") != COMPLETE_SS_ONLY_CASE_CONTRACT
             or record.get("native_environment") != NATIVE_ENV or record.get("template_targets") != TEMPLATES
             or record.get("agent_sources") != AGENT_FILES or record.get("compiled") is not False
             or record.get("original_desktop_tun") != TUN_BINDING):
@@ -1021,6 +1028,7 @@ def prepare(repo, core, work):
               "compiled": False, "case_contract": CASE_CONTRACT, "native_environment": NATIVE_ENV,
               "complete_case_contract": COMPLETE_CASE_CONTRACT,
               "complete_ss_case_contract": COMPLETE_SS_CASE_CONTRACT,
+              "complete_ss_only_case_contract": COMPLETE_SS_ONLY_CASE_CONTRACT,
               "template_targets": TEMPLATES, "agent_sources": AGENT_FILES,
               "source_inputs": dict(sorted(source_inputs.items())), "outputs": dict(sorted(outputs.items())),
               "native_source_files": native, "native_source_map_sha256": _digest(_canonical(native)),

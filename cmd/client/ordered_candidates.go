@@ -64,11 +64,8 @@ func candidateViewMetric(prefixes []orderedCandidatePrefix, position int) string
 }
 
 func desktopCandidateMetricForIntent(launch *desktopNodeLaunch, position int, serverResponse bool) string {
-	if launch == nil || launch.chain == nil || position < 0 || position >= len(launch.chain.selection.Nodes) || !desktopCandidatePositionForIntent(launch, position, serverResponse) {
-		return ""
-	}
-	// A paired final is the retained replacement target, never another prefix.
-	if position == len(launch.chain.selection.Nodes)-1 && (desktopFinalCandidateSourceMode(launch, position-1) != "" || desktopSelectedPacketCandidateMode(launch, position-1) != "") {
+	// The final member is a retained target, never another candidate prefix.
+	if launch == nil || launch.chain == nil || position < 0 || position >= len(launch.chain.selection.Nodes)-1 || !desktopCandidatePositionForIntent(launch, position, serverResponse) {
 		return ""
 	}
 	privateSelected := launch.chain.execution != nil && launch.chain.execution.preparation != nil &&
@@ -128,19 +125,22 @@ func desktopConnectedFinalCandidateMode(launch *desktopNodeLaunch, position int)
 
 // Only the original connected complete Local capture can select this SS
 // response path. Public profile rows cannot substitute for that source.
-func desktopConnectedHysteriaSSFinal(launch *desktopNodeLaunch, position int) bool {
-	if launch == nil || launch.command == nil || launch.chain == nil || position != 1 ||
+func desktopConnectedPairedCandidate(launch *desktopNodeLaunch, position int) bool {
+	if launch == nil || launch.command == nil || launch.chain == nil ||
 		launch.chain.preparation != nil || launch.chain.execution != nil || launch.chain.policy == nil {
 		return false
 	}
 	original := launch.chain.policy.OriginalChain()
-	if original == nil || original.PairedHysteriaLocalNodeCount() != 3 {
+	if original == nil || position < 0 || position >= len(launch.chain.selection.Nodes)-1 {
 		return false
 	}
-	proofs := original.ProofInventory()
-	return len(proofs) == 3 && mobilemultihop.NodeChainPrefixMode(proofs[0].Mode) &&
-		proofs[1].Mode == "hysteria2" && proofs[2].Mode == "shadowsocks" &&
-		original.ConnectedCandidatePrefixMeasurement(position) == hopmeasure.CandidatePrivateResponseMeasurement
+	count := original.PairedHysteriaLocalNodeCount()
+	if count == 0 {
+		count = original.PairedProxyEntryLocalNodeCount()
+	}
+	return count == len(launch.chain.selection.Nodes) && count == len(original.ProofInventory()) &&
+		desktopConnectedCandidateMode(launch, position) == "" && original.CandidatePrefixMeasurement(position) == "" &&
+		original.ConnectedCandidatePrefixMeasurement(position) != ""
 }
 
 // The source classifier grants no running owner. A dormant catalog retains its
@@ -249,9 +249,16 @@ func (a *app) orderedCandidateCatalog(w http.ResponseWriter, r *http.Request) {
 		launch := identity.Ordered.launch
 		members := launch.chain.selection.Nodes
 		if len(members) == 3 && mobilemultihop.NodeChainPrefixMode(members[0].Mode) &&
-			members[1].Mode == "hysteria2" && (members[2].Mode == "wg" && desktopConnectedFinalCandidateMode(launch, 1) == "wg" ||
-				desktopConnectedHysteriaSSFinal(launch, 1)) {
+			members[1].Mode == "hysteria2" && members[2].Mode == "wg" && desktopConnectedFinalCandidateMode(launch, 1) == "wg" {
 			position = 1
+		} else {
+			for i := 0; i < len(members)-1; i++ {
+				if desktopConnectedPairedCandidate(launch, i) &&
+					launch.chain.policy.OriginalChain().ConnectedCandidatePrefixMeasurement(i) == hopmeasure.CandidatePrivateResponseMeasurement {
+					position = i
+					break
+				}
+			}
 		}
 	}
 	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
@@ -486,9 +493,11 @@ func orderedCandidateProposalForExecutionWithMode(members []desktopNodeChainMemb
 	}
 	packetResponse := candidateMode != ""
 	publicResponse := desktopPublicCandidateMembers(members, requested, position) && desktopNodeChainImportedExecutionMiddle(candidate)
-	typedFinal := desktopTypedFinalResponseMembers(members, requested, position) ||
-		candidateMode == "" && desktopConnectedHysteriaFinalMembers(members, requested, position, candidate, "shadowsocks")
-	if len(members) < 2 || (len(members) > common.MultihopMaximumNodes && !common.ExtendedLocalMultihopSelection(nodeChainSelectedReferences(members)) && !common.ExtendedAWGSelectedMultihopSelection(nodeChainSelectedReferences(members)) && !((requested == "local" || packetResponse) && (common.ExtendedPairedLocalMultihopSelection(nodeChainSelectedReferences(members)) || common.ExtendedMixedLocalPacketCount(nodeChainSelectedReferences(members)) > 0))) || position < 0 || position >= len(members)-1 || !(packetResponse || mobilemultihop.NodeChainPrefixMode(members[position].Mode) || publicResponse || (requested == "local" || desktopSelectedResponseProposal(members, requested, position, candidate)) && (members[position].Mode == "shadowsocks" || typedFinal) && candidate.External == nil) || !validDesktopOrderedExecution(requested) {
+	typedFinal := desktopTypedFinalResponseMembers(members, requested, position)
+	pairedLocal := candidateMode == "" && desktopPairedLocalCandidateMembers(members, requested, candidate)
+	pairedStream := pairedLocal && position >= 0 && position < len(members)-1 &&
+		(members[position].Mode == "shadowsocks" || members[position].Mode == "hysteria2")
+	if len(members) < 2 || (len(members) > common.MultihopMaximumNodes && !pairedLocal && !common.ExtendedLocalMultihopSelection(nodeChainSelectedReferences(members)) && !common.ExtendedAWGSelectedMultihopSelection(nodeChainSelectedReferences(members)) && !((requested == "local" || packetResponse) && (common.ExtendedPairedLocalMultihopSelection(nodeChainSelectedReferences(members)) || common.ExtendedMixedLocalPacketCount(nodeChainSelectedReferences(members)) > 0))) || position < 0 || position >= len(members)-1 || !(packetResponse || mobilemultihop.NodeChainPrefixMode(members[position].Mode) || publicResponse || (requested == "local" || desktopSelectedResponseProposal(members, requested, position, candidate)) && (members[position].Mode == "shadowsocks" || typedFinal || pairedStream) && candidate.External == nil) || !validDesktopOrderedExecution(requested) {
 		return control, nil, errors.New("candidate requires an original packet prefix")
 	}
 	if desktopNodeChainHasExternalFinal(members) && (!validDesktopOrderedExecution(requested) || position != 0 && !publicResponse || !desktopNodeChainImportedExecutionMiddle(candidate)) {
@@ -507,9 +516,9 @@ func orderedCandidateProposalForExecutionWithMode(members []desktopNodeChainMemb
 	}
 	replacement := position + 1
 	selected := common.MultihopNodeSelection{ID: candidate.ID, Mode: mode}
-	if candidateMode == "" && (publicResponse || members[position].Mode == "shadowsocks" && replacement < len(nodes)-1 &&
-		(requested == "local" || desktopSelectedResponseProposal(members, requested, position, candidate))) {
-		if len(nodes) >= common.MultihopPhysicalTraversalDepth || nodes[replacement].Mode != "shadowsocks" {
+	if candidateMode == "" && (publicResponse || replacement < len(nodes)-1 && (pairedStream ||
+		members[position].Mode == "shadowsocks" && (requested == "local" || desktopSelectedResponseProposal(members, requested, position, candidate)))) {
+		if len(nodes) >= common.MultihopPhysicalTraversalDepth || !pairedStream && nodes[replacement].Mode != "shadowsocks" {
 			return control, nil, errors.New("saving this measured intermediate requires the original stream suffix and room for another member")
 		}
 		nodes = slices.Insert(nodes, replacement, selected)

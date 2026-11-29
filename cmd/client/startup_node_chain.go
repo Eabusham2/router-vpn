@@ -177,7 +177,8 @@ func validateStartupNodeChainSelection(selection startupSelection) error {
 	for i, member := range capture.Nodes {
 		refs[i] = common.MultihopNodeSelection{ID: member.ID, Mode: member.Mode}
 	}
-	pairedHysteria := common.PairedHysteriaLocalMultihopSelection(refs)
+	pairedHysteria := desktopPairedPacketProxySelection(refs, capture.Schema == 1 && capture.Execution == "local",
+		func(i int) bool { return capture.Nodes[i].NodeKind == "" })
 	pairedProxyEntry := common.PairedProxyEntryLocalMultihopSelection(refs) && capture.Nodes[0].NodeKind == ""
 	if (pairedHysteria || pairedProxyEntry) && (capture.Schema != 1 || capture.Execution != "local") {
 		return bad

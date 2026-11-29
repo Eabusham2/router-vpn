@@ -27,6 +27,7 @@ import (
 
 const compactCompleteCase = "wg_hysteria_wg_complete_local"
 const compactCompleteSSCase = "wg_hysteria_ss_complete_local"
+const compactCompleteSSOnlyCase = "wg_ss_ss_complete_local"
 
 type compactCompleteSnapshot struct {
 	Private map[string]map[string]any `json:"private"`
@@ -518,8 +519,9 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 	return nil
 }
 
-func compactRunCompleteCase(parent context.Context, finalMode string) (receipt map[string]any, failure error) {
-	if parent == nil || parent.Err() != nil || finalMode != "wg" && finalMode != "shadowsocks" {
+func compactRunCompleteCase(parent context.Context, middleMode, finalMode string) (receipt map[string]any, failure error) {
+	if parent == nil || parent.Err() != nil || middleMode != "hysteria2" && middleMode != "shadowsocks" ||
+		finalMode != "wg" && finalMode != "shadowsocks" || middleMode == "shadowsocks" && finalMode != "shadowsocks" {
 		return nil, compactNativeError
 	}
 	if _, bounded := parent.Deadline(); !bounded {
@@ -530,6 +532,9 @@ func compactRunCompleteCase(parent context.Context, finalMode string) (receipt m
 	caseName := compactCompleteCase
 	if finalMode == "shadowsocks" {
 		caseName = compactCompleteSSCase
+		if middleMode == "shadowsocks" {
+			caseName = compactCompleteSSOnlyCase
+		}
 	}
 	ports := &compactPorts{}
 	cleanup := []func(context.Context) error{func(c context.Context) error {
@@ -638,7 +643,7 @@ func compactRunCompleteCase(parent context.Context, finalMode string) (receipt m
 			return nil, err
 		}
 	}
-	modes := []string{"wg", "hysteria2", finalMode}
+	modes := []string{"wg", middleMode, finalMode}
 	peers, private = make([]*compactPeer, 3), make([]*compactCompletePrivate, 3)
 	pairs, listeners := make([]*qCompactNodePair, 3), make([]net.Listener, 3)
 	for i, mode := range modes {
@@ -695,8 +700,8 @@ func compactRunCompleteCase(parent context.Context, finalMode string) (receipt m
 			return nil, err
 		}
 	}
-	// Capture one separate final of the actual selected protocol before HY2
-	// starts. Its sole target is its own authenticated private response API.
+	// Capture one separate final of the actual selected protocol before the
+	// retained proxy starts. Its sole target is its own private response API.
 	candidateListener, err := net.Listen("tcp", "10.79.0.1:0")
 	if err != nil {
 		return nil, err
@@ -935,7 +940,7 @@ func compactRunCompleteCase(parent context.Context, finalMode string) (receipt m
 }
 
 func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
-	if name != "compact-complete.json" && name != "compact-complete-ss.json" {
+	if name != "compact-complete.json" && name != "compact-complete-ss.json" && name != "compact-complete-ss-only.json" {
 		return compactNativeError
 	}
 	raw, err := json.Marshal(receipt)
@@ -959,15 +964,16 @@ func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
 }
 
 func compactCompleteReceipt() error {
-	// Both original graphs share one lifetime. A case returns only after its
+	// All three original graphs share one lifetime. A case returns only after its
 	// original native, peer, API, namespace and port owners have all joined.
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	for _, lane := range []struct{ mode, receipt string }{
-		{"wg", "compact-complete.json"},
-		{"shadowsocks", "compact-complete-ss.json"},
+	for _, lane := range []struct{ middle, final, receipt string }{
+		{"hysteria2", "wg", "compact-complete.json"},
+		{"hysteria2", "shadowsocks", "compact-complete-ss.json"},
+		{"shadowsocks", "shadowsocks", "compact-complete-ss-only.json"},
 	} {
-		receipt, err := compactRunCompleteCase(ctx, lane.mode)
+		receipt, err := compactRunCompleteCase(ctx, lane.middle, lane.final)
 		if err != nil {
 			return err
 		}

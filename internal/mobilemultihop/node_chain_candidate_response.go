@@ -667,26 +667,61 @@ func (c *NodeChain) ConnectedCandidatePrefixMeasurement(position int) string {
 	if c == nil || c.validateCapture() != nil {
 		return ""
 	}
-	if c.connectedFinalResponsePrefix(position) || c.connectedHysteriaWGFinalCandidate(position) {
+	if metric := c.connectedOriginalPrefixMeasurement(position); metric != "" {
+		return metric
+	}
+	if c.connectedHysteriaWGFinalCandidate(position) {
 		return hopmeasure.CandidatePrivateResponseMeasurement
 	}
 	return c.candidatePrefixMeasurementValidated(position)
 }
 
-// This connected-only source retains the complete original paired Local
-// prefix. A temporary preparation or selected execution cannot borrow it.
-func (c *NodeChain) connectedHysteriaSSFinalCandidate(position int) bool {
-	return c != nil && position == 1 && c.pairedHysteria != nil && len(c.nodes) == 3 &&
-		pairedHysteriaLocalNodes(c.nodes) && c.nodes[1].mode == "hysteria2" &&
-		c.nodes[2].mode == "shadowsocks" && c.validateCapture() == nil
+// These counts come from the existing sealed complete Local owners. They do
+// not construct a prefix or grant a temporary or selected native session.
+func (c *NodeChain) connectedPairedLocalCandidateDepth() int {
+	if c == nil {
+		return 0
+	}
+	if c.pairedHysteria != nil {
+		return c.PairedHysteriaLocalNodeCount()
+	}
+	if c.pairedProxyEntry != nil {
+		return c.PairedProxyEntryLocalNodeCount()
+	}
+	return 0
+}
+
+// A connected capture uses the original complete native graph at this exact
+// stop. Its stream socket can carry the existing SS2022 private response;
+// deep packet stops retain their ordinary TCP metric. Typed native candidate
+// modes keep their separate compiler and protocol precedence.
+func (c *NodeChain) connectedOriginalPrefixMeasurement(position int) string {
+	if c == nil || position < 0 || position >= len(c.proofs)-1 {
+		return ""
+	}
+	if c.connectedFinalResponsePrefix(position) {
+		return hopmeasure.CandidatePrivateResponseMeasurement
+	}
+	count := c.connectedPairedLocalCandidateDepth()
+	if count == 0 || count != len(c.nodes) || count != len(c.proofs) {
+		return ""
+	}
+	mode := c.proofs[position].Mode
+	if NodeChainPrefixMode(mode) {
+		if position >= NodeChainMaximumNodes {
+			return hopmeasure.CandidateTCPMeasurement
+		}
+		return ""
+	}
+	if nodeChainAppendProxyMode(mode) && c.candidateNativeResponseModeAt(position) == "" {
+		return hopmeasure.CandidatePrivateResponseMeasurement
+	}
+	return ""
 }
 
 // These complete families retain a private SS final and replace only that
 // final. The live complete graph owns the prefix throughout the operation.
 func (c *NodeChain) connectedFinalResponsePrefix(position int) bool {
-	if c.connectedHysteriaSSFinalCandidate(position) {
-		return true
-	}
 	if c == nil || len(c.nodes) < 3 || len(c.nodes) > NodeChainMaximumNodes ||
 		position != len(c.nodes)-2 || c.nodes[position] != nil ||
 		c.nodes[len(c.nodes)-1] == nil || c.proofs[len(c.proofs)-1].Mode != "shadowsocks" ||
@@ -795,6 +830,9 @@ func (p *NodeChainCandidatePlan) PacketCandidateDepth(position int, id, tag stri
 	if p.validate() != nil || p.prefix.Position != position || p.prefix.ProfileID != id || p.prefix.Tag != tag || p.measurement != "" {
 		return 0
 	}
+	if p.connectedCapture && p.chain.connectedOriginalPrefixMeasurement(position) == hopmeasure.CandidateTCPMeasurement {
+		return p.chain.connectedPairedLocalCandidateDepth()
+	}
 	if p.multiple != nil && position < p.chain.ExtendedMixedLocalPacketCount() {
 		return p.chain.ExtendedLocalNodeCount()
 	}
@@ -811,10 +849,14 @@ func (p *NodeChainCandidatePlan) ResponseCandidateDepth(position int, id, tag st
 		// its one prospective append, never to a complete NodeChain.
 		return len(p.appendSource.nodes) + 1
 	}
+	if p.connectedCapture && p.responseMode == "" && p.multiple == nil &&
+		p.chain.connectedOriginalPrefixMeasurement(position) == p.measurement {
+		return p.chain.connectedPairedLocalCandidateDepth()
+	}
 	// Only the existing independently owned all-WG-to-SS Local capture grants
 	// a deeper native packet session. Its complete original compiler and
 	// replacement compiler retain every prefix, suffix and MTU policy.
-	if p.responseMode == "wg" && p.multiple == nil && !p.connectedFinalResponse &&
+	if p.responseMode == "wg" && p.multiple == nil && !p.connectedCapture &&
 		p.chain.ConnectedPacketSuccessorCandidateMode(position) == "wg" {
 		return p.chain.ExtendedPairedLocalNodeCount()
 	}

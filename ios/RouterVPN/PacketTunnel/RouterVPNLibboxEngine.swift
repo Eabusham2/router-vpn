@@ -2131,11 +2131,14 @@ final class RouterVPNLibboxEngine {
                 localPrefixes = source.connectedCandidatePrefixes
                 if temporaryMeasurement {
                     let originalPrefixes = localPrefixes
+                    let ordinaryPrefixes = source.candidatePrefixes
+                    guard ordinaryPrefixes.count == originalPrefixes.count else { return nil }
                     localPrefixes = originalPrefixes.map { original in
-                        var prefix = original
-                        if prefix.pairedFinalResponse || original.connectedHysteriaSSFinalResponse(in: originalPrefixes) {
-                            prefix.measurement = nil; prefix.candidate_mode = nil
+                        if original.connectedStreamResponse(in: originalPrefixes) {
+                            return ordinaryPrefixes[original.position]
                         }
+                        var prefix = original
+                        if prefix.pairedFinalResponse { prefix.measurement = nil; prefix.candidate_mode = nil }
                         return prefix
                     }
                 }
@@ -2187,13 +2190,8 @@ final class RouterVPNLibboxEngine {
             } else if let connect {
                 guard ["routed-tcp-connect", "routed-candidate-response"].contains(connect.capture.plan.candidatePrefixMeasurement(position)) else { return nil }
             }
-            if temporaryMeasurement, execution == nil, position == 1, let plan,
-               plan.pairedHysteriaLocalNodeCount() == 3 {
-                guard let original = try? IOSNodeChainCapture(plan: plan) else { return nil }
-                let prefixes = IOSNodeCandidateOriginalCapture.ordinary(original).connectedCandidatePrefixes
-                guard prefixes.indices.contains(Int(position)),
-                      !prefixes[Int(position)].connectedHysteriaSSFinalResponse(in: prefixes) else { return nil }
-            }
+            if temporaryMeasurement, execution == nil, let plan,
+               IOSNodeCandidateOriginalCapture.connectedPairedStream(plan, at: Int(position)) { return nil }
             let originalSource = try? IOSCandidateCatalogPublication.shared.reopen(request: ownerRequest)
             if temporaryMeasurement, execution == nil, let source = originalSource,
                let inventory = try? JSONSerialization.jsonObject(with: source.inventory.data) as? [String: Any],

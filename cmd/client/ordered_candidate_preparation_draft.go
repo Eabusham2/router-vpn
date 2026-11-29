@@ -80,18 +80,16 @@ func desktopFinalResponseMembers(members []desktopNodeChainMember, execution str
 	return true
 }
 
-// This public proposal describes only the existing complete Local HY2 owner.
-// The connected catalog still supplies its exact native source and candidate
-// protocol. Dormant preparation retains its separate native admission.
-func desktopConnectedHysteriaFinalMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
-	if execution != "local" || len(members) != 3 || position != 1 || mode != "wg" && mode != "shadowsocks" ||
-		!mobilemultihop.NodeChainPrefixMode(members[0].Mode) || members[1].Mode != "hysteria2" || members[2].Mode != mode ||
-		candidate.External != nil || candidate.NodeKind != "" && candidate.NodeKind != "router-vpn" ||
+// These public proposal shapes describe existing complete paired Local owners.
+// The connected catalog still supplies its original native source and metric;
+// every complete future path is compiled again before it can be offered.
+func desktopPairedLocalCandidateMembers(members []desktopNodeChainMember, execution string, candidate common.RouterProfile) bool {
+	if execution != "local" || candidate.External != nil || candidate.NodeKind != "" && candidate.NodeKind != "router-vpn" ||
 		candidate.StartLayer != "" && candidate.StartLayer != "off" {
 		return false
 	}
-	address, err := netip.ParseAddr(members[1].Profile.Endpoint)
-	if err != nil || address.Zone() != "" || address.Is4In6() || address.IsUnspecified() || address.IsMulticast() {
+	nodes := nodeChainSelectedReferences(members)
+	if !common.PairedHysteriaLocalMultihopSelection(nodes) && !common.PairedProxyEntryLocalMultihopSelection(nodes) {
 		return false
 	}
 	for _, member := range members {
@@ -100,15 +98,33 @@ func desktopConnectedHysteriaFinalMembers(members []desktopNodeChainMember, exec
 			candidate.NodeProofID != "" && member.Profile.NodeProofID == candidate.NodeProofID {
 			return false
 		}
+		if member.Mode == "shadowsocks" || member.Mode == "hysteria2" {
+			address, err := netip.ParseAddr(member.Profile.Endpoint)
+			if err != nil || address.Zone() != "" || address.Is4In6() || address.IsUnspecified() || address.IsMulticast() {
+				return false
+			}
+		}
 	}
 	return true
+}
+
+func desktopPairedLocalStreamCandidateMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile) bool {
+	return position >= 0 && position < len(members)-1 &&
+		(members[position].Mode == "shadowsocks" || members[position].Mode == "hysteria2") &&
+		desktopPairedLocalCandidateMembers(members, execution, candidate)
+}
+
+func desktopConnectedHysteriaWGFinalMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
+	return mode == "wg" && len(members) == 3 && position == 1 &&
+		mobilemultihop.NodeChainPrefixMode(members[0].Mode) && members[1].Mode == "hysteria2" && members[2].Mode == "wg" &&
+		desktopPairedLocalCandidateMembers(members, execution, candidate)
 }
 
 // Packet successor proposals retain every original suffix member. This source
 // classifier grants no native or dormant measurement authority.
 func desktopConnectedResponseMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
 	if desktopFinalResponseMembers(members, execution, position, candidate, mode) ||
-		desktopConnectedHysteriaFinalMembers(members, execution, position, candidate, mode) {
+		desktopConnectedHysteriaWGFinalMembers(members, execution, position, candidate, mode) {
 		return true
 	}
 	return execution == "local" && desktopPacketResponseMembers(members, position, candidate, mode)
@@ -200,13 +216,13 @@ func orderedResponseProfile(ctx context.Context, root, execution string, members
 func orderedResponseProfileWithMode(ctx context.Context, root, execution string, members []desktopNodeChainMember, position int, candidate common.RouterProfile, profiles []common.RouterProfile, candidateMode string) (common.RouterProfile, []common.MultihopNodeSelection, string, error) {
 	var empty common.RouterProfile
 	publicResponse := desktopPublicCandidateMembers(members, execution, position) && desktopNodeChainImportedExecutionMiddle(candidate)
-	typedFinal := desktopTypedFinalResponseMembers(members, execution, position) ||
-		candidateMode == "" && desktopConnectedHysteriaFinalMembers(members, execution, position, candidate, "shadowsocks")
+	typedFinal := desktopTypedFinalResponseMembers(members, execution, position)
+	pairedStream := candidateMode == "" && desktopPairedLocalStreamCandidateMembers(members, execution, position, candidate)
 	if candidateMode != "" {
 		if !desktopCandidateResponseMembers(members, execution, position, candidate, candidateMode) {
 			return empty, nil, "", errors.New("this response cannot replace the original member while preserving its transport and complete route")
 		}
-	} else if !publicResponse && (execution != "local" && !desktopSelectedResponseProposal(members, execution, position, candidate) || position < 1 || position+1 >= len(members) || candidate.External != nil || members[position].Mode != "shadowsocks" && !typedFinal) {
+	} else if !publicResponse && (execution != "local" && !desktopSelectedResponseProposal(members, execution, position, candidate) || position < 1 && !pairedStream || position+1 >= len(members) || candidate.External != nil || members[position].Mode != "shadowsocks" && !typedFinal && !pairedStream) {
 		return empty, nil, "", errors.New("this measurement has no complete supported stream path")
 	}
 	p, rows, err := orderedCandidateProposalForExecutionWithMode(members, position, candidate, profiles, execution, candidateMode)

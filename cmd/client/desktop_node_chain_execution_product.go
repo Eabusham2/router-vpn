@@ -47,7 +47,7 @@ func desktopOrderedExecutionSelection(nodes []common.MultihopNodeSelection, requ
 		(requested != "local" || !common.PairedPacketLocalMultihopSelection(nodes) && !common.PairedHysteriaPacketFinalMultihopSelection(nodes)) {
 		return errors.New("a packet final requires the complete bounded paired Local selection")
 	}
-	if requested != "local" && common.PairedHysteriaLocalMultihopSelection(nodes) {
+	if requested != "local" && common.RetainedHysteriaLocalMultihopSelection(nodes) {
 		return errors.New("retained Hysteria2 interiors require their complete paired Local route")
 	}
 	if requested != "local" && (common.ExtendedPairedLocalMultihopSelection(nodes) || common.ExtendedMixedLocalPacketCount(nodes) > 0) && !common.ExtendedAWGSelectedMultihopSelection(nodes) {

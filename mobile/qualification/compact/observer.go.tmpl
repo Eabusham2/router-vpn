@@ -43,7 +43,7 @@ type compactObservedSSOwner struct {
 	identity NodeChainIdentity
 	reader NodeChainEngine
 	source candidateResponseSource
-	tag, prefix, config, hysteria string
+	tag, prefix, config, carrierMode, carrierSource string
 	streams []*compactObservedSSStream
 	active *compactObservedSSStream
 	bad bool
@@ -145,9 +145,12 @@ func compactConnectedCandidateObservation(q *NodeChainCandidatePacketRequest) bo
 // captured native TCP result, original cipher result and joined HTTP Close.
 func compactConnectedSSObservation(e *nodeChainCandidateEngine, source candidateResponseSource, tag string) bool {
 	return e != nil && e.plan != nil && e.active != nil && e.plan.chain == e.active &&
-		e.plan.appendSource == nil && !e.plan.preparedNativeResponse && e.plan.connectedFinalResponse &&
+		e.plan.appendSource == nil && !e.plan.preparedNativeResponse && e.plan.connectedCapture &&
 		e.plan.responseMode == "" && e.plan.measurement == "routed-candidate-response" &&
-		e.plan.chain.connectedHysteriaSSFinalCandidate(e.plan.prefix.Position) &&
+		e.plan.chain.connectedOriginalPrefixMeasurement(e.plan.prefix.Position) == "routed-candidate-response" &&
+		e.active.pairedHysteria != nil && len(e.active.nodes) == 3 &&
+		(e.active.nodes[1].mode == "hysteria2" || e.active.nodes[1].mode == "shadowsocks") &&
+		e.active.nodes[2].mode == "shadowsocks" &&
 		e.plan.prefix.Position == 1 && tag == e.plan.prefix.Tag && tag == e.active.proofs[1].Tag &&
 		len(e.plan.targets) == 1 && len(e.plan.responses) == 1 &&
 		source == e.plan.responses[0] && source.Target == e.plan.targets[0] &&
@@ -160,7 +163,7 @@ func compactSSOwnerSame(r *compactObservedSSOwner) bool {
 		r.engine.plan == r.plan && r.engine.active == r.chain &&
 		r.engine.identity == r.identity && r.engine.reader == r.reader &&
 		r.chain.SourceSHA256() == r.prefix && r.chain.ConfigSHA256() == r.config &&
-		r.chain.proofs[1].SourceSHA256 == r.hysteria
+		r.chain.proofs[1].Mode == r.carrierMode && r.chain.proofs[1].SourceSHA256 == r.carrierSource
 }
 func qualificationObserveSSBegin(engine any, source candidateResponseSource, tag string) *compactObservedSSStream {
 	e, ok := engine.(*nodeChainCandidateEngine)
@@ -178,7 +181,7 @@ func qualificationObserveSSBegin(engine any, source candidateResponseSource, tag
 		o.ss = &compactObservedSSOwner{engine: e, plan: e.plan, chain: e.active,
 			identity: e.identity, reader: e.reader, source: source, tag: tag,
 			prefix: e.active.SourceSHA256(), config: e.active.ConfigSHA256(),
-			hysteria: e.active.proofs[1].SourceSHA256}
+			carrierMode: e.active.proofs[1].Mode, carrierSource: e.active.proofs[1].SourceSHA256}
 	}
 	r := o.ss
 	if r.engine != e || r.source != source || !compactSSOwnerSame(r) || r.active != nil || len(r.streams) >= 50 {
@@ -530,7 +533,7 @@ func QualificationCompactNativeJoined() (map[string]any, error) {
 			"candidate_id": r.source.Target.ID, "candidate_source_sha256": r.source.Target.SourceSHA256,
 			"candidate_node_id": r.source.NodeID, "capture_sha256": r.plan.capture,
 			"prefix_source_sha256": r.prefix, "prefix_config_sha256": r.config,
-			"prefix_tag": r.tag, "retained_hysteria_sources": []string{r.hysteria},
+			"prefix_tag": r.tag, "retained_prefix_mode": r.carrierMode, "retained_prefix_source_sha256": r.carrierSource,
 			"endpoint": r.source.Target.Address, "api": r.source.API, "cipher_method": r.source.Method}
 		streams := []any{}
 		for _, stream := range r.streams {

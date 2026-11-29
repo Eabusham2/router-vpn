@@ -307,6 +307,14 @@ class Qualification:
         require(len(rows) == 1, "Actual target route is not unique")
         return rows[0]
 
+    def payload_route(self):
+        route = self.route(source=TUN_ADDRESS, startup=True)
+        if route.get("dev") != TUN:
+            raise OSError("Original payload route is not yet through TUN")
+        require(route.get("dst") == TARGET and route.get("from") == TUN_ADDRESS,
+                "Original payload route source changed")
+        return route
+
     def probe(self, kind, *, client, source=None):
         args = [sys.executable, "-B", str(self.repo / PATH), "--probe", kind, TARGET, str(self.target_port)]
         if kind == "tls":
@@ -545,11 +553,7 @@ class Qualification:
             return
         require(proxy_port == self.current["proxy_port"], "Original client selector changed")
         before = self.tun()
-        route = self.route(source=TUN_ADDRESS, startup=True)
-        if route.get("dev") != TUN:
-            raise OSError("Original payload route is not yet through TUN")
-        require(route.get("dst") == TARGET and route.get("from") == TUN_ADDRESS,
-                "Original payload route source changed")
+        route = self.payload_route()
         response = self.probe("tls", client=True, source=TUN_ADDRESS)
         if response["join"]["exit_code"] != 0:
             self.current["last_network_failure"] = response
@@ -567,16 +571,19 @@ class Qualification:
                 and phase in ("wrong_uuid", "wrong_mlkem", "stopped_destination", "stopped_upstream"),
                 "Unknown refusal boundary")
         self.tun()
+        route = self.payload_route()
         response = self.probe("tls", client=True, source=TUN_ADDRESS)
         require(response["join"]["exit_code"] == 1 and response["kind"] == "network-failure",
                 "Fresh HTTPS exchange was not refused")
         self.current["refused_https_exchanges"][phase] = {
-            "oracle": "fresh-end-to-end-https-exchange-failed", "reason": reason, "probe": response}
+            "oracle": "fresh-end-to-end-https-exchange-failed", "reason": reason, "probe": response,
+            "target_route": route}
 
     def prove_ingress(self, proxy_port):
         require(self.current["protocol"] in PQ_PROTOCOLS and proxy_port == self.current["proxy_port"],
                 "SOCKS readiness is only for the two PQ negative controls")
         self.tun()
+        self.payload_route()
         response = self.probe("socks", client=True)
         if response["join"]["exit_code"] != 0:
             raise OSError("Original namespace-local SOCKS greeting is not ready")
@@ -1294,9 +1301,12 @@ def verify_payload(output, commit, *, retirement_only):
         for refusal in refusals.values():
             probe = refusal["probe"]
             child(probe["join"], (1,))
+            route = refusal["target_route"]
             require(refusal.get("oracle") == "fresh-end-to-end-https-exchange-failed"
-                    and probe.get("kind") == "network-failure" and probe.get("network_namespace") == ns,
-                    "A fresh TLS refusal is missing")
+                    and probe.get("kind") == "network-failure" and probe.get("network_namespace") == ns
+                    and route.get("dev") == TUN and route.get("dst") == TARGET
+                    and route.get("from") == TUN_ADDRESS,
+                    "A fresh TLS refusal through the actual TUN route is missing")
         positive(row["independent_target_alive_after_upstream_stop"], server, TARGET)
         positive(row["owned_force_off_recovery"], ns, CLIENT)
         if pq_case:

@@ -48,17 +48,35 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
                     row.measurement == nil && row.candidate_mode == nil)
         }
     }
-    func connectedHysteriaSSFinalResponse(in proofs: [Self]) -> Bool {
-        guard position == 1, mode == "hysteria2", metric == "routed-candidate-response",
-              candidate_mode == nil, candidate_kind == nil, purpose == nil,
-              proofs.count == 3, proofs[1] == self,
-              IOSMultihopNodeSelection.supportsNativePrefix(proofs[0].mode), proofs[2].mode == "shadowsocks",
-              Set(proofs.map(\.profile_id)).count == 3, Set(proofs.map(\.node_id)).count == 3 else { return false }
+    // Descriptive public rows only. Reopening the complete source below binds
+    // this vector to its actual paired Local family and native getters.
+    static func connectedPairedProofs(_ proofs: [Self]) -> Bool {
+        let modes = proofs.map(\.mode)
+        guard IOSMultihopNodeSelection.pairedHysteriaLocalModes(modes, execution: "local") ||
+                IOSMultihopNodeSelection.pairedProxyEntryLocalModes(modes, execution: "local"),
+              Set(proofs.map(\.profile_id)).count == proofs.count,
+              Set(proofs.map(\.node_id)).count == proofs.count else { return false }
         return proofs.enumerated().allSatisfy { index, row in
-            row.position == index && !row.profile_id.isEmpty && !row.node_id.isEmpty &&
-                row.purpose == nil && row.candidate_kind == nil && row.candidate_mode == nil &&
-                row.measurement == (index == 1 ? "routed-candidate-response" : nil)
+            guard row.position == index, !row.profile_id.isEmpty, !row.node_id.isEmpty,
+                  row.purpose == nil, row.candidate_kind == nil else { return false }
+            if index == proofs.count - 1 { return row.measurement == nil && row.candidate_mode == nil }
+            if let mode = row.candidate_mode {
+                guard row.supported, row.pairedFinalResponse, mode == proofs[index + 1].mode else { return false }
+                return index == proofs.count - 2
+                    ? IOSMultihopNodeSelection.supportsNativePrefix(row.mode) || row.connectedHysteriaWGFinalResponse(in: proofs)
+                    : row.packetSuccessorResponse(in: proofs)
+            }
+            if IOSMultihopNodeSelection.supportsNativePrefix(row.mode) {
+                return row.measurement == nil || row.measurement == "routed-tcp-connect"
+            }
+            return ["shadowsocks", "hysteria2"].contains(row.mode) && row.measurement == "routed-candidate-response"
         }
+    }
+    func connectedStreamResponse(in proofs: [Self]) -> Bool {
+        candidate_mode == nil && candidate_kind == nil && purpose == nil &&
+            ["shadowsocks", "hysteria2"].contains(mode) && metric == "routed-candidate-response" &&
+            position >= 0 && position < proofs.count - 1 && proofs[position] == self &&
+            Self.connectedPairedProofs(proofs)
     }
     var typedImportedResponse: Bool {
         candidate_kind == nil && candidate_mode == nil && metric == "routed-candidate-response" && ["socks5", "http-connect", "https-connect", "openvpn"].contains(mode)
@@ -102,8 +120,10 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         switch metric {
         case "routed-tcp-connect": return ["wg", "awg2-fast", "awg2-strong"].contains(mode)
         case "routed-candidate-response":
-            return (mode == "shadowsocks" || typedImportedResponse && node_id.isEmpty ||
-                    mode == "hysteria2" && position == 1 && !node_id.isEmpty) &&
+            if !node_id.isEmpty && ["shadowsocks", "hysteria2"].contains(mode) {
+                return (0..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
+            }
+            return (mode == "shadowsocks" || typedImportedResponse && node_id.isEmpty) &&
                 (1..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
         case "routed-public-candidate-response": return mode == "shadowsocks" && node_id.isEmpty && (1..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
         default: return false
@@ -135,7 +155,8 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
     func supported(in proofs: [Self]) -> Bool {
         if proofs.contains(where: { $0.purpose != nil }) { return supported && appendResponse(in: proofs) }
         guard proofs.allSatisfy({ $0.candidate_kind == nil }), supported, proofs.indices.contains(position), position < proofs.count - 1, proofs[position] == self else { return false }
-        if mode == "hysteria2" && candidate_mode == nil { return connectedHysteriaSSFinalResponse(in: proofs) }
+        if connectedStreamResponse(in: proofs) { return true }
+        if mode == "hysteria2" && candidate_mode == nil { return false }
         if mode == "hysteria2" && pairedFinalResponse { return connectedHysteriaWGFinalResponse(in: proofs) }
         if pairedFinalResponse {
             let bounded = (2...IOSMultihopNodeSelection.maximumNodes).contains(proofs.count)
@@ -209,7 +230,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
 
     func connectedFinalResponse(in proofs: [Self]) -> Bool {
         guard purpose == nil else { return false }
-        if connectedHysteriaSSFinalResponse(in: proofs) { return true }
+        if connectedStreamResponse(in: proofs) { return position == proofs.count - 2 }
         return (typedImportedResponse || pairedFinalResponse) ? position == proofs.count - 2 && supported(in: proofs) : importedEntryFinalResponse(in: proofs)
     }
 
@@ -272,6 +293,26 @@ enum IOSNodeCandidateOriginalCapture {
                   let profile = try? JSONDecoder().decode(RouterProfile.self, from: Data(member.profileJSON.utf8)) else { return false }
             return IOSImportedShadowsocksSource.eligibleLiteral(profile)
         }
+    }
+
+    // This is the connected-only native metric. The ordinary/prepared getter
+    // remains empty, and a typed successor keeps its existing precedence.
+    static func connectedPairedStream(_ plan: LibboxRouterNodeChain, at position: Int) -> Bool {
+        let count = max(Int(plan.pairedHysteriaLocalNodeCount()), Int(plan.pairedProxyEntryLocalNodeCount()))
+        guard count >= 2, position >= 0, position < count - 1 else { return false }
+        let typed = position == count - 2 ? LibboxRouterNodeChainConnectedFinalCandidateResponseMode(plan, Int32(position)) :
+            LibboxRouterNodeChainConnectedPacketSuccessorCandidateMode(plan, Int32(position))
+        return typed.isEmpty && LibboxRouterNodeChainCandidatePrefixMeasurement(plan, Int32(position)).isEmpty &&
+            LibboxRouterNodeChainConnectedCandidatePrefixMeasurement(plan, Int32(position)) == "routed-candidate-response"
+    }
+    func connectedStreamResponse(at position: Int) -> Bool {
+        guard selectionExecution == "local", case .ordinary(let capture) = self,
+              capture.pairedHysteriaLocal || capture.pairedProxyEntryLocal,
+              members.indices.contains(position), position < members.count - 1,
+              ["shadowsocks", "hysteria2"].contains(members[position].mode),
+              Self.connectedPairedStream(capture.plan, at: position) else { return false }
+        let proofs = connectedCandidatePrefixes
+        return proofs[position].connectedStreamResponse(in: proofs)
     }
 
     private enum Purpose { case ordinary, connected, prepared }
@@ -363,10 +404,9 @@ enum IOSNodeCandidateOriginalCapture {
                                            sourceSHA256: sourceSHA256, configSHA256: configSHA256)
         defer { try? original.close() }
         if case .ordinary(let source) = original {
-            if let prefix = proofs.first(where: { $0.connectedHysteriaSSFinalResponse(in: proofs) }) {
+            if source.pairedHysteriaLocal || source.pairedProxyEntryLocal {
                 guard source.sourceSchema == 1, source.selectionExecution == "local",
-                      source.plan.pairedHysteriaLocalNodeCount() == 3,
-                      LibboxRouterNodeChainConnectedCandidatePrefixMeasurement(source.plan, Int32(prefix.position)) == "routed-candidate-response" else { throw issue() }
+                      IOSNodeCandidatePrefix.connectedPairedProofs(proofs) else { throw issue() }
             } else if proofs.contains(where: { $0.pairedFinalResponse }) {
                 guard source.sourceSchema == 1 || source.sourceSchema == 6, proofs.filter(\.pairedFinalResponse).allSatisfy({ row in
                     guard row.supported(in: proofs) else { return false }

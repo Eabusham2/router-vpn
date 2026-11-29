@@ -213,7 +213,9 @@ enum IOSNodeChainPresentation {
             guard launch.schema == 1, let identities = launch.identity_sources, identities.count == nodes.count, identities.allSatisfy({ !$0.isEmpty }),
                   IOSMultihopNodeSelection.pairedProxyEntryLocalSource(nodes, execution: control.multihopExecution, profiles: profiles) else { return nil }
         }
-        if IOSMultihopNodeSelection.pairedHysteriaLocalModes(nodes.map(\.mode), execution: control.multihopExecution) {
+        if IOSMultihopNodeSelection.pairedHysteriaLocalModes(nodes.map(\.mode), execution: control.multihopExecution),
+           nodes.dropFirst().dropLast().contains(where: { $0.mode == "hysteria2" }) ||
+            profiles.allSatisfy({ $0.normalizedNodeKind == "router-vpn" && $0.external == nil }) {
             guard launch.schema == 1, let identities = launch.identity_sources, identities.count == nodes.count, identities.allSatisfy({ !$0.isEmpty }),
                   IOSMultihopNodeSelection.pairedHysteriaLocalSource(nodes, execution: control.multihopExecution, profiles: profiles) else { return nil }
         }

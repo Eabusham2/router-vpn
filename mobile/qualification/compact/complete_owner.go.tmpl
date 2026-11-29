@@ -566,8 +566,8 @@ func (o *compactCompleteNative) validateCandidateSSNative(value map[string]any) 
 		owner["api"] != o.candidatePair.api || owner["cipher_method"] != "2022-blake3-aes-256-gcm" {
 		return compactNativeError
 	}
-	hysteria, ok := owner["retained_hysteria_sources"].([]string)
-	if !ok || len(hysteria) != 1 || hysteria[0] != o.capture.Proofs[1].SourceSHA256 {
+	if owner["retained_prefix_mode"] != o.capture.Proofs[1].Mode ||
+		owner["retained_prefix_source_sha256"] != o.capture.Proofs[1].SourceSHA256 {
 		return compactNativeError
 	}
 	for i, item := range streams {

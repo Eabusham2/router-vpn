@@ -8,6 +8,24 @@ import (
 	"router-vpn/internal/mobilemultihop"
 )
 
+// Preserve the original HY2-only classification. The new SS-only shape
+// overlaps imported and selected paths, so only a Local capture whose every
+// member is private may select this existing paired owner.
+func desktopPairedPacketProxySelection(rows []common.MultihopNodeSelection, local bool, paired func(int) bool) bool {
+	if common.RetainedHysteriaLocalMultihopSelection(rows) {
+		return true
+	}
+	if !local || paired == nil || !common.PairedHysteriaLocalMultihopSelection(rows) {
+		return false
+	}
+	for i := range rows {
+		if !paired(i) {
+			return false
+		}
+	}
+	return true
+}
+
 // This public shape selects the schema-six Local compiler. The restored
 // original native sources independently prove every private and public role.
 func desktopPairedStreamRoles(rows []common.MultihopNodeSelection, imported func(int) bool) bool {
@@ -106,7 +124,10 @@ func desktopNodeChainSourceSchema(members []desktopNodeChainMember) (int, error)
 	if len(members) < 2 || len(members) > mobilemultihop.NodeChainExtendedLocalMaximumNodes {
 		return 0, bad
 	}
-	if common.PairedHysteriaLocalMultihopSelection(nodeChainSelectedReferences(members)) ||
+	if desktopPairedPacketProxySelection(nodeChainSelectedReferences(members), true, func(i int) bool {
+		p := members[i].Profile
+		return p.External == nil && (p.NodeKind == "" || p.NodeKind == "router-vpn")
+	}) ||
 		common.PairedProxyEntryLocalMultihopSelection(nodeChainSelectedReferences(members)) && members[0].Profile.NodeKind != "external" && members[0].Profile.External == nil {
 		for _, member := range members {
 			p := member.Profile

@@ -94,6 +94,7 @@ final class AndroidNodeCandidateProfile {
         execution=original.execution;
         boolean preparedResponse=authority!=null&&catalog.preparedResponse();
         boolean selectedPacketResponse=catalog.selectedPacketResponse();
+        boolean connectedStream=authority==null&&catalog.connectedStreamResponse();
         boolean finalResponse=authority==null&&catalog.connectedFinalResponse()||preparedResponse&&replacement==original.members.size()-1;
         boolean packetResponse=selectedPacketResponse||authority==null&&catalog.connectedPacketResponse()||preparedResponse&&replacement<original.members.size()-1;
         boolean typedFinal=!catalog.responseMode.isEmpty()&&!packetResponse;
@@ -112,7 +113,7 @@ final class AndroidNodeCandidateProfile {
         boolean insert=response&&!packetResponse&&(publicResponse || retainFinal || replacement<original.members.size()-1);
         if(response){
             if(candidate.imported!=publicResponse || original.members.get(original.members.size()-1).imported!=publicResponse || !((typedFinal||packetResponse)?catalog.responseMode:"shadowsocks").equals(candidateMode)
-                    ||!(packetResponse||finalResponse||AndroidNodeChainCapture.responsePrefix(original.members,original.modes,catalog.prefix,execution)))
+                    ||!(packetResponse||finalResponse||connectedStream||AndroidNodeChainCapture.responsePrefix(original.members,original.modes,catalog.prefix,execution)))
                 throw new IllegalStateException("The authenticated response lost its original stream or paired candidate.");
             if(publicResponse) AndroidNodeChainCapture.requireLiteralImportedSS(candidate);
             if (!"local".equals(execution)) {
@@ -136,7 +137,7 @@ final class AndroidNodeCandidateProfile {
         sources.addAll(original.members);modes.addAll(original.modes);
         if(insert){
             sources.add(replacement,candidate);modes.add(replacement,candidateMode);
-            if(!publicResponse && !AndroidNodeChainCapture.pairedStreamInterior(sources,modes,execution,replacement))
+            if(!publicResponse && !connectedStream && !AndroidNodeChainCapture.pairedStreamInterior(sources,modes,execution,replacement))
                 throw unavailable("This intermediate requires a qualified packet entry followed by independent Shadowsocks streams with Start Layer off.");
         }else{
             sources.set(replacement,candidate);modes.set(replacement,candidateMode);

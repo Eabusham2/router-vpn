@@ -1427,45 +1427,85 @@ private enum RouterVPNOrderedCandidateDisplay {
               prefixes[1]["measurement"] as? String == "routed-candidate-response" else { return false }
         return true
     }
-    // Public shape for the connected Local packet/HY2/SS final response.
-    // The captured catalog and native plan retain the actual source authority.
-    static func connectedHysteriaSSPath(_ choice: [String:Any], path: [[String:String]]?, view: [String:Any]) -> Bool {
-        guard let prefixes=view["prefixes"] as? [[String:Any]], prefixes.count == 2,
-              let path, path.count == 3, let id=choice["id"] as? String else { return false }
-        return path.enumerated().allSatisfy { i,node in
-            guard node.count == 2 else { return false }
-            return i == 2 ? node["id"] == id && node["mode"] == "shadowsocks" :
-                node["id"] == prefixes[i]["id"] as? String && node["mode"] == prefixes[i]["mode"] as? String
+    // Descriptive complete Local rows. Every selection still captures a fresh
+    // catalog; the original native source supplies measurement authority.
+    static func connectedPairedPrefixes(_ value: [String:Any]) -> [[String:Any]]? {
+        guard value["scope"] == nil, value["origin"] == nil,
+              value["requested_execution"] == nil || value["requested_execution"] as? String == "local",
+              let prefixes=value["prefixes"] as? [[String:Any]], (1..<96).contains(prefixes.count) else { return nil }
+        var ids=Set<String>(), retainedStream=false
+        for (i,row) in prefixes.enumerated() {
+            guard number(row,"position") == Double(i), let id=row["id"] as? String,
+                  id.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil,
+                  ids.insert(id).inserted, let mode=row["mode"] as? String else { return nil }
+            let metric=row["measurement"] as? String
+            if ["wg","awg2-fast","awg2-strong"].contains(mode) {
+                guard row["measurement"] == nil || ["routed-tcp-connect","routed-candidate-response"].contains(metric ?? "") else { return nil }
+            } else {
+                guard ["shadowsocks","hysteria2"].contains(mode), metric == "routed-candidate-response" else { return nil }
+                retainedStream = retainedStream || i > 0
+            }
         }
+        let entry=prefixes[0]["mode"] as? String ?? ""
+        return ["shadowsocks","hysteria2"].contains(entry) || retainedStream ? prefixes : nil
     }
-    static func connectedHysteriaSSCatalog(_ value: [String:Any], position: Int) -> Bool {
+    static func connectedPairedStreamPosition(_ value: [String:Any], position: Int) -> Bool {
+        guard !value.keys.contains("candidate_mode"), !value.keys.contains("original_final"),
+              let prefixes=connectedPairedPrefixes(value), prefixes.indices.contains(position) else { return false }
+        return ["shadowsocks","hysteria2"].contains(prefixes[position]["mode"] as? String ?? "")
+    }
+    static func connectedPairedStreamPath(_ choice: [String:Any], path: [[String:String]]?, view: [String:Any]) -> Bool {
+        guard let prefixes=connectedPairedPrefixes(view), let raw=number(view,"prefix_position"),
+              raw >= 0, raw < Double(prefixes.count), raw.rounded(.towardZero) == raw,
+              let path, path.count <= 96, let id=choice["id"] as? String,
+              id.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil else { return false }
+        let position=Int(raw), insertion=position < prefixes.count-1
+        guard ["shadowsocks","hysteria2"].contains(prefixes[position]["mode"] as? String ?? ""),
+              path.count == prefixes.count + (insertion ? 2 : 1) else { return false }
+        var ids=Set<String>()
+        for (i,node) in path.enumerated() {
+            guard node.count == 2, let nodeID=node["id"], let mode=node["mode"],
+                  nodeID.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil,
+                  ids.insert(nodeID).inserted else { return false }
+            if i == position+1 {
+                guard nodeID == id, mode == "shadowsocks" else { return false }
+            } else if insertion && i == path.count-1 {
+                guard ["shadowsocks","hysteria2"].contains(mode) else { return false }
+            } else {
+                let original=i > position+1 ? i-1 : i
+                guard prefixes.indices.contains(original), nodeID == prefixes[original]["id"] as? String,
+                      mode == prefixes[original]["mode"] as? String else { return false }
+            }
+        }
+        return true
+    }
+    static func connectedPairedStreamCatalog(_ value: [String:Any], position: Int) -> Bool {
         let excluded=["scope","origin","purpose","proof_scope","application_open","dns_open","candidate_mode","candidate_kind",
                       "original_final","selected_execution","selection_epoch","required_selected_execution",
                       "response_executions","response_source_nodes","public_response_source_nodes","external_final"]
-        guard position == 1, number(value,"schema") == 1, number(value,"samples") == 50,
-              number(value,"prefix_position") == 1, value["measurement"] as? String == "routed-candidate-response",
+        guard number(value,"schema") == 1, number(value,"samples") == 50,
+              number(value,"prefix_position") == Double(position), value["measurement"] as? String == "routed-candidate-response",
               excluded.allSatisfy({ !value.keys.contains($0) }),
-              value["requested_execution"] == nil || value["requested_execution"] as? String == "local",
-              let prefixes=value["prefixes"] as? [[String:Any]], prefixes.count == 2,
-              number(prefixes[0],"position") == 0, number(prefixes[1],"position") == 1,
-              ["wg","awg2-fast","awg2-strong"].contains(prefixes[0]["mode"] as? String ?? ""),
-              prefixes[0]["measurement"] == nil || prefixes[0]["measurement"] as? String == "routed-tcp-connect",
-              prefixes[1]["mode"] as? String == "hysteria2",
-              prefixes[1]["measurement"] as? String == "routed-candidate-response",
-              let entry=prefixes[0]["id"] as? String, let middle=prefixes[1]["id"] as? String, entry != middle,
-              [entry,middle].allSatisfy({ $0.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil }),
+              let prefixes=connectedPairedPrefixes(value), prefixes.indices.contains(position),
+              ["shadowsocks","hysteria2"].contains(prefixes[position]["mode"] as? String ?? ""),
               let choices=value["candidates"] as? [[String:Any]], !choices.isEmpty else { return false }
-        var ids=Set<String>()
-        return choices.allSatisfy { choice in
+        let originalIDs=Set(prefixes.compactMap { $0["id"] as? String })
+        var ids=Set<String>(), retainedFinal: [String:String]?
+        for choice in choices {
             guard choice["kind"] as? String == "router-vpn", let id=choice["id"] as? String,
                   id.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil,
-                  id != entry, id != middle, ids.insert(id).inserted,
+                  !originalIDs.contains(id), ids.insert(id).inserted,
                   ["draft_action","draft_path","proposal_action"].allSatisfy({ !choice.keys.contains($0) }) else { return false }
             if choice.keys.contains("proposed_path") {
-                return connectedHysteriaSSPath(choice,path:choice["proposed_path"] as? [[String:String]],view:value)
-            }
-            return !(choice["save_reason"] as? String ?? "").isEmpty
+                guard let path=choice["proposed_path"] as? [[String:String]],
+                      connectedPairedStreamPath(choice,path:path,view:value) else { return false }
+                if position < prefixes.count-1 {
+                    guard retainedFinal == nil || retainedFinal == path.last else { return false }
+                    retainedFinal=path.last
+                }
+            } else if (choice["save_reason"] as? String ?? "").isEmpty { return false }
         }
+        return retainedFinal == nil || !ids.contains(retainedFinal?["id"] ?? "")
     }
     static func pairedFinalPath(_ choice: [String:Any], path: [[String:String]]?, view: [String:Any], position: Int) -> Bool {
         guard (0...6).contains(position), let prefixes=view["prefixes"] as? [[String:Any]], prefixes.count == position+1,
@@ -1780,7 +1820,9 @@ private enum RouterVPNOrderedCandidateDisplay {
         }
     }
     static func metric(_ value: [String: Any], position: Int, draft: [String: Any]? = nil) -> String? {
-        if draft == nil, connectedHysteriaSSCatalog(value,position:position) { return "routed-candidate-response" }
+        if draft == nil, connectedPairedStreamPosition(value,position:position) {
+            return connectedPairedStreamCatalog(value,position:position) ? "routed-candidate-response":nil
+        }
         if appendPurpose(draft) || appendPurpose(value) {
             return appendCatalog(value,position:position,draft:draft) ? value["measurement"] as? String:nil
         }
@@ -2088,9 +2130,9 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
             guard action == "catalog", !savedPath, draft == nil,
                   value["scope"] == nil, value["origin"] == nil,
                   let resolved=RouterVPNOrderedCandidateDisplay.number(value,"prefix_position"),
-                  resolved == 0 || resolved == 1 &&
-                    (RouterVPNOrderedCandidateDisplay.connectedHysteriaFinal(value,position:1) ||
-                     RouterVPNOrderedCandidateDisplay.connectedHysteriaSSCatalog(value,position:1)) else {
+                  resolved >= 0, resolved < 95, resolved.rounded(.towardZero) == resolved,
+                  resolved == 0 || resolved == 1 && RouterVPNOrderedCandidateDisplay.connectedHysteriaFinal(value,position:1) ||
+                    RouterVPNOrderedCandidateDisplay.connectedPairedStreamCatalog(value,position:Int(resolved)) else {
                 throw Self.issue("Initial discovery did not return its original connected prefix.")
             }
             position=Int(resolved)
@@ -2296,8 +2338,10 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
             }
             self.position=position;initialCatalogRequest=false
             view=value;choices=candidates;rows=candidates;receipts=[:];prefix.removeAllItems();for item in value["prefixes"] as? [[String:Any]] ?? [] {guard let p=RouterVPNOrderedCandidateDisplay.number(item,"position") else{continue};prefix.addItem(withTitle:"After node \(Int(p)+1) · \(item["name"] as? String ?? "") · \(item["mode"] as? String ?? "")");prefix.lastItem?.representedObject=Int(p);if Int(p)==position{prefix.select(prefix.lastItem)}};table.reloadData()
-            status.stringValue=isExecutionAppend ? "Each candidate retains its own Server or Compare execution. Compare uses the same last-node and HTTPS target, then the winner must complete 50 fresh private responses. The original draft stays Local.":isAppend ? (value["candidate_kind"] as? String == "external" ? "Measure 50 verified public HTTPS responses through this incomplete prefix. Choose appends only after native DOWN.":"Measure 50 authenticated responses through this incomplete prefix. Choose appends only after native DOWN. Select a real final before saving a connection."):preparedMode ? "Measure 50 authenticated responses through the selected prefix. The route closes before a replacement can be used or saved.":packetMode ? "Measure 50 authenticated responses through a candidate tunnel. Save replaces this intermediate node and retains the complete prefix and suffix.":value["original_final"] != nil || RouterVPNOrderedCandidateDisplay.connectedHysteriaSSCatalog(value,position:position) ?
+            status.stringValue=isExecutionAppend ? "Each candidate retains its own Server or Compare execution. Compare uses the same last-node and HTTPS target, then the winner must complete 50 fresh private responses. The original draft stays Local.":isAppend ? (value["candidate_kind"] as? String == "external" ? "Measure 50 verified public HTTPS responses through this incomplete prefix. Choose appends only after native DOWN.":"Measure 50 authenticated responses through this incomplete prefix. Choose appends only after native DOWN. Select a real final before saving a connection."):preparedMode ? "Measure 50 authenticated responses through the selected prefix. The route closes before a replacement can be used or saved.":packetMode ? "Measure 50 authenticated responses through a candidate tunnel. Save replaces this intermediate node and retains the complete prefix and suffix.":value["original_final"] != nil ?
                 "Measure 50 authenticated responses through the captured Local prefix. Save replaces only the final node in a separate profile for the next connection.":
+                RouterVPNOrderedCandidateDisplay.connectedPairedStreamCatalog(value,position:position) ?
+                "Measure 50 authenticated responses through the captured Local prefix. Save retains the original prefix and suffix in a separate profile for the next connection.":
                 "Select saved candidates and test through this captured prefix."
             if draft != nil, !closeWanted, !cancelWanted {
                 let eligible = IndexSet(rows.indices.filter { ["routed-candidate-response","routed-public-candidate-response"].contains(measurement) || ((rows[$0]["proposed_path"] as? [[String: Any]])?.count ?? 0) >= 3 })
@@ -2359,13 +2403,14 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
         }
         if savedPath {try receiveSaved(value,action:action);return}
         if action == "save", !savedPath, draft == nil, let view,
-           RouterVPNOrderedCandidateDisplay.connectedHysteriaSSCatalog(view,position:position) {
+           RouterVPNOrderedCandidateDisplay.connectedPairedStreamPosition(view,position:position) {
             let offered=choices.filter { $0["id"] as? String == chosenID }
-            guard offered.count == 1, let original=offered[0]["proposed_path"] as? [[String:String]],
+            guard RouterVPNOrderedCandidateDisplay.connectedPairedStreamCatalog(view,position:position),
+                  offered.count == 1, let original=offered[0]["proposed_path"] as? [[String:String]],
                   let path=value["proposed_path"] as? [[String:String]], path == original,
-                  RouterVPNOrderedCandidateDisplay.connectedHysteriaSSPath(offered[0],path:path,view:view),
+                  RouterVPNOrderedCandidateDisplay.connectedPairedStreamPath(offered[0],path:path,view:view),
                   RouterVPNOrderedCandidateDisplay.falseFlag(value,"active_path_changed") else {
-                throw Self.issue("The saved Shadowsocks final changed the measured Local prefix.")
+                throw Self.issue("The saved Shadowsocks path changed the measured Local prefix or retained suffix.")
             }
         }
         if action=="save" {guard RouterVPNOrderedCandidateDisplay.flag(value,"ok"),!RouterVPNOrderedCandidateDisplay.flag(value,"active_path_changed") else{throw Self.issue("Profile save was not confirmed")};receipt=nil;status.stringValue="Saved \(value["profile_name"] as? String ?? "profile"). Disconnect before loading it; the active path is unchanged.";return}

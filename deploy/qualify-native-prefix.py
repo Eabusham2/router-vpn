@@ -47,6 +47,11 @@ COMPLETE_SS_CASE_CONTRACT = {
     # Generic Shadowsocks response metadata intentionally omits candidate_mode.
     "connected_candidate": {"prefix_position": 1, "candidate_mode": "", "samples": 50},
 }
+COMPLETE_SS_ONLY_CASE_CONTRACT = {
+    **COMPLETE_SS_CASE_CONTRACT,
+    "case": "wg_ss_ss_complete_local", "receipt": "compact-complete-ss-only.json",
+    "modes": ["wg", "shadowsocks", "shadowsocks"],
+}
 COMPLETE_SCOPE = "common complete Local native engine; separate from desktop controller qualification"
 TAGS = "with_wireguard,with_gvisor,with_quic,with_utls,with_openvpn,with_purego"
 NATIVE_LIMITS = {"GOMAXPROCS": "1", "GOGC": "40", "GOMEMLIMIT": "256MiB",
@@ -422,7 +427,8 @@ def compile_native(plan_path, plan_sha):
         require(sha(projection_raw) == prepared["manifest_sha256"], "Projection readback differs")
         preparation.validate_projection(decode(projection_raw), plan["source_head"], repo=repo)
         require(decode(projection_raw).get("complete_case_contract") == COMPLETE_CASE_CONTRACT
-                and decode(projection_raw).get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT,
+                and decode(projection_raw).get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT
+                and decode(projection_raw).get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT,
                 "The fixed complete Local projection contracts differ")
         native_before = preparation.native_source_map(core)
         require(native_before == decode(projection_raw)["native_source_files"],
@@ -627,7 +633,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
             and metadata.get("candidate_mode", "") == contract["connected_candidate"]["candidate_mode"]
             and metadata["measurement"] == "routed-candidate-response"
             and isinstance(metadata["targets"], list) and len(metadata["targets"]) == 1,
-            "Connected candidate metadata does not bind the actual complete HY2 prefix")
+            "Connected candidate metadata does not bind the actual complete proxy prefix")
     target = fields(metadata["targets"][0], "id source_sha256", "connected candidate target")
     require(target == {"id": candidate["profile_id"], "source_sha256": candidate["source_sha256"]},
             "Connected candidate public target differs from its original pair")
@@ -811,7 +817,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
                 and isinstance(native["streams"], list) and len(native["streams"]) == 50,
                 "Connected Shadowsocks original streams did not join")
         owner = fields(native["stream_owner"], "kind role candidate_id candidate_source_sha256 candidate_node_id "
-                       "capture_sha256 prefix_source_sha256 prefix_config_sha256 prefix_tag retained_hysteria_sources "
+                       "capture_sha256 prefix_source_sha256 prefix_config_sha256 prefix_tag retained_prefix_mode retained_prefix_source_sha256 "
                        "endpoint api cipher_method", "connected Shadowsocks native owner")
         require(owner["kind"] == "shadowsocks" and owner["role"] == "connected-local"
                 and owner["candidate_id"] == candidate["profile_id"]
@@ -821,10 +827,11 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
                 and owner["prefix_source_sha256"] == value["source_sha256"]
                 and owner["prefix_config_sha256"] == value["config_sha256"]
                 and owner["prefix_tag"] == proofs[1]["tag"]
-                and owner["retained_hysteria_sources"] == [proofs[1]["source_sha256"]]
+                and owner["retained_prefix_mode"] == proofs[1]["mode"]
+                and owner["retained_prefix_source_sha256"] == proofs[1]["source_sha256"]
                 and owner["endpoint"] == candidate[endpoint_field] and owner["api"] == candidate["api"]
                 and owner["cipher_method"] == "2022-blake3-aes-256-gcm",
-                "Connected Shadowsocks stream owner lost its actual source, cipher or retained HY2 outbound")
+                "Connected Shadowsocks stream owner lost its actual source, cipher or retained proxy outbound")
         for index, stream in enumerate(native["streams"], 1):
             fields(stream, "id dial_returned cipher_returned original_close_joined exchange_completed identity_changed",
                    "connected Shadowsocks original stream")
@@ -945,7 +952,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
             expected_targets = {api[0]}
             if i < 2:
                 expected_targets.add("udp/198.19.100.1:" + str(ports[i + 1]))
-                if i == 1 and not packet_candidate:
+                if value["modes"][i + 1] == "shadowsocks":
                     expected_targets.add("tcp/198.19.100.1:" + str(ports[i + 1]))
             else:
                 expected_targets.update(("tcp/1.1.1.1:443", "tcp/1.0.0.1:443", "udp/" + before["dns"]["address"]))
@@ -1131,7 +1138,7 @@ def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):
                    and flow["target"] == candidate[endpoint_field]]
         totals = [sum(flow[key] for flow in carried) for key in ("read_bytes", "write_bytes")]
         require(all(total > 0 for total in totals) if expected else all(total == 0 for total in totals),
-                "Connected candidate traffic did not newly traverse the original retained HY2 outbound")
+                "Connected candidate traffic did not newly traverse the original retained proxy outbound")
     return {
         "case": value["case"], "scope": COMPLETE_SCOPE, "receipt_sha256": sha(raw),
         "source_sha256": value["source_sha256"], "config_sha256": value["config_sha256"],
@@ -1407,6 +1414,9 @@ def runtime_child(plan_path, plan_sha):
         record["complete_ss_case"] = complete_receipt(
             read_file(results / "compact-complete-ss.json", limit=2 << 20)[0],
             plan["source_head"], plan["projection_sha256"], COMPLETE_SS_CASE_CONTRACT)
+        record["complete_ss_only_case"] = complete_receipt(
+            read_file(results / "compact-complete-ss-only.json", limit=2 << 20)[0],
+            plan["source_head"], plan["projection_sha256"], COMPLETE_SS_ONLY_CASE_CONTRACT)
         record["final_topology"] = topology()
         require(record["final_topology"] == baseline, "Original physical topology was not restored")
         for name in ("tcp_ports", "udp_ports"):
@@ -1680,12 +1690,17 @@ def root_runtime(plan_path, plan_sha):
                                        handoff["source_head"], handoff["projection_sha256"], COMPLETE_SS_CASE_CONTRACT)
         require(ns.get("complete_ss_case") == complete_ss,
                 "Original complete Shadowsocks Local receipt changed after the namespace join")
+        complete_ss_only = complete_receipt(read_file(root / "results/compact-complete-ss-only.json", limit=2 << 20)[0],
+                                            handoff["source_head"], handoff["projection_sha256"], COMPLETE_SS_ONLY_CASE_CONTRACT)
+        require(ns.get("complete_ss_only_case") == complete_ss_only,
+                "Original complete SS-only Local receipt changed after the namespace join")
         identities = [ns["client_network_namespace"], ns["client_mount_namespace"], ns["peer_network_namespace"]]
         users = namespace_users(identities)
         require(users == [], "An original runtime namespace still has an actual user")
         require([namespace_identity("/proc/self/ns/net"), namespace_identity("/proc/self/ns/mnt")] == host_ids,
                 "The privileged supervisor namespace changed")
         result.update(passed=True, runtime_qualified=True, totals=totals, complete_case=complete, complete_ss_case=complete_ss,
+                      complete_ss_only_case=complete_ss_only,
                       namespace_result_sha256=sha(ns_raw), namespace_users=users,
                       original_root_join_sha256=sha(read_file(root / "runtime-owner/original-compiler-join.json")[0]),
                       original_supervisor_namespace_unchanged=True)
@@ -1827,7 +1842,8 @@ NATIVE_FILES = {
     "runtime/runtime-owner/original-compiler.log", "runtime/runtime-owner/original-compiler-join.json",
     "runtime/results/native.log", "runtime/results/test-join.json", "runtime/results/holder-join.json",
     "runtime/results/compact-cases.jsonl", "runtime/results/compact-complete.json",
-    "runtime/results/compact-complete-ss.json", "runtime/results/namespace-result.json",
+    "runtime/results/compact-complete-ss.json", "runtime/results/compact-complete-ss-only.json",
+    "runtime/results/namespace-result.json",
 } | {"peer/" + name for name in PEER_METADATA}
 
 def compile_commands(plan):
@@ -1890,7 +1906,8 @@ def verify_payload(output, commit, owner):
                           "routervpn_readonly_prefix_projection")
     preparer.validate_projection(projection_record, commit, repo=current_repo)
     require(projection_record.get("complete_case_contract") == COMPLETE_CASE_CONTRACT
-            and projection_record.get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT,
+            and projection_record.get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT
+            and projection_record.get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT,
             "The verified projection lacks the fixed complete Local contracts")
     require(compiler.get("purpose") == "native-prefix-qualification-compile"
             and compiler.get("status") == "passed" and compiler.get("runtime_qualified") is False
@@ -2008,6 +2025,10 @@ def verify_payload(output, commit, owner):
                                    COMPLETE_SS_CASE_CONTRACT)
     require(runtime.get("complete_ss_case") == ns.get("complete_ss_case") == complete_ss,
             "Original complete Shadowsocks Local receipt/hash differs across runtime and namespace joins")
+    complete_ss_only = complete_receipt(raw["runtime/results/compact-complete-ss-only.json"], commit, projection,
+                                        COMPLETE_SS_ONLY_CASE_CONTRACT)
+    require(runtime.get("complete_ss_only_case") == ns.get("complete_ss_only_case") == complete_ss_only,
+            "Original complete SS-only Local receipt/hash differs across runtime and namespace joins")
     sudo = decode(raw["sudo-join.json"])
     require(sudo.get("purpose") == "native-prefix-privileged-handoff"
             and sudo.get("status") == "passed" and sudo.get("failure") is None
@@ -2038,6 +2059,7 @@ def verify_payload(output, commit, owner):
             "status": "passed", "runtime_qualified": True, "source_commit": commit,
             "source_tree": tree["source_tree"], "ci": ci, "projection_sha256": projection,
             "totals": totals, "complete_case": complete, "complete_ss_case": complete_ss,
+            "complete_ss_only_case": complete_ss_only,
             "scope": "Fixed native prefix Server/Compare matrix and separate complete Local engine in owned Linux namespaces",
             "historical_process_or_inode_claim": False,
             "identity_scope": "Actual original CI compile/root-runtime identities; artifact copies are evidence only."}

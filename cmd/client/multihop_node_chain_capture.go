@@ -93,7 +93,10 @@ func resolveDesktopNodeChainMembers(control common.RouterProfile, profiles []com
 	if !found || liveMeasurementProfileToken(currentControl) != liveMeasurementProfileToken(control) {
 		return nil, errors.New("ordered control capture differs from its linked catalog source")
 	}
-	pairedHysteria := common.PairedHysteriaLocalMultihopSelection(nodes)
+	pairedHysteria := desktopPairedPacketProxySelection(nodes, execution == "local", func(i int) bool {
+		p, found := byID[nodes[i].ID]
+		return found && p.External == nil && (p.NodeKind == "" || p.NodeKind == "router-vpn")
+	})
 	pairedProxyEntry := common.PairedProxyEntryLocalMultihopSelection(nodes) && byID[nodes[0].ID].NodeKind != "external" && byID[nodes[0].ID].External == nil
 	privateStreams := desktopPairedStreamRoles(nodes, func(i int) bool { return byID[nodes[i].ID].NodeKind == "external" })
 	externalFinal := byID[nodes[len(nodes)-1].ID].NodeKind == "external"

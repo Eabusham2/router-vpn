@@ -7,8 +7,9 @@ import (
 	"slices"
 )
 
-// This owner belongs to one complete Local source. It cannot authorize an
-// append preparation or a selected Server/Compare projection.
+// This owner belongs to one complete Local source with a packet entry and
+// retained SS/HY2 interiors. It cannot authorize an append preparation or a
+// selected Server/Compare projection.
 type nodeChainPairedHysteriaLocal struct {
 	self                                 *nodeChainPairedHysteriaLocal
 	owner                                *NodeChain
@@ -46,7 +47,7 @@ func pairedHysteriaLocalNodes(nodes []*NodeProfile) bool {
 		} else if !NodeChainPrefixMode(node.mode) && node.mode != "shadowsocks" && node.mode != "hysteria2" {
 			return false
 		}
-		found = found || position > 0 && position < len(nodes)-1 && node.mode == "hysteria2"
+		found = found || position > 0 && position < len(nodes)-1 && (node.mode == "shadowsocks" || node.mode == "hysteria2")
 	}
 	return found
 }
@@ -71,7 +72,7 @@ func pairedHysteriaLocalProofs(proofs []NodeChainProof) bool {
 		} else if !NodeChainPrefixMode(proof.Mode) && proof.Mode != "shadowsocks" && proof.Mode != "hysteria2" {
 			return false
 		}
-		found = found || position > 0 && position < len(proofs)-1 && proof.Mode == "hysteria2"
+		found = found || position > 0 && position < len(proofs)-1 && (proof.Mode == "shadowsocks" || proof.Mode == "hysteria2")
 	}
 	return found
 }
