@@ -139,6 +139,12 @@ func (p *Pipe) operation(ctx context.Context, requireConnected bool, start func(
 	event := syscall.Handle(value)
 	defer syscall.CloseHandle(event)
 	overlapped := syscall.Overlapped{HEvent: event}
+	// Windows retains this exact address after an asynchronous syscall returns.
+	// Keep it fixed until completion or cancellation has joined below, including
+	// while this goroutine grows or shrinks its stack.
+	var pinned runtime.Pinner
+	pinned.Pin(&overlapped)
+	defer pinned.Unpin()
 	count, err := start(handle, &overlapped)
 	if !errors.Is(err, syscall.ERROR_IO_PENDING) {
 		if err := ctx.Err(); err != nil {
@@ -285,10 +291,19 @@ func (p *Pipe) read(ctx context.Context, buffer []byte) (int, error) {
 	if len(buffer) == 0 || len(buffer) > maxFrame {
 		return 0, errors.New("Windows controller pipe read is unbounded")
 	}
+	// KeepAlive alone does not prevent a caller's stack-backed buffer moving
+	// after ReadFile returns IO_PENDING. The byte-count cell passed to the Go
+	// syscall wrapper must also outlive the callback and its original kernel I/O.
+	var reported uint32
+	var pinned runtime.Pinner
+	pinned.Pin(&buffer[0])
+	pinned.Pin(&reported)
+	defer pinned.Unpin()
 	count, err := p.operation(ctx, true, func(handle syscall.Handle, overlapped *syscall.Overlapped) (uint32, error) {
-		var count uint32
-		err := syscall.ReadFile(handle, buffer, &count, overlapped)
-		return count, err
+		if err := syscall.ReadFile(handle, buffer, &reported, overlapped); err != nil {
+			return 0, err // Pending byte counts come only from the joined result.
+		}
+		return reported, nil
 	})
 	runtime.KeepAlive(buffer)
 	if err != nil {
@@ -342,11 +357,18 @@ func (p *Pipe) WriteFrame(ctx context.Context, frame []byte) error {
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	var reported uint32
+	var pinned runtime.Pinner
+	pinned.Pin(&frame[0])
+	pinned.Pin(&reported)
+	defer pinned.Unpin()
 	for len(frame) > 0 {
+		reported = 0
 		count, err := p.operation(ctx, true, func(handle syscall.Handle, overlapped *syscall.Overlapped) (uint32, error) {
-			var count uint32
-			err := syscall.WriteFile(handle, frame, &count, overlapped)
-			return count, err
+			if err := syscall.WriteFile(handle, frame, &reported, overlapped); err != nil {
+				return 0, err
+			}
+			return reported, nil
 		})
 		runtime.KeepAlive(frame)
 		if err != nil {

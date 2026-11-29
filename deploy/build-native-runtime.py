@@ -2208,13 +2208,27 @@ class AndroidConnectionQualification:
         # Let its ordinary data command persist/notify the disabled state;
         # prewriting mobile_data would suppress that original notification.
         # All preparation and stable readbacks share the original 60s budget.
-        for args, expected in (
-                (('shell','getprop','persist.radio.multisim.config'), ''),
-                (('shell','settings','get','global','device_provisioned'), '1'),
-                (('shell','svc','data','disable'), '')):
+        preparation = {'completed':False,'steps':[]}
+        self.result['android_underlay_preparation'] = preparation
+        for step, args, expected in (
+                ('sim-configuration',('shell','getprop','persist.radio.multisim.config'), ''),
+                ('device-provisioned',('shell','settings','get','global','device_provisioned'), '1'),
+                ('disable-mobile-data',('shell','svc','data','disable'), '')):
+            observation = {'step':step,'command_completed':False}
+            preparation['steps'].append(observation)
             remaining = underlay_deadline-time.monotonic()
-            if remaining<=0 or self.adb(*args,timeout=min(20,remaining))!=expected:
-                raise ValueError('Original Wi-Fi emulator preparation was not acknowledged')
+            if remaining<=0:
+                observation['failure']='deadline'
+                raise ValueError('Original Wi-Fi emulator preparation exceeded its bound: '+step)
+            value = self.adb(*args,timeout=min(20,remaining))
+            encoded = value.encode()
+            observation.update(command_completed=True,bytes=len(encoded),sha256=hashlib.sha256(encoded).hexdigest(),
+                               value='empty' if value=='' else value if value in
+                               ('0','1','null','ss','ssss','dsds','dsda','tsts') else 'unrecognized',
+                               matched=value==expected)
+            if value!=expected:
+                raise ValueError('Original Wi-Fi emulator preparation was not acknowledged: '+step)
+        preparation['completed']=True
         # A fully empty, administratively DOWN adapter remains in the complete
         # stable baseline. Mobile data and every physical row must also return.
         underlay = previous = accepted = None

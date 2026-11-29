@@ -23,10 +23,15 @@ func DialAuthenticatedStream(ctx context.Context, raw net.Conn, handshake func(n
 		}
 		return nil, errors.New("authenticated stream requires its captured context and socket")
 	}
+	// The cipher and both of its directions may each close their lower stream.
+	// Give construction, interruption and cipher teardown one original Close
+	// result before the cipher receives the socket. Keep raw itself unchanged
+	// for the separately captured retirement authority.
+	owned := &streamGuardSocket{Conn: raw}
 	var closeOnce sync.Once
 	var closeErr error
 	closed := make(chan struct{})
-	closeRaw := func() { closeOnce.Do(func() { closeErr = raw.Close(); close(closed) }) }
+	closeRaw := func() { closeOnce.Do(func() { closeErr = owned.Close(); close(closed) }) }
 	fail := func(cipher net.Conn, cause error) (net.Conn, error) {
 		closeRaw()
 		if cipher != nil {
@@ -51,7 +56,7 @@ func DialAuthenticatedStream(ctx context.Context, raw net.Conn, handshake func(n
 		deadlineSupported = false
 	}
 	stop := context.AfterFunc(bounded, closeRaw)
-	cipher, err := handshake(raw)
+	cipher, err := handshake(owned)
 	if !stop() {
 		<-closed
 	}
@@ -69,7 +74,22 @@ func DialAuthenticatedStream(ctx context.Context, raw net.Conn, handshake func(n
 	if err := bounded.Err(); err != nil {
 		return fail(cipher, err)
 	}
-	return GuardAuthenticatedStream(raw, cipher), nil
+	guard := &StreamGuard{raw: raw, socket: owned, cipher: cipher, closeDone: make(chan struct{})}
+	guard.self = guard
+	return guard, nil
+}
+
+// Deliberately expose only net.Conn. Native copy helpers cannot unwrap this
+// owner, and every cipher Close preserves even a failed first physical Close.
+type streamGuardSocket struct {
+	net.Conn
+	once sync.Once
+	err  error
+}
+
+func (c *streamGuardSocket) Close() error {
+	c.once.Do(func() { c.err = c.Conn.Close() })
+	return c.err
 }
 
 // StreamGuard owns a physical stream and its authenticated wrapper. Closing
@@ -81,6 +101,7 @@ type StreamGuard struct {
 	self      *StreamGuard
 	closeDone chan struct{}
 	raw       net.Conn
+	socket    *streamGuardSocket
 	cipher    net.Conn
 	readMu    sync.Mutex
 	writeMu   sync.Mutex
@@ -89,11 +110,6 @@ type StreamGuard struct {
 	closeErr  error
 }
 
-func GuardAuthenticatedStream(raw, cipher net.Conn) *StreamGuard {
-	guard := &StreamGuard{raw: raw, cipher: cipher, closeDone: make(chan struct{})}
-	guard.self = guard
-	return guard
-}
 func (c *StreamGuard) Read(p []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
@@ -123,7 +139,7 @@ func (c *StreamGuard) Close() error {
 	c.once.Do(func() {
 		defer close(c.closeDone)
 		c.closed.Store(true)
-		interrupt := c.raw.Close()
+		interrupt := c.socket.Close()
 		c.readMu.Lock()
 		defer c.readMu.Unlock()
 		c.writeMu.Lock()
@@ -145,12 +161,12 @@ var _ net.Conn = (*StreamGuard)(nil)
 // while live. It becomes usable only after Close joins the original raw close,
 // both I/O directions and the original cipher close. Close still returns errors.
 func (c *StreamGuard) CaptureJoinedRetirement(knownRaw net.Conn) func(context.Context) error {
-	if c == nil || c.self != c || knownRaw == nil || reflect.ValueOf(knownRaw).Kind() != reflect.Pointer || c.raw != knownRaw || c.cipher == nil || reflect.ValueOf(c.cipher).Kind() != reflect.Pointer || c.closeDone == nil || c.closed.Load() {
+	if c == nil || c.self != c || knownRaw == nil || reflect.ValueOf(knownRaw).Kind() != reflect.Pointer || c.raw != knownRaw || c.socket == nil || c.socket.Conn != knownRaw || c.cipher == nil || reflect.ValueOf(c.cipher).Kind() != reflect.Pointer || c.closeDone == nil || c.closed.Load() {
 		return nil
 	}
-	raw, cipher, done := c.raw, c.cipher, c.closeDone
+	raw, socket, cipher, done := c.raw, c.socket, c.cipher, c.closeDone
 	return func(ctx context.Context) error {
-		if ctx == nil || ctx.Err() != nil || c.self != c || c.raw != raw || c.cipher != cipher || c.closeDone != done {
+		if ctx == nil || ctx.Err() != nil || c.self != c || c.raw != raw || c.socket != socket || socket.Conn != raw || c.cipher != cipher || c.closeDone != done {
 			return errors.New("authenticated retirement lost its original stream")
 		}
 		select {

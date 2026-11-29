@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
+	"strings"
 
 	"router-vpn/internal/mobiletor"
 )
@@ -179,13 +181,48 @@ func parseJournalCommit(raw []byte, value any, limit int) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
-		return errors.New("Windows commit record has unsupported fields or types")
+		return journalCommitDecodeFailure(value, len(raw), err)
 	}
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
 		return errors.New("Windows commit record has trailing content")
 	}
 	return nil
+}
+
+// Describe only the original decoder's fixed boundary and byte offset. The
+// decoder error itself can include a private field name or value and must not
+// escape into application diagnostics. Classification never admits a record.
+func journalCommitDecodeFailure(value any, size int, cause error) error {
+	kind := "unknown-record"
+	switch value.(type) {
+	case *JournalCommitCapture:
+		kind = "commit-capture"
+	case *JournalCommitRequest:
+		kind = "commit-request"
+	case *JournalCommitReply:
+		kind = "commit-reply"
+	case *JournalAdmissionRequest:
+		kind = "admission-request"
+	case *JournalAdmissionReply:
+		kind = "admission-reply"
+	}
+	class, offset := "decode", int64(0)
+	var syntax *json.SyntaxError
+	var typed *json.UnmarshalTypeError
+	switch {
+	case errors.As(cause, &syntax):
+		class, offset = "syntax", syntax.Offset
+	case errors.As(cause, &typed):
+		class, offset = "type", typed.Offset
+	case errors.Is(cause, io.ErrUnexpectedEOF):
+		class = "truncated"
+	case errors.Is(cause, io.EOF):
+		class = "empty"
+	case strings.HasPrefix(cause.Error(), "json: unknown field "):
+		class = "unknown-field"
+	}
+	return fmt.Errorf("Windows commit record has unsupported fields or types (%s; %s; bytes=%d; offset=%d)", kind, class, size, offset)
 }
 
 func journalCommitDigest(raw []byte) string {

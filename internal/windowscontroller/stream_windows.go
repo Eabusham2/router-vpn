@@ -35,10 +35,16 @@ func (p *Pipe) WriteContext(ctx context.Context, buffer []byte) (int, error) {
 	}
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	var reported uint32
+	var pinned runtime.Pinner
+	pinned.Pin(&buffer[0])
+	pinned.Pin(&reported)
+	defer pinned.Unpin()
 	count, err := p.operation(ctx, true, func(handle syscall.Handle, overlapped *syscall.Overlapped) (uint32, error) {
-		var count uint32
-		err := syscall.WriteFile(handle, buffer, &count, overlapped)
-		return count, err
+		if err := syscall.WriteFile(handle, buffer, &reported, overlapped); err != nil {
+			return 0, err
+		}
+		return reported, nil
 	})
 	runtime.KeepAlive(buffer)
 	if err != nil {
