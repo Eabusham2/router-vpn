@@ -503,6 +503,7 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
+          android_ui_deadline=$(python3 -c 'import time; print(time.monotonic() + 12 * 60)')
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           export ANDROID_USER_HOME="$RUNNER_TEMP/routervpn-android"
           export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
@@ -540,22 +541,79 @@ jobs:
           adb shell wm size 640x1280
           adb shell wm density 320
           adb shell settings put system font_scale 2.0
-          python3 - "$RUNNER_TEMP/android-ui" <<'PYUI'
+          python3 - "$RUNNER_TEMP/android-ui" "$android_ui_deadline" <<'PYUI'
           from pathlib import Path
-          import re, subprocess, sys, xml.etree.ElementTree as ET
+          import json, math, re, struct, subprocess, sys, time, uuid, xml.etree.ElementTree as ET
 
           out = Path(sys.argv[1])
           package = "com.eabusham.routervpn"
+          deadline = float(sys.argv[2])
+          def remaining():
+              value = deadline - time.monotonic()
+              if not math.isfinite(value) or not 0 < value <= 12 * 60:
+                  raise TimeoutError("The original Android launch stage deadline expired")
+              return value
+
+          def adb(*args, text=False):
+              # check_output kills and waits for this original child on its timeout.
+              return subprocess.check_output(["adb", *map(str, args)], text=text, timeout=remaining())
+
           def shell(*args):
-              return subprocess.check_output(["adb", "shell", *map(str, args)], text=True).strip()
+              return adb("shell", *args, text=True).strip()
           def bounds(node):
               return tuple(map(int, re.findall(r"-?\d+", node.attrib["bounds"])))
           def capture(name):
-              shell("uiautomator", "dump", "/sdcard/routervpn.xml")
-              data = subprocess.check_output(["adb", "exec-out", "cat", "/sdcard/routervpn.xml"])
+              # A failed dump must never reopen a previous observation's XML.
+              remote = "/sdcard/routervpn-" + uuid.uuid4().hex + ".xml"
+              if shell("uiautomator", "dump", remote) != "UI hierchary dumped to: " + remote:
+                  raise RuntimeError("The original Android hierarchy dump did not complete")
+              data = adb("exec-out", "cat", remote)
               (out / (name + ".xml")).write_bytes(data)
-              (out / (name + ".png")).write_bytes(subprocess.check_output(["adb", "exec-out", "screencap", "-p"]))
+              (out / (name + ".png")).write_bytes(adb("exec-out", "screencap", "-p"))
               return list(ET.fromstring(data).iter("node"))
+
+          def await_rotation(name, rotation):
+              observation = {"schema": 1, "requested_rotation": rotation, "observations": 0, "ready": False}
+              while True:
+                  try:
+                      remaining()
+                      observation.update(observations=observation["observations"] + 1, stage="capture", ready=False)
+                      nodes = capture(name)
+                      hierarchy = ET.fromstring((out / (name + ".xml")).read_bytes())
+                      png = (out / (name + ".png")).read_bytes()
+                      if (hierarchy.tag != "hierarchy" or hierarchy.get("rotation") not in {"0", "1", "2", "3"}
+                              or not nodes or len(png) < 33 or png[:8] != b"\x89PNG\r\n\x1a\n"
+                              or png[12:16] != b"IHDR"):
+                          raise RuntimeError("The original Android rotation capture is malformed")
+                      width, height = struct.unpack(">II", png[16:24])
+                      root = bounds(nodes[0])
+                      if (width <= 0 or height <= 0 or len(root) != 4
+                              or not 0 <= root[0] < root[2] or not 0 <= root[1] < root[3]):
+                          raise RuntimeError("The original Android rotation capture has invalid dimensions")
+                      observation.update(stage="readback", hierarchy_rotation=int(hierarchy.get("rotation")),
+                                         root_bounds=list(root), png_size=[width, height],
+                                         original_package=nodes[0].get("package") == package)
+                      locked = shell("wm", "user-rotation")
+                      if locked not in {"free", "lock 0", "lock 1", "lock 2", "lock 3"}:
+                          raise RuntimeError("The original Android rotation owner readback is malformed")
+                      activity = shell("dumpsys", "activity", "activities")
+                      resumed = re.findall(r"(?m)^\s*(?:topResumedActivity|mResumedActivity)=ActivityRecord\{[^\n]*?\s([A-Za-z0-9_.$]+/[A-Za-z0-9_.$]+)(?:\s|\})", activity)
+                      original = package + "/.ProductActivity" in resumed
+                      remaining()
+                      ready = (locked == "lock " + str(rotation) and original and observation["original_package"]
+                               and observation["hierarchy_rotation"] == rotation
+                               and root[2] <= width and root[3] <= height
+                               and (width > height) == (rotation == 1)
+                               and (root[2] - root[0] > root[3] - root[1]) == (rotation == 1))
+                      observation.update(stage="complete" if ready else "pending", lock=locked,
+                                         original_activity_resumed=original, ready=ready)
+                      if ready:
+                          return nodes
+                  except BaseException as error:
+                      observation.update(failure=type(error).__name__, ready=False)
+                      raise
+                  finally:
+                      (out / (name + "-rotation.json")).write_text(json.dumps(observation, sort_keys=True) + "\n")
 
           def home_choice(nodes, caption):
               for row in nodes:
@@ -574,7 +632,7 @@ jobs:
               shell("am", "force-stop", package)
               shell("am", "start", "-W", "-n", package + "/.ProductActivity")
               pages = f"android-{name}-large-text"
-              initial = capture(pages)
+              initial = await_rotation(pages, rotation)
               handle = next(node for node in initial if node.get("content-desc") == "Expand connection controls")
               left, top, right, bottom = bounds(handle)
               shell("input", "tap", (left + right) // 2, (top + bottom) // 2)

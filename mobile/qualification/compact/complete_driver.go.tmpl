@@ -43,12 +43,12 @@ func compactCompleteFlowRows(p *compactPeer) ([]map[string]any, []string, error)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.bad {
-		return nil, nil, compactNativeError
+		return nil, nil, compactCompleteFailure("complete_driver.go.tmpl:46", compactNativeError)
 	}
 	targets := make([]string, 0, len(t.allowed))
 	for target, allowed := range t.allowed {
 		if !allowed {
-			return nil, nil, compactNativeError
+			return nil, nil, compactCompleteFailure("complete_driver.go.tmpl:51", compactNativeError)
 		}
 		targets = append(targets, target)
 	}
@@ -63,7 +63,7 @@ func compactCompleteFlowRows(p *compactPeer) ([]map[string]any, []string, error)
 		permitted := t.allowed[flow.network+"/"+flow.target]
 		flow.mu.Unlock()
 		if !permitted {
-			return nil, nil, compactNativeError
+			return nil, nil, compactCompleteFailure("complete_driver.go.tmpl:66", compactNativeError)
 		}
 		rows = append(rows, row)
 	}
@@ -80,7 +80,7 @@ func compactCompleteObserve(ctx context.Context, private []*compactCompletePriva
 		for _, p := range private {
 			row := p.snapshot()
 			if row["bad"] != false || out.Private[p.pair.id] != nil {
-				return out, compactNativeError
+				return out, compactCompleteFailure("complete_driver.go.tmpl:83", compactNativeError)
 			}
 			out.Private[p.pair.id] = row
 			active = active || row["active"].(int) != 0
@@ -115,27 +115,27 @@ func compactCompleteObserve(ctx context.Context, private []*compactCompletePriva
 	for host, p := range public {
 		row := p.snapshot()
 		if row["bad"] != false {
-			return out, compactNativeError
+			return out, compactCompleteFailure("complete_driver.go.tmpl:118", compactNativeError)
 		}
 		out.Public[host] = row
 	}
 	out.DNS = resolver.snapshot()
 	if out.DNS["bad"] != false || out.DNS["failed"] != false {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_driver.go.tmpl:124", compactNativeError)
 	}
 	return out, observe.Err()
 }
 
 func compactCompleteValidateTraffic(before, ready, live compactCompleteSnapshot, pairs []*qCompactNodePair) error {
 	if len(pairs) != 3 || len(before.Private) != 3 || len(ready.Private) != 3 || len(live.Private) != 3 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:131", compactNativeError)
 	}
 	for _, pair := range pairs {
 		start, selected, measured := before.Private[pair.id], ready.Private[pair.id], live.Private[pair.id]
 		for _, row := range []map[string]any{start, selected, measured} {
 			if row == nil || row["profile_id"] != pair.id || row["node_id"] != pair.nodeID ||
 				row["source_sha256"] != pair.local.SourceSHA256() || row["bad"] != false {
-				return compactNativeError
+				return compactCompleteFailure("complete_driver.go.tmpl:138", compactNativeError)
 			}
 		}
 		if start["health"].(int) != 0 || selected["health"].(int) < 2 ||
@@ -144,7 +144,7 @@ func compactCompleteValidateTraffic(before, ready, live compactCompleteSnapshot,
 			selected["download_calls"].(int) != 0 || selected["upload_calls"].(int) != 0 ||
 			measured["download_calls"].(int) != 1 || measured["upload_calls"].(int) != 1 ||
 			measured["download_bytes"].(int64) != 64<<10 || measured["upload_bytes"].(int64) != 64<<10 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:147", compactNativeError)
 		}
 	}
 	if before.Public["1.1.1.1"]["tls"].(int) != 0 || ready.Public["1.1.1.1"]["tls"].(int) != 1 ||
@@ -153,7 +153,7 @@ func compactCompleteValidateTraffic(before, ready, live compactCompleteSnapshot,
 		live.Public["1.0.0.1"]["tls"].(int) != 0 ||
 		before.DNS["responses"].(int) != 0 || ready.DNS["responses"].(int) < 1 ||
 		live.DNS["responses"].(int) < ready.DNS["responses"].(int) {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:156", compactNativeError)
 	}
 	if err := compactPeerDelta(before.Peers, ready.Peers, 2); err != nil {
 		return err
@@ -166,7 +166,7 @@ func compactCompletePeerRetirement(peers []*compactPeer) ([]map[string]any, erro
 	for _, p := range peers {
 		if p == nil || !compactDone(p.done) || p.err != nil || p.native == nil ||
 			!compactDone(p.native.startDone) || !compactDone(p.native.closeDone) {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:169", compactNativeError)
 		}
 		p.native.mu.Lock()
 		failure := errors.Join(p.native.startErr, p.native.closeErr)
@@ -180,7 +180,7 @@ func compactCompletePeerRetirement(peers []*compactPeer) ([]map[string]any, erro
 		}
 		for _, flow := range flows {
 			if flow["closing"] != true || flow["closed"] != true || flow["close_failed"] != false {
-				return nil, compactNativeError
+				return nil, compactCompleteFailure("complete_driver.go.tmpl:183", compactNativeError)
 			}
 		}
 		if p.handler != nil {
@@ -188,7 +188,7 @@ func compactCompletePeerRetirement(peers []*compactPeer) ([]map[string]any, erro
 			closed := p.handler.closed
 			p.handler.mu.Unlock()
 			if !closed {
-				return nil, compactNativeError
+				return nil, compactCompleteFailure("complete_driver.go.tmpl:191", compactNativeError)
 			}
 		}
 		rows = append(rows, map[string]any{"id": p.spec.ID, "mode": p.spec.Mode, "physical_port": p.spec.ListenPort,
@@ -202,7 +202,7 @@ func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCo
 	if p == nil || api == nil || pair == nil || p.packet == nil || p.native == nil ||
 		p.handler == nil || p.tracker == nil || p.spec.Mode != "wg" || pair.mode != "wg" ||
 		pair.id != p.spec.ID || pair.api != p.spec.API || pair.local == nil {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:205", compactNativeError)
 	}
 	spec, originalPair := p.spec, *pair
 	packet, native, handler, tracker := p.packet, p.native, p.handler, p.tracker
@@ -210,27 +210,27 @@ func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCo
 	originalBox := native.instance
 	native.mu.Unlock()
 	if originalBox == nil {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:213", compactNativeError)
 	}
 	listener, server := api.listener, api.server
 	if listener == nil || server == nil || "http://"+listener.Addr().String() != pair.api {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:217", compactNativeError)
 	}
 	keys, err := qCompactKeyMaterial(spec.PacketKeys)
 	if err != nil || keys != pair.packetKeys {
-		return nil, errors.Join(err, compactNativeError)
+		return nil, errors.Join(err, compactCompleteFailure("complete_driver.go.tmpl:221", compactNativeError))
 	}
 	public := make(map[string]bool, 2)
 	for _, key := range []string{keys.local, keys.server} {
 		raw, err := base64.StdEncoding.Strict().DecodeString(key)
 		if err != nil || len(raw) != 32 {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:227", compactNativeError)
 		}
 		public[hex.EncodeToString(raw)] = true
 	}
 	peerKey, err := base64.StdEncoding.Strict().DecodeString(keys.peer)
 	if err != nil || len(peerKey) != 32 {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:233", compactNativeError)
 	}
 	peerPublic := hex.EncodeToString(peerKey)
 	clients, err := compactPacketKeys(spec)
@@ -242,7 +242,7 @@ func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCo
 		if ctx == nil || ctx.Err() != nil || p.packet != packet || p.native != native || p.handler != handler ||
 			p.tracker != tracker || *pair != originalPair || !reflect.DeepEqual(p.spec, spec) ||
 			api.listener != listener || api.server != server || compactDone(p.done) || compactDone(api.done) {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:245", compactNativeError)
 		}
 		if err := native.current(ctx); err != nil {
 			return err
@@ -251,7 +251,7 @@ func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCo
 		valid := native.instance == originalBox
 		native.mu.Unlock()
 		if !valid {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:254", compactNativeError)
 		}
 		handler.mu.Lock()
 		valid = !handler.closed && handler.router == originalBox.Router() && len(handler.clients) == len(clients)
@@ -260,26 +260,26 @@ func compactCompleteCandidateCurrent(p *compactPeer, api *compactHTTP, pair *qCo
 		}
 		handler.mu.Unlock()
 		if !valid || handler.rejected.Load() != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:263", compactNativeError)
 		}
 		tracker.mu.Lock()
 		valid = !tracker.closing && !tracker.bad && len(tracker.allowed) == 1 && tracker.allowed[target]
 		tracker.mu.Unlock()
 		if !valid {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:269", compactNativeError)
 		}
 		api.mu.Lock()
 		valid = api.err == nil && !api.bad
 		api.mu.Unlock()
 		if !valid || "http://"+listener.Addr().String() != spec.API {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:275", compactNativeError)
 		}
 		actual, err := packet.Snapshot(ctx)
 		if err != nil || actual.Mode != "wg" || actual.Port != spec.ListenPort || actual.MTU != spec.PacketMTU ||
 			actual.PeerPublicKey != peerPublic || len(actual.Clients) != 2 ||
 			!public[actual.Clients[0].PublicKey] || !public[actual.Clients[1].PublicKey] ||
 			actual.Clients[0].PublicKey == actual.Clients[1].PublicKey {
-			return errors.Join(err, compactNativeError)
+			return errors.Join(err, compactCompleteFailure("complete_driver.go.tmpl:282", compactNativeError))
 		}
 		return ctx.Err()
 	}, nil
@@ -289,7 +289,7 @@ func compactCompleteStreamCandidateCurrent(ctx context.Context, p *compactPeer, 
 	if ctx == nil || ctx.Err() != nil || p == nil || api == nil || pair == nil || p.packet != nil ||
 		p.handler != nil || p.native == nil || p.tracker == nil || p.spec.Mode != "shadowsocks" && p.spec.Mode != "hysteria2" ||
 		pair.mode != p.spec.Mode || pair.id != p.spec.ID || pair.api != p.spec.API || pair.local == nil {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:292", compactNativeError)
 	}
 	spec, originalPair := p.spec, *pair
 	native, tracker := p.native, p.tracker
@@ -300,34 +300,34 @@ func compactCompleteStreamCandidateCurrent(ctx context.Context, p *compactPeer, 
 	originalBox := native.instance
 	native.mu.Unlock()
 	if originalBox == nil {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:303", compactNativeError)
 	}
 	manager, router := originalBox.Inbound(), originalBox.Router()
 	if reflect.TypeOf(manager) == nil || !reflect.TypeOf(manager).Comparable() ||
 		reflect.TypeOf(router) == nil || !reflect.TypeOf(router).Comparable() {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:308", compactNativeError)
 	}
 	inbounds, err := adapter.RouterVPNInboundsContext(ctx, manager)
 	if err != nil || len(inbounds) != 1 || reflect.TypeOf(inbounds[0]) == nil ||
 		!reflect.TypeOf(inbounds[0]).Comparable() || inbounds[0].Type() != pair.mode || inbounds[0].Tag() != "owned-peer" {
-		return nil, errors.Join(err, compactNativeError)
+		return nil, errors.Join(err, compactCompleteFailure("complete_driver.go.tmpl:313", compactNativeError))
 	}
 	inbound := inbounds[0]
 	listener, server := api.listener, api.server
 	if listener == nil || server == nil || "http://"+listener.Addr().String() != spec.API ||
 		pair.target != net.JoinHostPort(spec.PhysicalHost, strconv.Itoa(int(spec.ListenPort))) {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:319", compactNativeError)
 	}
 	keys, err := qCompactKeyMaterial(spec.CompanionKeys)
 	if err != nil || keys != pair.companionKeys || pair.packetKeys != (qCompactPublicKeys{}) {
-		return nil, errors.Join(err, compactNativeError)
+		return nil, errors.Join(err, compactCompleteFailure("complete_driver.go.tmpl:323", compactNativeError))
 	}
 	target := "tcp/" + strings.TrimPrefix(spec.API, "http://")
 	return func(ctx context.Context) error {
 		if ctx == nil || ctx.Err() != nil || p.packet != nil || p.handler != nil || p.native != native ||
 			p.tracker != tracker || *pair != originalPair || !reflect.DeepEqual(p.spec, spec) ||
 			api.listener != listener || api.server != server || compactDone(p.done) || compactDone(api.done) {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:330", compactNativeError)
 		}
 		if err := native.current(ctx); err != nil {
 			return err
@@ -336,23 +336,23 @@ func compactCompleteStreamCandidateCurrent(ctx context.Context, p *compactPeer, 
 		valid := native.instance == originalBox
 		native.mu.Unlock()
 		if !valid || originalBox.Inbound() != manager || originalBox.Router() != router {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:339", compactNativeError)
 		}
 		actual, err := adapter.RouterVPNInboundsContext(ctx, manager)
 		if err != nil || len(actual) != 1 || actual[0] != inbound {
-			return errors.Join(err, compactNativeError)
+			return errors.Join(err, compactCompleteFailure("complete_driver.go.tmpl:343", compactNativeError))
 		}
 		tracker.mu.Lock()
 		valid = !tracker.closing && !tracker.bad && len(tracker.allowed) == 1 && tracker.allowed[target]
 		tracker.mu.Unlock()
 		if !valid {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:349", compactNativeError)
 		}
 		api.mu.Lock()
 		valid = api.err == nil && !api.bad
 		api.mu.Unlock()
 		if !valid || "http://"+listener.Addr().String() != spec.API {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:355", compactNativeError)
 		}
 		return ctx.Err()
 	}, nil
@@ -362,14 +362,14 @@ func compactCompleteCandidateObserve(ctx context.Context, peer *compactPeer, api
 	observe, cancel := context.WithTimeout(ctx, HM.ObservationTimeout)
 	defer cancel()
 	if current == nil {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:365", compactNativeError)
 	}
 	if err := current(observe); err != nil {
 		return nil, err
 	}
 	rows, err := compactPeerEvidence(observe, []*compactPeer{peer})
 	if err != nil || len(rows) != 1 {
-		return nil, errors.Join(err, compactNativeError)
+		return nil, errors.Join(err, compactCompleteFailure("complete_driver.go.tmpl:372", compactNativeError))
 	}
 	flows, targets, err := compactCompleteFlowRows(peer)
 	if err != nil {
@@ -383,7 +383,7 @@ func compactCompleteCandidateObserve(ctx context.Context, peer *compactPeer, api
 	for {
 		private = api.snapshot()
 		if private["bad"] != false {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:386", compactNativeError)
 		}
 		if private["open_connections"].(int) == 0 {
 			break
@@ -404,16 +404,16 @@ func compactCompleteCandidateObserve(ctx context.Context, peer *compactPeer, api
 
 func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *qCompactNodePair, prefix compactCompleteSnapshot) error {
 	if pair == nil || pair.mode != "shadowsocks" && pair.mode != "hysteria2" {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:407", compactNativeError)
 	}
 	first, last := before["private"].(map[string]any), after["private"].(map[string]any)
 	for _, row := range []map[string]any{first, last} {
 		if row["bad"] != false || row["health"].(int) != 0 || row["tls"].(int) != 0 || row["open_connections"].(int) != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:412", compactNativeError)
 		}
 	}
 	if first["authenticated"].(int) != 0 || last["authenticated"].(int) != 50 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:416", compactNativeError)
 	}
 	oldPeer, newPeer := before["peer"].(map[string]any), after["peer"].(map[string]any)
 	for _, row := range []map[string]any{oldPeer, newPeer} {
@@ -423,7 +423,7 @@ func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *q
 		if packet || rejected || row["id"] != pair.id || row["mode"] != pair.mode ||
 			!ok || len(targets) != 1 || targets[0] != "tcp/"+strings.TrimPrefix(pair.api, "http://") ||
 			row["udp"].(int) != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:426", compactNativeError)
 		}
 	}
 	if err := compactPeerDelta([]map[string]any{oldPeer}, []map[string]any{newPeer}, 0); err != nil {
@@ -434,20 +434,20 @@ func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *q
 	if !ok || !current || len(oldFlows) != 0 || len(flows) == 0 ||
 		oldPeer["tcp"].(int) != 0 || oldPeer["read_bytes"].(uint64) != 0 || oldPeer["write_bytes"].(uint64) != 0 ||
 		newPeer["tcp"].(int) != len(flows) {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:437", compactNativeError)
 	}
 	for _, flow := range flows {
 		if flow["network"] != "tcp" || flow["target"] != strings.TrimPrefix(pair.api, "http://") ||
 			flow["close_failed"] != false {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:442", compactNativeError)
 		}
 	}
 	if len(prefix.Peers) != 3 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:446", compactNativeError)
 	}
 	carried, ok := prefix.Peers[1]["flows"].([]map[string]any)
 	if !ok {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:450", compactNativeError)
 	}
 	carrier := "tcp"
 	if pair.mode == "hysteria2" {
@@ -459,7 +459,7 @@ func compactCompleteStreamCandidateTraffic(before, after map[string]any, pair *q
 			return nil
 		}
 	}
-	return compactNativeError
+	return compactCompleteFailure("complete_driver.go.tmpl:462", compactNativeError)
 }
 
 func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompactNodePair, prefix compactCompleteSnapshot) error {
@@ -469,15 +469,15 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 	first, last := before["private"].(map[string]any), after["private"].(map[string]any)
 	for _, row := range []map[string]any{first, last} {
 		if row["bad"] != false || row["health"].(int) != 0 || row["tls"].(int) != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:472", compactNativeError)
 		}
 	}
 	if first["authenticated"].(int) != 0 || last["authenticated"].(int) != 50 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:476", compactNativeError)
 	}
 	oldPeer, newPeer := before["peer"].(map[string]any), after["peer"].(map[string]any)
 	if oldPeer["id"] != pair.id || newPeer["id"] != pair.id || newPeer["rejected"].(int64) != 0 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:480", compactNativeError)
 	}
 	if err := compactPeerDelta([]map[string]any{oldPeer}, []map[string]any{newPeer}, 0); err != nil {
 		return err
@@ -485,7 +485,7 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 	oldWire, ok := oldPeer["packet"].(routervpnamnezia.QualificationPacketPeerSnapshot)
 	newWire, current := newPeer["packet"].(routervpnamnezia.QualificationPacketPeerSnapshot)
 	if !ok || !current || len(oldWire.Clients) != 2 || len(newWire.Clients) != 2 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:488", compactNativeError)
 	}
 	local, err := base64.StdEncoding.Strict().DecodeString(pair.packetKeys.local)
 	if err != nil {
@@ -495,22 +495,22 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 	for i, initial := range oldWire.Clients {
 		measured := newWire.Clients[i]
 		if initial.PublicKey != measured.PublicKey || initial.Received != 0 || initial.Sent != 0 || initial.HandshakeSeconds != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:498", compactNativeError)
 		}
 		if measured.PublicKey == localKey {
 			if measured.Received == 0 || measured.Sent == 0 || measured.HandshakeSeconds <= 0 {
-				return compactNativeError
+				return compactCompleteFailure("complete_driver.go.tmpl:502", compactNativeError)
 			}
 		} else if measured.Received != 0 || measured.Sent != 0 || measured.HandshakeSeconds != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_driver.go.tmpl:505", compactNativeError)
 		}
 	}
 	if len(prefix.Peers) != 3 {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:509", compactNativeError)
 	}
 	flows, ok := prefix.Peers[1]["flows"].([]map[string]any)
 	if !ok {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:513", compactNativeError)
 	}
 	carried := false
 	for _, flow := range flows {
@@ -520,7 +520,7 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 		}
 	}
 	if !carried {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:523", compactNativeError)
 	}
 	return nil
 }
@@ -528,10 +528,10 @@ func compactCompleteCandidateTraffic(before, after map[string]any, pair *qCompac
 func compactRunCompleteCase(parent context.Context, middleMode, finalMode string) (receipt map[string]any, failure error) {
 	if parent == nil || parent.Err() != nil || middleMode != "hysteria2" && middleMode != "shadowsocks" ||
 		finalMode != "wg" && finalMode != "shadowsocks" && finalMode != "hysteria2" || middleMode == "shadowsocks" && finalMode == "wg" {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:531", compactNativeError)
 	}
 	if _, bounded := parent.Deadline(); !bounded {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:534", compactNativeError)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -570,6 +570,7 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 			failure = errors.Join(failure, cleanup[i](closeContext))
 		}
 		if failure != nil {
+			failure = compactCompleteFailure("complete_driver.go.tmpl:572", failure)
 			return
 		}
 		retirement, err := native.Retirement(closeContext)
@@ -578,14 +579,14 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		current, namespaceErr := os.Stat("/proc/self/ns/net")
 		if err != nil || peerErr != nil || networkErr != nil || namespaceErr != nil ||
 			namespace == nil || !os.SameFile(namespace, current) || network != baseline || ports.active {
-			failure = errors.Join(err, peerErr, networkErr, namespaceErr, compactNativeError)
+			failure = errors.Join(err, peerErr, networkErr, namespaceErr, compactCompleteFailure("complete_driver.go.tmpl:581", compactNativeError))
 			return
 		}
 		closedPrivate, closedPublic := map[string]map[string]any{}, map[string]map[string]any{}
 		for _, p := range private {
 			row := p.snapshot()
 			if row["bad"] != false || row["active"].(int) != 0 {
-				failure = compactNativeError
+				failure = compactCompleteFailure("complete_driver.go.tmpl:588", compactNativeError)
 				return
 			}
 			closedPrivate[p.pair.id] = row
@@ -593,30 +594,30 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		for host, p := range public {
 			row := p.snapshot()
 			if row["bad"] != false || row["open_connections"].(int) != 0 {
-				failure = compactNativeError
+				failure = compactCompleteFailure("complete_driver.go.tmpl:596", compactNativeError)
 				return
 			}
 			closedPublic[host] = row
 		}
 		dnsClosed := resolver.snapshot()
 		if dnsClosed["joined"] != true || dnsClosed["bad"] != false || dnsClosed["failed"] != false {
-			failure = compactNativeError
+			failure = compactCompleteFailure("complete_driver.go.tmpl:603", compactNativeError)
 			return
 		}
 		candidateJoins, candidateErr := compactCompletePeerRetirement([]*compactPeer{candidatePeer})
 		if candidateErr != nil || len(candidateJoins) != 1 || candidateAPI == nil || !compactDone(candidateAPI.done) {
-			failure = errors.Join(candidateErr, compactNativeError)
+			failure = errors.Join(candidateErr, compactCompleteFailure("complete_driver.go.tmpl:608", compactNativeError))
 			return
 		}
 		candidateClosed := candidateAPI.snapshot()
 		if candidateClosed["bad"] != false || candidateClosed["open_connections"].(int) != 0 ||
 			candidateClosed["authenticated"].(int) != 50 || candidateClosed["health"].(int) != 0 || candidateClosed["tls"].(int) != 0 {
-			failure = compactNativeError
+			failure = compactCompleteFailure("complete_driver.go.tmpl:614", compactNativeError)
 			return
 		}
 		candidate, ok := receipt["connected_candidate"].(map[string]any)
 		if !ok {
-			failure = compactNativeError
+			failure = compactCompleteFailure("complete_driver.go.tmpl:619", compactNativeError)
 			return
 		}
 		candidate["closed"] = map[string]any{"private": candidateClosed, "peer": candidateJoins[0]}
@@ -627,22 +628,22 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 	var err error
 	baseline, err = compactNetwork(ctx)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:630", err)
 	}
 	namespace, err = os.Stat("/proc/self/ns/net")
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:634", err)
 	}
 	certificate, trust, err := compactCertificate()
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:638", err)
 	}
 	resolver, err = compactCompleteDNSPeer()
 	if resolver != nil {
 		cleanup = append(cleanup, resolver.CloseContext)
 	}
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:645", err)
 	}
 	for _, host := range []string{"1.1.1.1", "1.0.0.1"} {
 		p, err := compactPublicHTTP(host, certificate)
@@ -651,7 +652,7 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 			cleanup = append(cleanup, p.CloseContext)
 		}
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:654", err)
 		}
 	}
 	modes := []string{"wg", middleMode, finalMode}
@@ -665,7 +666,7 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		}
 		listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:668", err)
 		}
 		listeners[i] = listener
 		cleanup = append(cleanup, func(context.Context) error {
@@ -677,19 +678,19 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		})
 		keys, err := compactTriple()
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:680", err)
 		}
 		companion, err := compactTriple()
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:684", err)
 		}
 		token, err := compactNonce()
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:688", err)
 		}
 		password, err := compactKey()
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:692", err)
 		}
 		spec := qCompactNodeSpec{ID: fmt.Sprintf("complete-node-%d", i), Mode: mode, PhysicalHost: "198.19.100.1",
 			ListenPort: uint16(30000 + i), CompanionPort: uint16(30000 + i), LocalAddress: local, ServerAddress: remote,
@@ -708,14 +709,14 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 			cleanup = append(cleanup, p.CloseContext)
 		}
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:711", err)
 		}
 	}
 	// Capture one separate final of the actual selected protocol before the
 	// retained proxy starts. Its sole target is its own private response API.
 	candidateListener, err := net.Listen("tcp", "10.79.0.1:0")
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:718", err)
 	}
 	cleanup = append(cleanup, func(context.Context) error {
 		err := candidateListener.Close()
@@ -734,32 +735,32 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		candidateSpec.ListenPort, candidateSpec.CompanionPort = 30003, 30003
 		for _, peer := range peers {
 			if peer.spec.ListenPort == candidateSpec.ListenPort {
-				return nil, compactNativeError
+				return nil, compactCompleteFailure("complete_driver.go.tmpl:737", compactNativeError)
 			}
 		}
 		password, err := compactKey()
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:742", err)
 		}
 		candidateSpec.SSPassword = base64.StdEncoding.EncodeToString(password[:])
 		candidateSpec.HY2Password = base64.StdEncoding.EncodeToString(password[:])
 		clear(password[:])
 		if candidateSpec.SSPassword == peers[2].spec.SSPassword || candidateSpec.HY2Password == peers[2].spec.HY2Password {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:748", compactNativeError)
 		}
 	}
 	candidateSpec.LocalAddress, candidateSpec.ServerAddress = "10.79.4.2", "10.79.4.3"
 	candidateSpec.PacketKeys, err = compactTriple()
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:754", err)
 	}
 	candidateSpec.CompanionKeys, err = compactTriple()
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:758", err)
 	}
 	candidateSpec.APIToken, err = compactNonce()
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:762", err)
 	}
 	if finalMode == "wg" {
 		candidatePeer, err = compactStartPacketPeer(ctx, candidateSpec)
@@ -770,15 +771,15 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		cleanup = append(cleanup, candidatePeer.CloseContext)
 	}
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:773", err)
 	}
 	if err := candidatePeer.startRouter(ctx, ctx,
 		map[string]bool{"tcp/" + candidateListener.Addr().String(): true}, "10.79.0.1", certificate); err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:777", err)
 	}
 	candidatePair, err := qCompactBuildNodePair(candidatePeer.spec)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:781", err)
 	}
 	candidateAPI = compactAPI(candidateListener, candidatePair, nil)
 	cleanup = append(cleanup, candidateAPI.CloseContext)
@@ -789,10 +790,10 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 		candidateCurrent, err = compactCompleteStreamCandidateCurrent(ctx, candidatePeer, candidateAPI, candidatePair)
 	}
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:792", err)
 	}
 	if err := candidateCurrent(ctx); err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:795", err)
 	}
 	candidateNetwork, candidateEndpointKey := "udp", "packet_endpoint"
 	if finalMode == "wg" || finalMode == "hysteria2" {
@@ -822,11 +823,11 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 			forward = "10.77.1.2"
 		}
 		if err := p.startRouter(ctx, ctx, allowed, forward, certificate); err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:825", err)
 		}
 		pair, err := qCompactBuildNodePair(p.spec)
 		if err != nil {
-			return nil, err
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:829", err)
 		}
 		pairs[i] = pair
 		ports.udp = append(ports.udp, int(p.spec.ListenPort))
@@ -839,7 +840,7 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 	sort.Ints(ports.tcp)
 	sort.Ints(ports.udp)
 	if err := ports.change(ctx, true); err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:842", err)
 	}
 	source := MM.NodeChainSource{Schema: 1, Execution: "local", Nodes: []string{}, IdentitySources: []string{}}
 	for _, pair := range pairs {
@@ -848,95 +849,95 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 	}
 	raw, err := json.Marshal(source)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:851", err)
 	}
 	original, err := MM.NewNodeChain(string(raw))
 	clear(raw)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:856", err)
 	}
 	chain, err := MM.ProjectNodeChain(original, "linux", 0)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:860", err)
 	}
 	proofs := chain.ProofInventory()
 	if len(proofs) != 3 {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:864", compactNativeError)
 	}
 	for i, proof := range proofs {
 		if proof.ProfileID != pairs[i].id || proof.NodeID != pairs[i].nodeID ||
 			proof.Mode != modes[i] || proof.SourceSHA256 != pairs[i].local.SourceSHA256() || proof.StartLayer != "off" {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:869", compactNativeError)
 		}
 	}
 	before, err := compactCompleteObserve(ctx, private, public, resolver, peers)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:874", err)
 	}
 	native, err = compactOpenCompleteNative(ctx, ctx, chain, trust)
 	if native != nil {
 		cleanup = append(cleanup, native.CloseContext)
 	}
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:881", err)
 	}
 	ready, err := native.RunContext(ctx)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:885", err)
 	}
 	selected, err := compactCompleteObserve(ctx, private, public, resolver, peers)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:889", err)
 	}
 	measurement, err := native.MeasureContext(ctx)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:893", err)
 	}
 	live, err := compactCompleteObserve(ctx, private, public, resolver, peers)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:897", err)
 	}
 	if err := compactCompleteValidateTraffic(before, selected, live, pairs); err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:900", err)
 	}
 	candidateBefore, err := compactCompleteCandidateObserve(ctx, candidatePeer, candidateAPI, candidateCurrent)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:904", err)
 	}
 	candidateMeasurement, err := native.CandidateContext(ctx, candidatePair, candidateCurrent)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:908", err)
 	}
 	candidateAfter, err := compactCompleteCandidateObserve(ctx, candidatePeer, candidateAPI, candidateCurrent)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:912", err)
 	}
 	connected, err := compactCompleteObserve(ctx, private, public, resolver, peers)
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:916", err)
 	}
 	if err := compactCompleteCandidateTraffic(candidateBefore, candidateAfter, candidatePair, connected); err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:919", err)
 	}
 	for _, pair := range pairs {
 		first, last := live.Private[pair.id], connected.Private[pair.id]
 		if first["download_calls"] != last["download_calls"] || first["download_bytes"] != last["download_bytes"] ||
 			first["upload_calls"] != last["upload_calls"] || first["upload_bytes"] != last["upload_bytes"] {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:925", compactNativeError)
 		}
 	}
 	for host := range public {
 		if live.Public[host]["tls"] != connected.Public[host]["tls"] {
-			return nil, compactNativeError
+			return nil, compactCompleteFailure("complete_driver.go.tmpl:930", compactNativeError)
 		}
 	}
 	launch, err := chain.LaunchInput()
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:935", err)
 	}
 	physical, err := chain.PhysicalEgress()
 	if err != nil {
-		return nil, err
+		return nil, compactCompleteFailure("complete_driver.go.tmpl:939", err)
 	}
 	digest := sha256.Sum256([]byte(launch))
 	return map[string]any{"schema": 1, "case": caseName,
@@ -957,7 +958,7 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
 	if name != "compact-complete.json" && name != "compact-complete-ss.json" && name != "compact-complete-ss-only.json" &&
 		name != "compact-complete-hy2.json" && name != "compact-complete-hy2-retained.json" {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:960", compactNativeError)
 	}
 	raw, err := json.Marshal(receipt)
 	if err != nil {
@@ -966,7 +967,7 @@ func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
 	raw = append(raw, '\n')
 	path := filepath.Join(os.Getenv("ROUTERVPN_COMPACT_RECEIPTS"), name)
 	if !filepath.IsAbs(path) {
-		return compactNativeError
+		return compactCompleteFailure("complete_driver.go.tmpl:969", compactNativeError)
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
@@ -974,7 +975,7 @@ func compactWriteCompleteReceipt(name string, receipt map[string]any) error {
 	}
 	written, writeErr := file.Write(raw)
 	if writeErr == nil && written != len(raw) {
-		writeErr = compactNativeError
+		writeErr = compactCompleteFailure("complete_driver.go.tmpl:977", compactNativeError)
 	}
 	return errors.Join(writeErr, file.Sync(), file.Close())
 }

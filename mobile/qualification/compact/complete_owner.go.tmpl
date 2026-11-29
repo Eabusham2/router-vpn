@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net"
@@ -26,6 +27,12 @@ import (
 	MM "github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 	qualificationtun "github.com/sagernet/sing-box/protocol/tun"
 )
+
+// Fixed source locations diagnose only an existing failure. The original cause
+// remains wrapped for errors.Is/errors.As; no observation or owner action occurs.
+func compactCompleteFailure(location string, cause error) error {
+	return fmt.Errorf("complete Local failure at %s: %w", location, cause)
+}
 
 const compactCompleteBytes = 64 << 10
 
@@ -116,7 +123,7 @@ type compactCompleteNative struct {
 // startup. Retain every partial original owner before checking its error.
 func compactOpenCompleteNative(ctx, lifetime context.Context, chain *MM.NodeChain, certificatePEM []byte) (*compactCompleteNative, error) {
 	if ctx == nil || lifetime == nil || chain == nil || ctx.Err() != nil || lifetime.Err() != nil {
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_owner.go.tmpl:119", compactNativeError)
 	}
 	o := &compactCompleteNative{chain: chain, closeGate: make(chan struct{}, 1)}
 	var err error
@@ -134,7 +141,7 @@ func compactOpenCompleteNative(ctx, lifetime context.Context, chain *MM.NodeChai
 	}
 	o.source, o.config = chain.SourceSHA256(), chain.Config()
 	if o.launch == "" || o.source == "" || o.config == "" || o.capture.SourceSHA256 != o.source {
-		return o, compactNativeError
+		return o, compactCompleteFailure("complete_owner.go.tmpl:137", compactNativeError)
 	}
 	o.namespace, err = os.Stat("/proc/self/ns/net")
 	if err != nil {
@@ -151,12 +158,12 @@ func compactOpenCompleteNative(ctx, lifetime context.Context, chain *MM.NodeChai
 	bound, err := chain.MTUPlan()
 	if err != nil || !reflect.DeepEqual(bound, o.capture.MTU) || bound.Original < 1280 ||
 		bound.Original > bound.Ceiling || len(bound.Prefixes) != 3 {
-		return o, errors.Join(err, compactNativeError)
+		return o, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:154", compactNativeError))
 	}
 	// A fixture-authored MTU cannot replace the actual compiled source.
 	if plan, err := chain.PlanForMTU(o.config, bound.Original); err != nil ||
 		plan == nil || plan.Ceiling != bound.Ceiling || plan.TunTag != bound.TUNTag {
-		return o, errors.Join(err, compactNativeError)
+		return o, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:159", compactNativeError))
 	}
 	o.native, err = compactOpenBox(ctx, lifetime, o.config)
 	if err != nil {
@@ -177,12 +184,12 @@ func compactOpenCompleteNative(ctx, lifetime context.Context, chain *MM.NodeChai
 		}
 	}
 	if len(created) != 1 || created[0].MTU != bound.Original || created[0].Flags&net.FlagUp == 0 {
-		return o, compactNativeError
+		return o, compactCompleteFailure("complete_owner.go.tmpl:180", compactNativeError)
 	}
 	o.name, o.index, o.mtu = created[0].Name, created[0].Index, created[0].MTU
 	inbounds, err := adapter.RouterVPNInboundsContext(ctx, o.native.instance.Inbound())
 	if err != nil || len(inbounds) != 1 || inbounds[0].Type() != "tun" || inbounds[0].Tag() != bound.TUNTag {
-		return o, errors.Join(err, compactNativeError)
+		return o, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:185", compactNativeError))
 	}
 	o.inbound = inbounds[0]
 	o.tun, err = qualificationtun.QualificationObserveOriginalTUN(ctx, o.inbound, bound.TUNTag, o.name, o.mtu)
@@ -205,34 +212,34 @@ func compactOpenCompleteNative(ctx, lifetime context.Context, chain *MM.NodeChai
 func (o *compactCompleteNative) current(ctx context.Context) error {
 	if o == nil || ctx == nil || ctx.Err() != nil || o.deny.Load() || o.chain == nil ||
 		o.binding == nil || o.native == nil || o.native.current(ctx) != nil || o.tun == nil {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:208", compactNativeError)
 	}
 	capture, err := o.binding.Capture(ctx)
 	if err != nil || !reflect.DeepEqual(capture, o.capture) {
-		return errors.Join(err, compactNativeError)
+		return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:212", compactNativeError))
 	}
 	launch, err := o.chain.LaunchInput()
 	if err != nil || launch != o.launch || o.chain.SourceSHA256() != o.source || o.chain.Config() != o.config {
-		return errors.Join(err, compactNativeError)
+		return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:216", compactNativeError))
 	}
 	namespace, err := os.Stat("/proc/self/ns/net")
 	if err != nil || o.namespace == nil || !os.SameFile(namespace, o.namespace) {
-		return errors.Join(err, compactNativeError)
+		return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:220", compactNativeError))
 	}
 	inbounds, err := adapter.RouterVPNInboundsContext(ctx, o.native.instance.Inbound())
 	if err != nil || len(inbounds) != 1 || inbounds[0] != o.inbound {
-		return errors.Join(err, compactNativeError)
+		return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:224", compactNativeError))
 	}
 	name, index, mtu, err := o.tun.ReadContext(ctx)
 	if err != nil || name != o.name || index != o.index || mtu != o.mtu {
-		return errors.Join(err, compactNativeError)
+		return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:228", compactNativeError))
 	}
 	return ctx.Err()
 }
 
 func (o *compactCompleteNative) observe(ctx context.Context) (MM.NodeChainIdentity, error) {
 	if o.current(ctx) != nil || o.engine == nil {
-		return MM.NodeChainIdentity{}, compactNativeError
+		return MM.NodeChainIdentity{}, compactCompleteFailure("complete_owner.go.tmpl:235", compactNativeError)
 	}
 	return o.engine.ObserveChainContext(ctx)
 }
@@ -252,7 +259,7 @@ func (o *compactCompleteNative) BeginMeasurementContext(ctx context.Context) (fu
 	o.mu.Lock()
 	if o.deny.Load() || o.retiring.Load() || ctx.Err() != nil {
 		o.mu.Unlock()
-		return nil, compactNativeError
+		return nil, compactCompleteFailure("complete_owner.go.tmpl:255", compactNativeError)
 	}
 	o.holds++
 	o.mu.Unlock()
@@ -261,7 +268,7 @@ func (o *compactCompleteNative) BeginMeasurementContext(ctx context.Context) (fu
 }
 func (o *compactCompleteNative) acquire(ctx context.Context) error {
 	if o == nil || ctx == nil {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:264", compactNativeError)
 	}
 	select {
 	case o.closeGate <- struct{}{}:
@@ -284,7 +291,7 @@ func (o *compactCompleteNative) RunContext(ctx context.Context) (compactComplete
 	}
 	defer func() { <-o.closeGate }()
 	if o.runCalled || o.retiring.Load() || o.engine == nil || o.current(ctx) != nil {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:287", compactNativeError)
 	}
 	o.runCalled = true
 	if err := o.chain.Run(ctx, o.engine); err != nil {
@@ -295,28 +302,28 @@ func (o *compactCompleteNative) RunContext(ctx context.Context) (compactComplete
 func (o *compactCompleteNative) Readback(ctx context.Context) (compactCompleteReadback, error) {
 	var out compactCompleteReadback
 	if o == nil || ctx == nil || o.binding == nil || o.retiring.Load() {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:298", compactNativeError)
 	}
 	observed, err := o.binding.Observe(ctx)
 	if err != nil || !reflect.DeepEqual(observed.Capture, o.capture) {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:302", compactNativeError))
 	}
 	identity, err := o.observe(ctx)
 	if err != nil || identity != observed.Identity {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:306", compactNativeError))
 	}
 	name, index, mtu, err := o.tun.ReadContext(ctx)
 	if err != nil || name != o.name || index != o.index || mtu != o.mtu || mtu != o.capture.MTU.Original {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:310", compactNativeError))
 	}
 	plan, err := o.chain.PlanForMTU(o.config, mtu)
 	if err != nil || plan == nil || plan.Ceiling != o.capture.MTU.Ceiling || plan.TunTag != o.capture.MTU.TUNTag {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:314", compactNativeError))
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.retiring.Load() || o.deny.Load() || ctx.Err() != nil || o.readyObserved && o.identity != identity {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:319", compactNativeError)
 	}
 	o.identity, o.readyObserved = identity, true
 	out = compactCompleteReadback{Chain: observed,
@@ -358,7 +365,7 @@ func compactCompleteTransfer(value *HM.Transfer, idle *HM.Latency) bool {
 func (o *compactCompleteNative) validateMeasurement(status HM.Status, request string) error {
 	if status.Request != request || status.Stage != "complete" || !status.Complete || !status.Drained ||
 		status.Failure != "" || len(status.Results) != 3 {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:361", compactNativeError)
 	}
 	roles := []string{"entry", "intermediate", "exit"}
 	for i, result := range status.Results {
@@ -366,7 +373,7 @@ func (o *compactCompleteNative) validateMeasurement(status HM.Status, request st
 			result.Label == "" || !result.Ready || result.Failure != "" || result.CandidateDisposition != "" ||
 			result.Benchmark != nil || result.Response != nil || !compactCompleteLatency(result.Idle, 6) ||
 			!compactCompleteTransfer(result.Download, result.Idle) || !compactCompleteTransfer(result.Upload, result.Idle) {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:369", compactNativeError)
 		}
 	}
 	return nil
@@ -378,12 +385,12 @@ func (o *compactCompleteNative) readStatus(ctx context.Context) (HM.Status, erro
 	readErr := read.Err()
 	cancel()
 	if readErr != nil || len(raw) == 0 || len(raw) > 64<<10 {
-		return status, errors.Join(readErr, compactNativeError)
+		return status, errors.Join(readErr, compactCompleteFailure("complete_owner.go.tmpl:381", compactNativeError))
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&status) != nil || decoder.Decode(new(any)) != io.EOF {
-		return status, compactNativeError
+		return status, compactCompleteFailure("complete_owner.go.tmpl:386", compactNativeError)
 	}
 	return status, ctx.Err()
 }
@@ -393,7 +400,7 @@ func (o *compactCompleteNative) readStatus(ctx context.Context) (HM.Status, erro
 func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactCompleteMeasurement, error) {
 	var out compactCompleteMeasurement
 	if parent == nil {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:396", compactNativeError)
 	}
 	operation, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
@@ -407,7 +414,7 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	}
 	if o.measureCalled || o.service != nil || o.retiring.Load() {
 		<-o.closeGate
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:410", compactNativeError)
 	}
 	o.measureCalled = true
 	o.service, err = o.chain.NewHopMeasurementContext(operation, o)
@@ -418,7 +425,7 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	nonce, err := compactNonce()
 	if err != nil || len(nonce) != 64 {
 		<-o.closeGate
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:421", compactNativeError))
 	}
 	out.Request, out.Bytes = nonce[:32], compactCompleteBytes
 	err = o.service.StartContext(operation, out.Request, out.Bytes)
@@ -432,7 +439,7 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 			return out, err
 		}
 		if status.Request != out.Request || status.Failure != "" {
-			return out, compactNativeError
+			return out, compactCompleteFailure("complete_owner.go.tmpl:435", compactNativeError)
 		}
 		if status.Complete && status.Drained {
 			break
@@ -451,18 +458,18 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	// A final fresh status read follows the actual worker/socket drain.
 	out.Status, err = o.readStatus(operation)
 	if err != nil || o.validateMeasurement(out.Status, out.Request) != nil {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:454", compactNativeError))
 	}
 	out.After, err = o.Readback(operation)
 	if err != nil || out.Before.Chain.Identity != out.After.Chain.Identity ||
 		!reflect.DeepEqual(out.Before.Chain.Capture, out.After.Chain.Capture) ||
 		out.Before.TUN != out.After.TUN || out.Before.PlanCeiling != out.After.PlanCeiling {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:460", compactNativeError))
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.holds != 0 || o.retiring.Load() || operation.Err() != nil {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:465", compactNativeError)
 	}
 	o.measured = true
 	return out, nil
@@ -487,20 +494,20 @@ func (o *compactCompleteNative) candidateResponseMode(mode string) (string, bool
 // The inventory digest is receipt evidence; it is never used as the plan seal.
 func (o *compactCompleteNative) CandidateInventoryCurrentContext(ctx context.Context, capture string) error {
 	if o == nil || ctx == nil || ctx.Err() != nil || o.deny.Load() {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:490", compactNativeError)
 	}
 	o.mu.Lock()
 	plan, pair, profile, current := o.candidatePlan, o.candidatePair, o.candidateProfile, o.candidateCurrent
 	id, input, identity, source, metadata := o.candidateID, o.candidateInput, o.candidateIdentity, o.candidateSource, o.candidateMetadata
 	o.mu.Unlock()
 	if plan == nil || pair == nil || profile == nil || current == nil || capture == "" {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:497", compactNativeError)
 	}
 	mode, admitted := o.candidateResponseMode(pair.mode)
 	if !admitted || capture != plan.CaptureSHA256() || pair.local != profile || pair.id != id ||
 		pair.localInput != input || pair.localIdentity != identity || profile.SourceSHA256() != source ||
 		plan.CandidateMode() != mode || plan.Metadata() != metadata {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:503", compactNativeError)
 	}
 	if err := o.current(ctx); err != nil {
 		return err
@@ -515,12 +522,12 @@ func (o *compactCompleteNative) readCandidateStatus(ctx context.Context) (HM.Can
 	readErr := read.Err()
 	cancel()
 	if readErr != nil || len(raw) == 0 || len(raw) > 64<<10 {
-		return status, errors.Join(readErr, compactNativeError)
+		return status, errors.Join(readErr, compactCompleteFailure("complete_owner.go.tmpl:518", compactNativeError))
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&status) != nil || decoder.Decode(new(any)) != io.EOF {
-		return status, compactNativeError
+		return status, compactCompleteFailure("complete_owner.go.tmpl:523", compactNativeError)
 	}
 	return status, ctx.Err()
 }
@@ -535,7 +542,7 @@ func (o *compactCompleteNative) validateCandidateStatus(status HM.CandidateStatu
 		status.MeasuredAt < out.StartedAt || status.MeasuredAt > now ||
 		status.ExpiresAt-status.MeasuredAt != HM.CandidateReceiptLifetime.Milliseconds() || status.ExpiresAt <= now ||
 		len(status.Results) != 1 {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:538", compactNativeError)
 	}
 	result := status.Results[0]
 	benchmark := result.Benchmark
@@ -547,7 +554,7 @@ func (o *compactCompleteNative) validateCandidateStatus(status HM.CandidateStatu
 		!compactCompleteLatency(benchmark.Distribution, HM.LatencyBenchmarkSamples) ||
 		!compactCompletePositive(benchmark.TrimmedMean) || benchmark.TrimmedMean < benchmark.Distribution.Min ||
 		benchmark.TrimmedMean > benchmark.Distribution.Max {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:550", compactNativeError)
 	}
 	return nil
 }
@@ -565,17 +572,17 @@ func (o *compactCompleteNative) validateCandidateSSNative(value map[string]any) 
 		owner["prefix_source_sha256"] != o.chain.SourceSHA256() || owner["prefix_config_sha256"] != o.chain.ConfigSHA256() ||
 		owner["prefix_tag"] != o.capture.Proofs[1].Tag || owner["endpoint"] != o.candidatePair.target ||
 		owner["api"] != o.candidatePair.api || owner["cipher_method"] != "2022-blake3-aes-256-gcm" {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:568", compactNativeError)
 	}
 	if owner["retained_prefix_mode"] != o.capture.Proofs[1].Mode ||
 		owner["retained_prefix_source_sha256"] != o.capture.Proofs[1].SourceSHA256 {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:572", compactNativeError)
 	}
 	for i, item := range streams {
 		row, ok := item.(map[string]any)
 		if !ok || row["id"] != i+1 || row["dial_returned"] != true || row["cipher_returned"] != true ||
 			row["original_close_joined"] != true || row["exchange_completed"] != true || row["identity_changed"] != false {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:578", compactNativeError)
 		}
 	}
 	return nil
@@ -592,7 +599,7 @@ func (o *compactCompleteNative) validateCandidateNative(value map[string]any) er
 		count, streams, kind = HM.LatencyBenchmarkSamples, 1, "hysteria2"
 	}
 	if value["schema"] != 1 || value["joined"] != true || !ownersOK || !socketsOK || len(owners) != count || len(sockets) < count {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:595", compactNativeError)
 	}
 	options := ""
 	for i, item := range owners {
@@ -602,12 +609,12 @@ func (o *compactCompleteNative) validateCandidateNative(value map[string]any) er
 			owner["pair_sha256"] != "" || owner["compare_pair"] != false ||
 			owner["factory_returned"] != true || owner["closed"] != true || owner["identity_changed"] != false ||
 			owner["private_streams"] != streams || owner["public_streams"] != 0 || owner["failed_streams"] != 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:605", compactNativeError)
 		}
 		captured, ok := owner["options_sha256"].(string)
 		decoded, err := hex.DecodeString(captured)
 		if !ok || err != nil || len(decoded) != sha256.Size || options != "" && options != captured {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:610", compactNativeError)
 		}
 		options = captured
 	}
@@ -623,7 +630,7 @@ func (o *compactCompleteNative) validateCandidateNative(value map[string]any) er
 		if !ok || row["id"] != i+1 || row["remote_schema"] != 0 ||
 			row["prefix_source_sha256"] != o.chain.SourceSHA256() || row["prefix_config_sha256"] != o.chain.ConfigSHA256() ||
 			row["closed"] != true || row["original_dialer_joined"] != true || row["identity_changed"] != false {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:626", compactNativeError)
 		}
 		owner, ownerOK := row["owner"].(int)
 		sources, ok := row["retained_hysteria_sources"].([]string)
@@ -631,17 +638,17 @@ func (o *compactCompleteNative) validateCandidateNative(value map[string]any) er
 		written, writeOK := row["successful_write_bytes"].(uint64)
 		if !ownerOK || owner < 1 || owner > count || !ok || !reflect.DeepEqual(sources, expectedSources) ||
 			!readOK || !writeOK {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:634", compactNativeError)
 		}
 		if ^uint64(0)-readBytes[owner-1] < read || ^uint64(0)-writeBytes[owner-1] < written {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:637", compactNativeError)
 		}
 		readBytes[owner-1] += read
 		writeBytes[owner-1] += written
 	}
 	for i := range count {
 		if readBytes[i] == 0 || writeBytes[i] == 0 {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:644", compactNativeError)
 		}
 	}
 	return nil
@@ -651,7 +658,7 @@ func (o *compactCompleteNative) validateCandidateNative(value map[string]any) er
 // all owners for later cleanup; passive failure never clears native pointers.
 func (o *compactCompleteNative) closeCandidateContext(ctx context.Context) error {
 	if ctx == nil {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:654", compactNativeError)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -678,7 +685,7 @@ func (o *compactCompleteNative) closeCandidateContext(ctx context.Context) error
 func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *qCompactNodePair, current func(context.Context) error) (compactCompleteCandidate, error) {
 	var out compactCompleteCandidate
 	if parent == nil || pair == nil || pair.local == nil || pair.mode != "wg" && pair.mode != "shadowsocks" && pair.mode != "hysteria2" || current == nil {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:681", compactNativeError)
 	}
 	operation, cancel := context.WithTimeout(parent, 120*time.Second)
 	defer cancel()
@@ -706,7 +713,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	}
 	o.mu.Unlock()
 	if !admitted || current(operation) != nil {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:709", compactNativeError)
 	}
 	revision, err := compactNonce()
 	if err != nil {
@@ -723,7 +730,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 		_, missingErr := o.chain.NewCandidatePlan(1, string(missing))
 		clear(missing)
 		if missingErr == nil || o.chain.PreparedCandidateResponseMode(1) != "" {
-			return out, compactNativeError
+			return out, compactCompleteFailure("complete_owner.go.tmpl:726", compactNativeError)
 		}
 		offered.IdentitySources = []string{pair.localIdentity}
 	}
@@ -737,7 +744,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	plan, err := o.chain.NewCandidatePlan(1, string(inventory))
 	clear(inventory)
 	if err != nil || plan == nil || plan.CandidateMode() != mode {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:740", compactNativeError))
 	}
 	metadata := plan.Metadata()
 	var captured struct {
@@ -762,7 +769,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 		captured.Source != o.chain.SourceSHA256() || captured.Config != o.chain.ConfigSHA256() ||
 		captured.Measurement != HM.CandidatePrivateResponseMeasurement || captured.Mode != mode ||
 		len(captured.Targets) != 1 || captured.Targets[0].ID != out.CandidateID || captured.Targets[0].Source != out.CandidateSource {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:765", compactNativeError)
 	}
 	o.mu.Lock()
 	o.candidatePlan, o.candidatePair, o.candidateProfile, o.candidateCurrent = plan, pair, pair.local, current
@@ -776,11 +783,11 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	// Retain the actual possibly partial service before checking its error.
 	o.candidateService, err = plan.NewMeasurementContext(operation, o)
 	if err != nil || o.candidateService == nil {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:779", compactNativeError))
 	}
 	nonce, err := compactNonce()
 	if err != nil || len(nonce) != 64 {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:783", compactNativeError))
 	}
 	out.Request, out.StartedAt = nonce[:32], time.Now().UnixMilli()
 	err = o.candidateService.StartContext(operation, out.Request, out.CandidateID)
@@ -792,7 +799,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	for {
 		status, err := o.readCandidateStatus(operation)
 		if err != nil || status.Request != out.Request || status.Failure != "" {
-			return out, errors.Join(err, compactNativeError)
+			return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:795", compactNativeError))
 		}
 		if status.Complete && status.Drained {
 			break
@@ -810,7 +817,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	}
 	out.Status, err = o.readCandidateStatus(operation)
 	if err != nil || o.validateCandidateStatus(out.Status, out) != nil {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:813", compactNativeError))
 	}
 	if err := o.CandidateInventoryCurrentContext(operation, plan.CaptureSHA256()); err != nil {
 		return out, err
@@ -820,7 +827,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	}
 	held = true
 	if o.retiring.Load() {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:823", compactNativeError)
 	}
 	if err := o.closeCandidateContext(operation); err != nil {
 		return out, err
@@ -834,12 +841,12 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 		!reflect.DeepEqual(out.Before.Chain.Capture, out.After.Chain.Capture) ||
 		out.Before.TUN != out.After.TUN || out.Before.PlanCeiling != out.After.PlanCeiling ||
 		o.CandidateInventoryCurrentContext(operation, plan.CaptureSHA256()) != nil {
-		return out, errors.Join(err, compactNativeError)
+		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:837", compactNativeError))
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.holds != 0 || o.retiring.Load() || operation.Err() != nil {
-		return out, compactNativeError
+		return out, compactCompleteFailure("complete_owner.go.tmpl:842", compactNativeError)
 	}
 	out.ServiceJoined, out.MeasurementHolds, out.Native = o.candidateServiceJoined, o.holds, o.candidateNative
 	o.candidateMeasured = true
@@ -896,7 +903,7 @@ func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
 	held, ready, identity := o.holds, o.readyObserved, o.identity
 	o.mu.Unlock()
 	if held != 0 {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:899", compactNativeError)
 	}
 	if o.chain != nil {
 		if err := o.chain.CloseContext(ctx); err != nil {
@@ -908,7 +915,7 @@ func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
 	if ready {
 		joined, err := o.binding.Joined(ctx)
 		if err != nil || joined != identity {
-			o.closeFailure = errors.Join(o.closeFailure, err, compactNativeError)
+			o.closeFailure = errors.Join(o.closeFailure, err, compactCompleteFailure("complete_owner.go.tmpl:911", compactNativeError))
 		} else {
 			o.retirement.ChainJoined, o.retirement.Identity = true, joined
 		}
@@ -916,7 +923,7 @@ func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
 	o.mu.Lock()
 	if o.holds != 0 {
 		o.mu.Unlock()
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:919", compactNativeError)
 	}
 	o.deny.Store(true)
 	o.mu.Unlock()
@@ -926,12 +933,12 @@ func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
 		}
 		o.retirement.BoxJoined = compactDone(o.native.startDone) && compactDone(o.native.closeDone)
 		if !o.retirement.BoxJoined {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:929", compactNativeError)
 		}
 	}
 	namespace, err := os.Stat("/proc/self/ns/net")
 	if err != nil || o.namespace != nil && !os.SameFile(namespace, o.namespace) {
-		return errors.Join(err, compactNativeError)
+		return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:934", compactNativeError))
 	}
 	o.retirement.NamespaceIdentityUnchanged = o.namespace != nil
 	devices, err := net.Interfaces()
@@ -939,23 +946,23 @@ func (o *compactCompleteNative) CloseContext(ctx context.Context) error {
 		return err
 	}
 	if o.interfaces != nil && !compactCompleteInterfacesEqual(o.interfaces, devices) {
-		return compactNativeError
+		return compactCompleteFailure("complete_owner.go.tmpl:942", compactNativeError)
 	}
 	for _, dev := range devices {
 		if o.index != 0 && dev.Index == o.index || o.name != "" && dev.Name == o.name {
-			return compactNativeError
+			return compactCompleteFailure("complete_owner.go.tmpl:946", compactNativeError)
 		}
 	}
 	if o.tun != nil {
 		if _, _, _, err := o.tun.ReadContext(ctx); err == nil || ctx.Err() != nil {
-			return errors.Join(ctx.Err(), compactNativeError)
+			return errors.Join(ctx.Err(), compactCompleteFailure("complete_owner.go.tmpl:951", compactNativeError))
 		}
 		o.retirement.TUNRetired = true
 	}
 	if o.network != "" {
 		network, err := compactNetwork(ctx)
 		if err != nil || network != o.network || ctx.Err() != nil {
-			return errors.Join(err, compactNativeError)
+			return errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:958", compactNativeError))
 		}
 		o.retirement.NetworkRestored = true
 	}
@@ -979,7 +986,7 @@ func (o *compactCompleteNative) Retirement(ctx context.Context) (compactComplete
 		o.retirement.Identity != o.identity {
 		failure := o.closeFailure
 		o.mu.Unlock()
-		return out, errors.Join(failure, compactNativeError)
+		return out, errors.Join(failure, compactCompleteFailure("complete_owner.go.tmpl:982", compactNativeError))
 	}
 	out = o.retirement
 	out.MeasurementHolds = o.holds
@@ -989,10 +996,10 @@ func (o *compactCompleteNative) Retirement(ctx context.Context) (compactComplete
 	// actual retired native owner, even while its immutable source still exists.
 	service, err := plan.NewMeasurementContext(ctx, o)
 	if service != nil {
-		return out, errors.Join(service.CloseContext(ctx), compactNativeError)
+		return out, errors.Join(service.CloseContext(ctx), compactCompleteFailure("complete_owner.go.tmpl:992", compactNativeError))
 	}
 	if err == nil || ctx.Err() != nil {
-		return out, errors.Join(ctx.Err(), compactNativeError)
+		return out, errors.Join(ctx.Err(), compactCompleteFailure("complete_owner.go.tmpl:995", compactNativeError))
 	}
 	out.RetiredCandidateRejected = true
 	return out, ctx.Err()
