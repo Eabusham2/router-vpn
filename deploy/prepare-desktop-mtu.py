@@ -354,6 +354,8 @@ def prepare(vendor):
             raw = path.read_bytes()
             if relative.as_posix() == 'flow_nat.go':
                 raw = RETAINED.flow_nat_patch(raw)
+            elif relative.as_posix() == 'stack_gvisor.go':
+                raw = RETAINED.gvisor_stack_patch(raw)
             if relative.as_posix() == 'tun.go':
                 before = b'return nil, E.New("no IPv4 server configured and no usable next address in ", o.Inet6Address[0], " for DNS")'
                 after = b'return nil, E.New("no IPv4 server configured and no usable next address in ", o.Inet4Address[0], " for DNS")'

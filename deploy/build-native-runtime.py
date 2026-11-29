@@ -2069,8 +2069,8 @@ class AndroidConnectionQualification:
     """One original emulator, normal app controls and OS VPN Settings UI.
 
     The same-run APK is never rebuilt or replaced. App-private files contain
-    observation phases only; neither adb settings writes nor an alternate VPN
-    start/import API are used. Emergency process shutdown is containment and
+    observation phases only; VPN policy uses the Settings UI and no alternate
+    VPN start/import API is used. Emergency process shutdown is containment and
     cannot replace the app's original service/descriptor join receipt.
     """
     package = 'com.eabusham.routervpn'
@@ -2202,10 +2202,21 @@ class AndroidConnectionQualification:
         self.original_settings = self.settings()
         if self.original_settings != {'package': '', 'lockdown': False, 'allowlist': ''}:
             raise ValueError('The fresh original emulator already has a VPN policy owner')
-        # Boot completion can precede an active emulator underlay. A fully
-        # empty, administratively DOWN adapter is not an unfinished connection;
-        # retain it in the complete stable baseline without requiring DHCP.
         underlay_deadline = min(end, time.monotonic()+60)
+        # This new private emulator is a Wi-Fi fixture. The API35 telephony
+        # service owns eth0 and may otherwise raise it after boot completion.
+        # Let its ordinary data command persist/notify the disabled state;
+        # prewriting mobile_data would suppress that original notification.
+        # All preparation and stable readbacks share the original 60s budget.
+        for args, expected in (
+                (('shell','getprop','persist.radio.multisim.config'), ''),
+                (('shell','settings','get','global','device_provisioned'), '1'),
+                (('shell','svc','data','disable'), '')):
+            remaining = underlay_deadline-time.monotonic()
+            if remaining<=0 or self.adb(*args,timeout=min(20,remaining))!=expected:
+                raise ValueError('Original Wi-Fi emulator preparation was not acknowledged')
+        # A fully empty, administratively DOWN adapter remains in the complete
+        # stable baseline. Mobile data and every physical row must also return.
         underlay = previous = accepted = None
         stable = observations = 0
         stable_since = None
@@ -2270,9 +2281,11 @@ class AndroidConnectionQualification:
             observation.update(evaluated=True,observations=observations,interfaces=sorted(set(names)),
                                ready_interfaces=sorted({row['interface'] for row in ready}),
                                inactive_interfaces=inactive,
+                               mobile_data_disabled=observed['mobile_data']=='0',
                                settings_equal=observed['settings']==self.original_settings,
                                topology_equal_previous=current==previous)
-            if ready and len(ready)+len(inactive)==len(names) and observed['settings']==self.original_settings:
+            if (len(ready)==1 and ready[0]['interface']=='wlan0' and len(ready)+len(inactive)==len(names)
+                    and observed['mobile_data']=='0' and observed['settings']==self.original_settings):
                 if current == previous:
                     stable += 1
                 else:
@@ -2539,6 +2552,9 @@ class AndroidConnectionQualification:
         addresses = observe(('shell', 'ip', '-o', 'addr', 'show'), 'addresses')
         routes4 = observe(('shell', 'ip', '-4', 'route', 'show', 'table', 'all'), 'routes4')
         routes6 = observe(('shell', 'ip', '-6', 'route', 'show', 'table', 'all'), 'routes6')
+        mobile_data = observe(('shell','settings','get','global','mobile_data'), 'mobile-data')
+        if mobile_data not in ('null','0','1'):
+            raise ValueError('Original emulator mobile-data state is not recognized')
         interfaces = []
         for line in links.splitlines():
             match = re.match(r'([0-9]+): ([^:@ ]+)(?:@[^: ]+)?:.*\bmtu ([0-9]+)', line)
@@ -2559,6 +2575,7 @@ class AndroidConnectionQualification:
                   'routes': sorted(prefixes,key=lambda row:row['prefix']),
                   'link_rows': sorted(links.splitlines()), 'address_rows': sorted(addresses.splitlines()),
                   'route4_rows': sorted(routes4.splitlines()), 'route6_rows': sorted(routes6.splitlines()),
+                  'mobile_data': mobile_data,
                   'settings': self.settings(deadline)}
         if persist:
             self.publish(self.evidence/('android-network-'+phase+'.json'),result)
@@ -3133,13 +3150,14 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 'addresses': ['shell', 'ip', '-o', 'addr', 'show'],
                 'routes4': ['shell', 'ip', '-4', 'route', 'show', 'table', 'all'],
                 'routes6': ['shell', 'ip', '-6', 'route', 'show', 'table', 'all'],
+                'mobile-data': ['shell', 'settings', 'get', 'global', 'mobile_data'],
                 'phase-publication': ['shell', 'run-as', AndroidConnectionQualification.package, 'sh'],
             }
             if (not android or inspection is not None or android_session is None or
                     not isinstance(android_inspection, tuple) or len(android_inspection) != 2):
                 raise ValueError('Unknown fixed Android inspection')
             phase, kind = android_inspection
-            network = phase in ('startup', 'before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6')
+            network = phase in ('startup', 'before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6','mobile-data')
             publication = (phase in ('fixture','peer-stopped','settings-restored','cancel') and
                            kind == 'phase-publication' and input_data is not None)
             if (not (network or publication) or kind not in fixed_android or
@@ -3633,8 +3651,9 @@ def desktop_connect(package, family, evidence, android_apk=None):
             during=android_session.snapshot('during');result['during']=during
             vpn=connected.get('vpn',{})
             validate_android_native_tun(connected,before,during,result['android_app_uid'],client_address,private)
-            if during['settings']!={'package':android_session.package,'lockdown':True,'allowlist':''}:
-                raise ValueError('Actual Android kernel policy changed while connected')
+            if (during['settings']!={'package':android_session.package,'lockdown':True,'allowlist':''}
+                    or during['mobile_data']!='0'):
+                raise ValueError('Actual Android kernel or underlay policy changed while connected')
             android_session.traffic_probe('connected','private',True,network=vpn['network'])
             android_session.traffic_probe('connected','control',False,network=vpn['network'])
             with lock:

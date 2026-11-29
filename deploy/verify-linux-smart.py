@@ -775,6 +775,66 @@ def check_guard_history(path, original, final):
         raise RuntimeError("Kernel events did not prove the first and final SMART protection owners")
 
 
+def joined_nft_monitor_diagnostic(path, original, returncode, captured):
+    # Read only after the original monitor has joined. This bounded summary
+    # never republishes raw events, table names, identities or tuple addresses.
+    if type(returncode) is not int:
+        raise RuntimeError("nft monitor has not joined")
+    expected = os.fstat(original.fileno())
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                (info.st_dev, info.st_ino, info.st_uid) !=
+                (expected.st_dev, expected.st_ino, expected.st_uid)):
+            raise RuntimeError("joined nft monitor file identity changed")
+        first = stream.read(96 << 10)
+        samples = [("first", first)]
+        if info.st_size > len(first):
+            stream.seek(max(len(first), info.st_size - (32 << 10)))
+            samples.append(("last", stream.read(32 << 10)))
+    result = {"joined": True, "monitor_exit": returncode, "stream_bytes": info.st_size,
+              "sample_bytes": sum(len(data) for _, data in samples),
+              "truncated": len(samples) > 1, "tables": [], "events": 0,
+              "first": [], "last": []}
+    tables = {}
+    observed_modes = {mode for pair in PAIRS for mode in pair} | {"wg", "shadowsocks"}
+    for sample, raw in samples:
+        if sample == "last":
+            raw = raw.partition(b"\n")[2]  # Do not parse a cut leading event.
+        if not raw.endswith(b"\n"):
+            raw = raw.rpartition(b"\n")[0]
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            event = re.match(r"(add|insert|replace|delete|flush) (table|chain|rule|set|element) inet "
+                             r"(router_vpn_(node|standard)_([0-9a-f]{32}))(?:\s+(.*))?$", line)
+            if not event:
+                continue
+            action, kind, table, scope, session, detail = event.groups()
+            if table not in tables:
+                if len(tables) == 32:
+                    result["tables_truncated"] = True
+                    continue
+                row = {"slot": len(tables), "scope": scope, "counts": {}}
+                mode = captured.get(session, {}).get("mode") if scope == "node" else None
+                if isinstance(mode, str) and mode in observed_modes:
+                    row["observed_mode"] = mode
+                tables[table] = row
+                result["tables"].append(row)
+            row = tables[table]
+            label = action + "_" + kind
+            row["counts"][label] = row["counts"].get(label, 0) + 1
+            item = {"sample": sample, "slot": row["slot"], "action": action, "object": kind}
+            if kind == "chain" and action in ("add", "replace"):
+                item["output_drop"] = bool(re.match(r"output\s", detail or "") and
+                                           "hook output" in detail and "policy drop" in detail)
+            result["events"] += 1
+            if len(result["first"]) < 8:
+                result["first"].append(item)
+            result["last"].append(item)
+            result["last"] = result["last"][-16:]
+    return result
+
+
 def physical_rejections(peer):
     inventory = json.loads(subprocess.check_output(
         ["ip", "netns", "exec", peer, "nft", "-j", "list", "table", "inet", "smart_peer"]))
@@ -800,6 +860,8 @@ def qualify(work, user, password, peer_ns, source, candidate, policy, layer, suc
                 monitor = subprocess.Popen(["stdbuf", "-oL", "nft", "-nn", "monitor"], stdout=log)
                 result = None
                 observed_stages = {}
+                sessions = {}
+                failure = None
                 trace_started = time.monotonic()
                 first_ready_ms = first_proof_ms = None
                 first_proof = None
@@ -816,7 +878,6 @@ def qualify(work, user, password, peer_ns, source, candidate, policy, layer, suc
                     wait_for(listening, "kernel nftables monitor", 5)
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         future = pool.submit(api, "/api/strategy/smart-auto", method="POST", headers=headers, timeout=420)
-                        sessions = {}
                         first = None
                         rejected = 0
                         while True:
@@ -909,6 +970,7 @@ def qualify(work, user, password, peer_ns, source, candidate, policy, layer, suc
                         raise RuntimeError("Kernel nftables monitor stopped early")
                     check_guard_history(work / "nft.events", first["session"], final["session"])
                 except Exception as error:
+                    failure = error
                     try:
                         timing = {"elapsed_ms": round((time.monotonic()-trace_started)*1000),
                                   "source_first_ready_ms": first_ready_ms,
@@ -932,6 +994,13 @@ def qualify(work, user, password, peer_ns, source, candidate, policy, layer, suc
                 finally:
                     monitor.terminate()
                     monitor.wait(timeout=5)
+                    if failure is not None:
+                        try:
+                            failure.add_note("Joined nft monitor summary: " + json.dumps(
+                                joined_nft_monitor_diagnostic(work / "nft.events", log, monitor.returncode, sessions),
+                                ensure_ascii=True))
+                        except Exception:
+                            pass  # Diagnostics cannot mask the original failure or establish acceptance.
             if policy == "on-connect":
                 armed.clear()
                 control.clear()

@@ -416,7 +416,31 @@ func (n *desktopLinuxNFT) verifyRows(rows []map[string]any, required bool) error
 		}
 	}
 	if required && (!tableOK || !chainOK || len(foundRules) != 4 || len(foundSets) != 4 || len(baselineFound) != len(n.Baseline)) {
-		return errors.New("Linux physical fail-closed policy disappeared or was replaced")
+		// Classify only this already-read inventory. Fixed text can survive the
+		// public diagnostic redactor without exposing captured names, handles,
+		// source identities or endpoints. The original rejection stays intact.
+		failures := []error{errors.New("Linux physical fail-closed policy disappeared or was replaced")}
+		for _, check := range []struct {
+			complete bool
+			failure  error
+		}{
+			{tableOK, errors.New("Linux physical table no longer matches its original inventory")},
+			{chainOK, errors.New("Linux physical output chain no longer matches its original inventory")},
+			{len(baselineFound) == len(n.Baseline), errors.New("Linux physical baseline rules are incomplete")},
+			{foundRules["tcp4"], errors.New("Linux physical tcp4 permit rule is missing")},
+			{foundSets["tcp4"], errors.New("Linux physical tcp4 permit set is missing")},
+			{foundRules["udp4"], errors.New("Linux physical udp4 permit rule is missing")},
+			{foundSets["udp4"], errors.New("Linux physical udp4 permit set is missing")},
+			{foundRules["tcp6"], errors.New("Linux physical tcp6 permit rule is missing")},
+			{foundSets["tcp6"], errors.New("Linux physical tcp6 permit set is missing")},
+			{foundRules["udp6"], errors.New("Linux physical udp6 permit rule is missing")},
+			{foundSets["udp6"], errors.New("Linux physical udp6 permit set is missing")},
+		} {
+			if !check.complete {
+				failures = append(failures, check.failure)
+			}
+		}
+		return errors.Join(failures...)
 	}
 	return nil
 }

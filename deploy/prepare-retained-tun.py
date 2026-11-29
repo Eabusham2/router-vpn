@@ -19,6 +19,7 @@ PREVIOUS_TEMPLATES = {'routervpn_mtu.go': ('79603bccd07497e8d01cc99b87e61bce7b45
 TUN_MODULE = 'github.com/sagernet/sing-tun'
 TUN_VERSION = 'v0.9.3'
 FLOW_NAT_SHA256 = '55f38abaaffacef2d3c9da453994a9869759fcd8809b87b009e8b36afb371b4f'
+GVISOR_STACK_SHA256 = '8ecfeec6d2d45ee1400bdd0ed7bee0c18485e2f38a3ba45d3a3474ed9871b394'
 
 
 def flow_nat_patch(raw):
@@ -33,8 +34,20 @@ def flow_nat_patch(raw):
     return raw.replace(before, after, 1)
 
 
+def gvisor_stack_patch(raw):
+    """Keep native stack reincarnations in one process-local TCP ISN space."""
+    before = b'\t\t\ttcp.NewProtocol,\n'
+    after = b'\t\t\ttcp.NewProtocolWithProcessISN,\n'
+    if hashlib.sha256(raw).hexdigest() != GVISOR_STACK_SHA256 or raw.count(before) != 1:
+        raise ValueError('Pinned native gVisor TCP factory source changed')
+    # This explicit factory shares only the secure ISN seed and monotonic epoch.
+    # Native stack clocks, timestamps, ephemeral ports, endpoints and retirement
+    # remain owned by the original stack; the ordinary gVisor factory is intact.
+    return raw.replace(before, after, 1)
+
+
 def prepare_mobile_tun(vendor):
-    """Give Libbox the shared selector correction without desktop ownership code."""
+    """Give Libbox the shared TCP corrections without desktop ownership code."""
     vendor = Path(vendor).resolve()
     destination = vendor / 'routervpn-mobile-tun'
     replacement = {'Old': {'Path': TUN_MODULE}, 'New': {'Path': './' + destination.name}}
@@ -59,9 +72,13 @@ def prepare_mobile_tun(vendor):
         if path.is_file():
             relative = path.relative_to(source)
             raw = path.read_bytes()
-            outputs[relative] = flow_nat_patch(raw) if relative.as_posix() == 'flow_nat.go' else raw
-    if Path('flow_nat.go') not in outputs:
-        raise ValueError('Pinned native TUN selector source is missing')
+            if relative.as_posix() == 'flow_nat.go':
+                raw = flow_nat_patch(raw)
+            elif relative.as_posix() == 'stack_gvisor.go':
+                raw = gvisor_stack_patch(raw)
+            outputs[relative] = raw
+    if any(Path(name) not in outputs for name in ('flow_nat.go', 'stack_gvisor.go')):
+        raise ValueError('Pinned native TUN TCP source is missing')
     if destination.exists():
         existing = {}
         for path in destination.rglob('*'):

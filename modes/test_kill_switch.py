@@ -105,6 +105,64 @@ if os.environ.get('ROUTERVPN_NATIVE_KILLSWITCH') == '1':
     native_linux_check()
     raise SystemExit(0)
 
+# A failed installed owner must expose only fixed missing-inventory reasons
+# and the joined monitor's bounded event shapes, never private kernel rows.
+deploy = SCRIPT.parents[1] / 'deploy'
+sys.path.insert(0, str(deploy))
+try:
+    smart_spec = importlib.util.spec_from_file_location('router_vpn_smart_diagnostics', deploy / 'verify-linux-smart.py')
+    smart = importlib.util.module_from_spec(smart_spec)
+    sys.modules[smart_spec.name] = smart
+    smart_spec.loader.exec_module(smart)
+finally:
+    sys.path.pop(0)
+generic = 'Linux physical fail-closed policy disappeared or was replaced'
+for reason in ('Linux physical table no longer matches its original inventory',
+               'Linux physical output chain no longer matches its original inventory',
+               'Linux physical baseline rules are incomplete',
+               'Linux physical tcp4 permit rule is missing',
+               'Linux physical udp6 permit set is missing'):
+    summary = smart.diagnostic_error(generic + '\n' + reason + '\nprivate_token=never-print-me endpoint=198.18.0.17')
+    assert [item['text'] for item in summary['markers']] == [generic, reason]
+    assert 'never-print-me' not in json.dumps(summary) and '198.18.0.17' not in json.dumps(summary)
+with tempfile.TemporaryDirectory(prefix='routervpn-joined-monitor-') as directory:
+    path = pathlib.Path(directory) / 'nft.events'
+    session = '7' * 32
+    table = 'router_vpn_node_' + session
+    events = (f'add table inet {table}\n'
+              f'add chain inet {table} output {{ type filter hook output priority -310; policy drop; }}\n'
+              f'add rule inet {table} output ip daddr 198.18.0.17 accept comment "private_token=never-print-me"\n'
+              f'delete rule inet {table} output handle 17\n'
+              f'delete set inet {table} rvpn_private_udp4\n'
+              f'delete table inet {table}\n').encode()
+    with path.open('wb') as original:
+        original.write(events); original.flush()
+        summary = smart.joined_nft_monitor_diagnostic(path, original, -15, {session: {'mode': 'wg'}})
+        assert summary['joined'] and summary['events'] == 6 and not summary['truncated']
+        assert summary['tables'] == [{'slot': 0, 'scope': 'node', 'observed_mode': 'wg', 'counts': {
+            'add_table': 1, 'add_chain': 1, 'add_rule': 1, 'delete_rule': 1, 'delete_set': 1, 'delete_table': 1}}]
+        assert summary['first'][1]['output_drop'] and summary['last'][-1]['action'] == 'delete'
+        assert all(private not in json.dumps(summary) for private in (session, table, '198.18.0.17', 'never-print-me', 'rvpn_private_udp4'))
+        unrecognized = smart.joined_nft_monitor_diagnostic(path, original, -15, {session: {'mode': 'private-mode-value'}})
+        assert 'observed_mode' not in unrecognized['tables'][0] and 'private-mode-value' not in json.dumps(unrecognized)
+        try:
+            smart.joined_nft_monitor_diagnostic(path, original, None, {})
+        except RuntimeError as exc:
+            assert 'not joined' in str(exc)
+        else:
+            raise AssertionError('live nft monitor was treated as joined')
+        original.seek(0); original.write(events + b'\n' * (200 << 10) + events); original.flush()
+        bounded = smart.joined_nft_monitor_diagnostic(path, original, -15, {})
+        assert bounded['truncated'] and bounded['sample_bytes'] <= 128 << 10
+        assert len(bounded['first']) <= 8 and len(bounded['last']) <= 16 and bounded['last'][-1]['object'] == 'table'
+        path.rename(path.with_suffix('.retained')); path.write_bytes(events)
+        try:
+            smart.joined_nft_monitor_diagnostic(path, original, -15, {})
+        except RuntimeError as exc:
+            assert 'identity changed' in str(exc)
+        else:
+            raise AssertionError('replaced nft monitor file was read as the original')
+
 # Input validation must not touch DNS before the strict firewall is installed,
 # including diagnostic/error formatting. This contract is entirely offline.
 from unittest import mock

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
+	"github.com/sagernet/gvisor/pkg/tcpip/faketime"
 	"github.com/sagernet/gvisor/pkg/tcpip/header"
 	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
 	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv4"
@@ -45,13 +46,15 @@ type routerVPNForwarderPair struct {
 	beforeClientClose          func(*Endpoint)
 	retirementRead             func(bool)
 	bridges, handlers          sync.WaitGroup
+	startBridges               func()
+	stopBridges                context.CancelFunc
 	wireMu                     sync.Mutex
 	clientWire, peerWire       [][]byte
 }
 
-func routerVPNForwarderStack(t *testing.T, address tcpip.Address) (*stack.Stack, *channel.Endpoint) {
+func routerVPNForwarderStack(t *testing.T, address tcpip.Address, factory stack.TransportProtocolFactory) (*stack.Stack, *channel.Endpoint) {
 	t.Helper()
-	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{NewProtocol}})
+	s := stack.New(stack.Options{NetworkProtocols: []stack.NetworkProtocolFactory{ipv4.NewProtocol}, TransportProtocols: []stack.TransportProtocolFactory{factory}})
 	link := channel.New(256, 1500, "")
 	if err := s.CreateNIC(1, link); err != nil {
 		t.Fatal(err)
@@ -64,12 +67,16 @@ func routerVPNForwarderStack(t *testing.T, address tcpip.Address) (*stack.Stack,
 }
 
 func newRouterVPNForwarderPair(t *testing.T) *routerVPNForwarderPair {
+	return newRouterVPNForwarderPairWithFactory(t, NewProtocol)
+}
+
+func newRouterVPNForwarderPairWithFactory(t *testing.T, factory stack.TransportProtocolFactory) *routerVPNForwarderPair {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	f := &routerVPNForwarderPair{ctx: ctx, cancel: cancel, accepted: make(chan *Endpoint, 8), errors: make(chan error, 8), heldSYN: make(chan []byte, 8), heldRequest: make(chan *ForwarderRequest, 8), heldACK: make(chan []byte, 8), heldCloseACK: make(chan []byte, 1), releaseCloseACK: make(chan struct{}),
 		clientAddress: tcpip.AddrFrom4([4]byte{192, 0, 2, 2}), peerAddress: tcpip.AddrFrom4([4]byte{192, 0, 2, 1})}
-	f.client, f.clientLink = routerVPNForwarderStack(t, f.clientAddress)
-	f.peer, f.peerLink = routerVPNForwarderStack(t, f.peerAddress)
+	f.client, f.clientLink = routerVPNForwarderStack(t, f.clientAddress, factory)
+	f.peer, f.peerLink = routerVPNForwarderStack(t, f.peerAddress, factory)
 	f.forwarder = NewForwarder(f.peer, 0, 8, func(request *ForwarderRequest) {
 		f.handlers.Add(1)
 		defer f.handlers.Done()
@@ -104,7 +111,7 @@ func newRouterVPNForwarderPair(t *testing.T) *routerVPNForwarderPair {
 		}
 	})
 	f.peer.SetTransportProtocolHandler(ProtocolNumber, f.forwarder.HandlePacket)
-	bridge := func(from, to *channel.Endpoint, client bool) {
+	bridge := func(ctx context.Context, from, to *channel.Endpoint, client bool) {
 		defer f.bridges.Done()
 		for {
 			packet := from.ReadContext(ctx)
@@ -158,9 +165,14 @@ func newRouterVPNForwarderPair(t *testing.T) *routerVPNForwarderPair {
 			incoming.DecRef()
 		}
 	}
-	f.bridges.Add(2)
-	go bridge(f.clientLink, f.peerLink, true)
-	go bridge(f.peerLink, f.clientLink, false)
+	f.startBridges = func() {
+		bridgeCtx, cancel := context.WithCancel(ctx)
+		f.stopBridges = cancel
+		f.bridges.Add(2)
+		go bridge(bridgeCtx, f.clientLink, f.peerLink, true)
+		go bridge(bridgeCtx, f.peerLink, f.clientLink, false)
+	}
+	f.startBridges()
 	t.Cleanup(func() {
 		f.cancel()
 		f.client.Close()
@@ -343,20 +355,94 @@ func (f *routerVPNForwarderPair) timeWait(t *testing.T) (*Endpoint, *Endpoint) {
 }
 
 func TestRouterVPNForwarderTimeWaitRealTupleReopens(t *testing.T) {
-	f := newRouterVPNForwarderPair(t)
-	_, first := f.timeWait(t)
-	client := f.connect(t)
-	second := f.accept(t)
-	if second == first || f.requests.Load() != 2 {
-		t.Fatal("reused tuple did not receive a distinct original-forwarder owner")
+	for _, fresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fresh-client-%t", fresh), func(t *testing.T) {
+			factory := stack.TransportProtocolFactory(NewProtocol)
+			if fresh {
+				factory = NewProtocolWithProcessISN
+			}
+			f := newRouterVPNForwarderPairWithFactory(t, factory)
+			_, first := f.timeWait(t)
+			if fresh {
+				// Retire and join the entire original client, leaving the
+				// original peer and TIME_WAIT endpoint alive. The replacement
+				// keeps the same IP and fixed tuple, with a fresh default clock.
+				f.stopBridges()
+				f.bridges.Wait()
+				original := f.client
+				original.Close()
+				original.Wait()
+				f.clientLink.Close()
+				f.client, f.clientLink = routerVPNForwarderStack(t, f.clientAddress, factory)
+				if f.client == original || f.client.Clock() == original.Clock() || len(original.RegisteredEndpoints()) != 0 {
+					t.Fatal("fresh native client retained its original stack or clock")
+				}
+				f.startBridges()
+			}
+			client := f.connect(t)
+			second := f.accept(t)
+			if second == first || f.requests.Load() != 2 {
+				t.Fatal("reused tuple did not receive a distinct original-forwarder owner")
+			}
+			routerVPNForwarderBytes(t, client, second, "second request through same tuple")
+			routerVPNForwarderBytes(t, second, client, "second complete response")
+			if EndpointState(first.State()) != StateClose {
+				t.Fatal("old TIME-WAIT endpoint was not retired before replacement")
+			}
+			client.Close()
+			second.Close()
+		})
 	}
-	routerVPNForwarderBytes(t, client, second, "second request through same tuple")
-	routerVPNForwarderBytes(t, second, client, "second complete response")
-	if EndpointState(first.State()) != StateClose {
-		t.Fatal("old TIME-WAIT endpoint was not retired before replacement")
-	}
-	client.Close()
-	second.Close()
+	t.Run("explicit-policy-preserves-custom-clock-and-restore", func(t *testing.T) {
+		id := stack.TransportEndpointID{LocalAddress: tcpip.AddrFrom4([4]byte{192, 0, 2, 2}), RemoteAddress: tcpip.AddrFrom4([4]byte{192, 0, 2, 1}), LocalPort: 43484, RemotePort: 443}
+		for _, opted := range []bool{false, true} {
+			clock := faketime.NewManualClock()
+			factory := stack.TransportProtocolFactory(NewProtocol)
+			if opted {
+				factory = NewProtocolWithProcessISN
+			}
+			s := stack.New(stack.Options{Clock: clock, SecureRNG: bytes.NewReader(bytes.Repeat([]byte{0x5a}, 4096)), TransportProtocols: []stack.TransportProtocolFactory{factory}})
+			t.Cleanup(func() { s.Close(); s.Wait() })
+			p := protocolFromStack(s)
+			if p.routerVPNProcessISNEnabled != opted || s.Clock() != clock {
+				t.Fatal("explicit ISN policy changed the stack clock or ordinary factory")
+			}
+			before := p.initialSequenceNumber(id)
+			offset := p.tsOffset(id.LocalAddress, id.RemoteAddress)
+			beforeTS := offset.TSVal(clock.NowMonotonic())
+			clock.Advance(time.Second)
+			after := p.initialSequenceNumber(id)
+			if !opted && uint32(after-before) != uint32(time.Second.Nanoseconds()>>6) {
+				t.Fatal("ordinary factory stopped honoring its injected ISN clock")
+			}
+			if offset.TSVal(clock.NowMonotonic())-beforeTS != 1000 {
+				t.Fatal("ISN policy changed the original timestamp clock")
+			}
+			// The state loader restores the saved discriminator before this
+			// callback. Its ordinary RNG and timestamp redraw stay intact.
+			p.seqnumSecret, p.tsOffsetSecret = [16]byte{}, [16]byte{}
+			p.afterLoad(context.Background())
+			for i := range p.seqnumSecret {
+				if p.seqnumSecret[i] != 0x5a || p.tsOffsetSecret[i] != 0x5a {
+					t.Fatal("restoration changed the original injected RNG policy")
+				}
+			}
+			if p.routerVPNProcessISNEnabled != opted {
+				t.Fatal("restoration lost the explicit ISN policy")
+			}
+			if opted {
+				metadata := routerVPNProcessISN()
+				lower := generateSecureISN(id, metadata.clock, metadata.secret)
+				got := p.initialSequenceNumber(id)
+				upper := generateSecureISN(id, metadata.clock, metadata.secret)
+				if got.LessThan(lower) || upper.LessThan(got) {
+					t.Fatal("opted-in restored protocol lost the process ISN epoch")
+				}
+			} else if got := p.initialSequenceNumber(id); got != generateSecureISN(id, clock, p.seqnumSecret) {
+				t.Fatal("ordinary restored protocol changed ISN generation")
+			}
+		}
+	})
 }
 
 func TestRouterVPNForwarderTimeWaitRequiresOriginalClientACK(t *testing.T) {
