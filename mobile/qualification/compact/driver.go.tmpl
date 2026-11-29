@@ -442,6 +442,11 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 	if agent != nil {
 		if agent.http != nil {
 			record["entry_api"] = agent.http.snapshot()
+			control, available := agent.http.controlFailureObservation()
+			record["entry_control_available"] = available
+			if available {
+				record["entry_control"] = control
+			}
 		}
 		compactProcesses.Lock()
 		var rows []*compactProcessObservation

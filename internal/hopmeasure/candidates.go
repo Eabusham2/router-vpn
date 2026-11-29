@@ -128,16 +128,50 @@ type CandidateSampleFailure struct {
 	InvalidElapsed       bool `json:"invalid_elapsed,omitempty"`
 }
 
+// CandidateControlFailureObservation is a fixed, private diagnostic from one
+// original control attempt. It carries no endpoint, request body or authority.
+type CandidateControlFailureObservation struct {
+	PathCategory string `json:"path_category"`
+	Stage        string `json:"stage"`
+	JoinFailed   bool   `json:"original_join_failed,omitempty"`
+	JoinPending  bool   `json:"original_join_pending,omitempty"`
+}
+
+func candidateControlFailure(err error) *CandidateControlFailureObservation {
+	var original interface {
+		CandidateControlFailure() CandidateControlFailureObservation
+	}
+	if !errors.As(err, &original) {
+		return nil
+	}
+	value := original.CandidateControlFailure()
+	switch value.PathCategory {
+	case "prefix-lease", "prefix-candidate":
+	default:
+		return nil
+	}
+	switch value.Stage {
+	case "gate-wait", "preceding-join", "local-before", "http-request", "dial-local-before", "dial", "dial-local-after", "http-response", "http-body", "http-body-close", "local-after", "original-join":
+	default:
+		return nil
+	}
+	if value.JoinPending && !value.JoinFailed {
+		return nil
+	}
+	return &value
+}
+
 // CandidateFailureObservation describes the first failed worker boundary and
 // any later transport retirement failure. It is diagnostic evidence only: it
 // contains no timing sample, score, source authority or successful receipt.
 // It is deliberately absent from the public CandidateStatus JSON.
 type CandidateFailureObservation struct {
-	Stage            string                 `json:"stage"`
-	CompletedSamples int                    `json:"completed_samples"`
-	Cause            CandidateFailureCause  `json:"cause"`
-	Sample           CandidateSampleFailure `json:"sample"`
-	Retirement       CandidateFailureCause  `json:"retirement"`
+	Stage            string                              `json:"stage"`
+	CompletedSamples int                                 `json:"completed_samples"`
+	Cause            CandidateFailureCause               `json:"cause"`
+	Sample           CandidateSampleFailure              `json:"sample"`
+	Retirement       CandidateFailureCause               `json:"retirement"`
+	Control          *CandidateControlFailureObservation `json:"control,omitempty"`
 }
 
 type candidateFailureRecord struct {
@@ -426,6 +460,7 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 		if observation.Stage == "" {
 			observation.Stage, observation.CompletedSamples = stage, len(samples)
 			observation.Cause = candidateFailureCause(err)
+			observation.Control = candidateControlFailure(err)
 		}
 	}
 	verify := func() error {
@@ -622,7 +657,12 @@ func (s *CandidateService) FailureObservation(request string) (CandidateFailureO
 	}
 	select {
 	case <-service.done:
-		return s.failure.observation, true
+		observation := s.failure.observation
+		if observation.Control != nil {
+			control := *observation.Control
+			observation.Control = &control
+		}
+		return observation, true
 	default:
 		return CandidateFailureObservation{}, false
 	}

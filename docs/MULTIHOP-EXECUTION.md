@@ -56,13 +56,19 @@ The private prefix plan has six root fields: `schema`, `purpose`, `entry_node_id
 | 1 | Paired WG/AWG packet nodes | Literal Shadowsocks 2022 |
 | 2 | Paired packet nodes followed by literal Shadowsocks 2022 nodes | Literal Shadowsocks 2022 |
 | 3 | Paired WG/AWG packet nodes | WG, AWG2 Fast, or AWG2 Strong in one captured raw mode |
+| 4 | Paired packet entry with retained packet/Shadowsocks members, including at least one Shadowsocks hop | WG/AWG; Shadowsocks when a retained packet member follows Shadowsocks |
+| 5 | Paired packet entry with packet/Shadowsocks/Hysteria2 members; no packet member after the first Hysteria2 hop | Hysteria2; Shadowsocks when Hysteria2 is already retained |
+| 6 | Paired packet entry with retained Hysteria2 and optional packet/Shadowsocks members | WG/AWG; Shadowsocks or Hysteria2 after a retained packet continuation beyond Hysteria2 |
+| 7 | Paired Shadowsocks or Hysteria2 entry followed by captured packet/proxy members in their actual order | WG, AWG2 Fast, AWG2 Strong, Shadowsocks 2022, or Hysteria2 in one captured raw mode |
 
 These Server/Compare forms require Start Layer Off and the original literal
-transport addresses. Each schema 3 candidate is a `paired` Local capture plus a
-`server_peer` object containing its private `bundle` and `profile_id`. Local and
-Server use independently captured client keys and a common peer; the transport,
+transport addresses. Each packet or Hysteria2 candidate is a `paired` Local
+capture plus a `server_peer` object containing its private `bundle` and
+`profile_id`. Local and Server use independently captured client keys or
+companions and a common peer; the transport, TLS settings where applicable,
 MTU, mode and full source identities remain bound together. An AWG candidate uses
-its actual AWG keys, not the separate WG companion profile's keys.
+its actual AWG keys. A proxy entry must be co-located with its authenticated
+private Router API, whose observed peer must match the captured registration.
 
 Compile an operator plan with the existing private command:
 
@@ -81,11 +87,12 @@ original candidate endpoint. Missing proof cannot become a score. Packet keys,
 streams and UDP work remain owned until actual cleanup finishes, including late
 factory results and cancellation.
 
-Packet NEXT after a retained Shadowsocks hop, HY2 NEXT, proxy-first prefixes and
-independent candidate layers remain further implementation work. The current
-source forms do not cancel those requirements. Application and native runtime
-acceptance must be established for the exact release source; source eligibility
-alone is not runtime evidence.
+The current source includes packet NEXT after retained Shadowsocks or Hysteria2,
+Hysteria2 NEXT and paired proxy-entry prefixes within these captured families.
+Imported or hostname Server/Compare compositions and independent candidate layers
+remain further implementation work. Application and native runtime acceptance
+must be established for the exact release source; source eligibility alone is
+not runtime evidence.
 
 ## Provisioning a server-owned exit
 

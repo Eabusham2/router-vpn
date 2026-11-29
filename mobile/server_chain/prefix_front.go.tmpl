@@ -198,16 +198,16 @@ func (op *routerVPNServerPrefixCandidate) closeResources(ctx context.Context) er
 }
 func (op *routerVPNServerPrefixCandidate) releaseIfClosed() {
 	op.mu.Lock()
+	defer op.mu.Unlock()
 	if len(op.resources) == 0 && op.workDone == nil {
 		release := op.release
 		op.release = nil
-		op.mu.Unlock()
 		if release != nil {
+			// Only quota.Begin's fixed internal release runs here, with no foreign I/O.
+			// Finish it under op.mu before another observer can see an idle slot.
 			release()
 		}
-		return
 	}
-	op.mu.Unlock()
 }
 func (op *routerVPNServerPrefixCandidate) NewConnectionEx(ctx context.Context, conn net.Conn, source, destination M.Socksaddr, onClose N.CloseHandlerFunc) {
 	failure := errServerChainFront

@@ -51,7 +51,70 @@ type compactHTTP struct {
 	health, hmac, tls int
 	nonces            map[string]bool
 	bad               bool
+	control           [2][4]compactControlCount // protected by mu; original handler calls only
 }
+type compactControlCount struct {
+	started, returned, status200, statusOther uint64
+	lastStatus                              int
+}
+type compactControlObservation struct {
+	PathKind        string `json:"path_kind"`
+	Method          string `json:"method"`
+	Started         uint64 `json:"started"`
+	HandlerReturned uint64 `json:"handler_returned"`
+	Status200       uint64 `json:"status_200"`
+	StatusOther     uint64 `json:"status_other"`
+	InFlight        uint64 `json:"in_flight"`
+	LastStatus      int    `json:"last_status"`
+}
+
+// Classify without retaining a URL, query, request, nonce or credential. These
+// counters locate a failed original control call; they grant no route proof.
+func compactControlClass(r *http.Request) (int, int, bool) {
+	path := -1
+	switch r.URL.Path {
+	case "/api/multihop/chain/prefix/lease":
+		path = 0
+	case "/api/multihop/chain/prefix/candidate":
+		path = 1
+	}
+	method := -1
+	switch r.Method {
+	case http.MethodGet:
+		method = 0
+	case http.MethodPut:
+		method = 1
+	case http.MethodPost:
+		method = 2
+	case http.MethodDelete:
+		method = 3
+	}
+	return path, method, path >= 0 && method >= 0
+}
+
+// Read a bounded copy without waiting on an original handler or its cleanup.
+// A handler return records its observed status, not delivery to the client.
+func (o *compactHTTP) controlFailureObservation() ([]compactControlObservation, bool) {
+	if o == nil || !o.mu.TryLock() {
+		return nil, false
+	}
+	defer o.mu.Unlock()
+	paths := [2]string{"prefix-lease", "prefix-candidate"}
+	methods := [4]string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete}
+	rows := make([]compactControlObservation, 0, 8)
+	for path := range o.control {
+		for method, count := range o.control[path] {
+			if count.started == 0 {
+				continue
+			}
+			rows = append(rows, compactControlObservation{PathKind: paths[path], Method: methods[method],
+				Started: count.started, HandlerReturned: count.returned, Status200: count.status200,
+				StatusOther: count.statusOther, InFlight: count.started - count.returned, LastStatus: count.lastStatus})
+		}
+	}
+	return rows, true
+}
+
 type compactAuditWriter struct {
 	http.ResponseWriter
 	status   int
@@ -77,10 +140,26 @@ func (w *compactAuditWriter) Write(p []byte) (int, error) {
 func compactServeHTTP(listener net.Listener, handler http.Handler, credentials *qCompactNodePair, certificate *tls.Certificate) *compactHTTP {
 	o := &compactHTTP{listener: listener, done: make(chan struct{}), conns: map[net.Conn]bool{}, nonces: map[string]bool{}}
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, method, observed := compactControlClass(r)
+		if observed {
+			o.mu.Lock()
+			o.control[path][method].started++
+			o.mu.Unlock()
+		}
 		audit := &compactAuditWriter{ResponseWriter: w}
 		handler.ServeHTTP(audit, r)
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		if observed {
+			count := &o.control[path][method]
+			count.returned++
+			count.lastStatus = audit.status
+			if audit.status == http.StatusOK {
+				count.status200++
+			} else {
+				count.statusOther++
+			}
+		}
 		if credentials != nil && r.URL.Path == HM.CandidateChallengePath {
 			nonce := r.URL.Query().Get("nonce")
 			var reply map[string]string

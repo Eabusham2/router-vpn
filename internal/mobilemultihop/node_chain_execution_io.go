@@ -12,11 +12,68 @@ import (
 	"sync/atomic"
 	"time"
 
+	"router-vpn/internal/hopmeasure"
 	"router-vpn/internal/multihoprelay"
 )
 
 const nodeChainExecutionLeasePath = "/api/multihop/chain/lease"
 const nodeChainExecutionCandidatePath = "/api/multihop/chain/candidate"
+
+type nodeChainControlStage int32
+
+const (
+	nodeChainControlGateWait nodeChainControlStage = iota + 1
+	nodeChainControlPrecedingJoin
+	nodeChainControlLocalBefore
+	nodeChainControlHTTPRequest
+	nodeChainControlDialLocalBefore
+	nodeChainControlDial
+	nodeChainControlDialLocalAfter
+	nodeChainControlHTTPResponse
+	nodeChainControlHTTPBody
+	nodeChainControlHTTPBodyClose
+	nodeChainControlLocalAfter
+	nodeChainControlOriginalJoin
+)
+
+var nodeChainControlStageNames = [...]string{"", "gate-wait", "preceding-join", "local-before", "http-request", "dial-local-before", "dial", "dial-local-after", "http-response", "http-body", "http-body-close", "local-after", "original-join"}
+
+// Only the original attempt updates this atomic progress marker. A returned
+// failure owns a value copy; late workers cannot rewrite that observation.
+type nodeChainControlObservation struct {
+	path  string
+	stage atomic.Int32
+}
+
+func newNodeChainControlObservation(path string) *nodeChainControlObservation {
+	category := ""
+	switch path {
+	case nodeChainAppendPrefixLeasePath:
+		category = "prefix-lease"
+	case nodeChainAppendPrefixCandidatePath:
+		category = "prefix-candidate"
+	default:
+		return nil
+	}
+	return &nodeChainControlObservation{path: category}
+}
+
+func (o *nodeChainControlObservation) at(stage nodeChainControlStage) {
+	if o != nil {
+		o.stage.Store(int32(stage))
+	}
+}
+
+type nodeChainControlFailure struct {
+	original    error
+	observation hopmeasure.CandidateControlFailureObservation
+}
+
+func (e *nodeChainControlFailure) Error() string { return e.original.Error() }
+func (e *nodeChainControlFailure) Unwrap() error { return e.original }
+func (e *nodeChainControlFailure) CandidateControlFailure() hopmeasure.CandidateControlFailureObservation {
+	return e.observation
+}
 
 // This private I/O owner is shared by discovery, active lease control and the
 // sealed DELETE capability. A failed join retains the exact entered operation;
@@ -46,11 +103,31 @@ func newNodeChainExecutionIO(tag, api, token string, dial func(context.Context, 
 }
 
 func (s *nodeChainExecutionIO) run(parent context.Context, work func(context.Context, *leaseStopIO) ([]byte, error)) (data []byte, failure error) {
+	return s.runObserved(parent, work, nil)
+}
+
+func (s *nodeChainExecutionIO) runObserved(parent context.Context, work func(context.Context, *leaseStopIO) ([]byte, error), observation *nodeChainControlObservation) (data []byte, failure error) {
 	if s == nil || parent == nil || work == nil || s.closed.Load() {
 		return nil, nodeChainExecutionError
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
+	observation.at(nodeChainControlGateWait)
+	var frozen hopmeasure.CandidateControlFailureObservation
+	freeze := func() {
+		if observation != nil && frozen.Stage == "" {
+			stage := observation.stage.Load()
+			if stage > 0 && int(stage) < len(nodeChainControlStageNames) {
+				frozen.PathCategory, frozen.Stage = observation.path, nodeChainControlStageNames[stage]
+			}
+		}
+	}
+	defer func() {
+		if failure != nil && observation != nil {
+			freeze()
+			failure = &nodeChainControlFailure{original: failure, observation: frozen}
+		}
+	}()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -66,10 +143,12 @@ func (s *nodeChainExecutionIO) run(parent context.Context, work func(context.Con
 	previous := s.pending
 	s.mu.Unlock()
 	if previous != nil {
+		observation.at(nodeChainControlPrecedingJoin)
 		if err := previous.wait(ctx); err != nil {
 			return nil, routedRequestFailure{"previous ordered control operation has not joined", err}
 		}
 	}
+	observation.at(nodeChainControlLocalBefore)
 	operation := newLeaseStopIO(s.ctx)
 	call, finish, err := operation.begin(ctx)
 	if err != nil {
@@ -80,8 +159,20 @@ func (s *nodeChainExecutionIO) run(parent context.Context, work func(context.Con
 	s.pending = operation
 	s.mu.Unlock()
 	defer func() {
+		if failure != nil {
+			freeze()
+		} else {
+			observation.at(nodeChainControlOriginalJoin)
+		}
 		operation.retire()
 		if err := operation.wait(ctx); err != nil {
+			freeze()
+			frozen.JoinFailed = true
+			select {
+			case <-operation.drained:
+			default:
+				frozen.JoinPending = true
+			}
 			data = nil
 			failure = errors.Join(failure, routedRequestFailure{"ordered control original I/O did not join", err})
 			return
@@ -113,6 +204,7 @@ func (s *nodeChainExecutionIO) run(parent context.Context, work func(context.Con
 		}
 		body, err := work(call, operation)
 		if err == nil {
+			observation.at(nodeChainControlLocalAfter)
 			err = s.current(call)
 		}
 		if err == nil {
@@ -166,7 +258,9 @@ func (s *nodeChainExecutionIO) exchangeCandidate(ctx context.Context, method str
 
 func (s *nodeChainExecutionIO) exchangeCaptured(ctx context.Context, method, path string, payload []byte, limit int) ([]byte, error) {
 	body := append([]byte(nil), payload...)
-	return s.run(ctx, func(call context.Context, operation *leaseStopIO) ([]byte, error) {
+	observation := newNodeChainControlObservation(path)
+	return s.runObserved(ctx, func(call context.Context, operation *leaseStopIO) ([]byte, error) {
+		observation.at(nodeChainControlHTTPRequest)
 		target, err := privateAPI(s.api)
 		if err != nil {
 			return nil, nodeChainExecutionError
@@ -176,6 +270,7 @@ func (s *nodeChainExecutionIO) exchangeCaptured(ctx context.Context, method, pat
 			TLSHandshakeTimeout: 2500 * time.Millisecond, MaxResponseHeaderBytes: 16 << 10,
 			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 			DialContext: func(parent context.Context, network, address string) (net.Conn, error) {
+				observation.at(nodeChainControlDialLocalBefore)
 				if network != "tcp" || address != s.address || s.closed.Load() {
 					return nil, nodeChainExecutionError
 				}
@@ -198,18 +293,24 @@ func (s *nodeChainExecutionIO) exchangeCaptured(ctx context.Context, method, pat
 				if err := s.current(dialCtx); err != nil {
 					return nil, err
 				}
+				observation.at(nodeChainControlDial)
 				connection, dialErr := s.dial(dialCtx, s.tag, s.address)
 				var keepErr error
 				if connection != nil {
 					connection, keepErr = operation.keep(connection)
 				}
+				observation.at(nodeChainControlDialLocalAfter)
 				currentErr := s.current(dialCtx)
 				if connection == nil || dialErr != nil || keepErr != nil || currentErr != nil || dialCtx.Err() != nil || s.closed.Load() {
+					if connection == nil || dialErr != nil || keepErr != nil {
+						observation.at(nodeChainControlDial)
+					}
 					if owned, ok := connection.(*leaseStopConn); ok {
 						owned.startClose()
 					}
 					return nil, errors.Join(dialErr, keepErr, currentErr, dialCtx.Err(), nodeChainExecutionError)
 				}
+				observation.at(nodeChainControlHTTPResponse)
 				return connection, nil
 			}}
 		if s.testTLS != nil {
@@ -227,23 +328,30 @@ func (s *nodeChainExecutionIO) exchangeCaptured(ctx context.Context, method, pat
 		if len(body) != 0 {
 			request.Header.Set("Content-Type", "application/json")
 		}
+		observation.at(nodeChainControlHTTPResponse)
 		response, err := client.Do(request)
 		if err != nil {
 			return nil, routedRequestFailure{"ordered private request failed", err}
 		}
+		observation.at(nodeChainControlHTTPBody)
 		data, readErr := io.ReadAll(io.LimitReader(response.Body, int64(limit)+1))
+		observation.at(nodeChainControlHTTPBodyClose)
 		closeErr := response.Body.Close()
+		if readErr != nil {
+			observation.at(nodeChainControlHTTPBody)
+		}
 		if path == nodeChainAppendPrefixSelectionPath && method == "GET" && response.StatusCode == http.StatusNotFound && (readErr != nil || closeErr != nil || len(data) > limit || response.Header.Get("Content-Encoding") != "" && response.Header.Get("Content-Encoding") != "identity") {
 			return nil, errors.Join(errors.New("ordered selection capability response has invalid framing"), readErr, closeErr)
 		}
 		if response.StatusCode != http.StatusOK {
+			observation.at(nodeChainControlHTTPResponse)
 			return nil, controlError{response.StatusCode}
 		}
 		if readErr != nil || closeErr != nil || len(data) > limit || response.Header.Get("Content-Encoding") != "" && response.Header.Get("Content-Encoding") != "identity" {
 			return nil, errors.Join(errors.New("ordered private response exceeded its exact bound or framing"), readErr, closeErr)
 		}
 		return data, nil
-	})
+	}, observation)
 }
 
 // close marks admission terminal before waiting. The exact pending operation
