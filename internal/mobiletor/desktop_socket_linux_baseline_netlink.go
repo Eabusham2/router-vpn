@@ -110,11 +110,12 @@ func desktopLinuxBaselineReply(data []byte, source syscall.Sockaddr, flags int, 
 	return nil, errors.New("Linux baseline reply belongs to another native sequence")
 }
 
-// The caller holds mu, so cancellation cannot reset another operation's
-// deadline. Keep a complete receipt even if cancellation races with delivery;
-// an acknowledged mutation must never be replayed after a late failure.
+// Only the read-only generation query uses this single-reply exchange. Drain
+// its original response even if an observation is canceled after the send;
+// abandoning that response would poison the endpoint needed for retirement.
+// The caller still receives its cancellation and cannot admit that observation.
 func (n *desktopLinuxBaselineNetlink) exchange(ctx context.Context, request []byte, expected ...uint32) (reply *syscall.NetlinkMessage, sent bool, failure error) {
-	sent, failure = n.exchangeUntil(ctx, request, func(data []byte, source syscall.Sockaddr, flags int) (bool, error) {
+	sent, failure = n.exchangeUntilReceipt(ctx, request, true, func(data []byte, source syscall.Sockaddr, flags int) (bool, error) {
 		var err error
 		reply, err = desktopLinuxBaselineReply(data, source, flags, n.port, expected...)
 		return reply != nil, err
@@ -123,6 +124,13 @@ func (n *desktopLinuxBaselineNetlink) exchange(ctx context.Context, request []by
 }
 
 func (n *desktopLinuxBaselineNetlink) exchangeUntil(ctx context.Context, request []byte, receive func([]byte, syscall.Sockaddr, int) (bool, error)) (sent bool, failure error) {
+	return n.exchangeUntilReceipt(ctx, request, false, receive)
+}
+
+// The caller holds mu, so the original deadline callback is always joined
+// before another operation can use this endpoint. Mutations retain their
+// cancellation and uncertain-receipt behavior unchanged.
+func (n *desktopLinuxBaselineNetlink) exchangeUntilReceipt(ctx context.Context, request []byte, drainGeneration bool, receive func([]byte, syscall.Sockaddr, int) (bool, error)) (sent bool, failure error) {
 	var complete bool
 	if n.file == nil || n.port == 0 || n.uncertain != nil || n.bootstrap != nil || ctx == nil || ctx.Err() != nil || len(request) == 0 || len(request) > 4096 {
 		return false, errors.Join(n.uncertain, errors.New("Linux baseline netlink operation lost its live original endpoint"))
@@ -134,8 +142,18 @@ func (n *desktopLinuxBaselineNetlink) exchangeUntil(ctx context.Context, request
 	if err := n.file.SetDeadline(deadline); err != nil {
 		return false, err
 	}
+	receiptContext := ctx
+	if drainGeneration {
+		// Preserve the already captured absolute deadline, including a shorter
+		// caller deadline. Every send attempt still checks the original caller;
+		// a descriptor wait cannot outlive this deadline or admit another send.
+		// The result retains the original caller's cancellation.
+		var cancel context.CancelFunc
+		receiptContext, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		defer cancel()
+	}
 	joined := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = n.file.SetDeadline(time.Now()); close(joined) })
+	stop := context.AfterFunc(receiptContext, func() { _ = n.file.SetDeadline(time.Now()); close(joined) })
 	defer func() {
 		if !stop() {
 			<-joined

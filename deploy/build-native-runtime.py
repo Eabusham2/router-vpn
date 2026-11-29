@@ -2216,17 +2216,28 @@ class AndroidConnectionQualification:
                 ('disable-mobile-data',('shell','svc','data','disable'), '')):
             observation = {'step':step,'command_completed':False}
             preparation['steps'].append(observation)
-            remaining = underlay_deadline-time.monotonic()
-            if remaining<=0:
-                observation['failure']='deadline'
-                raise ValueError('Original Wi-Fi emulator preparation exceeded its bound: '+step)
-            value = self.adb(*args,timeout=min(20,remaining))
-            encoded = value.encode()
-            observation.update(command_completed=True,bytes=len(encoded),sha256=hashlib.sha256(encoded).hexdigest(),
-                               value='empty' if value=='' else value if value in
-                               ('0','1','null','ss','ssss','dsds','dsda','tsts') else 'unrecognized',
-                               matched=value==expected)
-            if value!=expected:
+            while True:
+                remaining = underlay_deadline-time.monotonic()
+                if remaining<=0:
+                    observation['failure']='deadline'
+                    raise ValueError('Original Wi-Fi emulator preparation exceeded its bound: '+step)
+                value = self.adb(*args,timeout=min(20,remaining))
+                encoded = value.encode()
+                observation.update(command_completed=True,bytes=len(encoded),sha256=hashlib.sha256(encoded).hexdigest(),
+                                   value='empty' if value=='' else value if value in
+                                   ('0','1','null','ss','ssss','dsds','dsda','tsts') else 'unrecognized',
+                                   matched=value==expected)
+                if value==expected:
+                    break
+                # Boot completion can precede the original SetupWizard's
+                # provisioning write. Retain its last completed read while
+                # waiting, before the one telephony action or any baseline.
+                if step=='device-provisioned' and value=='0':
+                    observation['pending_observations']=observation.get('pending_observations',0)+1
+                    remaining = underlay_deadline-time.monotonic()
+                    if remaining>0:
+                        time.sleep(min(1,remaining))
+                    continue
                 raise ValueError('Original Wi-Fi emulator preparation was not acknowledged: '+step)
         preparation['completed']=True
         # A fully empty, administratively DOWN adapter remains in the complete
