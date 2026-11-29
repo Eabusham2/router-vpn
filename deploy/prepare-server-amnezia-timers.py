@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the verified timer fix to the independently pinned AWG server source."""
+"""Apply the verified timer and UDP control fixes to the pinned AWG server."""
 from pathlib import Path
 import argparse
 import importlib.util
@@ -30,16 +30,17 @@ def paths(source, revision):
     source = Path(source).absolute()
     if source.is_symlink() or not source.is_dir() or source.resolve() != source:
         raise ValueError('Server timer repair requires its canonical owned checkout')
-    device = source / 'device'
-    if device.is_symlink() or not device.is_dir():
-        raise ValueError('Server timer repair lost its original device source directory')
+    for name in ('device', 'conn'):
+        directory = source / name
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError('Server AWG repair lost its original source directory')
     # Docker consumes the tar archive of this exact revision. A local checkout
     # supplies independent Git identity as well; never reset or rewrite it.
     if (source / '.git').exists():
         actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         if actual != revision:
             raise ValueError('Server timer checkout differs from its declared pinned revision')
-    return source / TIMERS.TIMER, source / TIMERS.TEST
+    return source / TIMERS.TIMER, source / TIMERS.BIND, source / TIMERS.TEST
 
 
 def replace_owned(path, data, mode):
@@ -55,35 +56,45 @@ def replace_owned(path, data, mode):
 
 
 def verify(source, revision):
-    timer, test = paths(source, revision)
+    timer, bind, test = paths(source, revision)
     data, _ = regular(timer, 64 * 1024)
     TIMERS.original(data)
+    data, _ = regular(bind, 64 * 1024)
+    TIMERS.original_bind(data)
     actual_test, _ = regular(test, 256 * 1024)
     if actual_test != TIMERS.test_source():
         raise ValueError('Server timer regression differs from the exact native control')
 
 
 def prepare(source, revision):
-    timer, test = paths(source, revision)
+    timer, bind, test = paths(source, revision)
     data, mode = regular(timer, 64 * 1024)
     if TIMERS.git_blob(data) == TIMERS.BLOB:
         fixed = TIMERS.patch(data)
     else:
         TIMERS.original(data)
         fixed = data
+    bind_data, bind_mode = regular(bind, 64 * 1024)
+    if TIMERS.git_blob(bind_data) == TIMERS.BIND_BLOB:
+        fixed_bind = TIMERS.patch_bind(bind_data)
+    else:
+        TIMERS.original_bind(bind_data)
+        fixed_bind = bind_data
     expected_test = TIMERS.test_source()
     test_mode = 0o644
     if test.exists() or test.is_symlink():
         captured_test, test_mode = regular(test, 256 * 1024)
         if captured_test != expected_test:
             raise ValueError('Refusing an unrelated server timer test destination')
-    # Validate every existing input before writing either owned source file.
+    # Validate every existing input before writing any owned source file.
     if fixed != data:
         replace_owned(timer, fixed, mode)
+    if fixed_bind != bind_data:
+        replace_owned(bind, fixed_bind, bind_mode)
     if not test.exists():
         replace_owned(test, expected_test, test_mode)
     verify(source, revision)
-    print('Verified exact AWG server timer correction and regression source:', revision)
+    print('Verified exact AWG server timer and UDP control corrections:', revision)
 
 
 if __name__ == '__main__':

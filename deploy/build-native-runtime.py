@@ -2316,6 +2316,69 @@ class AndroidConnectionQualification:
             'apk_sha256':hashlib.sha256(regular(apk,2<<20)).hexdigest(),'source_sha256':sources,
             'permissions':['android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE']}
 
+    def traffic_failure_snapshot(self, phase, kind, network):
+        # Passive, failure-only readback. Keep the original failed probe pending;
+        # these observations cannot acknowledge its process/socket retirement.
+        captured={'phase':phase,'kind':kind,'network':network,'net_id':network>>32,
+                  'app_uid':self.result['android_app_uid'],'ordinary_uid':self.traffic_uid}
+        self.result['android_traffic_failure_network']=captured
+        end=min(self.deadline-30,time.monotonic()+6)
+        commands=(('rules4',('shell','ip','-4','rule','show')),
+                  ('rules6',('shell','ip','-6','rule','show')),
+                  ('resolver',('shell','dumpsys','dnsresolver')))
+        for label, argv in commands:
+            if time.monotonic()>=end:
+                captured[label]={'unavailable':'original-budget'}
+                continue
+            try:
+                raw=self.adb(*argv,timeout=min(2,end-time.monotonic()))
+                if len(raw.encode())>262144:
+                    captured[label]={'unavailable':'readback-bound'}
+                    continue
+                value={'bytes':len(raw.encode()),'sha256':hashlib.sha256(raw.encode()).hexdigest()}
+                if label.startswith('rules'):
+                    words={'from','to','all','lookup','table','fwmark','uidrange','iif','oif','not',
+                           'unreachable','prohibit','blackhole','throw','local','main','default',
+                           'legacy_system','legacy_network','priority','pref','suppress_prefixlength',
+                           'ipproto','sport','dport','tcp','udp','icmp','icmpv6','lo'}
+                    rows=[]
+                    for line in raw.splitlines()[:128]:
+                        tokens=[]
+                        for token in line.split()[:48]:
+                            allowed=token in words or re.fullmatch(r'(?:[0-9]+:|[0-9]+(?:[-/][0-9]+)?|0x[0-9a-f]+(?:/0x[0-9a-f]+)?|(?:tun|eth|wlan|dummy)[0-9]{1,4})',token)
+                            if not allowed:
+                                try:ipaddress.ip_network(token,strict=False);allowed=True
+                                except ValueError:pass
+                            tokens.append(token if allowed else '<redacted>')
+                        rows.append(' '.join(tokens))
+                    value['rows']=rows
+                    value['truncated']=len(raw.splitlines())>128
+                else:
+                    # Retain numeric resolver configuration/statistics for this
+                    # original netId, never search domains, query names or TLS names.
+                    value.update(network_found=False,servers=[])
+                    active=False
+                    for line in raw.splitlines():
+                        line=line.strip()
+                        header=re.fullmatch(r'NetId: ([0-9]+)',line)
+                        if header:
+                            active=int(header[1])==captured['net_id']
+                            value['network_found']|=active
+                            continue
+                        if not active:continue
+                        if line=='No DNS servers defined':value['no_dns_servers']=True
+                        if re.fullmatch(r'getDnsInfo\(\) failed for netid [0-9]+',line):value['readback_failed']=True
+                        mode=re.fullmatch(r'Private DNS mode: (off|opportunistic|strict)',line,re.I)
+                        if mode:value['private_dns_mode']=mode[1].lower()
+                        server=re.fullmatch(r'([0-9a-fA-F:.]+) (<no data>|<no stats>|\(-?[0-9]+, -?[0-9]+, -?[0-9]+, -?[0-9]+, -?[0-9]+, -?[0-9]+ms, -?[0-9]+s\)(?: BROKEN)?)',line)
+                        if server and len(value['servers'])<16:
+                            try:address=str(ipaddress.ip_address(server[1]))
+                            except ValueError:continue
+                            value['servers'].append({'address':address,'statistics':server[2]})
+                captured[label]=value
+            except Exception as failure:
+                captured[label]={'unavailable':'timeout' if isinstance(failure,subprocess.TimeoutExpired) else 'readback-failed'}
+
     def traffic_probe(self, phase, kind, expected, network=0):
         if self.traffic_uid is None or self.traffic_pending or phase not in ('before','strict-refused','connected','loss','disconnected','restored') or kind not in ('control','private'):
             raise ValueError('The ordinary application probe lost its original phase or owner')
@@ -2325,8 +2388,12 @@ class AndroidConnectionQualification:
                  'expected':expected,'network':network}
         encoded=base64.b64encode(json.dumps(fixture,sort_keys=True,separators=(',',':')).encode()).decode()
         self.traffic_pending=True
-        raw=self.adb('shell','am','instrument','-w','-r','-e','fixture',encoded,
-                     self.traffic_package+'/.TrafficProbe',timeout=20)
+        try:
+            raw=self.adb('shell','am','instrument','-w','-r','-e','fixture',encoded,
+                         self.traffic_package+'/.TrafficProbe',timeout=20)
+        except Exception:
+            self.traffic_failure_snapshot(phase,kind,network)
+            raise
         rows=re.findall(r'^INSTRUMENTATION_RESULT: routervpn_probe=([A-Za-z0-9+/=]+)$',raw,re.M)
         if len(rows)!=1 or not re.search(r'^INSTRUMENTATION_CODE: -1$',raw,re.M):
             raise ValueError('The original ordinary application produced no completed probe')
@@ -2342,6 +2409,7 @@ class AndroidConnectionQualification:
                 or type(value.get('pid')) is not int or value['pid']<=0
                 or value.get('dns_nonce') is not (phase=='connected' and kind=='private')):
             self.result['android_traffic_probe_failure']=value
+            self.traffic_failure_snapshot(phase,kind,network)
             raise ValueError('The original ordinary application did not prove its traffic and socket retirement')
         # Instrumentation.finish retires its own app process. Observe that exact
         # PID and UID disappear before any subsequent phase can start.
@@ -3341,6 +3409,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 raise ValueError('Truncated local DNS question')
             name, kind, cls = '.'.join(labels), *struct.unpack('!HH', data[cursor+1:end])
             application_nonce = android and name == run_id+'.app.desktop-smoke.invalid'
+            if application_nonce and cls==1 and kind in (1,28):
+                counted('dns_application_query_a' if kind==1 else 'dns_application_query_aaaa')
             allowed = (name in (host, 'example.com') or application_nonce) and cls == 1
             answer = b''
             if allowed and kind == 1:

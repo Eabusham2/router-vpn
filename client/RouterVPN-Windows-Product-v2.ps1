@@ -265,10 +265,14 @@ function Invoke-DesktopConnectSelfTest{
   $ConnectTask=$script:UnifiedAsyncTask
   if(-not(UnifiedAsyncBusy)-or$null-eq$ConnectTask){throw 'The normal Connect action did not admit its original request.'}
   Wait-DesktopConnect {
+   # Raw connected status can precede connect-logical's final mode/base publication.
+   # Only a fresh read begun after the original UI action joins can prove that result.
+   $ConnectJoined=(-not(UnifiedAsyncBusy)-and$ConnectTask.IsCompleted)
    $Current=Api '/api/status' -Timeout 3
    $script:RouterVPNDesktopConnectLastStatus=$Current
    if([string]$Current.phase-ceq'failed'){throw 'The normal Connect action failed.'}
    if([bool]$Current.connected){
+    if(-not$ConnectJoined){return $false}
     if([string]$Current.router_id-cne$ID-or[string]$Current.runtime_mode-cne'wg'-or[string]$Current.logical_mode-cne'base-raw'-or[string]$Current.base-cne'wg'-or[bool]$Current.socks){throw 'Desktop connection returned a different runtime or profile.'}
     return (-not(UnifiedAsyncBusy)-and$ConnectTask.IsCompleted)
    }

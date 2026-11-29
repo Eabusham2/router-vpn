@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Keep the pinned AWG timer state inside its existing modification lock.
+"""Correct the pinned AWG timer lock and preserve received UDP control data.
 
 The upstream expiry callback cleared duration after unlocking, racing Mod and
 Del during a failed handshake or shutdown. Move only that clear into the same
 critical section. Keep callback execution and DelSync's joined lifetime intact.
-The private module copy reverses that exact edit to verify the complete original
+The original GRO splitter must also retain each datagram's ancillary data so a
+wildcard peer replies from the actual address on which it received the packet.
+The private module copy reverses both exact edits to verify the complete original
 Go h1 checksum. Neither the module cache nor unrelated replacements are changed.
 """
 from pathlib import Path, PurePosixPath
@@ -27,6 +29,14 @@ TIMER = 'device/timers.go'
 BLOB = '4a5499db8ec734dfa421ac1b892782e33ae6ac3a'
 OLD = b'\t\tduration := timer.duration\n\t\ttimer.modifyingLock.Unlock()\n\t\ttimer.duration = 0\n'
 NEW = b'\t\tduration := timer.duration\n\t\ttimer.duration = 0\n\t\ttimer.modifyingLock.Unlock()\n'
+BIND = 'conn/bind_std.go'
+BIND_BLOB = '6908ba8986864ad454856795453d42a6d4861732'
+BIND_OLD = b'\t\t\tmsgs[n].N = copied\n\t\t\tmsgs[n].Addr = msg.Addr\n'
+BIND_NEW = BIND_OLD + b'''\t\t\t// Each split datagram retains the original receive control data.
+\t\t\t// append handles an overlapping destination and grows a short OOB buffer.
+\t\t\tmsgs[n].OOB = append(msgs[n].OOB[:0], msg.OOB[:msg.NN]...)
+\t\t\tmsgs[n].NN = msg.NN
+'''
 TEST = 'device/routervpn_timers_test.go'
 TEMPLATE = ROOT / 'mobile/amneziatimers/timers_test.go.tmpl'
 MAX_BYTES = 32 * 1024 * 1024
@@ -53,6 +63,21 @@ def original(data):
     restored = data.replace(NEW, OLD, 1)
     if git_blob(restored) != BLOB:
         raise ValueError('Prepared AWG timer contains unrelated changes')
+    return restored
+
+
+def patch_bind(data):
+    if git_blob(data) != BIND_BLOB or data.count(BIND_OLD) != 1 or BIND_NEW in data:
+        raise ValueError('Pinned AWG receive control boundary changed')
+    return data.replace(BIND_OLD, BIND_NEW, 1)
+
+
+def original_bind(data):
+    if data.count(BIND_NEW) != 1:
+        raise ValueError('Prepared AWG receive control boundary differs')
+    restored = data.replace(BIND_NEW, BIND_OLD, 1)
+    if git_blob(restored) != BIND_BLOB:
+        raise ValueError('Prepared AWG receive control contains unrelated changes')
     return restored
 
 
@@ -97,9 +122,11 @@ def verify_tree(directory):
             continue
         if relative == TIMER:
             data = original(data)
+        elif relative == BIND:
+            data = original_bind(data)
         rows.append((PREFIX + relative, hashlib.sha256(data).hexdigest()))
     if not tested or h1(rows) != SUM:
-        raise ValueError('Prepared AWG module differs from the exact pinned timer correction')
+        raise ValueError('Prepared AWG module differs from its exact pinned corrections')
 
 
 def extract_verified(archive, target):
@@ -129,7 +156,7 @@ def extract_verified(archive, target):
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             with destination.open('xb') as output:
-                output.write(patch(data) if relative == TIMER else data)
+                output.write(patch(data) if relative == TIMER else patch_bind(data) if relative == BIND else data)
         if h1(rows) != SUM:
             raise ValueError('Downloaded AWG archive does not match the pinned h1 checksum')
     with (target / TEST).open('xb') as output:
@@ -169,7 +196,7 @@ def prepare(vendor, go='go', *, env=None):
             extract_verified(Path(info['Zip']), staged)
             staged.rename(target)
     subprocess.run([go, 'mod', 'edit', '-replace=' + MODULE + '@' + VERSION + '=./' + COPY], cwd=vendor, env=env, check=True)
-    print('Prepared checksum-verified AWG timer expiry synchronization:', VERSION)
+    print('Prepared checksum-verified AWG timer synchronization and UDP control preservation:', VERSION)
 
 
 def verify(vendor, go='go', *, env=None):

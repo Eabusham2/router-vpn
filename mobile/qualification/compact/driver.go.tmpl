@@ -337,6 +337,69 @@ func compactPeerEvidence(ctx context.Context, peers []*compactPeer) ([]map[strin
 	return out, nil
 }
 
+// Failure diagnostics can expose only bounded scalar observations from the
+// original worker's existing native report. Never forward arbitrary stderr,
+// source documents, addresses, credentials or the report's free-text fields.
+func compactNativeFailureObservation(raw string, capture string) (map[string]any, error) {
+	if len(raw) == 0 || len(raw) > 60<<10 {
+		return nil, compactNativeError
+	}
+	var value map[string]any
+	if json.Unmarshal([]byte(raw), &value) != nil || value["schema"] != float64(1) {
+		return nil, compactNativeError
+	}
+	joined, ok := value["joined"].(bool)
+	if !ok {
+		return nil, compactNativeError
+	}
+	out := map[string]any{"schema": 1, "joined": joined,
+		"capture_matches": capture != "" && value["worker_capture_sha256"] == capture,
+		"observation_error": value["observation_error"] != nil}
+	for _, collection := range []struct {
+		name, booleans, integers string
+	}{
+		{"owners", "factory_returned closed identity_changed compare_pair", "id private_streams public_streams failed_streams"},
+		{"sockets", "closed original_dialer_joined identity_changed", "id owner remote_schema successful_read_bytes successful_write_bytes maximum_read maximum_write successful_large_reads successful_large_writes"},
+	} {
+		rows, ok := value[collection.name].([]any)
+		if !ok || len(rows) > 4 {
+			return nil, compactNativeError
+		}
+		filtered := make([]any, 0, len(rows))
+		for _, item := range rows {
+			row, ok := item.(map[string]any)
+			if !ok {
+				return nil, compactNativeError
+			}
+			actual := map[string]any{}
+			for _, name := range strings.Fields(collection.booleans) {
+				field, ok := row[name].(bool)
+				if !ok {
+					return nil, compactNativeError
+				}
+				actual[name] = field
+			}
+			for _, name := range strings.Fields(collection.integers) {
+				field, ok := row[name].(float64)
+				if !ok || math.IsNaN(field) || math.IsInf(field, 0) || field < 0 || field > 1<<40 || math.Trunc(field) != field {
+					return nil, compactNativeError
+				}
+				actual[name] = field
+			}
+			if collection.name == "owners" {
+				kind, role := row["kind"], row["role"]
+				if kind != "packet" && kind != "hysteria2" || role != "server" {
+					return nil, compactNativeError
+				}
+				actual["kind"], actual["role"] = kind, role
+			}
+			filtered = append(filtered, actual)
+		}
+		out[collection.name] = filtered
+	}
+	return out, nil
+}
+
 // Retain only observations from this original case before failure cleanup can
 // clear the worker ledger. This adds no request, owner, retry or success claim.
 func compactCaseFailure(ctx context.Context, spec compactCase, record map[string]any, status string, native *compactNativeOwner, peers []*compactPeer, apis []*compactHTTP, agent *compactAgent) {
@@ -386,7 +449,7 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 			rows = append(rows, compactProcesses.rows[agent.after:]...)
 		}
 		compactProcesses.Unlock()
-		workers, frames := []any{}, 0
+		workers, frames, nativeFrames := []any{}, 0, 0
 		for i, row := range rows {
 			if i >= 16 {
 				record["worker_limit_reached"] = true
@@ -400,7 +463,27 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 				worker["capture_sha256"] = row.process.digest
 			}
 			diagnostics := []json.RawMessage{}
+			nativeObservations := []any{}
 			for _, line := range strings.Split(string(raw), "\n") {
+				const nativePrefix = "ROUTERVPN_COMPACT_NATIVE "
+				if strings.HasPrefix(line, nativePrefix) {
+					if nativeFrames >= 4 {
+						record["native_frame_limit_reached"] = true
+						continue
+					}
+					capture := ""
+					if row.process != nil {
+						capture = row.process.digest
+					}
+					observation, err := compactNativeFailureObservation(strings.TrimPrefix(line, nativePrefix), capture)
+					if err != nil {
+						worker["invalid_native_frame"] = true
+						continue
+					}
+					nativeObservations = append(nativeObservations, observation)
+					nativeFrames++
+					continue
+				}
 				const prefix = "ROUTERVPN_SERVER_FAILURE "
 				if !strings.HasPrefix(line, prefix) {
 					continue
@@ -420,6 +503,7 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 				frames++
 			}
 			worker["failure_frames"] = diagnostics
+			worker["native_observations"] = nativeObservations
 			workers = append(workers, worker)
 		}
 		record["original_workers"] = workers
