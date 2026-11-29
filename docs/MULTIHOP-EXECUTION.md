@@ -415,6 +415,10 @@ To create the file:
    permissions on that operator-owned copy before running the plan command.
    The file includes the original transport credentials and must stay private.
 
+If an export reports failure, check the selected location for an unfinished
+private document or temporary file. The application leaves that file for you
+to review and remove privately; it does not report a failed export as saved.
+
 Every exporter admits the original source with the shared native imported-member
 compiler and writes those original two strings. It does not export the compiled
 member envelope or synthesize a Router identity, API token, paired Server source,

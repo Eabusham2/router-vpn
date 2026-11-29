@@ -2,11 +2,9 @@
 #define ROUTERVPN_PRIVATE_CAPTURE_FILE_V1_H
 #include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <unistd.h>
 
 /* A create-only user-selected export, independent of private profile stores. */
@@ -47,13 +45,13 @@ failure:
     (void)rv_private_capture_release(file); return 0;
 }
 
-/* 0 saved, 1 refused/cleaned, 2 incomplete private temporary may remain,
+/* 0 saved, 1 refused before creation, 2 incomplete private file may remain,
  * 3 saved but folder durability/close unconfirmed. No destination is replaced. */
-static int rv_private_capture_save(RVPrivateCaptureFile *file, const void *data, size_t length, const char *nonce) {
-    if (length == 0 || length > 2u * 1024u * 1024u || data == NULL || nonce == NULL || strlen(nonce) != 32 || !rv_private_capture_current(file)) return 1;
-    for (const char *p = nonce; *p; p++) if (!(*p >= '0' && *p <= '9') && !(*p >= 'a' && *p <= 'f')) return 1;
-    char temporary[80]; (void)snprintf(temporary, sizeof(temporary), ".routervpn-private-capture-%s.tmp", nonce);
-    int fd = openat(file->directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+static int rv_private_capture_save(RVPrivateCaptureFile *file, const void *data, size_t length) {
+    if (length == 0 || length > 2u * 1024u * 1024u || data == NULL || !rv_private_capture_current(file)) return 1;
+    /* Publish only the newly created descriptor. A temporary pathname can be
+     * replaced between its identity check and rename, even after close. */
+    int fd = openat(file->directory, file->leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return 1;
     struct stat original = {0}, held, named;
     int good = fstat(fd, &original) == 0 && S_ISREG(original.st_mode) && original.st_uid == getuid() &&
@@ -64,15 +62,17 @@ static int rv_private_capture_save(RVPrivateCaptureFile *file, const void *data,
         if (count < 0 && errno == EINTR) continue;
         if (count <= 0) good = 0; else offset += (size_t)count;
     }
-    good = good && fsync(fd) == 0 && fstat(fd, &held) == 0 && fstatat(file->directory, temporary, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+    good = good && fsync(fd) == 0 && fstat(fd, &held) == 0 && fstatat(file->directory, file->leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
         held.st_dev == original.st_dev && held.st_ino == original.st_ino && named.st_dev == original.st_dev && named.st_ino == original.st_ino &&
         held.st_nlink == 1 && held.st_uid == getuid() && (held.st_mode & 0777) == 0600 && held.st_size == (off_t)length && rv_private_capture_current(file);
     if (close(fd) != 0) good = 0;
-    if (good) good = syscall(SYS_renameat2, file->directory, temporary, file->directory, file->leaf, 1u /* RENAME_NOREPLACE */) == 0;
+    good = good && fstatat(file->directory, file->leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(named.st_mode) && named.st_dev == original.st_dev && named.st_ino == original.st_ino &&
+        named.st_nlink == 1 && named.st_uid == getuid() && (named.st_mode & 0777) == 0600 && named.st_size == (off_t)length && rv_private_capture_current(file);
     if (!good) {
-        int own = original.st_ino != 0 && fstatat(file->directory, temporary, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
-            named.st_dev == original.st_dev && named.st_ino == original.st_ino;
-        return own && unlinkat(file->directory, temporary, 0) == 0 ? 1 : 2;
+        /* Retire only the original descriptor. Never rename or delete a
+         * pathname whose owner may have changed; report the partial file. */
+        return 2;
     }
     int durable = fsync(file->directory) == 0;
     int closed = rv_private_capture_release(file);

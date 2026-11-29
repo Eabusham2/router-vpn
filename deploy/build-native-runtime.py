@@ -2213,6 +2213,7 @@ class AndroidConnectionQualification:
         for step, args, expected in (
                 ('sim-configuration',('shell','getprop','persist.radio.multisim.config'), ''),
                 ('device-provisioned',('shell','settings','get','global','device_provisioned'), '1'),
+                ('telephony-data-owner',('shell','dumpsys','isub'), 'ready'),
                 ('disable-mobile-data',('shell','svc','data','disable'), '')):
             observation = {'step':step,'command_completed':False}
             preparation['steps'].append(observation)
@@ -2227,12 +2228,43 @@ class AndroidConnectionQualification:
                                    value='empty' if value=='' else value if value in
                                    ('0','1','null','ss','ssss','dsds','dsda','tsts') else 'unrecognized',
                                    matched=value==expected)
+                if step=='telephony-data-owner':
+                    # API35's data shell command discards the false return when
+                    # the default data subscription has no Phone. Read the
+                    # service's own slot mapping before the one data action;
+                    # a settings value alone does not establish that owner.
+                    header, separator, _ = value.partition('\nActive subscriptions:')
+                    _, mapping_separator, mapping_tail = header.partition('\nLogical SIM slot sub id mapping:\n')
+                    mapping, iccid_separator, _ = ('\n'+mapping_tail).partition('\nICCID:')
+                    modems = re.findall(r'(?m)^Active modem count=([0-9]{1,2})$',header)
+                    default = re.findall(r'(?m)^defaultDataSubId=(-1|0|[1-9][0-9]{0,9})$',header)
+                    loaded = re.findall(r'(?m)^areAllSubscriptionsLoaded=(true|false)$',header)
+                    state = re.findall(r'(?m)^mSimState\[0\]=(UNKNOWN|NOT_READY|READY|LOADED)$',header)
+                    rows = [row.strip() for row in mapping.splitlines() if row.strip()]
+                    if (not separator or not mapping_separator or not iccid_separator or
+                            not header.startswith('SubscriptionManagerService:\n') or
+                            header.count('\nLogical SIM slot sub id mapping:\n')!=1 or
+                            header.count('\nICCID:')!=1 or
+                            any(len(re.findall(r'(?m)^'+label,header))!=1 for label in
+                                (r'Active modem count=',r'defaultDataSubId=',r'areAllSubscriptionsLoaded=',r'mSimState\[0\]=')) or
+                            any(len(field)!=1 for field in (modems,default,loaded,state)) or
+                            modems!=['1'] or len(rows)>1):
+                        raise ValueError('Original Wi-Fi emulator telephony owner is not recognized')
+                    mapped = re.fullmatch(r'Logical SIM slot 0: subId=(0|[1-9][0-9]{0,9})',rows[0]) if rows else None
+                    if (rows and mapped is None) or int(default[0])>=2147483647 or (mapped and int(mapped[1])>=2147483647):
+                        raise ValueError('Original Wi-Fi emulator telephony owner is not recognized')
+                    owner = {'active_modems':1,'slot':0,'mapped_subscription':int(mapped[1]) if mapped else None,
+                             'default_data_subscription':int(default[0]),'subscriptions_loaded':loaded[0]=='true',
+                             'slot_state':state[0]}
+                    value = 'ready' if (mapped and owner['mapped_subscription']==owner['default_data_subscription']
+                                        and owner['subscriptions_loaded'] and owner['slot_state']=='LOADED') else 'pending'
+                    observation.update(value=value,matched=value==expected,owner=owner)
                 if value==expected:
                     break
                 # Boot completion can precede the original SetupWizard's
                 # provisioning write. Retain its last completed read while
                 # waiting, before the one telephony action or any baseline.
-                if step=='device-provisioned' and value=='0':
+                if (step=='device-provisioned' and value=='0') or (step=='telephony-data-owner' and value=='pending'):
                     observation['pending_observations']=observation.get('pending_observations',0)+1
                     remaining = underlay_deadline-time.monotonic()
                     if remaining>0:

@@ -127,8 +127,6 @@ final class AndroidPrivateCaptureExport {
             throw new IllegalStateException("Choose a new local document for this private capture.");
         }
         byte[] payload = capture.take(store);
-        boolean complete = false;
-        boolean originalEmptyDocument = false;
         try {
             // Do not truncate before validating the descriptor supplied for the
             // new document. A nonempty/replaced target is never overwritten.
@@ -140,7 +138,6 @@ final class AndroidPrivateCaptureExport {
                         || Os.lseek(descriptor.getFileDescriptor(), 0, OsConstants.SEEK_CUR) != 0) {
                     throw new IOException("Choose a new empty local document.");
                 }
-                originalEmptyDocument = true;
                 synchronized (store) {
                     AndroidStandardExitStore.publishOrdered(capture.generation, () -> {
                         if (capture.owner != store || !capture.snapshot.equals(store.storedSnapshot(capture.id))
@@ -154,18 +151,11 @@ final class AndroidPrivateCaptureExport {
                     });
                 }
             }
-            complete = true;
         } finally {
             Arrays.fill(payload, (byte) 0);
             capture.close();
-            if (!complete && originalEmptyDocument) {
-                boolean removed = false;
-                try { removed = DocumentsContract.deleteDocument(context.getContentResolver(), uri); }
-                catch (Exception ignored) { /* Report incomplete cleanup without provider/private details. */ }
-                if (!removed) {
-                    throw new IOException("The private capture was not saved completely. Remove the unfinished document from the selected location.");
-                }
-            }
+            // The URI can resolve a replacement after the original descriptor
+            // closes. Leave it untouched; the caller warns about unfinished files.
         }
     }
 

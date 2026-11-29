@@ -183,38 +183,120 @@ func TestRouterVPNHysteriaDeadlineClientCloseKeepsTypedCause(t *testing.T) {
 			}
 		})
 	}
+	for _, scenario := range []string{"normal", "remote-zero", "remote-nonzero", "local-zero", "local-nonzero"} {
+		t.Run("server-"+scenario, func(t *testing.T) {
+			pair := routerVPNHysteriaCloseFixture(t)
+			client, peer := pair.stream(t)
+			if _, err := peer.Write([]byte("complete response")); err != nil {
+				t.Fatal(err)
+			}
+			body := make([]byte, len("complete response"))
+			if _, err := io.ReadFull(client, body); err != nil || string(body) != "complete response" {
+				t.Fatal("original server response did not arrive", err)
+			}
+			var before error
+			switch scenario {
+			case "normal":
+				if err := client.Stream.Close(); err != nil {
+					t.Fatal(err)
+				}
+			case "remote-zero":
+				// A normal client Close cancels its read half with code zero.
+				if err := client.Close(); err != nil {
+					t.Fatal(err)
+				}
+			case "remote-nonzero":
+				client.CancelRead(73)
+			case "local-zero":
+				peer.CancelWrite(0)
+			case "local-nonzero":
+				peer.CancelWrite(19)
+			}
+			if scenario != "normal" {
+				select {
+				case <-peer.Context().Done():
+				case <-time.After(3 * time.Second):
+					t.Fatal("original server stream reset was not observed")
+				}
+				before = context.Cause(peer.Context())
+				var reset *quic.StreamError
+				remote := scenario == "remote-zero" || scenario == "remote-nonzero"
+				code := quic.StreamErrorCode(0)
+				if scenario == "remote-nonzero" {
+					code = 73
+				} else if scenario == "local-nonzero" {
+					code = 19
+				}
+				if !errors.As(before, &reset) || reset.Remote != remote || reset.ErrorCode != code || reset.StreamID != peer.StreamID() {
+					t.Fatal("server reset lost its exact original stream or cause", before)
+				}
+			}
+			// Check the first Close, before a repeated QUIC Close could hide
+			// a genuine reset error by returning nil for finishedWriting.
+			first := peer.Close()
+			if scenario == "normal" || scenario == "remote-zero" {
+				if first != nil {
+					t.Fatal("ordinary original server retirement failed", first)
+				}
+			} else if first == nil || errors.Is(first, net.ErrClosed) || errors.Is(first, io.ErrClosedPipe) {
+				t.Fatal("server cleanup erased local cancellation or peer failure", first)
+			}
+			if before != nil && context.Cause(peer.Context()) != before {
+				t.Fatal("server cleanup replaced the original reset cause")
+			}
+			other, otherPeer := pair.stream(t)
+			if _, err := otherPeer.Write([]byte("replacement response")); err != nil {
+				t.Fatal(err)
+			}
+			if err := otherPeer.Stream.Close(); err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(other)
+			if err != nil || string(body) != "replacement response" || other.Close() != nil || pair.client.Context().Err() != nil || pair.server.Context().Err() != nil {
+				t.Fatal("server retirement changed another original stream or parent", err)
+			}
+		})
+	}
 }
 
 func TestRouterVPNHysteriaDeadlineClientCloseJoinsReadAndBlockedWrite(t *testing.T) {
-	pair := routerVPNHysteriaCloseFixture(t)
-	client, peer := pair.stream(t)
-	written, read := make(chan error, 1), make(chan error, 1)
-	go func() { _, err := client.Write(bytes.Repeat([]byte{'w'}, 2<<20)); written <- err }()
-	var entered [1]byte
-	if _, err := io.ReadFull(peer, entered[:]); err != nil || entered[0] != 'w' {
-		t.Fatal("actual writer did not enter the peer stream", err)
-	}
-	select {
-	case err := <-written:
-		t.Fatal("unread data exceeded the actual bounded stream window", err)
-	default:
-	}
-	go func() { _, err := client.Read(make([]byte, 1)); read <- err }()
-	if err := client.Close(); err != nil {
-		t.Fatal("first local close failed", err)
-	}
-	for name, joined := range map[string]<-chan error{"reader": read, "flow-controlled writer": written} {
-		select {
-		case err := <-joined:
-			if err == nil {
-				t.Fatal("closed native operation reported successful transfer", name)
+	for _, role := range []string{"client", "server"} {
+		t.Run(role, func(t *testing.T) {
+			pair := routerVPNHysteriaCloseFixture(t)
+			client, server := pair.stream(t)
+			var owned, peer net.Conn = client, server
+			if role == "server" {
+				owned, peer = server, client
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("native close abandoned entered operation", name)
-		}
-	}
-	if pair.client.Context().Err() != nil || pair.server.Context().Err() != nil {
-		t.Fatal("stream close canceled the shared QUIC connection")
+			written, read := make(chan error, 1), make(chan error, 1)
+			go func() { _, err := owned.Write(bytes.Repeat([]byte{'w'}, 2<<20)); written <- err }()
+			var entered [1]byte
+			if _, err := io.ReadFull(peer, entered[:]); err != nil || entered[0] != 'w' {
+				t.Fatal("actual writer did not enter the peer stream", err)
+			}
+			select {
+			case err := <-written:
+				t.Fatal("unread data exceeded the actual bounded stream window", err)
+			default:
+			}
+			go func() { _, err := owned.Read(make([]byte, 1)); read <- err }()
+			if err := owned.Close(); err != nil {
+				t.Fatal("first local close failed", err)
+			}
+			for name, joined := range map[string]<-chan error{"reader": read, "flow-controlled writer": written} {
+				select {
+				case err := <-joined:
+					if err == nil {
+						t.Fatal("closed native operation reported successful transfer", name)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("native close abandoned entered operation", name)
+				}
+			}
+			if pair.client.Context().Err() != nil || pair.server.Context().Err() != nil {
+				t.Fatal("stream close canceled the shared QUIC connection")
+			}
+		})
 	}
 }
 

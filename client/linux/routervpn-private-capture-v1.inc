@@ -51,12 +51,9 @@ static gboolean linux_private_capture_ready(gpointer data) {
         JsonNode *root = parse_json(request->response);
         JsonObject *object = root != NULL && JSON_NODE_HOLDS_OBJECT(root) ? json_node_get_object(root) : NULL;
         if (object != NULL && json_object_get_size(object) == 2 && obj_string(object, "config")[0] && obj_string(object, "capture")[0]) {
-            char *uuid = g_uuid_string_random(); char nonce[33] = {0}; guint position = 0;
-            for (const char *p = uuid; *p; p++) if (*p != '-' && position < 32) nonce[position++] = *p;
-            int result = rv_private_capture_save(&state->destination, request->response, request->length, nonce);
-            g_free(uuid);
+            int result = rv_private_capture_save(&state->destination, request->response, request->length);
             if (result == 0) message = "Private capture saved. Keep it private; it contains the original node credentials.";
-            else if (result == 2) message = "Export did not complete. An incomplete private temporary file may remain in the selected folder.";
+            else if (result == 2) message = "Export did not complete. An incomplete private file may remain at the selected name.";
             else if (result == 3) message = "The private capture was saved, but its folder durability or close could not be confirmed.";
             else message = "Private capture was not saved. Choose a new filename in a private local folder.";
         }

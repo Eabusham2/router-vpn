@@ -34,7 +34,8 @@ HY2 = {
     'sum': 'h1:dgbJdRYsa9DXbgjchnuVf2xhAvjY4/jylWdNNVZWmRU=',
     'copy': 'routervpn-patched-hysteria2-deadlines',
     'guards': {'hysteria2/packet.go': '316f475b0c37c0751482124d283d24f3afe71d58',
-               'hysteria2/client.go': '72671aa578a4656ab087225f1cc3477cebd9ddda'},
+               'hysteria2/client.go': '72671aa578a4656ab087225f1cc3477cebd9ddda',
+               'hysteria2/service.go': 'e79582f0d3d56b5bc522dcc253ba04aa58272e8b'},
     'patches': {'hysteria2/packet.go': (
         ('\tquicConn        *quic.Conn\n', '\tquicConn        routerVPNHysteriaPacketConnection\n'),
         ('\treadDeadline    pipe.Deadline\n', '\treadDeadline    pipe.Deadline\n\twriteDeadline   pipe.Deadline\n\tdeadlineMu      sync.Mutex\n'),
@@ -80,6 +81,14 @@ HY2 = {
          '\t// quic-go\'s Stream.Close does not unblock a Write blocked on flow control,\n'
          '\t// but a past write deadline does; buffered data and the FIN are unaffected.\n'
          '\tc.Stream.SetWriteDeadline(time.Now())\n\treturn routerVPNHysteriaCloseResult(c.Stream, err)\n}'),
+    ), 'hysteria2/service.go': (
+        ('func (c *serverConn) Close() error {\n'
+         '\tc.Stream.CancelRead(0)\n\terr := c.Stream.Close()\n'
+         '\t// quic-go\'s Stream.Close does not unblock a Write blocked on flow control,\n'
+         '\t// but a past write deadline does; buffered data and the FIN are unaffected.\n'
+         '\tc.Stream.SetWriteDeadline(time.Now())\n\treturn err\n}',
+         'func (c *serverConn) Close() error {\n'
+         '\treturn routerVPNHysteriaCloseServer(c.Stream)\n}'),
     )},
     'extra': {'hysteria2/routervpn_packet_deadline.go': 'packet_deadline.go.tmpl',
               'hysteria2/routervpn_packet_deadline_test.go': 'packet_deadline_test.go.tmpl',

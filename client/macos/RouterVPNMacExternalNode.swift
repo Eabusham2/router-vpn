@@ -700,8 +700,9 @@ private final class MacPrivateCaptureDestination {
               Set(object.keys) == Set(["config", "capture"]),
               let config = object["config"] as? String, !config.isEmpty,
               let capture = object["capture"] as? String, !capture.isEmpty, current() else { throw Self.issue() }
-        let temporary = ".routervpn-private-capture-" + UUID().uuidString.lowercased() + ".tmp"
-        let file = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        // Create only the selected leaf and write through its original descriptor.
+        // A checked temporary pathname cannot safely authorize a later rename.
+        let file = openat(directory, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
         guard file >= 0 else { throw Self.issue() }
         var originalFile = stat()
         var success = fstat(file, &originalFile) == 0 && originalFile.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) &&
@@ -720,23 +721,24 @@ private final class MacPrivateCaptureDestination {
             }
         }
         var held = stat(), named = stat()
-        let same = fstat(file, &held) == 0 && fstatat(directory, temporary, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+        let same = fstat(file, &held) == 0 && fstatat(directory, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
             held.st_dev == originalFile.st_dev && held.st_ino == originalFile.st_ino &&
             named.st_dev == originalFile.st_dev && named.st_ino == originalFile.st_ino &&
             held.st_nlink == 1 && held.st_uid == getuid() && held.st_mode & 0o777 == 0o600 && noExtendedACL(file)
         success = success && same && held.st_size == data.count && current()
         if Darwin.close(file) != 0 { success = false }
-        if success { success = renameatx_np(directory, temporary, directory, leaf, UInt32(RENAME_EXCL)) == 0 }
+        success = success && fstatat(directory, leaf, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+            named.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) &&
+            named.st_dev == originalFile.st_dev && named.st_ino == originalFile.st_ino &&
+            named.st_nlink == 1 && named.st_uid == getuid() && named.st_mode & 0o777 == 0o600 &&
+            named.st_size == data.count && current()
         if !success {
-            // Never remove a replacement, even when the original write failed.
-            var remaining = stat()
-            let own = originalFile.st_ino != 0 && fstatat(directory, temporary, &remaining, AT_SYMLINK_NOFOLLOW) == 0 &&
-                remaining.st_dev == originalFile.st_dev && remaining.st_ino == originalFile.st_ino
-            let removed = own && unlinkat(directory, temporary, 0) == 0
-            throw Self.issue(!removed)
+            // The original descriptor is closed above. Never rename or delete
+            // a pathname whose owner may have changed; report the partial file.
+            throw Self.issue(true)
         }
-        // Atomic create-only rename is the publication point. A later durability
-        // or folder-close error must not claim that the saved file is absent.
+        // The complete file and its original Close have succeeded. A later
+        // durability or folder-close error must not claim the file is absent.
         let durable = fsync(directory) == 0
         do { try close(); guard durable else { throw Self.issue() } } catch {
             throw NSError(domain: "RouterVPN.PrivateCapture", code: 3,

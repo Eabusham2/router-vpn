@@ -201,8 +201,9 @@ enum IOSPrivateCaptureExport {
             second.st_mode & S_IFMT == S_IFREG && second.st_nlink == 1
     }
 
-    /// A single create-only descriptor owns writes, Close, and any failed-file
-    /// removal. The caller still holds the original catalog publication guard.
+    /// A single create-only descriptor owns writes and Close. A failed export
+    /// leaves its private file for the user; pathname deletion cannot be bound
+    /// atomically to that descriptor. The original publication guard stays held.
     private static func writeNew(_ payload: Data, at destination: URL) throws {
         guard destination.isFileURL, validFilename(destination.lastPathComponent) else { throw Failure.destination }
         let parent = destination.deletingLastPathComponent()
@@ -213,12 +214,10 @@ enum IOSPrivateCaptureExport {
             var descriptor = openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
             guard descriptor >= 0 else { throw Failure.destination }
             var original = stat()
-            var identified = false
             do {
                 guard fstat(descriptor, &original) == 0, original.st_mode & S_IFMT == S_IFREG,
                       original.st_nlink == 1, original.st_size == 0, original.st_uid == geteuid(),
                       original.st_mode & 0o077 == 0 else { throw Failure.incomplete }
-                identified = true
                 try payload.withUnsafeBytes { bytes in
                     var offset = 0
                     while offset < bytes.count {
@@ -244,11 +243,9 @@ enum IOSPrivateCaptureExport {
                     descriptor = -1
                     _ = Darwin.close(owned)
                 }
-                var named = stat()
-                guard identified, fstatat(directory, name, &named, AT_SYMLINK_NOFOLLOW) == 0,
-                      sameFile(original, named), unlinkat(directory, name, 0) == 0 else {
-                    throw Failure.incomplete
-                }
+                // Even a matching stat would not prevent a leaf replacement
+                // before unlinkat. Keep the original failure and do not delete
+                // through the provider's potentially rebound pathname.
                 throw error
             }
             // The file has already been written, fsynced and closed. A failed

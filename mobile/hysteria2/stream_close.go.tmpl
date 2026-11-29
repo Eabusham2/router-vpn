@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	"github.com/sagernet/quic-go"
 	qtls "github.com/sagernet/sing-quic"
@@ -34,6 +35,24 @@ func routerVPNHysteriaCloseResult(stream *quic.Stream, err error) error {
 	var reset *quic.StreamError
 	if errors.As(context.Cause(stream.Context()), &reset) && reset.Remote && reset.ErrorCode == 0 && reset.StreamID == stream.StreamID() {
 		return net.ErrClosed
+	}
+	return err
+}
+
+// Close the original server stream before interpreting its own reset cause.
+// The pinned Close finishes its send owner before reporting an existing reset.
+// A peer's same-stream STOP_SENDING(0) has already retired that read half; it is
+// successful server cleanup, not evidence of a complete application response.
+// Local and nonzero resets retain the original close error. Owning callers keep
+// their existing I/O and callback joins; no independent error enters this helper.
+func routerVPNHysteriaCloseServer(stream *quic.Stream) error {
+	stream.CancelRead(0)
+	err := stream.Close()
+	// Release an entered writer without changing the original FIN semantics.
+	stream.SetWriteDeadline(time.Now())
+	var reset *quic.StreamError
+	if err != nil && errors.As(context.Cause(stream.Context()), &reset) && reset.Remote && reset.ErrorCode == 0 && reset.StreamID == stream.StreamID() {
+		return nil
 	}
 	return err
 }
