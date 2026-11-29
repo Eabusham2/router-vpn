@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 )
@@ -269,4 +270,159 @@ func qualificationHY2MTUHasFiniteLeaf(err error) bool {
 		return qualificationHY2MTUHasFiniteLeaf(wrapped.Unwrap())
 	}
 	return err.Error() == "captured packet MTU exceeds the HY2 message bound"
+}
+
+// QualificationPrivateAppendPlanSeal checks only disposable parsed captures.
+// The retained preparation and every native owner remain outside these mutations.
+func QualificationPrivateAppendPlanSeal(original *NodeChainCandidateAppendExecutionPreparation) error {
+	bad := errors.New("qualification private append-plan seal control failed")
+	if original == nil || original.validate() != nil || original.original == nil {
+		return bad
+	}
+	before := original.Source()
+	isolated, err := ParseNodeChainCandidatePreparationCapture(original.original.source)
+	if err != nil || isolated == nil || isolated == original.original || isolated.candidates == nil ||
+		isolated.candidates == original.original.candidates || isolated.appendSource == original.original.appendSource {
+		return bad
+	}
+	other, err := ParseNodeChainCandidatePreparationCapture(original.original.source)
+	if err != nil || other == nil || other == isolated || other.candidates == nil || other.candidates == isolated.candidates || other.candidates.originalAppendPlanSeal == nil {
+		return bad
+	}
+	plan := isolated.candidates
+	seal := plan.originalAppendPlanSeal
+	if plan.appendSource == nil || plan.appendSource.record.NextKind != "" || len(plan.targets) != 1 || len(plan.responses) != 1 ||
+		seal == nil || !seal.matches(plan) || plan.validateAppend() != nil || plan.seal != other.candidates.seal ||
+		&plan.targets[0] == &seal.targets[0] || &plan.responses[0] == &seal.responses[0] ||
+		&plan.targets[0] == &original.original.candidates.targets[0] || &plan.responses[0] == &original.original.candidates.responses[0] {
+		return bad
+	}
+	canonical := func(p *NodeChainCandidatePlan) string {
+		saved := p.originalAppendPlanSeal
+		p.originalAppendPlanSeal = nil
+		defer func() { p.originalAppendPlanSeal = saved }()
+		return p.appendDigest()
+	}
+	want := plan.seal
+	if want == "" || plan.appendDigest() != want || canonical(plan) != want {
+		return bad
+	}
+	mutation := func(name string, change, restore func()) error {
+		change()
+		var matched, refused bool
+		var observed, fallback string
+		func() {
+			defer restore()
+			matched = seal.matches(plan)
+			observed, fallback = plan.appendDigest(), canonical(plan)
+			refused = plan.validateAppend() != nil
+		}()
+		if matched || observed == want || observed != fallback || !refused ||
+			!seal.matches(plan) || plan.appendDigest() != want || plan.validateAppend() != nil {
+			return fmt.Errorf("%w: %s", bad, name)
+		}
+		return nil
+	}
+	// Comparable value structs cover all nested fields; these controls mutate
+	// every string field as well as both non-string canonical scalar fields.
+	for _, field := range []struct {
+		name  string
+		value *string
+	}{
+		{"source-seal", &plan.appendSource.seal},
+		{"inventory", &plan.inventory}, {"revision", &plan.revision},
+		{"prefix-profile", &plan.prefix.ProfileID}, {"prefix-node", &plan.prefix.NodeID},
+		{"prefix-mode", &plan.prefix.Mode}, {"prefix-layer", &plan.prefix.StartLayer},
+		{"prefix-source", &plan.prefix.SourceSHA256}, {"prefix-tag", &plan.prefix.Tag},
+		{"prefix-node-kind", &plan.prefix.NodeKind}, {"prefix-kind", &plan.prefix.Kind},
+		{"target-id", &plan.targets[0].ID}, {"target-source", &plan.targets[0].SourceSHA256},
+		{"target-address", &plan.targets[0].Address},
+		{"response-id", &plan.responses[0].Target.ID}, {"response-source", &plan.responses[0].Target.SourceSHA256},
+		{"response-address", &plan.responses[0].Target.Address}, {"response-node", &plan.responses[0].NodeID},
+		{"response-api", &plan.responses[0].API}, {"response-token", &plan.responses[0].Token},
+		{"response-method", &plan.responses[0].Method}, {"response-password", &plan.responses[0].Password},
+		{"response-hysteria", &plan.responses[0].Hysteria2Options}, {"response-packet", &plan.responses[0].PacketOptions},
+		{"response-client-key", &plan.responses[0].ClientKey}, {"response-server-key", &plan.responses[0].ServerKey},
+		{"measurement", &plan.measurement}, {"response-mode", &plan.responseMode}, {"capture", &plan.capture},
+	} {
+		saved := *field.value
+		if err := mutation(field.name, func() { *field.value = saved + "-seal-control" }, func() { *field.value = saved }); err != nil {
+			return err
+		}
+	}
+	position := plan.prefix.Position
+	if err := mutation("prefix-position", func() { plan.prefix.Position++ }, func() { plan.prefix.Position = position }); err != nil {
+		return err
+	}
+	prepared := plan.preparedNativeResponse
+	if err := mutation("native-response", func() { plan.preparedNativeResponse = !prepared }, func() { plan.preparedNativeResponse = prepared }); err != nil {
+		return err
+	}
+	targets, responses := plan.targets, plan.responses
+	for _, field := range []struct {
+		name            string
+		change, restore func()
+	}{
+		{"nil-targets", func() { plan.targets = nil }, func() { plan.targets = targets }},
+		{"empty-targets", func() { plan.targets = targets[:0:0] }, func() { plan.targets = targets }},
+		{"nil-responses", func() { plan.responses = nil }, func() { plan.responses = responses }},
+		{"empty-responses", func() { plan.responses = responses[:0:0] }, func() { plan.responses = responses }},
+	} {
+		if err := mutation(field.name, field.change, field.restore); err != nil {
+			return err
+		}
+	}
+	// Nil and empty must also differ when both have length zero. This invalid
+	// descriptor is digest-only; it never receives an owner or admission.
+	empty := *plan
+	empty.targets, empty.responses, empty.originalAppendPlanSeal = nil, nil, nil
+	empty.seal = empty.appendDigest()
+	empty.rememberAppendPlanSeal()
+	nilSeal := empty.seal
+	if !empty.originalAppendPlanSeal.matches(&empty) || empty.appendDigest() != canonical(&empty) || empty.validateAppend() == nil {
+		return bad
+	}
+	empty.targets = append(empty.targets, targets[0])[:0]
+	emptyTargetsOK := !empty.originalAppendPlanSeal.matches(&empty) && empty.appendDigest() != nilSeal && empty.appendDigest() == canonical(&empty)
+	empty.targets = nil
+	empty.responses = append(empty.responses, responses[0])[:0]
+	emptyResponsesOK := !empty.originalAppendPlanSeal.matches(&empty) && empty.appendDigest() != nilSeal && empty.appendDigest() == canonical(&empty)
+	empty.responses = nil
+	if !emptyTargetsOK || !emptyResponsesOK || !empty.originalAppendPlanSeal.matches(&empty) || empty.appendDigest() != nilSeal {
+		return bad
+	}
+	// Equal-value copies must miss the pointer-bound optimization while
+	// retaining the original canonical digest semantics.
+	copied := *plan
+	if seal.matches(&copied) || copied.appendDigest() != want || canonical(&copied) != want {
+		return bad
+	}
+	source := plan.appendSource
+	sourceCopy := *source
+	plan.appendSource = &sourceCopy
+	sourceCopyOK := !seal.matches(plan) && plan.appendDigest() == want && canonical(plan) == want
+	plan.appendSource = source
+	plan.originalAppendPlanSeal = other.candidates.originalAppendPlanSeal
+	foreignSealOK := !plan.originalAppendPlanSeal.matches(plan) && plan.appendDigest() == want && canonical(plan) == want
+	plan.originalAppendPlanSeal = nil
+	missingSealOK := plan.appendDigest() == want
+	plan.originalAppendPlanSeal = seal
+	if !sourceCopyOK || !foreignSealOK || !missingSealOK {
+		return bad
+	}
+	// The external branch and its original nil-import refusal remain on the
+	// canonical path even when a private snapshot is still present.
+	kind := source.record.NextKind
+	source.record.NextKind = "external"
+	externalOK := !seal.matches(plan) && plan.appendDigest() != "" && plan.appendDigest() == canonical(plan)
+	imports := plan.appendImportSeals
+	plan.appendImportSeals = append(plan.appendImportSeals, nil)
+	nilImportOK := plan.appendDigest() == "" && canonical(plan) == ""
+	plan.appendImportSeals = imports
+	source.record.NextKind = kind
+	if !externalOK || !nilImportOK || !seal.matches(plan) || plan.appendDigest() != want || plan.validateAppend() != nil ||
+		original.Source() != before || original.validate() != nil {
+		return bad
+	}
+	return nil
 }

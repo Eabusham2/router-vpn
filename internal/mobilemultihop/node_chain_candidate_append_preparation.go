@@ -138,12 +138,16 @@ func (s *NodeChainCandidateAppendSource) newCandidatePlan(inventory string) (*No
 	p.capture = externalDigest(raw)
 	clear(raw)
 	p.seal = p.digest()
+	p.rememberAppendPlanSeal()
 	return p, p.validate()
 }
 
 func (p *NodeChainCandidatePlan) appendDigest() string {
 	if p == nil || p.appendSource == nil {
 		return ""
+	}
+	if p.originalAppendPlanSeal.matches(p) {
+		return p.originalAppendPlanSeal.seal
 	}
 	fields := []any{nodeChainCandidateAppendPurpose, p.appendSource.seal, p.inventory, p.revision,
 		p.prefix, p.targets, p.responses, p.measurement, p.preparedNativeResponse, p.responseMode, p.capture}

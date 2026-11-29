@@ -52,6 +52,7 @@ type NodeChainCandidateOwner interface {
 type NodeChainCandidatePlan struct {
 	appendSource           *NodeChainCandidateAppendSource
 	appendImportSeals      []*nodeChainAppendImportedSeal
+	originalAppendPlanSeal *nodeChainCandidateAppendPlanSeal
 	chain                  *NodeChain
 	multiple               *nodeChainCandidateMultipleOriginal
 	multipleSeal           *nodeChainMultipleCandidatePlanSeal

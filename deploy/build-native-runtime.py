@@ -2919,7 +2919,11 @@ rv_android_check_ready() {
             width,height=self.display
             self.adb('shell','input','swipe',str(width//2),str(height*4//5),str(width//2),str(height*2//5),'350')
         else:
-            raise ValueError('Normal Add Router control is unavailable')
+            # Observe the last original swipe before declaring its control absent.
+            button=self.find(text='Add Router')
+            if button is None:
+                raise ValueError('Normal Add Router control is unavailable')
+            self.tap_node(button)
         self.tap(text='Import Router bundle file')
         self.tap(description='Show roots')
         self.tap(text='Downloads')

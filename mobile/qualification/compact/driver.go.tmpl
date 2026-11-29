@@ -941,6 +941,12 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 	if err != nil {
 		return nil, err
 	}
+	if spec.Name == "packet_wg_server" {
+		if err := MM.QualificationPrivateAppendPlanSeal(prep); err != nil {
+			return nil, err
+		}
+		fmt.Println("private append-plan seal controls passed")
+	}
 	rounds := []any{}
 	totalHMAC, totalPrivate, totalTLS := 0, 0, 0
 	for round := 0; round < 2; round++ {

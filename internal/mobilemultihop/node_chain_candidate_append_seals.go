@@ -1,6 +1,7 @@
 package mobilemultihop
 
 import (
+	"router-vpn/internal/hopmeasure"
 	"router-vpn/internal/multihoprelay"
 	"slices"
 )
@@ -59,6 +60,45 @@ func sameNodeChainCandidateAppendSourceRecord(a, b nodeChainCandidateAppendSourc
 		a.DeviceRevision == b.DeviceRevision && a.DeviceSource == b.DeviceSource && a.DeviceMTURevision == b.DeviceMTURevision &&
 		a.DeviceFixedMTU == b.DeviceFixedMTU && a.NextMode == b.NextMode && a.NextKind == b.NextKind &&
 		a.AppendPosition == b.AppendPosition && sameTypedSlice(a.Nodes, b.Nodes) && sameTypedSlice(a.IdentitySources, b.IdentitySources)
+}
+
+// Private plans compare every current canonical input with an independent
+// original-value copy. Source/member and native-owner checks remain separate;
+// external candidates continue through the unchanged canonical encoder.
+type nodeChainCandidateAppendPlanSeal struct {
+	owner                  *NodeChainCandidatePlan
+	source                 *NodeChainCandidateAppendSource
+	sourceSeal             string
+	inventory, revision    string
+	prefix                 NodeChainProof
+	targets                []hopmeasure.CandidateTarget
+	responses              []candidateResponseSource
+	measurement            string
+	preparedNativeResponse bool
+	responseMode           string
+	capture, seal          string
+}
+
+func (p *NodeChainCandidatePlan) rememberAppendPlanSeal() {
+	if p == nil || p.appendSource == nil || p.appendSource.record.NextKind != "" {
+		return
+	}
+	p.originalAppendPlanSeal = &nodeChainCandidateAppendPlanSeal{
+		owner: p, source: p.appendSource, sourceSeal: p.appendSource.seal,
+		inventory: p.inventory, revision: p.revision, prefix: p.prefix,
+		targets: slices.Clone(p.targets), responses: slices.Clone(p.responses),
+		measurement: p.measurement, preparedNativeResponse: p.preparedNativeResponse,
+		responseMode: p.responseMode, capture: p.capture, seal: p.seal,
+	}
+}
+
+func (c *nodeChainCandidateAppendPlanSeal) matches(p *NodeChainCandidatePlan) bool {
+	return c != nil && p != nil && p.appendSource != nil && p.appendSource.record.NextKind == "" &&
+		c.owner == p && c.source == p.appendSource && c.sourceSeal == p.appendSource.seal &&
+		c.inventory == p.inventory && c.revision == p.revision && c.prefix == p.prefix &&
+		sameTypedSlice(c.targets, p.targets) && sameTypedSlice(c.responses, p.responses) &&
+		c.measurement == p.measurement && c.preparedNativeResponse == p.preparedNativeResponse &&
+		c.responseMode == p.responseMode && c.capture == p.capture
 }
 
 type nodeChainCandidateAppendPreparationSeal struct {

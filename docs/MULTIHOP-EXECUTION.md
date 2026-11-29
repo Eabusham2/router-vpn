@@ -98,6 +98,10 @@ For [f0c9de3][f0c9-source], the [native run][f0c9-native] accepted all 24 two-ro
 
 The later [199574c native run][current-native] accepted 22 recursive case receipts, 44 original operations and 2,200 fresh authenticated responses, with 66 private probes, 66 TLS probes and all 44 completed native/TUN/agent joins and retired-runtime refusals. Its original 600-second qualification timeout interrupted case 23, `proxy_retained_hy2_packet_server`. No acceptance or native-owner retirement is claimed for that interrupted case. The full 24-case group remains unaccepted; complete-route diagnostics and the subsequent MAX/PQ groups were not reached. The timeout does not establish a unique performance cause or repair the earlier complete-route failure.
 
+The [ba72cad7 native run][ba72-native] again completed 22 recursive cases, 44 original operations and 2,200 fresh authenticated responses, with 66 private probes, 66 TLS probes, all 44 completed native/TUN/agent joins and all 44 retired-runtime refusals. Its unchanged 600-second deadline interrupted case 23, `proxy_retained_hy2_packet_server`, after 46 seconds in that case. No acceptance or native-owner retirement is claimed for the interrupted case; complete-route, MAX and PQ execution were not reached. The original test process exited with its timeout status and joined without TERM or KILL, while the outer namespace/firewall/peer cleanup completed. These cleanup observations do not replace the missing full qualification.
+
+That run also retained the original passive CPU profile from its first two recursive cases. The profile writer joined, synced and closed before case 3 without a recorded write or close failure. The 32.58-second profile contains 20.12 sampled CPU seconds; 3.36 seconds (16.7%) occur under the private candidate plan's canonical append digest. This is a measured cost in the original test process, not a unique explanation of the entire timeout or a promised wall-time improvement. The candidate-plan path now compares every current canonical input with independent original values before reusing its digest. Changed inputs take the unchanged canonical fallback; external candidate plans retain their existing path. Native owner, namespace, TUN, remote-response and per-sample observations remain fresh, and all sample counts, joins and the 600-second deadline are unchanged. Mutation and aliasing controls belong to the existing disposable qualification group; exact-source native acceptance remains required.
+
 ## Provisioning a server-owned exit
 
 Server execution requires an operator-paired exit registry on the entry node.
@@ -2720,3 +2724,6 @@ remained pending. That published source predates this diagnostic.
 [f0c9-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46303392086
 [current-source]: https://github.com/Eabusham2/router-vpn/commit/199574cfb021531e80b4ff40685aa0d638633c87
 [current-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46310761347
+
+[ba72-source]: https://github.com/Eabusham2/router-vpn/commit/ba72cad7e7222666395f222cafe62fb2247c1fbb
+[ba72-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46317861864
