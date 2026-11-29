@@ -48,6 +48,18 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
                     row.measurement == nil && row.candidate_mode == nil)
         }
     }
+    func connectedHysteriaSSFinalResponse(in proofs: [Self]) -> Bool {
+        guard position == 1, mode == "hysteria2", metric == "routed-candidate-response",
+              candidate_mode == nil, candidate_kind == nil, purpose == nil,
+              proofs.count == 3, proofs[1] == self,
+              IOSMultihopNodeSelection.supportsNativePrefix(proofs[0].mode), proofs[2].mode == "shadowsocks",
+              Set(proofs.map(\.profile_id)).count == 3, Set(proofs.map(\.node_id)).count == 3 else { return false }
+        return proofs.enumerated().allSatisfy { index, row in
+            row.position == index && !row.profile_id.isEmpty && !row.node_id.isEmpty &&
+                row.purpose == nil && row.candidate_kind == nil && row.candidate_mode == nil &&
+                row.measurement == (index == 1 ? "routed-candidate-response" : nil)
+        }
+    }
     var typedImportedResponse: Bool {
         candidate_kind == nil && candidate_mode == nil && metric == "routed-candidate-response" && ["socks5", "http-connect", "https-connect", "openvpn"].contains(mode)
     }
@@ -89,7 +101,10 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         }
         switch metric {
         case "routed-tcp-connect": return ["wg", "awg2-fast", "awg2-strong"].contains(mode)
-        case "routed-candidate-response": return (mode == "shadowsocks" || typedImportedResponse && node_id.isEmpty) && (1..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
+        case "routed-candidate-response":
+            return (mode == "shadowsocks" || typedImportedResponse && node_id.isEmpty ||
+                    mode == "hysteria2" && position == 1 && !node_id.isEmpty) &&
+                (1..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
         case "routed-public-candidate-response": return mode == "shadowsocks" && node_id.isEmpty && (1..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
         default: return false
         }
@@ -120,6 +135,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
     func supported(in proofs: [Self]) -> Bool {
         if proofs.contains(where: { $0.purpose != nil }) { return supported && appendResponse(in: proofs) }
         guard proofs.allSatisfy({ $0.candidate_kind == nil }), supported, proofs.indices.contains(position), position < proofs.count - 1, proofs[position] == self else { return false }
+        if mode == "hysteria2" && candidate_mode == nil { return connectedHysteriaSSFinalResponse(in: proofs) }
         if mode == "hysteria2" && pairedFinalResponse { return connectedHysteriaWGFinalResponse(in: proofs) }
         if pairedFinalResponse {
             let bounded = (2...IOSMultihopNodeSelection.maximumNodes).contains(proofs.count)
@@ -193,6 +209,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
 
     func connectedFinalResponse(in proofs: [Self]) -> Bool {
         guard purpose == nil else { return false }
+        if connectedHysteriaSSFinalResponse(in: proofs) { return true }
         return (typedImportedResponse || pairedFinalResponse) ? position == proofs.count - 2 && supported(in: proofs) : importedEntryFinalResponse(in: proofs)
     }
 
@@ -346,7 +363,11 @@ enum IOSNodeCandidateOriginalCapture {
                                            sourceSHA256: sourceSHA256, configSHA256: configSHA256)
         defer { try? original.close() }
         if case .ordinary(let source) = original {
-            if proofs.contains(where: { $0.pairedFinalResponse }) {
+            if let prefix = proofs.first(where: { $0.connectedHysteriaSSFinalResponse(in: proofs) }) {
+                guard source.sourceSchema == 1, source.selectionExecution == "local",
+                      source.plan.pairedHysteriaLocalNodeCount() == 3,
+                      LibboxRouterNodeChainConnectedCandidatePrefixMeasurement(source.plan, Int32(prefix.position)) == "routed-candidate-response" else { throw issue() }
+            } else if proofs.contains(where: { $0.pairedFinalResponse }) {
                 guard source.sourceSchema == 1 || source.sourceSchema == 6, proofs.filter(\.pairedFinalResponse).allSatisfy({ row in
                     guard row.supported(in: proofs) else { return false }
                     if row.packetSuccessorResponse(in: proofs) {

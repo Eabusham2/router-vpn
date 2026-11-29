@@ -162,8 +162,7 @@ CFG
 }
 make_awg awg2-fast 3 900 1400
 make_awg awg2-strong 8 1200 1360
-mkdir -p "$BASE/client-bundle/generated/awg2-pq"
-python3 "$PRIVATE_WRITE" "$BASE/client-bundle/generated/awg2-pq/awg.conf" < "$BASE/client-bundle/generated/awg2-fast/awg.conf"
+make_awg awg2-pq 8 1200 1340
 for mode in awg2-fast awg2-strong awg2-pq; do
   tmp=$(mktemp)
   sed "s#AllowedIPs = 0.0.0.0/0, ::/0#AllowedIPs = 10.78.0.0/24, fd78:78::/64, $LAN_CIDR#" "$BASE/client-bundle/generated/$mode/awg.conf" > "$tmp"

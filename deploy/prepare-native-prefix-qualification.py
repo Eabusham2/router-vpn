@@ -70,7 +70,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/observer.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_observer.go",
-    "sha256": "fa03c9067702723041c2b221d0368c481fb81e111fb78408c1fe3d6fa855d096"
+    "sha256": "9317f8b64ec4745fd647f32a8cc1a299bfd6397f6939cd6088cb28d254fe9dca"
   },
   "mobile/qualification/compact/packet_peer.go.tmpl": {
     "target": "protocol/routervpnamnezia/qualification_peer_linux.go",
@@ -86,11 +86,11 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_complete.go",
-    "sha256": "01c6450421671e8ecd145304eb7b1f293e57ce42dc6cb1a85f2af88afb9e3913"
+    "sha256": "97d09b68684e2bad0bbc7153e4ca6413f92223ddef2c25cba069abd041b34627"
   },
   "mobile/qualification/compact/complete_owner.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_owner_test.go",
-    "sha256": "1ff37f852abcd55ae71e5d6f63434a9fbadceae85edb7a47779c9c484733d184"
+    "sha256": "6b7433e9639f7a7647c8f45227909c292b6aa945e551c9a2956933ccf203ac46"
   },
   "mobile/qualification/compact/complete_peers.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_peers_test.go",
@@ -98,7 +98,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_test.go",
-    "sha256": "2d39161a93675686343485e8d8a87ea3b8956a44a042722c3a2b935d59709f2e"
+    "sha256": "aac19e9a7f42c5f7c4bbb5e03f3c4110144f02a6c69f9120c04ed17682a52ca9"
   }
 }
 AGENT_FILES = [
@@ -270,6 +270,46 @@ HOOKS = [
       {
         "before": "\t\tfailure = errors.Join(failure, socket.Close())\n\t}\n\treturn failure\n}\n\n// The private client sees",
         "after": "\t\tfailure = errors.Join(failure, socket.Close())\n\t}\n\tqualificationObserveNativeMessageDialerJoined(d, failure)\n\treturn failure\n}\n\n// The private client sees"
+      }
+    ]
+  },
+  {
+    "source": "internal/mobilemultihop/node_chain_candidate_response.go",
+    "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidate_response.go",
+    "before_sha256": "4c23111de1bbaf9f6882e886ef7df4f292f6169b14c17248f9ccd5aa6169148e",
+    "after_sha256": "7d80d8d8931cd832ad54fe01aae87da66321b4b886464cc7f573ae0f826e56a4",
+    "edits": [
+      {
+        "before": "func (s candidateResponseSource) exchange(ctx context.Context, engine hopmeasure.CandidateEngine, tag string, complete func() error) error {\n",
+        "after": "func (s candidateResponseSource) exchange(ctx context.Context, engine hopmeasure.CandidateEngine, tag string, complete func() error) (failure error) {\n\tobservation := qualificationObserveSSBegin(engine, s, tag)\n\tdefer func() { qualificationObserveSSEnd(observation, failure) }()\n"
+      },
+      {
+        "before": "\tif err != nil || conn == nil {\n\t\t_ = raw.Close()\n\t\treturn nil, errors.Join(err, errors.New(\"candidate cipher handshake unavailable\"))\n\t}\n\treturn conn, nil\n",
+        "after": "\tif err != nil || conn == nil {\n\t\t_ = raw.Close()\n\t\treturn nil, errors.Join(err, errors.New(\"candidate cipher handshake unavailable\"))\n\t}\n\tqualificationObserveSSCipher(raw, conn, method, password, destination)\n\treturn conn, nil\n"
+      }
+    ]
+  },
+  {
+    "source": "internal/mobilemultihop/node_chain_candidates.go",
+    "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidates.go",
+    "before_sha256": "c04ee7a99a4fb42901ab7ad192dbca11be5825515066fddcc6d6a6ca5a4c90fe",
+    "after_sha256": "854d07057c86c03f5565d8a8d9db315d5148b2035c696a1e5b67e1e2bdbc1c04",
+    "edits": [
+      {
+        "before": "\tconnection, err := active.dial(ctx, tag, address)\n\t_, observeErr := e.current(ctx)\n",
+        "after": "\tconnection, err := active.dial(ctx, tag, address)\n\t_, observeErr := e.current(ctx)\n\tqualificationObserveSSDial(e, tag, address, connection, errors.Join(err, observeErr, ctx.Err()))\n"
+      }
+    ]
+  },
+  {
+    "source": "internal/mobilemultihop/external_proof.go",
+    "target": "experimental/libbox/routervpn/mobilemultihop/external_proof.go",
+    "before_sha256": "8e435bfc57fdc14d064ad13a57b4a1433fd921aa47b48d1cd2fa090e7b2cb873",
+    "after_sha256": "08a16c3eba891cae3fefaf093e0b92f34dbf17f8906bc48f52de2c7f7ff6b551",
+    "edits": [
+      {
+        "before": "\t\tif ctx.Err() != nil || closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && !errors.Is(closeErr, io.ErrClosedPipe) {\n\t\t\tdata = nil\n\t\t\tfailure = errors.New(\"external proof was canceled or did not close cleanly\")\n\t\t}\n\t}()\n",
+        "after": "\t\tif ctx.Err() != nil || closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && !errors.Is(closeErr, io.ErrClosedPipe) {\n\t\t\tdata = nil\n\t\t\tfailure = errors.New(\"external proof was canceled or did not close cleanly\")\n\t\t}\n\t\tqualificationObserveSSHTTPJoined(connection, closeErr, failure)\n\t}()\n"
       }
     ]
   }
@@ -525,6 +565,13 @@ COMPLETE_CASE_CONTRACT = {
   }
 }
 
+COMPLETE_SS_CASE_CONTRACT = {
+    **COMPLETE_CASE_CONTRACT,
+    "case": "wg_hysteria_ss_complete_local", "receipt": "compact-complete-ss.json",
+    "modes": ["wg", "hysteria2", "shadowsocks"],
+    "connected_candidate": {"prefix_position": 1, "candidate_mode": "", "samples": 50},
+}
+
 
 def _digest(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -761,6 +808,7 @@ def validate_projection(record, source_head, repo=None):
             or record.get("core_pin") != CORE or record.get("agent_package") != AGENT_PACKAGE
             or record.get("worker_package") != WORKER_PACKAGE or record.get("case_contract") != CASE_CONTRACT
             or record.get("complete_case_contract") != COMPLETE_CASE_CONTRACT
+            or record.get("complete_ss_case_contract") != COMPLETE_SS_CASE_CONTRACT
             or record.get("native_environment") != NATIVE_ENV or record.get("template_targets") != TEMPLATES
             or record.get("agent_sources") != AGENT_FILES or record.get("compiled") is not False
             or record.get("original_desktop_tun") != TUN_BINDING):
@@ -955,9 +1003,10 @@ def prepare(repo, core, work):
         after = _hook(before, spec)
         if not spec["source"].startswith("cmd/router-agent/"):
             target = _path(core, spec["target"])
-            _replace(target, before, after)
+            projected_before, projected_after = _rewrite(before), _rewrite(after)
+            _replace(target, projected_before, projected_after)
             outputs[spec["target"]] = {"source": spec["source"], "source_sha256": _digest(before),
-                                      "sha256": _digest(after), "bytes": len(after)}
+                                      "sha256": _digest(projected_after), "bytes": len(projected_after)}
         passive_hooks.append({"source": spec["source"], "target": spec["target"],
                               "before_sha256": spec["before_sha256"],
                               "hooked_source_sha256": spec["after_sha256"],
@@ -971,6 +1020,7 @@ def prepare(repo, core, work):
               "core_pin": CORE, "agent_package": AGENT_PACKAGE, "worker_package": WORKER_PACKAGE,
               "compiled": False, "case_contract": CASE_CONTRACT, "native_environment": NATIVE_ENV,
               "complete_case_contract": COMPLETE_CASE_CONTRACT,
+              "complete_ss_case_contract": COMPLETE_SS_CASE_CONTRACT,
               "template_targets": TEMPLATES, "agent_sources": AGENT_FILES,
               "source_inputs": dict(sorted(source_inputs.items())), "outputs": dict(sorted(outputs.items())),
               "native_source_files": native, "native_source_map_sha256": _digest(_canonical(native)),

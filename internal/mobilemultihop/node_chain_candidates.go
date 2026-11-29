@@ -169,7 +169,7 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 	ids, proofs := map[string]bool{}, map[string]bool{}
 	members := c.proofs[:position+1]
 	var packetKeys map[string]bool
-	if prepared || NodeChainPrefixMode(responseMode) {
+	if prepared || NodeChainPrefixMode(responseMode) || connectedFinalResponse && c.connectedHysteriaSSFinalCandidate(position) {
 		members = c.proofs
 	}
 	if NodeChainPrefixMode(responseMode) {

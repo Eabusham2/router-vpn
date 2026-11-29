@@ -802,6 +802,89 @@ function TestOrderedCandidateConnectedHysteriaWGFinal($View,[int]$Position){
     (OrderedCandidateNumber $prefixes[0] 'position') -eq 0 -and (OrderedCandidateNumber $prefixes[1] 'position') -eq 1 -and
     $prefixes[0].mode -cin @('wg','awg2-fast','awg2-strong') -and $prefixes[1].mode -ceq 'hysteria2'
 }
+# Only the fresh connected Local SS catalog can describe this HY2 prefix.
+function TestOrderedCandidateConnectedHysteriaSSEnvelope($Value){
+ if($null -eq $Value){return $false}
+ $fields=if($Value -is [Collections.IDictionary]){$Value.Keys}else{$Value.PSObject.Properties.Name}
+ foreach($field in @('scope','origin','proof_scope','application_open','dns_open','candidate_mode','original_final',
+     'response_source_nodes','response_executions','public_response_source_nodes','external_final',
+     'selected_execution','selection_epoch','required_selected_execution','proposal_action','draft_action','draft_path')){
+  if($field -cin $fields){return $false}
+ }
+ return 'requested_execution' -cnotin $fields -or (ExternalComparisonValue $Value 'requested_execution') -ceq 'local'
+}
+function TestOrderedCandidateConnectedHysteriaSSPath($View,$Choice,$Path){
+ $prefixes=ExternalComparisonValue $View 'prefixes';$id=ExternalComparisonValue $Choice 'id'
+ if($prefixes -isnot [array] -or $prefixes.Count -ne 2 -or $Path -isnot [array] -or $Path.Count -ne 3 -or
+    (ExternalComparisonValue $Choice 'kind') -cne 'router-vpn' -or $id -isnot [string] -or $id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z'){return $false}
+ $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ for($i=0;$i -lt 3;$i++){
+  $node=$Path[$i];$keys=if($node -is [Collections.IDictionary]){$node.Keys}else{$node.PSObject.Properties.Name}
+  if(@($keys).Count -ne 2 -or 'id' -cnotin $keys -or 'mode' -cnotin $keys -or
+     $node.id -isnot [string] -or $node.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or $node.mode -isnot [string] -or -not $ids.Add($node.id)){return $false}
+  if($i -eq 2){if($node.id -cne $id -or $node.mode -cne 'shadowsocks'){return $false}}
+  elseif($node.id -cne $prefixes[$i].id -or $node.mode -cne $prefixes[$i].mode){return $false}
+ }
+ return $true
+}
+function TestOrderedCandidateConnectedHysteriaSSCatalog($S,$Value,[int]$Position){
+ if([bool](ExternalComparisonValue $S 'SavedPath') -or [bool](ExternalComparisonValue $S 'SavedPrefix') -or
+    $null -ne (ExternalComparisonValue $S 'Draft') -or $Position -ne 1 -or
+    -not(TestOrderedCandidateConnectedHysteriaSSEnvelope $Value) -or (OrderedCandidateNumber $Value 'schema') -ne 1 -or
+    (OrderedCandidateNumber $Value 'samples') -ne 50 -or (OrderedCandidateNumber $Value 'prefix_position') -ne 1 -or
+    (ExternalComparisonValue $Value 'measurement') -cne 'routed-candidate-response'){return $false}
+ $prefixes=ExternalComparisonValue $Value 'prefixes';$choices=ExternalComparisonValue $Value 'candidates'
+ if($prefixes -isnot [array] -or $prefixes.Count -ne 2 -or $choices -isnot [array] -or $choices.Count -eq 0){return $false}
+ $prefixIDs=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ for($i=0;$i -lt 2;$i++){
+  $prefix=$prefixes[$i]
+  if((OrderedCandidateNumber $prefix 'position') -ne $i -or $prefix.id -isnot [string] -or
+     $prefix.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or -not $prefixIDs.Add($prefix.id)){return $false}
+ }
+ if($prefixes[0].mode -cnotin @('wg','awg2-fast','awg2-strong') -or $prefixes[1].mode -cne 'hysteria2' -or
+    (ExternalComparisonValue $prefixes[1] 'measurement') -cne 'routed-candidate-response'){return $false}
+ $firstMetric=ExternalComparisonValue $prefixes[0] 'measurement'
+ if($null -ne $firstMetric -and $firstMetric -cnotin @('routed-tcp-connect','routed-candidate-response')){return $false}
+ $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+ foreach($choice in $choices){
+  $fields=if($choice -is [Collections.IDictionary]){$choice.Keys}else{$choice.PSObject.Properties.Name}
+  $id=ExternalComparisonValue $choice 'id';$path=ExternalComparisonValue $choice 'proposed_path'
+  if($choice.kind -cne 'router-vpn' -or $id -isnot [string] -or $id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
+     $prefixIDs.Contains($id) -or -not $ids.Add($id) -or 'proposal_action' -cin $fields -or 'draft_action' -cin $fields -or 'draft_path' -cin $fields){return $false}
+  if($null -ne $path){if(-not(TestOrderedCandidateConnectedHysteriaSSPath $Value $choice $path)){return $false}}
+  else{$reason=ExternalComparisonValue $choice 'save_reason';if($reason -isnot [string] -or -not $reason){return $false}}
+ }
+ return $true
+}
+function TestOrderedCandidateConnectedHysteriaSSSaveBody($S,$Body){
+ if(-not(TestOrderedCandidateConnectedHysteriaSSCatalog $S $S.View $S.Position) -or $null -eq $Body){return $false}
+ $fields=if($Body -is [Collections.IDictionary]){$Body.Keys}else{$Body.PSObject.Properties.Name}
+ if(@($fields).Count -ne 5){return $false}
+ foreach($field in @('request_id','view_token','candidate_id','name','proposed_path')){if($field -cnotin $fields){return $false}}
+ if($Body.request_id -isnot [string] -or $Body.request_id -cne $S.RequestID -or -not(ExternalComparisonToken $Body.request_id 32) -or
+    $Body.view_token -isnot [string] -or $Body.view_token -cne $S.View.view_token -or -not(ExternalComparisonToken $Body.view_token 64) -or
+    $Body.candidate_id -isnot [string] -or $Body.candidate_id -cne $S.ChoiceID -or $Body.name -isnot [string] -or
+    -not $Body.name -or $Body.name -cne $Body.name.Trim() -or $Body.name.Length -gt 64){return $false}
+ $choices=@($S.View.candidates | Where-Object {$_.id -ceq $Body.candidate_id})
+ return $choices.Count -eq 1 -and
+    (TestOrderedCandidateConnectedHysteriaSSPath $S.View $choices[0] (ExternalComparisonValue $choices[0] 'proposed_path')) -and
+    (TestOrderedCandidateConnectedHysteriaSSPath $S.View $choices[0] $Body.proposed_path)
+}
+function TestOrderedCandidateConnectedHysteriaSSSave($S,$Value){
+ $capture=ExternalComparisonValue $S 'ConnectedSSSave'
+ if($null -eq $capture -or $null -eq $S.Task -or $S.Phase -cne 'save' -or
+    -not[object]::ReferenceEquals($capture.Request,$S.Request) -or -not[object]::ReferenceEquals($capture.View,$S.View)){return $false}
+ try{$body=$capture.Body|ConvertFrom-Json}catch{return $false}
+ if(-not(TestOrderedCandidateConnectedHysteriaSSSaveBody $S $body)){return $false}
+ $fields=if($Value -is [Collections.IDictionary]){$Value.Keys}else{$Value.PSObject.Properties.Name}
+ if(@($fields).Count -ne 6){return $false}
+ foreach($field in @('ok','profile_id','profile_name','proposed_path','active_path_changed','note')){if($field -cnotin $fields){return $false}}
+ if($Value.ok -isnot [bool] -or -not $Value.ok -or $Value.active_path_changed -isnot [bool] -or $Value.active_path_changed -or
+    $Value.profile_id -isnot [string] -or $Value.profile_id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
+    $Value.profile_name -isnot [string] -or $Value.profile_name -cne $body.name -or $Value.note -isnot [string]){return $false}
+ $choice=@($S.View.candidates | Where-Object {$_.id -ceq $body.candidate_id})[0]
+ return TestOrderedCandidateConnectedHysteriaSSPath $S.View $choice (ExternalComparisonValue $Value 'proposed_path')
+}
 function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position,[bool]$Connected=$false){
  $prefixes=$View.prefixes;$id=ExternalComparisonValue $Choice 'id'
  if($Position -lt 0 -or $Position -gt 6 -or $prefixes -isnot [array] -or $prefixes.Count -ne $Position+1 -or
@@ -1148,6 +1231,7 @@ function OrderedCandidateViewMetric($S,$View){
   }elseif((TestOrderedCandidatePairedFinalCatalog $View $S.Position (-not [bool](ExternalComparisonValue $S 'SavedPath') -and $null -eq (ExternalComparisonValue $S 'Draft'))) -and (TestOrderedCandidatePairedFinalDraft $S $View)){return $metric}
   return ''
  }
+ if(TestOrderedCandidateConnectedHysteriaSSCatalog $S $View $S.Position){return $metric}
  $prefix=@($View.prefixes | Where-Object {(OrderedCandidateNumber $_ 'position') -eq $S.Position})
  if($prefix.Count -ne 1){return ''}
  $offer=ExternalComparisonValue $prefix[0] 'measurement'
@@ -1355,7 +1439,7 @@ function SetOrderedCandidateControls($S){
 function StartOrderedCandidateRequest($S,[string]$Phase,[string]$Path,$Body=$null){
  if($S.Closed-or$null-ne$S.Task){return};$S.Phase=$Phase
  $initial=$Phase -ceq 'catalog' -and [bool](ExternalComparisonValue $S 'InitialCatalog')
- $S.InitialCatalogRequest=$null
+ $S.InitialCatalogRequest=$null;$S.ConnectedSSSave=$null
  if($initial){$S.InitialCatalog=$false}
  $Timeout=if($Phase-ceq'run'){180000}elseif($Phase-ceq'save'){25000}else{20000}
  try{
@@ -1364,9 +1448,13 @@ function StartOrderedCandidateRequest($S,[string]$Phase,[string]$Path,$Body=$nul
     $Path -cne '/api/multihop/prefix-candidates/catalog?prefix_position=initial&server_response=true')){
   throw 'Initial candidate discovery requires the original connected dialog.'
  }
+ $ssSave=$Phase -ceq 'save' -and (TestOrderedCandidateConnectedHysteriaSSCatalog $S $S.View $S.Position)
+ if($ssSave -and ($Path -cne '/api/multihop/prefix-candidates/save-profile' -or -not(OrderedCandidateReady $S) -or
+    -not(TestOrderedCandidateConnectedHysteriaSSSaveBody $S $Body))){throw 'The connected Shadowsocks save changed its measured choice.'}
  $Verb=if($null-eq$Body){[System.Net.Http.HttpMethod]::Get}else{[System.Net.Http.HttpMethod]::Post};$S.Request=[System.Net.Http.HttpRequestMessage]::new($Verb,([string]$BaseUrl).TrimEnd('/')+$Path);Set-RouterVPNControllerRequestTimeout $S.Request $Timeout
  if($initial){$S.InitialCatalogRequest=$S.Request}
- if($null-ne$Body){$S.Request.Content=[System.Net.Http.StringContent]::new(($Body|ConvertTo-Json -Depth 12 -Compress),[System.Text.Encoding]::UTF8,'application/json')}
+ if($null-ne$Body){$requestBody=$Body|ConvertTo-Json -Depth 12 -Compress;$S.Request.Content=[System.Net.Http.StringContent]::new($requestBody,[System.Text.Encoding]::UTF8,'application/json')}
+ if($ssSave){$S.ConnectedSSSave=@{Request=$S.Request;View=$S.View;Body=$requestBody}}
  $S.Cts=[System.Threading.CancellationTokenSource]::new();$S.Cts.CancelAfter($Timeout);$S.Task=$S.Client.SendAsync($S.Request,$S.Cts.Token)
  }catch{$S.Status.Text=$_.Exception.Message;if($Phase-ceq'run'){$S.PendingDrain=$true};$S.Task=$null}
  SetOrderedCandidateControls $S
@@ -1381,11 +1469,14 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
   }
   $position=ExternalComparisonValue $Value 'prefix_position'
   if(($position -isnot [int] -and $position -isnot [long]) -or $position -notin @(0,1) -or
-     ($position -eq 1 -and -not(TestOrderedCandidateConnectedHysteriaWGFinal $Value 1))){
+     ($position -eq 1 -and -not(TestOrderedCandidateConnectedHysteriaWGFinal $Value 1) -and
+      -not(TestOrderedCandidateConnectedHysteriaSSCatalog $S $Value 1))){
    throw 'Initial candidate discovery changed its captured prefix.'
   }
   $S.Position=[int]$position
  }
+ $connectedSS=$Phase -cne 'catalog' -and (TestOrderedCandidateConnectedHysteriaSSCatalog $S $S.View $S.Position)
+ if($connectedSS -and -not(TestOrderedCandidateConnectedHysteriaSSEnvelope $Value)){throw 'The connected Shadowsocks response changed its Local purpose.'}
  $priorMode=ExternalComparisonValue (ExternalComparisonValue $S 'View') 'candidate_mode'
  $modeFields=if($Value -is [Collections.IDictionary]){$Value.Keys}else{$Value.PSObject.Properties.Name}
  $packetMode=if($Phase -ceq 'catalog'){
@@ -1658,7 +1749,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
   }
  }
  if($Phase-ceq'cancel'){if([string]$Value.request_id-cne$S.RequestID-or-not[bool]$Value.drained-or($SavedPath-and((-not[bool](ExternalComparisonValue $Value 'native_down')-and-not(OrderedCandidateBeforeStart $Value))-or[bool](ExternalComparisonValue $Value 'active_path_changed')))){throw 'Original candidate cleanup remains pending.'};$S.PendingDrain=$false;$S.Receipt=$null;$S.Status.Text=if($SavedPath-and(OrderedCandidateBeforeStart $Value)){'Cancelled before the temporary path started.'}else{'Cancelled; original native measurement drained.'};return}
- if($Phase-ceq'save'){if($SavedPath-or-not[bool]$Value.ok-or[bool]$Value.active_path_changed){throw 'The complete next-connection profile write was not confirmed.'};$S.Receipt=$null;$S.Status.Text='Saved '+[string]$Value.profile_name+'. Disconnect before loading this complete profile. The active path is unchanged.';return}
+ if($Phase-ceq'save'){if(($connectedSS -or $null -ne (ExternalComparisonValue $S 'ConnectedSSSave')) -and -not(TestOrderedCandidateConnectedHysteriaSSSave $S $Value)){throw 'The saved Shadowsocks profile changed the original named request or measured path.'};if($SavedPath-or-not[bool]$Value.ok-or[bool]$Value.active_path_changed){throw 'The complete next-connection profile write was not confirmed.'};$S.Receipt=$null;$S.Status.Text='Saved '+[string]$Value.profile_name+'. Disconnect before loading this complete profile. The active path is unchanged.';return}
  if($S.CancelWanted-or$S.CloseWanted){$S.PendingDrain=$true;$S.Receipt=$null;$S.Rows=@();$S.Table.ItemsSource=$S.Rows;$S.Status.Text='Waiting for cancellation of this exact completed request.';return}
  if([string]$Value.request_id-cne$S.RequestID-or[string]$Value.view_token-cne[string]$S.View.view_token-or[int]$Value.prefix_position-ne$S.Position){throw 'Candidate response belongs to another captured job.'}
  $metric=OrderedCandidateViewMetric $S $S.View
@@ -1678,7 +1769,7 @@ function TickOrderedCandidates($S){
  if($S.Closed){return}
  if($null-ne$S.Task-and$S.Task.IsCompleted){$Phase=$S.Phase;$Response=$null
   try{$Response=$S.Task.GetAwaiter().GetResult();$Text=$Response.Content.ReadAsStringAsync().GetAwaiter().GetResult();if(-not$Response.IsSuccessStatusCode){throw ('HTTP '+[int]$Response.StatusCode+' '+$Text)};$Value=$Text|ConvertFrom-Json;ReceiveOrderedCandidates $S $Value $Phase}catch{$S.Status.Text=$_.Exception.Message;if($Phase-ceq'run'-or$Phase-ceq'cancel'-or([bool](ExternalComparisonValue $S 'SavedPath')-and$Phase-in@('poll','save','choose'))){$S.PendingDrain=$true;$S.CancelWanted=$true};$S.Receipt=$null;if($Phase-ceq'run'-or$Phase-ceq'poll'){$S.Rows=@();$S.Table.ItemsSource=$S.Rows}}
-  finally{if($null-ne$Response){$Response.Dispose()};if($null-ne$S.Request){$S.Request.Dispose()};if($null-ne$S.Cts){$S.Cts.Dispose()};$S.Task=$null;$S.Request=$null;$S.Cts=$null;$S.InitialCatalogRequest=$null;$S.Next=[DateTime]::UtcNow.AddSeconds(1)}
+  finally{if($null-ne$Response){$Response.Dispose()};if($null-ne$S.Request){$S.Request.Dispose()};if($null-ne$S.Cts){$S.Cts.Dispose()};$S.Task=$null;$S.Request=$null;$S.Cts=$null;$S.InitialCatalogRequest=$null;$S.ConnectedSSSave=$null;$S.Next=[DateTime]::UtcNow.AddSeconds(1)}
  }
  if((ExternalComparisonValue $S 'AutoRun')-and$null-eq$S.Task){
   $S.AutoRun=$false
@@ -1711,10 +1802,10 @@ function ShowOrderedCandidates{
  $Existing=Get-Variable RouterVPNOrderedCandidates -Scope Script -ValueOnly -ErrorAction SilentlyContinue
  if(UseExistingOrderedCandidateDialog $Existing $SavedPath $SavedPrefix $Draft){return}
  [xml]$X=@"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Candidates through connected prefix" Width="850" Height="600" MinWidth="700" MinHeight="500" WindowStartupLocation="CenterOwner"><Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Name="PurposeNote" TextWrapping="Wrap" Text="Candidate timings measure TCP connections, authenticated private-agent responses, or HTTPS exit responses. Connected Local Hysteria2, WireGuard and AWG2 finals support authenticated responses through their paired packet prefix. A connected three-node packet → Hysteria2 → WireGuard route can also measure a different WireGuard final. A Server trial requires a separately provisioned candidate. Save a measured choice for the next connection."/><StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12"><ComboBox Name="Prefix" Width="520" DisplayMemberPath="display" SelectedValuePath="position"/><Button Name="Refresh" Content="Capture this prefix" Margin="8,0"/></StackPanel><DataGrid Name="Candidates" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"><DataGrid.Columns><DataGridTextColumn Header="Saved candidate" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Timing" Binding="{Binding Timing}" Width="300"/></DataGrid.Columns></DataGrid><TextBox Name="Preview" Grid.Row="3" Margin="0,10" IsReadOnly="True" TextWrapping="Wrap"/><StackPanel Grid.Row="4" Orientation="Horizontal"><TextBlock Text="Next-connection profile name" VerticalAlignment="Center"/><TextBox Name="ProfileName" Width="320" Margin="10,0" MaxLength="64"/></StackPanel><StackPanel Grid.Row="5"><TextBlock Name="Status" TextWrapping="Wrap" Margin="0,10"/><WrapPanel><Button Name="Run" Content="Test selected candidates" Margin="4" Padding="10,6"/><Button Name="UseDraft" Content="Use in draft" Visibility="Collapsed" Margin="4" Padding="10,6"/><Button Name="Save" Content="Save next-connection profile" Margin="4" Padding="10,6"/><Button Name="Cancel" Content="Cancel test" Margin="4" Padding="10,6"/><Button Name="Close" Content="Close" Margin="4" Padding="10,6"/></WrapPanel></StackPanel></Grid></Window>
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Candidates through connected prefix" Width="850" Height="600" MinWidth="700" MinHeight="500" WindowStartupLocation="CenterOwner"><Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Name="PurposeNote" TextWrapping="Wrap" Text="Candidate timings measure TCP connections, authenticated private-agent responses, or HTTPS exit responses. Connected Local Hysteria2, WireGuard and AWG2 finals support authenticated responses through their paired packet prefix. A connected three-node packet → Hysteria2 route can measure a different final of its captured WireGuard or Shadowsocks type. A Server trial requires a separately provisioned candidate. Save a measured choice for the next connection."/><StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12"><ComboBox Name="Prefix" Width="520" DisplayMemberPath="display" SelectedValuePath="position"/><Button Name="Refresh" Content="Capture this prefix" Margin="8,0"/></StackPanel><DataGrid Name="Candidates" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"><DataGrid.Columns><DataGridTextColumn Header="Saved candidate" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Timing" Binding="{Binding Timing}" Width="300"/></DataGrid.Columns></DataGrid><TextBox Name="Preview" Grid.Row="3" Margin="0,10" IsReadOnly="True" TextWrapping="Wrap"/><StackPanel Grid.Row="4" Orientation="Horizontal"><TextBlock Text="Next-connection profile name" VerticalAlignment="Center"/><TextBox Name="ProfileName" Width="320" Margin="10,0" MaxLength="64"/></StackPanel><StackPanel Grid.Row="5"><TextBlock Name="Status" TextWrapping="Wrap" Margin="0,10"/><WrapPanel><Button Name="Run" Content="Test selected candidates" Margin="4" Padding="10,6"/><Button Name="UseDraft" Content="Use in draft" Visibility="Collapsed" Margin="4" Padding="10,6"/><Button Name="Save" Content="Save next-connection profile" Margin="4" Padding="10,6"/><Button Name="Cancel" Content="Cancel test" Margin="4" Padding="10,6"/><Button Name="Close" Content="Close" Margin="4" Padding="10,6"/></WrapPanel></StackPanel></Grid></Window>
 "@
  $Reader=New-Object System.Xml.XmlNodeReader $X;$D=[Windows.Markup.XamlReader]::Load($Reader);$D.Owner=$Window
- $S=@{Dialog=$D;Table=$D.FindName('Candidates');Prefix=$D.FindName('Prefix');Refresh=$D.FindName('Refresh');Run=$D.FindName('Run');UseDraft=$D.FindName('UseDraft');Save=$D.FindName('Save');Cancel=$D.FindName('Cancel');Status=$D.FindName('Status');Preview=$D.FindName('Preview');ProfileName=$D.FindName('ProfileName');Client=(New-RouterVPNControllerClient -TimeoutMilliseconds 180000 -ResponseLimit 2097152);Task=$null;Request=$null;Cts=$null;Phase='';Position=$Position;Draft=$Draft;InitialCatalog=(-not $SavedPath -and $null -eq $Draft);InitialCatalogRequest=$null;AutoRun=$false;ChoiceID='';View=$null;Rows=@();Receipt=$null;RequestID='';SavedPath=$SavedPath;SavedPrefix=$SavedPrefix;SavedProfileID='';SavedAdmitted=$false;PendingDrain=$false;CancelWanted=$false;CloseWanted=$false;AllowClose=$false;Closed=$false;Next=[DateTime]::UtcNow;Timer=(New-Object Windows.Threading.DispatcherTimer)}
+ $S=@{Dialog=$D;Table=$D.FindName('Candidates');Prefix=$D.FindName('Prefix');Refresh=$D.FindName('Refresh');Run=$D.FindName('Run');UseDraft=$D.FindName('UseDraft');Save=$D.FindName('Save');Cancel=$D.FindName('Cancel');Status=$D.FindName('Status');Preview=$D.FindName('Preview');ProfileName=$D.FindName('ProfileName');Client=(New-RouterVPNControllerClient -TimeoutMilliseconds 180000 -ResponseLimit 2097152);Task=$null;Request=$null;Cts=$null;Phase='';Position=$Position;Draft=$Draft;InitialCatalog=(-not $SavedPath -and $null -eq $Draft);InitialCatalogRequest=$null;ConnectedSSSave=$null;AutoRun=$false;ChoiceID='';View=$null;Rows=@();Receipt=$null;RequestID='';SavedPath=$SavedPath;SavedPrefix=$SavedPrefix;SavedProfileID='';SavedAdmitted=$false;PendingDrain=$false;CancelWanted=$false;CloseWanted=$false;AllowClose=$false;Closed=$false;Next=[DateTime]::UtcNow;Timer=(New-Object Windows.Threading.DispatcherTimer)}
  $S.Client.Timeout=[System.Threading.Timeout]::InfiniteTimeSpan;$script:RouterVPNOrderedCandidates=$S
  if($SavedPrefix){$D.Title='Test saved prefix';$D.FindName('PurposeNote').Text='Temporarily measure each supported candidate through the selected prefix. Packet prefixes time 50 TCP handshakes. Eligible Shadowsocks prefixes time 50 private-agent responses or HTTPS responses through an independent imported candidate. HTTPS timing starts after TLS and verifies the expected exit IP. The current exit does not need to respond. The VPN returns to Disconnected before choices appear. Choose a measured candidate to save a future profile.'}elseif($SavedPath){$D.Title='Test saved Local path';$D.FindName('PurposeNote').Text='Temporarily prove the complete saved Local path. For each eligible candidate, measure 50 TCP handshakes through a packet prefix or 50 responses through a Shadowsocks prefix. Paired candidates answer private-agent challenges; imported candidates use HTTPS after TLS with their expected exit IP. The path returns to Disconnected before future-profile choices appear. Choose a measured candidate to save a future profile.'}
  if($null-ne$Draft){$D.Owner=$Editor;$D.Title='Measure the next hop';$S.ProfileName.Parent.Visibility='Collapsed';$S.Save.Content='Add measured hop to draft';$D.FindName('PurposeNote').Text='Measure 50 samples per eligible linked candidate through the selected draft prefix. The captured prefix determines whether each sample times a TCP handshake, a private-agent response, or HTTPS through an imported candidate after TLS and exit-IP verification. Add one measured hop after the temporary route closes.'}

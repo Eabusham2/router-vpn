@@ -126,6 +126,23 @@ func desktopConnectedFinalCandidateMode(launch *desktopNodeLaunch, position int)
 	return launch.chain.policy.OriginalChain().ConnectedFinalCandidateResponseMode(position)
 }
 
+// Only the original connected complete Local capture can select this SS
+// response path. Public profile rows cannot substitute for that source.
+func desktopConnectedHysteriaSSFinal(launch *desktopNodeLaunch, position int) bool {
+	if launch == nil || launch.command == nil || launch.chain == nil || position != 1 ||
+		launch.chain.preparation != nil || launch.chain.execution != nil || launch.chain.policy == nil {
+		return false
+	}
+	original := launch.chain.policy.OriginalChain()
+	if original == nil || original.PairedHysteriaLocalNodeCount() != 3 {
+		return false
+	}
+	proofs := original.ProofInventory()
+	return len(proofs) == 3 && mobilemultihop.NodeChainPrefixMode(proofs[0].Mode) &&
+		proofs[1].Mode == "hysteria2" && proofs[2].Mode == "shadowsocks" &&
+		original.ConnectedCandidatePrefixMeasurement(position) == hopmeasure.CandidatePrivateResponseMeasurement
+}
+
 // The source classifier grants no running owner. A dormant catalog retains its
 // complete original graph and must acquire its distinct native preparation.
 func desktopFinalCandidateSourceMode(launch *desktopNodeLaunch, position int) string {
@@ -232,7 +249,8 @@ func (a *app) orderedCandidateCatalog(w http.ResponseWriter, r *http.Request) {
 		launch := identity.Ordered.launch
 		members := launch.chain.selection.Nodes
 		if len(members) == 3 && mobilemultihop.NodeChainPrefixMode(members[0].Mode) &&
-			members[1].Mode == "hysteria2" && members[2].Mode == "wg" && desktopConnectedFinalCandidateMode(launch, 1) == "wg" {
+			members[1].Mode == "hysteria2" && (members[2].Mode == "wg" && desktopConnectedFinalCandidateMode(launch, 1) == "wg" ||
+				desktopConnectedHysteriaSSFinal(launch, 1)) {
 			position = 1
 		}
 	}
@@ -468,7 +486,8 @@ func orderedCandidateProposalForExecutionWithMode(members []desktopNodeChainMemb
 	}
 	packetResponse := candidateMode != ""
 	publicResponse := desktopPublicCandidateMembers(members, requested, position) && desktopNodeChainImportedExecutionMiddle(candidate)
-	typedFinal := desktopTypedFinalResponseMembers(members, requested, position)
+	typedFinal := desktopTypedFinalResponseMembers(members, requested, position) ||
+		candidateMode == "" && desktopConnectedHysteriaFinalMembers(members, requested, position, candidate, "shadowsocks")
 	if len(members) < 2 || (len(members) > common.MultihopMaximumNodes && !common.ExtendedLocalMultihopSelection(nodeChainSelectedReferences(members)) && !common.ExtendedAWGSelectedMultihopSelection(nodeChainSelectedReferences(members)) && !((requested == "local" || packetResponse) && (common.ExtendedPairedLocalMultihopSelection(nodeChainSelectedReferences(members)) || common.ExtendedMixedLocalPacketCount(nodeChainSelectedReferences(members)) > 0))) || position < 0 || position >= len(members)-1 || !(packetResponse || mobilemultihop.NodeChainPrefixMode(members[position].Mode) || publicResponse || (requested == "local" || desktopSelectedResponseProposal(members, requested, position, candidate)) && (members[position].Mode == "shadowsocks" || typedFinal) && candidate.External == nil) || !validDesktopOrderedExecution(requested) {
 		return control, nil, errors.New("candidate requires an original packet prefix")
 	}

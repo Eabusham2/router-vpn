@@ -60,7 +60,10 @@ func qualificationCompactCompleteCapture(c *NodeChain, rootSHA string) (Qualific
 		len(source.IdentitySources) != 3 {
 		return out, "", qualificationCompactCompleteError
 	}
-	modes := []string{"wg", "hysteria2", "wg"}
+	if c.nodes[2] == nil || c.nodes[2].mode != "wg" && c.nodes[2].mode != "shadowsocks" {
+		return out, "", qualificationCompactCompleteError
+	}
+	modes := []string{"wg", "hysteria2", c.nodes[2].mode}
 	for i, proof := range c.proofs {
 		if source.IdentitySources[i] == "" || proof.Position != i || proof.Mode != modes[i] ||
 			proof.StartLayer != "off" || proof.SourceSHA256 == "" || proof.NodeID == "" ||

@@ -255,9 +255,37 @@ jobs:
           path: ${{ runner.temp }}/routervpn-independent-vpn-peers-${{ github.sha }}
           if-no-files-found: error
           retention-days: 3
+      - name: Qualify the current engine through real kernel TUN
+        id: native_tun_qualification
+        if: ${{ matrix.target == 'linux/amd64' && steps.independent_peers.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 35
+        run: |
+          python3 -B deploy/qualify-native-tun.py \
+            --native dist/native-runtime/linux-amd64 \
+            --peer-output "$RUNNER_TEMP/routervpn-independent-vpn-peers-$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/routervpn-native-tun-qualification-$GITHUB_SHA"
+      - name: Verify original TUN owners retired before compact qualification
+        id: native_tun_retirement
+        if: ${{ always() && matrix.target == 'linux/amd64' && steps.native_tun_qualification.outcome != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          python3 -B deploy/qualify-native-tun.py \
+            --verify-retired "$RUNNER_TEMP/routervpn-native-tun-qualification-$GITHUB_SHA" \
+            --source-sha "$GITHUB_SHA"
+      - name: Preserve current kernel TUN qualification evidence
+        if: ${{ always() && matrix.target == 'linux/amd64' && steps.native_tun_qualification.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-native-tun-qualification-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/routervpn-native-tun-qualification-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 3
       - name: Qualify recursive native prefix measurements
         id: native_prefix_qualification
-        if: ${{ matrix.target == 'linux/amd64' && steps.independent_peers.outcome == 'success' }}
+        if: ${{ matrix.target == 'linux/amd64' && steps.independent_peers.outcome == 'success' && steps.native_tun_retirement.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 30
         run: |
@@ -1047,6 +1075,16 @@ jobs:
               raise SystemExit('The Android VPN receipt belongs to different delivered APK bytes')
           print('Original Android VPN lifecycle receipt: PASS (' + hashlib.sha256(raw).hexdigest() + ')')
           PYANDROID
+      - name: Download current-source kernel TUN qualification
+        uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-native-tun-qualification-linux-amd64-${{ github.sha }}
+          path: dist/native-tun-qualification
+      - name: Verify kernel TUN qualification before sealing the release candidate
+        run: |
+          python3 -B deploy/qualify-native-tun.py \
+            --verify-output dist/native-tun-qualification \
+            --source-sha "$GITHUB_SHA"
       - name: Download current-source native prefix qualification
         uses: actions/download-artifact@v4
         with:

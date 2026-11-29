@@ -402,7 +402,7 @@ func captureDesktopCandidateViewSource(ctx context.Context, a *app, launch *desk
 	}
 	if slices.ContainsFunc(members[position+1:], sameNode) {
 		execution := desktopNodeChainLaunchExecution(launch)
-		if desktopCandidateSourceMode(launch, position) != "" || scope == orderedCandidateSavedPrefixScope && desktopPreparedCandidateMode(launch, position) != "" || catalogMetric(position) == hopmeasure.CandidatePublicResponseMeasurement || execution != nil && (execution.preparation.SupportsCompareLocalResponseCandidate(position) || candidateServerRequested(ctx) && execution.preparation.SupportsServerResponseCandidate(position)) {
+		if desktopCandidateSourceMode(launch, position) != "" || desktopConnectedHysteriaSSFinal(launch, position) || scope == orderedCandidateSavedPrefixScope && desktopPreparedCandidateMode(launch, position) != "" || catalogMetric(position) == hopmeasure.CandidatePublicResponseMeasurement || execution != nil && (execution.preparation.SupportsCompareLocalResponseCandidate(position) || candidateServerRequested(ctx) && execution.preparation.SupportsServerResponseCandidate(position)) {
 			return nil, errors.New("candidate duplicates a retained route member")
 		}
 	}

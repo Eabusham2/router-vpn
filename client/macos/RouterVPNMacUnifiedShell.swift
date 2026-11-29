@@ -333,6 +333,7 @@ extension ProductWindowController {
             map.topAnchor.constraint(equalTo: root.topAnchor), map.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
+        // Keep MapKit's existing scale visible above the node controls.
         let nodeCard = unifiedGlassCard()
         root.addSubview(nodeCard)
         let nodeRow = NSStackView(); nodeRow.orientation = .horizontal; nodeRow.spacing = 8; nodeRow.edgeInsets = NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10); nodeRow.translatesAutoresizingMaskIntoConstraints = false
@@ -343,7 +344,7 @@ extension ProductWindowController {
         let manageNode = NSButton(title: "Add / manage nodes", target: self, action: #selector(openUnifiedNodes)); manageNode.bezelStyle = .rounded; manageNode.setContentCompressionResistancePriority(.defaultLow, for: .horizontal); nodeRow.addArrangedSubview(manageNode)
         NSLayoutConstraint.activate([
             nodeRow.leadingAnchor.constraint(equalTo: nodeCard.leadingAnchor), nodeRow.trailingAnchor.constraint(equalTo: nodeCard.trailingAnchor), nodeRow.topAnchor.constraint(equalTo: nodeCard.topAnchor), nodeRow.bottomAnchor.constraint(equalTo: nodeCard.bottomAnchor),
-            nodeCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16), nodeCard.topAnchor.constraint(equalTo: root.topAnchor, constant: 16), nodeCard.widthAnchor.constraint(lessThanOrEqualToConstant: 450)
+            nodeCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16), nodeCard.topAnchor.constraint(equalTo: root.topAnchor, constant: 48), nodeCard.widthAnchor.constraint(lessThanOrEqualToConstant: 450)
         ])
 
         let statusCard = unifiedGlassCard()
@@ -434,7 +435,12 @@ extension ProductWindowController {
 
     private func unifiedLabeledRow(title: String) -> NSStackView {
         let row = NSStackView(); row.orientation = .horizontal; row.spacing = 8
-        let titleLabel = NSTextField(labelWithString: title); titleLabel.font = .systemFont(ofSize: 13, weight: .semibold); titleLabel.alignment = .right; titleLabel.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        // Measure the longest title with the actual label font and cell insets.
+        let titleLabel = NSTextField(labelWithString: "External path")
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let columnWidth = ceil(titleLabel.intrinsicContentSize.width)
+        titleLabel.stringValue = title; titleLabel.alignment = .right
+        titleLabel.widthAnchor.constraint(equalToConstant: max(70, columnWidth)).isActive = true
         row.addArrangedSubview(titleLabel); return row
     }
 

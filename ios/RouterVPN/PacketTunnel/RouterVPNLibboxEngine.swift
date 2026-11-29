@@ -2130,9 +2130,12 @@ final class RouterVPNLibboxEngine {
                 members = source.members; sourceSHA256 = source.sourceSHA256; configSHA256 = source.configSHA256
                 localPrefixes = source.connectedCandidatePrefixes
                 if temporaryMeasurement {
-                    localPrefixes = localPrefixes.map { original in
+                    let originalPrefixes = localPrefixes
+                    localPrefixes = originalPrefixes.map { original in
                         var prefix = original
-                        if prefix.pairedFinalResponse { prefix.measurement = nil; prefix.candidate_mode = nil }
+                        if prefix.pairedFinalResponse || original.connectedHysteriaSSFinalResponse(in: originalPrefixes) {
+                            prefix.measurement = nil; prefix.candidate_mode = nil
+                        }
                         return prefix
                     }
                 }
@@ -2183,6 +2186,13 @@ final class RouterVPNLibboxEngine {
                 guard ["routed-tcp-connect", "routed-candidate-response"].contains(socks.capture.plan.candidatePrefixMeasurement(position)) else { return nil }
             } else if let connect {
                 guard ["routed-tcp-connect", "routed-candidate-response"].contains(connect.capture.plan.candidatePrefixMeasurement(position)) else { return nil }
+            }
+            if temporaryMeasurement, execution == nil, position == 1, let plan,
+               plan.pairedHysteriaLocalNodeCount() == 3 {
+                guard let original = try? IOSNodeChainCapture(plan: plan) else { return nil }
+                let prefixes = IOSNodeCandidateOriginalCapture.ordinary(original).connectedCandidatePrefixes
+                guard prefixes.indices.contains(Int(position)),
+                      !prefixes[Int(position)].connectedHysteriaSSFinalResponse(in: prefixes) else { return nil }
             }
             let originalSource = try? IOSCandidateCatalogPublication.shared.reopen(request: ownerRequest)
             if temporaryMeasurement, execution == nil, let source = originalSource,

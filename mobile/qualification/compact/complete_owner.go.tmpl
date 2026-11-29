@@ -467,6 +467,21 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	return out, nil
 }
 
+// Both branches retain an already running complete Local graph. Empty public
+// candidate_mode is the original generic Shadowsocks response convention.
+func (o *compactCompleteNative) candidateResponseMode(mode string) (string, bool) {
+	if o == nil || o.chain == nil || len(o.capture.Proofs) != 3 ||
+		o.capture.Proofs[2].Mode != mode {
+		return "", false
+	}
+	if mode == "wg" {
+		return mode, o.chain.ConnectedFinalCandidateResponseMode(1) == mode
+	}
+	return "", mode == "shadowsocks" && o.chain.PairedHysteriaLocalNodeCount() == 3 &&
+		o.chain.ConnectedFinalCandidateResponseMode(1) == "" &&
+		o.chain.ConnectedCandidatePrefixMeasurement(1) == HM.CandidatePrivateResponseMeasurement
+}
+
 // Currentness belongs to the exact original plan and live candidate peer/API.
 // The inventory digest is receipt evidence; it is never used as the plan seal.
 func (o *compactCompleteNative) CandidateInventoryCurrentContext(ctx context.Context, capture string) error {
@@ -477,10 +492,13 @@ func (o *compactCompleteNative) CandidateInventoryCurrentContext(ctx context.Con
 	plan, pair, profile, current := o.candidatePlan, o.candidatePair, o.candidateProfile, o.candidateCurrent
 	id, input, identity, source, metadata := o.candidateID, o.candidateInput, o.candidateIdentity, o.candidateSource, o.candidateMetadata
 	o.mu.Unlock()
-	if plan == nil || pair == nil || profile == nil || current == nil || capture == "" ||
-		capture != plan.CaptureSHA256() || pair.local != profile || pair.id != id || pair.mode != "wg" ||
+	if plan == nil || pair == nil || profile == nil || current == nil || capture == "" {
+		return compactNativeError
+	}
+	mode, admitted := o.candidateResponseMode(pair.mode)
+	if !admitted || capture != plan.CaptureSHA256() || pair.local != profile || pair.id != id ||
 		pair.localInput != input || pair.localIdentity != identity || profile.SourceSHA256() != source ||
-		plan.CandidateMode() != "wg" || plan.Metadata() != metadata {
+		plan.CandidateMode() != mode || plan.Metadata() != metadata {
 		return compactNativeError
 	}
 	if err := o.current(ctx); err != nil {
@@ -533,7 +551,39 @@ func (o *compactCompleteNative) validateCandidateStatus(status HM.CandidateStatu
 	return nil
 }
 
+func (o *compactCompleteNative) validateCandidateSSNative(value map[string]any) error {
+	owners, ownersOK := value["owners"].([]any)
+	sockets, socketsOK := value["sockets"].([]any)
+	owner, ownerOK := value["stream_owner"].(map[string]any)
+	streams, streamsOK := value["streams"].([]any)
+	if value["schema"] != 1 || value["joined"] != true || !ownersOK || len(owners) != 0 ||
+		!socketsOK || len(sockets) != 0 || !ownerOK || !streamsOK || len(streams) != HM.LatencyBenchmarkSamples ||
+		owner["kind"] != "shadowsocks" || owner["role"] != "connected-local" ||
+		owner["candidate_id"] != o.candidatePair.id || owner["candidate_node_id"] != o.candidatePair.nodeID ||
+		owner["candidate_source_sha256"] != o.candidateSource || owner["capture_sha256"] != o.candidatePlan.CaptureSHA256() ||
+		owner["prefix_source_sha256"] != o.chain.SourceSHA256() || owner["prefix_config_sha256"] != o.chain.ConfigSHA256() ||
+		owner["prefix_tag"] != o.capture.Proofs[1].Tag || owner["endpoint"] != o.candidatePair.target ||
+		owner["api"] != o.candidatePair.api || owner["cipher_method"] != "2022-blake3-aes-256-gcm" {
+		return compactNativeError
+	}
+	hysteria, ok := owner["retained_hysteria_sources"].([]string)
+	if !ok || len(hysteria) != 1 || hysteria[0] != o.capture.Proofs[1].SourceSHA256 {
+		return compactNativeError
+	}
+	for i, item := range streams {
+		row, ok := item.(map[string]any)
+		if !ok || row["id"] != i+1 || row["dial_returned"] != true || row["cipher_returned"] != true ||
+			row["original_close_joined"] != true || row["exchange_completed"] != true || row["identity_changed"] != false {
+			return compactNativeError
+		}
+	}
+	return nil
+}
+
 func (o *compactCompleteNative) validateCandidateNative(value map[string]any) error {
+	if o.candidatePair != nil && o.candidatePair.mode == "shadowsocks" {
+		return o.validateCandidateSSNative(value)
+	}
 	owners, ownersOK := value["owners"].([]any)
 	sockets, socketsOK := value["sockets"].([]any)
 	if value["schema"] != 1 || value["joined"] != true || !ownersOK || !socketsOK || len(owners) != 1 || len(sockets) == 0 {
@@ -609,7 +659,7 @@ func (o *compactCompleteNative) closeCandidateContext(ctx context.Context) error
 // execution, new chain, or active route replacement is created here.
 func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *qCompactNodePair, current func(context.Context) error) (compactCompleteCandidate, error) {
 	var out compactCompleteCandidate
-	if parent == nil || pair == nil || pair.local == nil || pair.mode != "wg" || current == nil {
+	if parent == nil || pair == nil || pair.local == nil || pair.mode != "wg" && pair.mode != "shadowsocks" || current == nil {
 		return out, compactNativeError
 	}
 	operation, cancel := context.WithTimeout(parent, 120*time.Second)
@@ -631,8 +681,8 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 		}
 	}()
 	o.mu.Lock()
-	admitted := o.measured && o.holds == 0 && !o.candidateCalled && !o.retiring.Load() &&
-		o.chain.ConnectedFinalCandidateResponseMode(1) == "wg"
+	mode, supported := o.candidateResponseMode(pair.mode)
+	admitted := supported && o.measured && o.holds == 0 && !o.candidateCalled && !o.retiring.Load()
 	if admitted {
 		o.candidateCalled = true
 	}
@@ -645,7 +695,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 		return out, err
 	}
 	inventory, err := json.Marshal(MM.NodeChainCandidateInventory{Schema: 1, Revision: revision,
-		Inputs: []string{pair.localInput}, ResponseMode: "wg"})
+		Inputs: []string{pair.localInput}, ResponseMode: mode})
 	if err != nil {
 		return out, err
 	}
@@ -654,7 +704,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 	out.InventorySHA256 = hex.EncodeToString(inventoryDigest[:])
 	plan, err := o.chain.NewCandidatePlan(1, string(inventory))
 	clear(inventory)
-	if err != nil || plan == nil || plan.CandidateMode() != "wg" {
+	if err != nil || plan == nil || plan.CandidateMode() != mode {
 		return out, errors.Join(err, compactNativeError)
 	}
 	metadata := plan.Metadata()
@@ -678,7 +728,7 @@ func (o *compactCompleteNative) CandidateContext(parent context.Context, pair *q
 		captured.Schema != 1 || captured.Capture == "" || captured.Capture != plan.CaptureSHA256() ||
 		captured.Position != 1 || captured.PrefixID != o.capture.Proofs[1].ProfileID ||
 		captured.Source != o.chain.SourceSHA256() || captured.Config != o.chain.ConfigSHA256() ||
-		captured.Measurement != HM.CandidatePrivateResponseMeasurement || captured.Mode != "wg" ||
+		captured.Measurement != HM.CandidatePrivateResponseMeasurement || captured.Mode != mode ||
 		len(captured.Targets) != 1 || captured.Targets[0].ID != out.CandidateID || captured.Targets[0].Source != out.CandidateSource {
 		return out, compactNativeError
 	}

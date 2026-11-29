@@ -661,8 +661,8 @@ func (c *NodeChain) CandidatePrefixMeasurement(position int) string {
 }
 
 // ConnectedCandidatePrefixMeasurement also describes the final replacement
-// response available through a proved original OpenVPN or imported-entry
-// prefix. It does not grant a temporary prefix graph or selected Server route.
+// response through a proved original typed imported or paired HY2 prefix.
+// It does not grant a temporary prefix graph or selected Server route.
 func (c *NodeChain) ConnectedCandidatePrefixMeasurement(position int) string {
 	if c == nil || c.validateCapture() != nil {
 		return ""
@@ -673,10 +673,20 @@ func (c *NodeChain) ConnectedCandidatePrefixMeasurement(position int) string {
 	return c.candidatePrefixMeasurementValidated(position)
 }
 
-// The complete source has already been validated. Both families retain a
-// private SS final and may only replace that final; their imported prefix is
-// owned by the live complete graph, never reconstructed for measurement.
+// This connected-only source retains the complete original paired Local
+// prefix. A temporary preparation or selected execution cannot borrow it.
+func (c *NodeChain) connectedHysteriaSSFinalCandidate(position int) bool {
+	return c != nil && position == 1 && c.pairedHysteria != nil && len(c.nodes) == 3 &&
+		pairedHysteriaLocalNodes(c.nodes) && c.nodes[1].mode == "hysteria2" &&
+		c.nodes[2].mode == "shadowsocks" && c.validateCapture() == nil
+}
+
+// These complete families retain a private SS final and replace only that
+// final. The live complete graph owns the prefix throughout the operation.
 func (c *NodeChain) connectedFinalResponsePrefix(position int) bool {
+	if c.connectedHysteriaSSFinalCandidate(position) {
+		return true
+	}
 	if c == nil || len(c.nodes) < 3 || len(c.nodes) > NodeChainMaximumNodes ||
 		position != len(c.nodes)-2 || c.nodes[position] != nil ||
 		c.nodes[len(c.nodes)-1] == nil || c.proofs[len(c.proofs)-1].Mode != "shadowsocks" ||

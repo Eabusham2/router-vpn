@@ -54,6 +54,8 @@ import Libbox
               appendResponse || (2...8).contains(proofs.count) || IOSMultihopNodeSelection.extendedOriginalModes(proofs.map(\.mode), execution: "local") else { throw issue() }
         let publicResponse = proofs[prefixPosition].metric == "routed-public-candidate-response"
         let pairedFinalResponse = proofs[prefixPosition].pairedFinalResponse
+        let hysteriaFinal = proofs[prefixPosition].connectedHysteriaSSFinalResponse(in: proofs)
+        guard !hysteriaFinal || !selectedResponse && !preparedResponse else { throw issue() }
         guard !selectedResponse || (!preparedResponse && (!pairedFinalResponse || selectedPacket != nil)) else { throw issue() }
         let candidateMode = proofs[prefixPosition].candidate_mode ?? "shadowsocks"
         let companionInventory = appendResponse && candidateMode == "hysteria2" && ["server", "auto"].contains(appendExecution)
@@ -65,10 +67,10 @@ import Libbox
         } else {
             guard selectedPacket == nil, selectedWinner == nil, !selectedResponse || !packetResponse else { throw issue() }
         }
-        let packetPlan = pairedFinalResponse && !selectedResponse ?
-            try responseSourcePlan(originalLaunch, proofs: proofs, position: prefixPosition, mode: candidateMode, prepared: preparedResponse) : nil
+        let packetPlan = (pairedFinalResponse || hysteriaFinal) && !selectedResponse ?
+            try responseSourcePlan(originalLaunch, proofs: proofs, position: prefixPosition, mode: hysteriaFinal ? "" : candidateMode, prepared: preparedResponse) : nil
         defer { if let packetPlan { try? packetPlan.close() } }
-        let completeSource = publicResponse || selectedResponse || pairedFinalResponse || appendResponse
+        let completeSource = publicResponse || selectedResponse || pairedFinalResponse || appendResponse || hysteriaFinal
         let excludedMembers = proofs.prefix(completeSource ? proofs.count : prefixPosition + 1)
         let excluded = Set(excludedMembers.map(\.profile_id))
         let paired = Set(excludedMembers.map(\.node_id).filter { !$0.isEmpty })
