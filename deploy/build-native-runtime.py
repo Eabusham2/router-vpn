@@ -667,6 +667,7 @@ type peerConfig struct {
 	ListenPort int `json:"listen_port"`
 	Target string `json:"target"`
 	Parameters map[string]string `json:"parameters"`
+	MTU *int `json:"mtu,omitempty"`
 }
 
 type targetHandler struct {
@@ -739,6 +740,9 @@ func peer() error {
 		config.ListenPort < 1 || config.ListenPort > 65535 || len(config.Parameters) != 11 {
 		return errors.New("invalid private smoke configuration")
 	}
+	mtu := 1280
+	if config.MTU != nil { mtu = *config.MTU }
+	if mtu < 1280 || mtu > 1500 { return errors.New("invalid smoke MTU") }
 	private, err := base64.StdEncoding.DecodeString(config.PrivateKey)
 	if err != nil || len(private) != 32 { return errors.New("invalid smoke key") }
 	public, err := base64.StdEncoding.DecodeString(config.ClientKey)
@@ -757,7 +761,7 @@ func peer() error {
 	handler := &targetHandler{ctx: ctx, target: target, flows: make(map[net.Conn]struct{})}
 	stack, err := wg.NewDevice(wg.DeviceOptions{Context: ctx, Logger: logger.NOP(), System: false,
 		Handler: handler, UDPTimeout: 30*time.Second, ICMPTimeout: 30*time.Second,
-		Name: "routervpn-passive-awg-smoke", MTU: 1280,
+		Name: "routervpn-passive-awg-smoke", MTU: uint32(mtu),
 		Address: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/32")},
 		AllowedAddress: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}})
 	if err != nil { return errors.New("passive smoke stack failed") }
@@ -1709,9 +1713,13 @@ class AndroidConnectionQualification:
         self.result['android_traffic_family'] = 'ipv4'
         return self.before
 
-    def settings(self):
-        raw = {key: self.adb('shell', 'settings', 'get', 'secure', key) for key in
-               ('always_on_vpn_app', 'always_on_vpn_lockdown', 'always_on_vpn_lockdown_whitelist')}
+    def settings(self, deadline=None):
+        raw = {}
+        for key in ('always_on_vpn_app', 'always_on_vpn_lockdown', 'always_on_vpn_lockdown_whitelist'):
+            timeout=20 if deadline is None else min(20,deadline-time.monotonic())
+            if timeout<=0:
+                raise ValueError('Original Android VPN settings observation exceeded its bound')
+            raw[key]=self.adb('shell','settings','get','secure',key,timeout=timeout)
         self.result.setdefault('android_settings_readbacks', []).append(raw)
         if raw['always_on_vpn_lockdown'] not in ('null', '0', '1'):
             raise ValueError('Android returned an unknown lockdown state')
@@ -1915,8 +1923,25 @@ rv_android_check_ready() {
         raise ValueError('Actual Android phase exceeded its original bound: '+phase)
 
     def settings_screen(self):
-        self.adb('shell','am','start','-W','-a','android.settings.VPN_SETTINGS')
+        # Return to the real list even when its existing task is on app details.
+        self.adb('shell','am','start','-W','--activity-clear-top','-a','android.settings.VPN_SETTINGS')
         self.tap(description='Settings')
+
+    def wait_settings(self, expected):
+        # An input tap does not publish the OS callback's completed policy write.
+        # Observe only; never repeat the original switch or confirmation action.
+        end=min(self.deadline-15,time.monotonic()+20)
+        while time.monotonic()<end:
+            if self.emulator is None or self.emulator.poll() is not None:
+                raise ValueError('The original emulator exited before VPN policy readback')
+            actual=self.settings(deadline=end)
+            if actual['package'] not in ('',self.package) or actual['allowlist']!='':
+                raise ValueError('The original Android VPN policy owner changed')
+            if actual==expected:
+                return
+            if time.monotonic()<end:
+                time.sleep(min(0.1,end-time.monotonic()))
+        raise ValueError('Original Android VPN settings did not settle within their bound')
 
     def set_switch(self, label, wanted):
         root=self.ui()
@@ -1964,8 +1989,7 @@ rv_android_check_ready() {
         self.settings_screen()
         self.set_switch('Always-on VPN',True)
         self.set_switch('Block connections without VPN',True)
-        if self.settings()!={'package':self.package,'lockdown':True,'allowlist':''}:
-            raise ValueError('The actual OS Always-on/lockdown settings were not enabled')
+        self.wait_settings({'package':self.package,'lockdown':True,'allowlist':''})
         self.foreground()
 
     def restore_settings(self):
@@ -1975,8 +1999,7 @@ rv_android_check_ready() {
             self.settings_screen()
             self.set_switch('Block connections without VPN',False)
             self.set_switch('Always-on VPN',False)
-        if self.settings()!=self.original_settings:
-            raise ValueError('Original OS VPN settings did not return')
+        self.wait_settings(self.original_settings)
         self.foreground()
         self.restored=True
 

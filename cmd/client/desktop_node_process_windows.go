@@ -155,7 +155,11 @@ func startDesktopCapturedNodeChildWithJournal(ctx context.Context, owner *deskto
 	if err := owner.controller(); err != nil {
 		return err
 	}
-	child, err := windowscontroller.LaunchGUIChild(ctx, image,
+	launch := windowscontroller.LaunchGUIChild
+	if len(arguments) > 0 && arguments[0] == "routervpn-node" {
+		launch = windowscontroller.LaunchNodeChildWithOutput
+	}
+	child, err := launch(ctx, image,
 		func(parent uint64) ([]string, error) {
 			if journal != nil {
 				return journal.launchArguments(parent, arguments)

@@ -2232,9 +2232,11 @@ def ordered_last(nodes,peers):
                     chain.get('schema')==1 and chain.get('execution')=='local' and
                     chain.get('root_sha256')==hashlib.sha256(str(INSTALL).encode()).hexdigest() and
                     len(chain.get('nodes',[]))==len(nodes), 'Normal Last receipt lost the complete Local source')
+    # The production Last receipt omits Start Layer Off. A present field is
+    # reserved for a captured layered final, which this fixed fixture does not use.
     for row,node,member in zip(chain['nodes'],nodes,peers.members):
         ordered_require(row.get('id')==node['id'] and row.get('mode')==node['mode'] and
-                        row.get('start_layer')=='off' and row.get('node_proof_id')==member.profile['node_proof_id'] and
+                        'start_layer' not in row and row.get('node_proof_id')==member.profile['node_proof_id'] and
                         ordered_sha(row.get('profile_token')) and row.get('sources'),
                         'Normal Last receipt changed a captured node, source or identity')
     return record,info[3]

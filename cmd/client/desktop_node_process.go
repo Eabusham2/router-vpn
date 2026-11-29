@@ -150,6 +150,27 @@ func (owner *desktopNodeProcessOwner) Wait(ctx context.Context) (uint32, error) 
 	}
 }
 
+// Diagnostic readback is optional and has no process or cleanup authority.
+// The Windows child returns data only after its original Job and reader close.
+func (owner *desktopNodeProcessOwner) JoinedNativeOutput() string {
+	if owner == nil {
+		return ""
+	}
+	if child, ok := owner.child.(interface{ JoinedNativeOutput() string }); ok {
+		return child.JoinedNativeOutput()
+	}
+	return ""
+}
+
+func desktopNodeJoinedOutput(process desktopNodeProcess) error {
+	if owner, ok := process.(interface{ JoinedNativeOutput() string }); ok {
+		if output := owner.JoinedNativeOutput(); output != "" {
+			return errors.New("original native process output: " + output)
+		}
+	}
+	return nil
+}
+
 // Close revokes new use immediately. Failed Job/process joins retain every
 // runtime pin and the exact child for retry; a second caller shares this same
 // retirement, rather than dropping a handle or acknowledging an earlier error.

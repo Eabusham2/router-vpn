@@ -1300,6 +1300,14 @@ def runtime_child(plan_path, plan_sha):
               "client_network_namespace": client_net, "client_mount_namespace": client_mnt,
               "host_network_namespace": host_net, "host_mount_namespace": host_mnt,
               "external_network": False, "passed": False}
+    private_run_info = (root / "run").lstat()
+    def private_run_current():
+        current = Path("/run").lstat()
+        require(stat.S_ISDIR(current.st_mode) and current.st_uid == 0
+                and stat.S_IMODE(current.st_mode) == 0o700
+                and os.path.samestat(current, private_run_info)
+                and not os.path.lexists("/run/dbus/system_bus_socket"),
+                "Private runtime mount exposed or changed the system resolver")
     mounts, created, holder, test, peer_fd, native_log = [], [], None, None, None, None
     errors, failure, link, table = [], None, False, False
     def interrupted(signum, frame):
@@ -1311,7 +1319,7 @@ def runtime_child(plan_path, plan_sha):
         for source, destination in (
                 (root / "worker-mount", Path("/usr/local/bin")),
                 (root / "catalog", Path("/etc/router-vpn")),
-                (root / "relay-runtime", Path("/run/router-vpn-relays"))):
+                (root / "run", Path("/run"))):
             require(source.is_dir() and not source.is_symlink() and source.stat().st_uid == 0,
                     "Original root-private mount source differs")
             if not destination.exists():
@@ -1322,6 +1330,8 @@ def runtime_child(plan_path, plan_sha):
                     "Private mount target is not an original root directory")
             command(["mount", "--bind", str(source), str(destination)])
             mounts.append((destination, info_record(before)))
+        private_run_current()
+        record["private_run_isolated"] = True
         for path in (Path("/etc/router-vpn"), Path("/run/router-vpn-relays")):
             require(stat.S_IMODE(path.stat().st_mode) == 0o700, "Private runtime directory mode differs")
         worker_raw, worker_info = read_file("/usr/local/bin/sing-box", limit=256 << 20)
@@ -1404,6 +1414,7 @@ def runtime_child(plan_path, plan_sha):
         test_join = join_child(test, owner, seconds=600, retire=True)
         write_json(results / "test-join.json", test_join)
         require(successful_child(test_join), "Original native test did not join successfully")
+        private_run_current()
         require(not child_terminal(holder, owner), "Original peer holder exited before native completion")
         rows, totals = case_receipts(read_file(results / "compact-cases.jsonl")[0],
                                     plan["source_head"], plan["projection_sha256"])
@@ -1547,8 +1558,9 @@ def root_runtime(plan_path, plan_sha):
             and destination.stat().st_uid == caller_uid and not any(destination.iterdir()),
             "Original caller output is not a fresh private directory")
     root = Path(tempfile.mkdtemp(prefix="routervpn-native-prefix-root-", dir="/tmp"))
-    for name in ("inputs", "results", "runtime-owner", "bin", "worker-mount", "catalog", "relay-runtime", "tmp"):
+    for name in ("inputs", "results", "runtime-owner", "bin", "worker-mount", "catalog", "run", "tmp"):
         (root / name).mkdir(mode=0o700)
+    (root / "run/router-vpn-relays").mkdir(mode=0o700)
     map_raw = read_file(output / "source-map.json", uid=caller_uid)[0]
     tree_raw = read_file(output / "source-tree.json", uid=caller_uid)[0]
     source_map, tree = decode(map_raw), decode(tree_raw)
@@ -1676,6 +1688,7 @@ def root_runtime(plan_path, plan_sha):
         ns_raw = read_file(root / "results/namespace-result.json")[0]
         ns = decode(ns_raw)
         require(ns.get("passed") is True and ns.get("cleanup_errors") == []
+                and ns.get("private_run_isolated") is True
                 and ns.get("private_mounts_restored") is True
                 and ns.get("owned_firewall_removed") is True
                 and ns.get("owned_veth_removed") is True
@@ -1997,7 +2010,7 @@ def verify_payload(output, commit, owner):
             and ns.get("source_head") == commit and ns.get("projection_sha256") == projection
             and ns.get("original_topology") == ns.get("final_topology")
             and all(ns.get(key) is True for key in
-                    ("measurements_passed", "private_mounts_restored", "owned_firewall_removed",
+                    ("measurements_passed", "private_run_isolated", "private_mounts_restored", "owned_firewall_removed",
                      "owned_veth_removed", "peer_namespace_fd_closed"))
             and runtime.get("passed") is True and runtime.get("runtime_qualified") is True
             and runtime.get("source_head") == commit and runtime.get("source_tree") == tree["source_tree"]

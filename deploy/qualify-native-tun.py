@@ -4,7 +4,7 @@
 This is a new CI implementation, not a recovered historical harness. It reuses
 the current smoke generator and previously compiled peer package. Evidence is
 accepted only after the original processes, namespaces and descriptors retire.
-The fourteen IPv4 carrier cases do not qualify desktop controllers, DNS/IPv6,
+The fifteen cases cover fourteen IPv4 carrier families and do not qualify desktop controllers, DNS/IPv6,
 mobile hardware, Tor, Rosenpass rotation or WAN performance.
 """
 import argparse
@@ -32,11 +32,17 @@ PATH = "deploy/qualify-native-tun.py"
 BUILDER = "deploy/build-native-runtime.py"
 PREFIX = "deploy/qualify-native-prefix.py"
 OWNER = "deploy/build-independent-vpn-peers.py"
+AWG_INITIALIZER = "server/init/noninteractive.sh"
+AWG_MODES = ("awg2-fast", "awg2-strong")
+AWG_PARAMETER_NAMES = ("jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4")
 PROTOCOLS = (
     "socks", "http", "https", "shadowsocks", "hysteria2", "naive-h2", "naive-h3",
     "wireguard", "openvpn-tcp", "openvpn-udp", "amneziawg", "reality-vision",
     "reality-pq-vision", "reality-xhttp",
 )
+CASES = tuple((case_id, protocol) for protocol in PROTOCOLS
+              for case_id in (AWG_MODES if protocol == "amneziawg" else (protocol,)))
+CASE_IDS = tuple(case_id for case_id, _ in CASES)
 PQ_PROTOCOLS = ("reality-pq-vision", "reality-xhttp")
 SERVER, CLIENT, TARGET, TUN_ADDRESS = "198.19.0.1", "198.19.0.2", "198.19.255.1", "172.29.91.1"
 TUN, PAYLOAD_BYTES = "router-vpn", 262144
@@ -74,17 +80,82 @@ def helpers(repo):
     return q, owner
 
 
+def generated_awg_presets(repo):
+    """Read the captured initializer's literal presets without executing it."""
+    raw = (repo / AWG_INITIALIZER).read_bytes()
+    require(0 < len(raw) <= 1 << 20, "Captured AWG initializer exceeds its source bound")
+    text = raw.decode("utf-8")
+    functions = re.findall(r"(?ms)^make_awg\(\)\{\n(.*?)^\}\n", text)
+    require(len(functions) == 1, "Captured AWG generator is not unique")
+    prefix = ('  local mode=$1 jc=$2 jmax=$3 mtu=$4\n'
+              '  mkdir -p "$BASE/client-bundle/generated/$mode"\n'
+              '  python3 "$PRIVATE_WRITE" "$BASE/client-bundle/generated/$mode/awg.conf" <<CFG\n')
+    body = functions[0]
+    require(body.startswith(prefix) and body.endswith("CFG\n") and body.count("\nCFG\n") == 1,
+            "Captured AWG writer or literal template changed")
+    template = body[len(prefix):-len("CFG\n")]
+    require(template.startswith("[Interface]\n") and template.count("[Peer]\n") == 1,
+            "Captured AWG template sections changed")
+    interface = {}
+    for line in template.split("[Peer]\n", 1)[0].splitlines()[1:]:
+        match = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*) = (.+)", line)
+        require(match is not None and match[1].lower() not in interface, "Captured AWG interface field differs")
+        interface[match[1].lower()] = match[2]
+    require(set(interface) == set(AWG_PARAMETER_NAMES) | {"address", "privatekey", "dns", "mtu"}
+            and (interface["jc"], interface["jmax"], interface["mtu"]) == ("$jc", "$jmax", "$mtu"),
+            "Captured AWG parameter substitutions changed")
+    calls = {}
+    for line in text.splitlines():
+        if not re.match(r"^\s*make_awg(?:\s|$)", line):
+            continue
+        match = re.fullmatch(r"make_awg (awg2-fast|awg2-strong|awg2-pq) ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9})", line)
+        require(match is not None and match[1] not in calls, "Captured AWG preset invocation changed")
+        calls[match[1]] = match.group(2, 3, 4)
+    require(set(calls) == set(AWG_MODES) | {"awg2-pq"}, "Captured Fast/Strong generator calls differ")
+    presets = {}
+    for mode in AWG_MODES:
+        jc, jmax, mtu_text = calls[mode]
+        parameters = {name: interface[name] for name in AWG_PARAMETER_NAMES}
+        parameters.update(jc=jc, jmax=jmax)
+        for name in AWG_PARAMETER_NAMES[:7]:
+            value = parameters[name]
+            require(re.fullmatch(r"0|[1-9][0-9]{0,9}", value) is not None and 0 <= int(value) <= 65535,
+                    "Captured AWG scalar is not a bounded literal")
+        require(int(parameters["jc"]) > 0 and int(parameters["jmin"]) <= int(parameters["jmax"]),
+                "Captured AWG junk bounds differ")
+        ranges = []
+        for name in AWG_PARAMETER_NAMES[7:]:
+            match = re.fullmatch(r"(0|[1-9][0-9]{0,9})(?:-(0|[1-9][0-9]{0,9}))?", parameters[name])
+            require(match is not None, "Captured AWG header is not a literal scalar or range")
+            low, high = int(match[1]), int(match[2] if match[2] is not None else match[1])
+            require(0 <= low <= high <= (1 << 32) - 1
+                    and all(high < start or low > end for start, end in ranges),
+                    "Captured AWG header ranges overlap or exceed their bound")
+            ranges.append((low, high))
+        mtu = int(mtu_text)
+        require(1280 <= mtu <= 1500, "Captured AWG MTU exceeds the original peer bound")
+        presets[mode] = {"parameters": parameters, "mtu": mtu}
+    return {"source": AWG_INITIALIZER, "source_sha256": digest(raw), "modes": presets}
+
+
 class Adapt(ast.NodeTransformer):
     """Change qualification boundaries, preserving current carrier generation."""
     def __init__(self):
         self.counts = dict(token=0, exchange=0, refused=0, stop=0, awg=0, xray=0,
-                           spawn=0, cover=0, ingress=0, configuration=0, report=0, loop=0)
+                           spawn=0, cover=0, ingress=0, configuration=0, report=0, loop=0, paths=0)
 
     def visit_Assign(self, node):
         if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "token":
             require(ast.unparse(node.value) == "os.urandom(32)", "Current smoke token changed")
             node.value.args[0] = ast.Constant(PAYLOAD_BYTES)
             self.counts["token"] += 1
+        elif len(node.targets) == 1 and isinstance(node.targets[0], ast.Tuple) and [
+                item.id if isinstance(item, ast.Name) else None for item in node.targets[0].elts] == ["config_path", "log_path"]:
+            original = ast.parse("config_path, log_path = work/(protocol+'-'+role+'.json'), work/(protocol+'-'+role+'.log')").body[0]
+            require(ast.dump(node, include_attributes=False) == ast.dump(original, include_attributes=False),
+                    "Current generated configuration/log paths changed")
+            node = ast.parse("config_path, log_path = work/(case_id+'-'+role+'.json'), work/(case_id+'-'+role+'.log')").body[0]
+            self.counts["paths"] += 1
         return self.generic_visit(node)
 
     def visit_FunctionDef(self, node):
@@ -152,7 +223,7 @@ class Adapt(ast.NodeTransformer):
                 and any(isinstance(item, ast.Constant) and isinstance(item.value, str)
                         and item.value.startswith("Native protocol traffic: ") for item in ast.walk(value))):
             self.counts["report"] += 1
-            return ast.parse('QUAL.finish_case(processes[1])\nprint("Current kernel TUN carrier passed: " + protocol, flush=True)').body
+            return ast.parse('QUAL.finish_case(processes[1])\nprint("Current kernel TUN case passed: " + case_id, flush=True)').body
         return node
 
     def visit_For(self, node):
@@ -160,10 +231,12 @@ class Adapt(ast.NodeTransformer):
         if isinstance(node.target, ast.Name) and node.target.id == "protocol":
             require(ast.literal_eval(node.iter) == PROTOCOLS + ("ss-v2ray", "split", "max"),
                     "Current carrier generator matrix changed")
-            node.iter = ast.Tuple([ast.Constant(value) for value in PROTOCOLS], ast.Load())
+            node.target = ast.Tuple([ast.Name("case_id", ast.Store()), ast.Name("protocol", ast.Store())], ast.Store())
+            node.iter = ast.Tuple([ast.Tuple([ast.Constant(case_id), ast.Constant(protocol)], ast.Load())
+                                   for case_id, protocol in CASES], ast.Load())
             cases = [value for value in node.body if isinstance(value, ast.Try) and value.finalbody]
             require(len(cases) == 1, "Current per-carrier cleanup changed")
-            cases[0].body[:0] = ast.parse("QUAL.begin(protocol, upstream_port, proxy_port, cover_port, target_host, target_port, certificate, token, work)").body
+            cases[0].body[:0] = ast.parse("QUAL.begin(case_id, protocol, upstream_port, proxy_port, cover_port, target_host, target_port, certificate, token, work)").body
             cases[0].finalbody += ast.parse("QUAL.cleanup_case()").body
             self.counts["loop"] += 1
         return node
@@ -183,7 +256,8 @@ def adaptation(repo):
     evidence = {"builder_sha256": digest(raw),
                 "smoke_function_sha256": digest(ast.get_source_segment(text, original).encode()),
                 "adapted_function_sha256": digest(ast.unparse(tree).encode()),
-                "hooks": adapter.counts, "protocols": list(PROTOCOLS)}
+                "hooks": adapter.counts, "protocols": list(PROTOCOLS), "case_ids": list(CASE_IDS),
+                "generated_awg": generated_awg_presets(repo)}
     return tree, evidence
 
 
@@ -373,10 +447,11 @@ class Qualification:
         return {"oracle": "fresh-physical-tcp-connect-denied", "physical_route": route,
                 "probe": probe, "independent_direct_control": control}
 
-    def begin(self, protocol, upstream_port, proxy_port, cover_port, target_host, target_port, certificate, token, work):
-        require(self.current is None and protocol == PROTOCOLS[len(self.records)] and target_host == TARGET,
-                "Carrier order or original target changed")
-        self.current_root = self.root / "cases" / protocol
+    def begin(self, case_id, protocol, upstream_port, proxy_port, cover_port, target_host, target_port, certificate, token, work):
+        require(self.current is None and len(self.records) < len(CASES)
+                and (case_id, protocol) == CASES[len(self.records)] and target_host == TARGET,
+                "Case order, carrier or original target changed")
+        self.current_root = self.root / "cases" / case_id
         self.current_root.mkdir(mode=0o700)
         (self.current_root / "guard").mkdir(mode=0o700)
         self.token_path = self.current_root / "token"
@@ -385,11 +460,16 @@ class Qualification:
         self.certificate, self.target_port = certificate, target_port
         self.session = os.urandom(16).hex()
         network = "udp" if protocol in ("hysteria2", "naive-h3", "wireguard", "openvpn-udp", "amneziawg") else "tcp"
-        self.current = {"protocol": protocol, "profile_id": "tun-" + protocol, "status": "failed",
+        preset = self.plan["adaptation"]["generated_awg"]["modes"].get(case_id)
+        require((preset is not None) == (protocol == "amneziawg"), "Generated AWG case identity changed")
+        self.current = {"case_id": case_id, "protocol": protocol, "profile_id": "tun-" + case_id, "status": "failed",
+                        "tun_mtu": preset["mtu"] if preset is not None else 1280,
                         "upstream_port": upstream_port, "proxy_port": proxy_port, "cover_port": cover_port,
                         "physical_egress": [{"host": SERVER, "port": upstream_port, "network": network}],
                         "tun_https_by_phase": {}, "refused_https_exchanges": {}, "native_children": [],
                         "cleanup_errors": []}
+        if preset is not None:
+            self.current["awg_preset_source_sha256"] = self.plan["adaptation"]["generated_awg"]["source_sha256"]
         self.children, self.probes, self.client = [], [], None
         self.cleanup_attempted = False
         self.records.append(self.current)
@@ -431,6 +511,32 @@ class Qualification:
         require(protocol == self.current["protocol"] and role in (
             "server", "client", "client-invalid-uuid", "client-invalid-mlkem", "client-restored"),
             "Unexpected current carrier configuration")
+        if protocol == "amneziawg":
+            require(self.current["case_id"] in AWG_MODES and role in ("server", "client")
+                    and role not in self.current.get("applied_amnezia", {}),
+                    "Generated AWG preset lost its original case or configuration")
+            preset = self.plan["adaptation"]["generated_awg"]["modes"][self.current["case_id"]]
+            if role == "server":
+                require(isinstance(configuration.get("parameters"), dict)
+                        and set(configuration["parameters"]) == set(AWG_PARAMETER_NAMES)
+                        and configuration.get("listen_port") == self.current["upstream_port"],
+                        "Current passive AWG peer configuration changed")
+                configuration["parameters"] = dict(preset["parameters"])
+                configuration["mtu"] = preset["mtu"]
+                applied = {"parameters": dict(configuration["parameters"]), "mtu": configuration["mtu"]}
+            else:
+                endpoints = configuration.get("endpoints")
+                require(isinstance(endpoints, list) and len(endpoints) == 1
+                        and endpoints[0].get("type") == "routervpn-amneziawg"
+                        and endpoints[0].get("tag") == "selected" and endpoints[0].get("system") is False
+                        and endpoints[0].get("mtu") == 1280
+                        and isinstance(endpoints[0].get("amnezia"), dict)
+                        and set(endpoints[0]["amnezia"]) == set(AWG_PARAMETER_NAMES),
+                        "Current generated AWG client endpoint changed")
+                endpoint = endpoints[0]
+                endpoint["amnezia"], endpoint["mtu"] = dict(preset["parameters"]), preset["mtu"]
+                applied = {"parameters": dict(endpoint["amnezia"]), "mtu": endpoint["mtu"]}
+            self.current.setdefault("applied_amnezia", {})[role] = applied
         if role == "server":
             for inbound in configuration.get("inbounds", []):
                 if "listen" in inbound:
@@ -445,7 +551,7 @@ class Qualification:
         else:
             original = [{"type": "socks", "listen": "127.0.0.1", "listen_port": self.current["proxy_port"]}]
             ingress = [{"type": "tun", "tag": "tun-in", "interface_name": TUN,
-                        "address": [TUN_ADDRESS + "/30", "fd29:91::1/126"], "mtu": 1280,
+                        "address": [TUN_ADDRESS + "/30", "fd29:91::1/126"], "mtu": self.current["tun_mtu"],
                         "auto_route": True, "strict_route": True, "stack": "system",
                         "route_exclude_address": [SERVER + "/32"]}]
             if protocol in PQ_PROTOCOLS:
@@ -518,16 +624,17 @@ class Qualification:
     def tun(self):
         self.client_current()
         require(self.client is not None and self.client.poll() is None, "Original native client is not live")
+        pid = self.client.pid
         result = self.call(["ip", "-j", "-s", "link", "show", "dev", TUN], client=True, check=False)
+        self.current["last_client_tun_readback"] = {
+            "original_pid": pid, "expected_mtu": self.current["tun_mtu"], "returncode": result.returncode,
+            "stdout": result.stdout[:8192], "stderr": result.stderr[:1024]}
         if result.returncode != 0:
             raise OSError("Original native TUN is not ready")
         rows = self.q.decode(result.stdout)
         require(len(rows) == 1 and rows[0].get("ifname") == TUN and rows[0].get("link_type") == "none"
-                and rows[0].get("mtu") == 1280
+                and type(rows[0].get("mtu")) is int and rows[0]["mtu"] > 0
                 and type(rows[0].get("ifindex")) is int, "Actual kernel TUN readback differs")
-        if "UP" not in rows[0].get("flags", []):
-            raise OSError("Original native TUN is not up")
-        pid = self.client.pid
         require(self.q.namespace_identity("/proc/" + str(pid) + "/ns/net") == self.peer_identity,
                 "Actual original TUN client namespace changed")
         descriptors = []
@@ -539,8 +646,15 @@ class Qualification:
             except FileNotFoundError:
                 pass
         require(descriptors and self.client.poll() is None, "Original native process lost its kernel TUN descriptor")
-        prior = self.current.setdefault("admitted_client_tun", {}).setdefault(str(pid), rows[0]["ifindex"])
-        require(prior == rows[0]["ifindex"], "Original native TUN identity changed")
+        admitted = self.current.setdefault("admitted_client_tun", {})
+        prior = admitted.get(str(pid))
+        require(prior is None or prior == rows[0]["ifindex"], "Original native TUN identity changed")
+        if rows[0]["mtu"] != self.current["tun_mtu"]:
+            require(prior is None, "Admitted original native TUN MTU changed")
+            raise OSError("Original native TUN MTU is not configured")
+        if "UP" not in rows[0].get("flags", []):
+            raise OSError("Original native TUN is not up")
+        admitted[str(pid)] = rows[0]["ifindex"]
         return rows[0]
 
     def exchange(self, proxy_port, target_host, target_port, certificate, token, phase):
@@ -665,7 +779,7 @@ class Qualification:
                     errors.append("original-client-namespace-users")
         self.current["cleanup_joined"] = native_joined and self.holder is None and self.peer_fd is None and not self.link and not errors
         self.current["status"] = "passed" if self.current.get("measurements_passed") and self.current["cleanup_joined"] else "failed"
-        self.q.write_json(self.results / (self.current["protocol"] + ".json"), self.current)
+        self.q.write_json(self.results / (self.current["case_id"] + ".json"), self.current)
         require(self.current["cleanup_joined"], "Original carrier cleanup did not join")
         self.current, self.peer_identity = None, None
 
@@ -738,7 +852,7 @@ def runtime_worker(plan_path, expected):
     plan = q.decode(raw)
     require(os.geteuid() == 0 and digest(raw) == expected and plan.get("purpose") == "native-tun-runtime-owner"
             and plan.get("driver_sha256") == digest(q.read_file(__file__)[0])
-            and plan.get("protocols") == list(PROTOCOLS)
+            and plan.get("protocols") == list(PROTOCOLS) and plan.get("case_ids") == list(CASE_IDS)
             and (plan.get("root_budget_seconds"), plan.get("termination_grace_seconds")) == (RUN_SECONDS, UNWIND_SECONDS),
             "Original TUN runtime plan changed")
     root = Path(plan["private_root"])
@@ -765,6 +879,7 @@ def runtime_worker(plan_path, expected):
               "host_network_namespace": plan["host_net_namespace"], "host_mount_namespace": plan["host_mount_namespace"],
               "server_network_namespace": net, "server_mount_namespace": mount,
               "payload_bytes": PAYLOAD_BYTES, "external_network": False, "dynamic_library_override": False,
+              "case_ids": list(CASE_IDS),
               "status": "failed", "cleanup_errors": [], "cases": qualification.records}
     mounted = dummy = False
     run_before = q.info_record(Path("/run").lstat())
@@ -791,7 +906,7 @@ def runtime_worker(plan_path, expected):
         namespace["QUAL"] = qualification
         exec(compile(tree, str(repo / BUILDER) + "[current-ci-tun]", "exec"), namespace)
         namespace["qualify_protocols"](Path(plan["engine"]["path"]), qualification.environment(), source=None)
-        require([row["protocol"] for row in qualification.records] == list(PROTOCOLS)
+        require([(row["case_id"], row["protocol"]) for row in qualification.records] == list(CASES)
                 and all(row["status"] == "passed" for row in qualification.records), "Original TUN carrier matrix did not pass")
         require(adaptation(repo)[1] == observed, "Original generator source changed during native execution")
         for row in (plan["engine"], *plan["peers"].values()):
@@ -845,7 +960,8 @@ def root_runtime(plan_path, expected):
     handoff = q.decode(raw)
     require(digest(raw) == expected and stat.S_IMODE(info.st_mode) == 0o600
             and handoff.get("purpose") == "native-tun-qualification"
-            and handoff.get("protocols") == list(PROTOCOLS), "Original TUN handoff changed")
+            and handoff.get("protocols") == list(PROTOCOLS) and handoff.get("case_ids") == list(CASE_IDS),
+            "Original TUN handoff changed")
     output = plan_path.parent
     require(output.resolve(strict=True) == output and output.stat().st_uid == uid
             and stat.S_IMODE(output.stat().st_mode) == 0o700
@@ -905,6 +1021,7 @@ def root_runtime(plan_path, expected):
             "private_root": str(root), "stage": str(root / "owner"), "master": str(root / "owner/master.json"),
             "driver_sha256": source_map[PATH], "owner_sha256": source_map[OWNER],
             "source_map": source_map, "source_record": source_record, "protocols": list(PROTOCOLS),
+            "case_ids": list(CASE_IDS),
             "host_net_namespace": q.namespace_identity("/proc/self/ns/net"),
             "host_mount_namespace": q.namespace_identity("/proc/self/ns/mnt"),
             "engine": copies["native/sing-box-routervpn"],
@@ -1068,6 +1185,7 @@ def supervise(native, peer_output, output):
         q.write_json(output / "input.json", admission)
         handoff = {"schema": 1, "purpose": "native-tun-qualification", "source_head": ci["source_commit"],
                    "source_tree": peer["tree"]["source_tree"], "ci": ci, "protocols": list(PROTOCOLS),
+                   "case_ids": list(CASE_IDS),
                    "input_sha256": digest(q.read_file(output / "input.json")[0]),
                    "peer_index_sha256": digest(peer["raw"]["package-index.json"])}
         q.sudo_runtime(output, handoff, owner, private / PATH)
@@ -1101,7 +1219,7 @@ def verify_payload(output, commit, *, retirement_only):
     source_raw, tree_raw = read("source-map.json"), read("source-tree.json")
     source_map, tree = q.decode(source_raw), q.decode(tree_raw)
     q.verify_source_records(source_map, tree, commit)
-    for name in (PATH, PREFIX, OWNER, BUILDER, "modes/kill-switch.py", "modes/profile_id.py"):
+    for name in (PATH, PREFIX, OWNER, BUILDER, AWG_INITIALIZER, "modes/kill-switch.py", "modes/profile_id.py"):
         require(digest(q.read_file(repo / name)[0]) == source_map[name], "Current qualification source differs: " + name)
     peer_raw = {name: read("peer/" + name) for name in q.PEER_METADATA}
     peer_index, peer_plan, _, _ = q.peer_records(owner, peer_raw, source_raw, tree_raw, commit)
@@ -1125,11 +1243,13 @@ def verify_payload(output, commit, *, retirement_only):
     require(inputs["source_head"] == commit and inputs["source_tree"] == tree["source_tree"] and inputs["ci"] == ci
             and handoff == {"schema": 1, "purpose": "native-tun-qualification", "source_head": commit,
                             "source_tree": tree["source_tree"], "ci": ci, "protocols": list(PROTOCOLS),
+                            "case_ids": list(CASE_IDS),
                             "input_sha256": digest(read("input.json")), "peer_index_sha256": digest(peer_raw["package-index.json"])},
             "Original TUN input/handoff binding differs")
     require(plan["purpose"] == "native-tun-runtime-owner" and plan["source_head"] == commit
             and plan["source_tree"] == tree["source_tree"] and plan["ci"] == ci
-            and plan["protocols"] == list(PROTOCOLS) and plan["driver_sha256"] == source_map[PATH]
+            and plan["protocols"] == list(PROTOCOLS) and plan["case_ids"] == list(CASE_IDS)
+            and plan["driver_sha256"] == source_map[PATH]
             and plan["owner_sha256"] == source_map[OWNER] and plan["source_map"] == source_map
             and plan["source_record"] == tree and plan["input_sha256"] == handoff["input_sha256"]
             and plan["handoff_sha256"] == digest(read("runtime-handoff.json"))
@@ -1174,6 +1294,7 @@ def verify_payload(output, commit, *, retirement_only):
     require(qualification.get("source_head") == commit and qualification.get("source_tree") == tree["source_tree"]
             and qualification.get("ci") == ci and qualification.get("plan_sha256") == digest(plan_raw)
             and qualification.get("driver_sha256") == source_map[PATH]
+            and qualification.get("case_ids") == list(CASE_IDS)
             and qualification.get("all_original_case_owners_joined") is True
             and qualification.get("owned_interfaces_removed") is True
             and qualification.get("private_mount_restored") is True and qualification.get("cleanup_errors") == []
@@ -1183,20 +1304,23 @@ def verify_payload(output, commit, *, retirement_only):
             and qualification.get("server_mount_namespace") != plan["host_mount_namespace"],
             "Original private topology cleanup differs")
     cases = qualification["cases"]
-    require([row["protocol"] for row in cases] == list(PROTOCOLS[:len(cases)]), "Original carrier order differs")
+    require(isinstance(cases, list) and len(cases) <= len(CASES)
+            and [(row["case_id"], row["protocol"]) for row in cases] == list(CASES[:len(cases)]),
+            "Original case/carrier order differs")
     for row in cases:
         require(row.get("cleanup_joined") is True and row.get("cleanup_errors") == []
+                and row.get("profile_id") == "tun-" + row["case_id"]
                 and row.get("remaining_namespace_users") == [], "Original carrier retirement is incomplete")
         child(row["holder_join"])
         for native in row["native_children"]:
             child(native)
             require(native.get("stop_failure") is None, "Original native stop retained a failure")
-        require(q.decode(read("runtime/results/" + row["protocol"] + ".json")) == row,
+        require(q.decode(read("runtime/results/" + row["case_id"] + ".json")) == row,
                 "Raw carrier receipt changed after retirement")
     runtime_files = {"runtime-plan.json", "runtime-result.json", "root-copy.json",
                      "owner/master.json", "owner/original-compiler-start.json",
                      "owner/original-compiler.log", "owner/original-compiler-join.json", "results/qualification.json"}
-    runtime_files |= {"results/" + row["protocol"] + ".json" for row in cases}
+    runtime_files |= {"results/" + row["case_id"] + ".json" for row in cases}
     require(delivery.get("raw_receipts_unchanged") is True and delivery.get("source_head") == commit
             and set(delivery.get("files", {})) == runtime_files, "Original root delivery changed")
     for name, row in delivery["files"].items():
@@ -1235,7 +1359,7 @@ def verify_payload(output, commit, *, retirement_only):
     require(qualification.get("status") == "passed" and qualification.get("scope") == SCOPE
             and qualification.get("measurements_passed") is True and "failure" not in qualification
             and qualification.get("external_network") is False and qualification.get("dynamic_library_override") is False
-            and qualification.get("payload_bytes") == PAYLOAD_BYTES and len(cases) == len(PROTOCOLS),
+            and qualification.get("payload_bytes") == PAYLOAD_BYTES and len(cases) == len(CASES),
             "Current TUN traffic matrix did not pass")
     native = q.decode(read("native-receipt.json"))
     builder = q.load_module(repo / BUILDER, source_map[BUILDER], "routervpn_tun_readonly_manifest")
@@ -1256,6 +1380,10 @@ def verify_payload(output, commit, *, retirement_only):
                 "Fresh original HTTPS payload proof differs")
         nonces.add(probe["request_nonce"])
     denials = 0
+    generated_awg = generated_awg_presets(repo)
+    require(generated_awg["source_sha256"] == source_map[AWG_INITIALIZER]
+            and generated_awg == plan["adaptation"]["generated_awg"],
+            "Actual generated AWG preset source changed")
     for row in cases:
         ns = row["client_network_namespace"]
         require(ns not in (server, plan["host_net_namespace"]) and row["status"] == "passed"
@@ -1264,6 +1392,18 @@ def verify_payload(output, commit, *, retirement_only):
         require(type(row.get("upstream_port")) is int and 0 < row["upstream_port"] < 65536
                 and row["physical_egress"] == [{"host": SERVER, "port": row["upstream_port"], "network": network}],
                 "Actual selected physical tuple differs")
+        tun_mtu = 1280
+        if row["protocol"] == "amneziawg":
+            preset = generated_awg["modes"][row["case_id"]]
+            require(row.get("awg_preset_source_sha256") == generated_awg["source_sha256"]
+                    and row.get("applied_amnezia") == {"server": preset, "client": preset},
+                    "Actual Fast/Strong peer parameters or MTUs differ from the captured initializer")
+            tun_mtu = preset["mtu"]
+        else:
+            require("awg_preset_source_sha256" not in row and "applied_amnezia" not in row,
+                    "An unrelated carrier claimed generated AWG parameters")
+        require(type(row.get("tun_mtu")) is int and row["tun_mtu"] == tun_mtu,
+                "Original case TUN MTU differs from its generated transport")
         pq_case = row["protocol"] in PQ_PROTOCOLS
         expected_roles = {"server", "client"} | ({"cover", "client-invalid-uuid", "client-invalid-mlkem", "client-restored"} if pq_case else set())
         require(len(row["native_children"]) == len(expected_roles)
@@ -1279,7 +1419,7 @@ def verify_payload(output, commit, *, retirement_only):
             positive(phase["probe"], ns, TUN_ADDRESS)
             route, link, delta = phase["target_route"], phase["tun_link"], phase["tun_byte_delta"]
             require(route.get("dev") == TUN and route.get("dst") == TARGET and route.get("from") == TUN_ADDRESS
-                    and link.get("ifname") == TUN and link.get("link_type") == "none" and link.get("mtu") == 1280
+                    and link.get("ifname") == TUN and link.get("link_type") == "none" and link.get("mtu") == tun_mtu
                     and link.get("ifindex") in admitted.values()
                     and all(type(delta.get(key)) is int for key in ("rx", "tx"))
                     and min(delta.values()) > 0 and max(delta.values()) >= PAYLOAD_BYTES,
@@ -1318,8 +1458,9 @@ def verify_payload(output, commit, *, retirement_only):
                         and probe.get("network_namespace") == ns, "PQ readiness crossed the original namespace")
         if row["protocol"] == "naive-h3":
             require(row.get("h3_peer_udp_only") is True, "Naive H3 gained a TCP fallback")
-    require(denials == 42, "Physical denial count differs")
-    summary.update(status="passed", carrier_count=14, physical_denials=42,
+    require(denials == 3 * len(CASES), "Physical denial count differs")
+    summary.update(status="passed", case_count=len(CASES), carrier_count=len(PROTOCOLS),
+                   case_ids=list(CASE_IDS), physical_denials=denials, generated_awg=generated_awg,
                    payload_bytes_per_success=PAYLOAD_BYTES, source_policy_sha256=policy)
     return summary
 
@@ -1336,7 +1477,7 @@ def verify_output(output, commit):
                       "runtime/owner/original-compiler.log", "runtime/owner/original-compiler-join.json",
                       "runtime/results/qualification.json"}
     expected_files |= {"peer/" + name for name in q.PEER_METADATA}
-    expected_files |= {"runtime/results/" + protocol + ".json" for protocol in PROTOCOLS}
+    expected_files |= {"runtime/results/" + case_id + ".json" for case_id in CASE_IDS}
     require(set(index.get("files", {})) == expected_files
             and set(files) == expected_files | {"package-index.json", "SHA256SUMS"}
             and {name: files[name] for name in expected_files} == index["files"]

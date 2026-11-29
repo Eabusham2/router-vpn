@@ -37,6 +37,7 @@ type GUIChild struct {
 	processClosed bool
 	retiring      atomic.Bool
 	output        *guiSelfTestOutput
+	nativeOutput  bool
 }
 
 type guiAPI struct {
@@ -95,7 +96,18 @@ func LaunchGUIChildSelfTest(ctx context.Context, image *Image, build func(uint64
 	return launchGUIChildWithOutput(ctx, image, build, environment, directory, nil, true)
 }
 
+// LaunchNodeChildWithOutput captures only the already validated ordinary Node
+// command. Output uses the original anonymous pipe and Job lifetime; it grants
+// no executable, file destination or additional inherited handle authority.
+func LaunchNodeChildWithOutput(ctx context.Context, image *Image, build func(uint64) ([]string, error), environment []string, directory string) (*GUIChild, error) {
+	return launchGUIChildWithCapture(ctx, image, build, environment, directory, nil, true, true)
+}
+
 func launchGUIChildWithOutput(ctx context.Context, image *Image, build func(uint64) ([]string, error), environment []string, directory string, afterSuspended func(), capture bool) (_ *GUIChild, failure error) {
+	return launchGUIChildWithCapture(ctx, image, build, environment, directory, afterSuspended, capture, false)
+}
+
+func launchGUIChildWithCapture(ctx context.Context, image *Image, build func(uint64) ([]string, error), environment []string, directory string, afterSuspended func(), capture, nativeOutput bool) (_ *GUIChild, failure error) {
 	if ctx == nil || image == nil || build == nil || !filepath.IsAbs(directory) || strings.ContainsRune(directory, 0) {
 		return nil, errors.New("the native GUI requires its exact captured launch")
 	}
@@ -110,7 +122,7 @@ func launchGUIChildWithOutput(ctx context.Context, image *Image, build func(uint
 	if err != nil {
 		return nil, err
 	}
-	child := &GUIChild{api: api, identity: identity}
+	child := &GUIChild{api: api, identity: identity, nativeOutput: nativeOutput}
 	defer func() {
 		if failure != nil {
 			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -144,7 +156,24 @@ func launchGUIChildWithOutput(ctx context.Context, image *Image, build func(uint
 	if len(strings.Join(quoted, " ")) > 16384 {
 		return child, errors.New("the native GUI command line is unbounded")
 	}
-	if capture {
+	if nativeOutput {
+		if !capture || len(arguments) < 3 || len(arguments)%2 != 1 || arguments[0] != "routervpn-node" {
+			return child, errors.New("native output requires the original ordinary Node command")
+		}
+		runtimeDirectory := ""
+		for i := 1; i+1 < len(arguments); i += 2 {
+			if arguments[i] == "--runtime-dir" {
+				if runtimeDirectory != "" {
+					return child, errors.New("native output command repeats its runtime directory")
+				}
+				runtimeDirectory = arguments[i+1]
+			}
+		}
+		if runtimeDirectory != directory {
+			return child, errors.New("native output command changed its captured runtime directory")
+		}
+	}
+	if capture && !nativeOutput {
 		enabled := false
 		for _, value := range environment {
 			if value == "ROUTERVPN_CAPTURE_SELF_TEST_LAYOUT=1" {
@@ -168,6 +197,11 @@ func launchGUIChildWithOutput(ctx context.Context, image *Image, build func(uint
 	defer syscall.CloseHandle(nul)
 	if capture {
 		child.output = &guiSelfTestOutput{redactions: []string{directory}}
+		if nativeOutput {
+			for i := 2; i < len(arguments); i += 2 {
+				child.output.redactions = append(child.output.redactions, arguments[i])
+			}
+		}
 		for i, argument := range arguments[:len(arguments)-1] {
 			switch strings.ToLower(argument) {
 			case "-controllerpipe":
@@ -680,7 +714,7 @@ func guiSelfTestText(sample []byte) string {
 
 // guiSelfTestExcerpt retains interpreter wording after removing exact private
 // launch values and credential-shaped material. It has no independent reader
-// or output path: the original SelfTest-only pipe must already have joined.
+// or output path: the original captured pipe must already have joined.
 func guiSelfTestExcerpt(text string, private []string) (string, bool) {
 	text = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`).ReplaceAllString(text, "")
 	values := append([]string(nil), private...)
@@ -723,6 +757,20 @@ func guiSelfTestExcerpt(text string, private []string) (string, bool) {
 		}
 	}
 	return text, truncated
+}
+
+// JoinedNativeOutput observes only the original Node capture. The shared
+// formatter returns nothing until the original Job, process and reader close.
+func (child *GUIChild) JoinedNativeOutput() string {
+	if child == nil || !child.nativeOutput || !child.mu.TryLock() {
+		return ""
+	}
+	closed := child.closed
+	child.mu.Unlock()
+	if !closed {
+		return ""
+	}
+	return child.SelfTestOutput()
 }
 
 // SelfTestOutput returns a bounded sanitized interpreter excerpt, fixed

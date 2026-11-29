@@ -1204,7 +1204,9 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 	}
 	if err != nil {
 		if native != nil && native.ownedNode != nil {
-			return errors.Join(err, stopAttempt())
+			process := desktopOwnedNodeProcess(native)
+			stopErr := stopAttempt()
+			return errors.Join(err, stopErr, desktopNodeJoinedOutput(process))
 		}
 		if native != nil {
 			clearActiveDNSRuntimeConfig(a)
