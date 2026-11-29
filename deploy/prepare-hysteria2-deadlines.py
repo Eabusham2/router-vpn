@@ -190,11 +190,11 @@ def extract_verified(spec, archive, target):
     verify_tree(spec, target)
 
 
-def module_plan(vendor, go='go', env=None):
+def module_plan(vendor, go='go', env=None, *, modules=MODULES):
     plan = json.loads(subprocess.check_output([go, 'mod', 'edit', '-json'], cwd=vendor, env=env, text=True))
     if plan.get('Module', {}).get('Path') != 'github.com/sagernet/sing-box':
         raise ValueError('Expected the owned native core module')
-    for spec in MODULES:
+    for spec in modules:
         requirements = [r for r in plan.get('Require', []) if r['Path'] == spec['module']]
         if len(requirements) != 1 or requirements[0]['Version'] != spec['version']:
             raise ValueError('HY2 deadlines require the exact pinned dependency versions')
@@ -205,12 +205,12 @@ def module_plan(vendor, go='go', env=None):
             raise ValueError('Refusing an unrelated HY2 deadline replacement')
 
 
-def prepare(vendor):
+def prepare(vendor, *, modules=MODULES):
     vendor = vendor.resolve()
     if subprocess.check_output(['git', '-C', str(vendor), 'rev-parse', 'HEAD'], text=True).strip() != CORE:
         raise ValueError('HY2 deadlines require the exact disposable native core')
-    module_plan(vendor)
-    for spec in MODULES:
+    module_plan(vendor, modules=modules)
+    for spec in modules:
         target = vendor / spec['copy']
         if target.exists() or target.is_symlink():
             verify_tree(spec, target)
@@ -225,16 +225,16 @@ def prepare(vendor):
             staged.mkdir()
             extract_verified(spec, Path(info['Zip']), staged)
             staged.rename(target)
-    for spec in MODULES:
+    for spec in modules:
         subprocess.run(['go', 'mod', 'edit', '-replace=' + spec['module'] + '@' + spec['version'] + '=./' + spec['copy']], cwd=vendor, check=True)
-    verify(vendor)
+    verify(vendor, modules=modules)
     print('Prepared exact HY2 session deadlines, scoped QUIC queue admission and typed stream cleanup')
 
 
-def verify(vendor, go='go', env=None):
+def verify(vendor, go='go', env=None, *, modules=MODULES):
     vendor = vendor.resolve()
-    module_plan(vendor, go, env)
-    for spec in MODULES:
+    module_plan(vendor, go, env, modules=modules)
+    for spec in modules:
         info = json.loads(subprocess.check_output([go, 'list', '-m', '-json', spec['module']], cwd=vendor, env=env, text=True))
         replacement = info.get('Replace') or {}
         if (info.get('Version') != spec['version'] or replacement.get('Path') != './' + spec['copy'] or

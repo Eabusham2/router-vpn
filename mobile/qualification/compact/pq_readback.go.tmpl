@@ -1,0 +1,259 @@
+//go:build linux && cgo && routervpn_native_pq
+
+package mobilepq
+
+// Qualification only. The actual packet endpoint supplies IpcGet while holding
+// its original lifecycle lock. This helper acquires no device or transport.
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/netip"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/awgpolicy"
+)
+
+type QualificationPQSource struct {
+	Mode, Tag, PeerPublicKey, PrivateKeySHA256 string
+	MTU int
+	Expected map[string][]string
+	AWGParameters map[string]string
+}
+
+type QualificationPQReadback struct {
+	source QualificationPQSource
+	owner, immutable, parameters, key, endpoint string
+	seen map[string]bool
+	sequence, epoch uint64
+	adopted, applied, observed int64
+	received, sent, seconds, nanos uint64
+	bad bool
+}
+type qualificationPQUAPI struct {
+	key, immutable, endpoint string
+	received, sent, seconds, nanos uint64
+}
+
+var qualificationPQID = regexp.MustCompile(`\A[A-Za-z0-9_-]{1,64}\z`)
+var qualificationPQField = regexp.MustCompile(`\A[a-z0-9_]{1,64}\z`)
+var qualificationPQReadbackError = errors.New("original native PQ readback changed")
+
+func qualificationPQHex(value string) bool {
+	raw, err := hex.DecodeString(value)
+	if err != nil || len(raw) != 32 || hex.EncodeToString(raw) != value {
+		clear(raw)
+		return false
+	}
+	clear(raw)
+	return true
+}
+func qualificationPQDigest(raw []byte) string {
+	value := sha256.Sum256(raw)
+	return hex.EncodeToString(value[:])
+}
+func qualificationPQUint(value string, bits int) (uint64, bool) {
+	n, err := strconv.ParseUint(value, 10, bits)
+	return n, err == nil && strconv.FormatUint(n, 10) == value
+}
+func qualificationPQSame(left, right []string) bool {
+	if len(left) != len(right) { return false }
+	a, b := append([]string(nil), left...), append([]string(nil), right...)
+	sort.Strings(a); sort.Strings(b)
+	for i := range a { if a[i] != b[i] { return false } }
+	return true
+}
+func NewQualificationPQReadback(source QualificationPQSource) (*QualificationPQReadback, error) {
+	if (source.Mode != "wg-pq" && source.Mode != "awg2-pq") ||
+		!qualificationPQID.MatchString(source.Tag) || !qualificationPQHex(source.PeerPublicKey) ||
+		source.PeerPublicKey == strings.Repeat("0", 64) || !qualificationPQHex(source.PrivateKeySHA256) ||
+		source.MTU < 1280 || source.MTU > 1500 || len(source.Expected) < 2 || len(source.Expected) > 4 {
+		return nil, qualificationPQReadbackError
+	}
+	copySource := source
+	copySource.Expected = make(map[string][]string, len(source.Expected))
+	for key, values := range source.Expected {
+		if len(values) == 0 || len(values) > 32 { return nil, qualificationPQReadbackError }
+		seen := map[string]bool{}
+		for _, value := range values {
+			if seen[value] { return nil, qualificationPQReadbackError }
+			seen[value] = true
+			switch key {
+			case "allowed_ip":
+				prefix, err := netip.ParsePrefix(value)
+				if err != nil || prefix.Masked().String() != value { return nil, qualificationPQReadbackError }
+			case "persistent_keepalive_interval", "listen_port":
+				if _, ok := qualificationPQUint(value, 16); !ok || len(values) != 1 { return nil, qualificationPQReadbackError }
+			case "endpoint":
+				remote, err := netip.ParseAddrPort(value)
+				if err != nil || remote.String() != value || remote.Port() == 0 ||
+					remote.Addr().IsUnspecified() || len(values) != 1 { return nil, qualificationPQReadbackError }
+			default:
+				return nil, qualificationPQReadbackError
+			}
+		}
+		copySource.Expected[key] = append([]string(nil), values...)
+	}
+	if len(copySource.Expected["allowed_ip"]) == 0 || len(copySource.Expected["persistent_keepalive_interval"]) != 1 {
+		return nil, qualificationPQReadbackError
+	}
+	copySource.AWGParameters = map[string]string{}
+	parameters := ""
+	if source.Mode == "awg2-pq" {
+		for key, value := range source.AWGParameters { copySource.AWGParameters[key] = value }
+		canonical, err := awgpolicy.ParametersUAPI(copySource.AWGParameters)
+		if err != nil { return nil, qualificationPQReadbackError }
+		parameters = qualificationPQDigest([]byte(canonical))
+	} else if len(source.AWGParameters) != 0 {
+		return nil, qualificationPQReadbackError
+	}
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil { return nil, err }
+	return &QualificationPQReadback{source: copySource, owner: hex.EncodeToString(nonce[:]),
+		parameters: parameters, seen: map[string]bool{}}, nil
+}
+func (r *QualificationPQReadback) Owner() string {
+	if r == nil { return "" }
+	return r.owner
+}
+func (r *QualificationPQReadback) reject() error {
+	if r != nil { r.bad = true }
+	return qualificationPQReadbackError
+}
+func (r *QualificationPQReadback) parse(raw string) (qualificationPQUAPI, error) {
+	var out qualificationPQUAPI
+	if r == nil || r.bad || len(raw) == 0 || len(raw) > 32768 || !strings.HasSuffix(raw, "\n") {
+		return out, r.reject()
+	}
+	fields := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(raw, "\n"), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || !qualificationPQField.MatchString(key) || value == "" || len(value) > 1024 ||
+			strings.ContainsAny(value, "\r\n\x00") || key == "private_key_sha256" ||
+			len(fields[key]) > 0 && key != "allowed_ip" || len(fields[key]) >= 32 {
+			return out, r.reject()
+		}
+		fields[key] = append(fields[key], value)
+	}
+	one := func(key string) string {
+		if len(fields[key]) != 1 { return "" }
+		return fields[key][0]
+	}
+	if one("protocol_version") != "1" { return out, r.reject() }
+	private, err := hex.DecodeString(one("private_key"))
+	if err != nil || len(private) != 32 || hex.EncodeToString(private) != one("private_key") ||
+		qualificationPQDigest(private) != r.source.PrivateKeySHA256 {
+		clear(private)
+		return out, r.reject()
+	}
+	clear(private)
+	delete(fields, "private_key")
+	fields["private_key_sha256"] = []string{r.source.PrivateKeySHA256}
+	if one("public_key") != r.source.PeerPublicKey { return out, r.reject() }
+	psk, err := hex.DecodeString(one("preshared_key"))
+	if err != nil || len(psk) != 32 || hex.EncodeToString(psk) != one("preshared_key") ||
+		one("preshared_key") == strings.Repeat("0", 64) {
+		clear(psk)
+		return out, r.reject()
+	}
+	out.key = qualificationPQDigest(psk)
+	clear(psk)
+	delete(fields, "preshared_key")
+	// Both pinned UAPI implementations omit listen_port when it is zero.
+	if len(fields["listen_port"]) == 0 { fields["listen_port"] = []string{"0"} }
+	// AWG also omits its zero keepalive range; pinned WG emits the zero.
+	if r.source.Mode == "awg2-pq" && len(fields["persistent_keepalive_interval"]) == 0 {
+		fields["persistent_keepalive_interval"] = []string{"0"}
+	}
+	out.endpoint = one("endpoint")
+	if out.endpoint != "" {
+		remote, err := netip.ParseAddrPort(out.endpoint)
+		if err != nil || remote.String() != out.endpoint || remote.Port() == 0 || remote.Addr().IsUnspecified() {
+			return out, r.reject()
+		}
+	}
+	if r.endpoint != "" && out.endpoint != r.endpoint { return out, r.reject() }
+	for key, expected := range r.source.Expected {
+		if !qualificationPQSame(fields[key], expected) { return out, r.reject() }
+	}
+	for key, expected := range r.source.AWGParameters {
+		// The pinned native IpcGet omits only zero padding/count values.
+		if len(fields[key]) == 0 && expected == "0" &&
+			(key == "jc" || key == "jmin" || key == "jmax" || key == "s1" || key == "s2" || key == "s3" || key == "s4") {
+			fields[key] = []string{"0"}
+		}
+		if one(key) != expected { return out, r.reject() }
+	}
+	if _, ok := qualificationPQUint(one("listen_port"), 16); !ok { return out, r.reject() }
+	read := func(key string) (uint64, bool) { return qualificationPQUint(one(key), 64) }
+	var ok bool
+	if out.received, ok = read("rx_bytes"); !ok { return out, r.reject() }
+	if out.sent, ok = read("tx_bytes"); !ok { return out, r.reject() }
+	if out.seconds, ok = read("last_handshake_time_sec"); !ok { return out, r.reject() }
+	if out.nanos, ok = read("last_handshake_time_nsec"); !ok || out.nanos >= 1000000000 ||
+		out.seconds == 0 && out.nanos != 0 { return out, r.reject() }
+	if out.received < r.received || out.sent < r.sent || out.seconds < r.seconds ||
+		out.seconds == r.seconds && out.nanos < r.nanos { return out, r.reject() }
+	var lines []string
+	for key, values := range fields {
+		switch key {
+		case "endpoint", "last_handshake_time_sec", "last_handshake_time_nsec", "rx_bytes", "tx_bytes":
+			continue
+		}
+		for _, value := range values { lines = append(lines, key+"="+value) }
+	}
+	sort.Strings(lines)
+	out.immutable = qualificationPQDigest([]byte(strings.Join(lines, "\n")+"\n"))
+	if r.immutable != "" && r.immutable != out.immutable { return out, r.reject() }
+	return out, nil
+}
+func (r *QualificationPQReadback) Applied(raw, expectedPSKSHA256 string, appliedAt time.Time) error {
+	actual, err := r.parse(raw)
+	at := appliedAt.UnixNano()
+	if err != nil || !qualificationPQHex(expectedPSKSHA256) || actual.key != expectedPSKSHA256 ||
+		at <= 0 || at < r.applied || r.sequence >= 4096 {
+		return r.reject()
+	}
+	if r.key != actual.key {
+		if r.seen[actual.key] || len(r.seen) >= 8 { return r.reject() }
+		r.seen[actual.key] = true
+		r.epoch++
+		r.key, r.adopted = actual.key, at
+	}
+	r.sequence++
+	r.applied = at
+	if actual.endpoint != "" { r.endpoint = actual.endpoint }
+	r.received, r.sent, r.seconds, r.nanos = actual.received, actual.sent, actual.seconds, actual.nanos
+	return nil
+}
+func (r *QualificationPQReadback) Snapshot(raw string, actualMTU int, observedAt time.Time) (map[string]any, error) {
+	actual, err := r.parse(raw)
+	at := observedAt.UnixNano()
+	if err != nil || r.epoch == 0 || actual.key != r.key || actualMTU != r.source.MTU ||
+		at < r.applied || at < r.observed || observedAt.Unix() < 0 ||
+		actual.seconds > uint64(observedAt.Unix()) ||
+		actual.seconds == uint64(observedAt.Unix()) && actual.nanos > uint64(observedAt.Nanosecond()) {
+		return nil, r.reject()
+	}
+	if r.immutable == "" { r.immutable = actual.immutable }
+	if actual.endpoint != "" { r.endpoint = actual.endpoint }
+	endpointBinding := "unlearned"
+	if len(r.source.Expected["endpoint"]) == 1 { endpointBinding = "captured" } else if r.endpoint != "" { endpointBinding = "learned" }
+	r.observed = at
+	r.received, r.sent, r.seconds, r.nanos = actual.received, actual.sent, actual.seconds, actual.nanos
+	out := map[string]any{"schema": 1, "owner": r.owner, "base_mode": r.source.Mode, "tag": r.source.Tag,
+		"peer_public_key": r.source.PeerPublicKey, "psk_sha256": r.key,
+		"apply_sequence": r.sequence, "key_epoch": r.epoch,
+		"key_adopted_at_unix_nano": r.adopted, "last_apply_at_unix_nano": r.applied,
+		"observed_at_unix_nano": r.observed, "last_handshake_time_sec": r.seconds,
+		"last_handshake_time_nsec": r.nanos, "received_bytes": r.received, "sent_bytes": r.sent,
+		"mtu": actualMTU, "immutable_device_sha256": r.immutable,
+		"peer_endpoint": r.endpoint, "endpoint_binding": endpointBinding}
+	if r.source.Mode == "awg2-pq" { out["parameters_sha256"] = r.parameters }
+	return out, nil
+}

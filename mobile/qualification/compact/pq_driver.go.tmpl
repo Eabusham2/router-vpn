@@ -1,0 +1,377 @@
+//go:build linux && cgo && routervpn_native_pq && with_gvisor && with_wireguard && with_quic
+
+package main
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	AP "github.com/sagernet/sing-box/experimental/libbox/routervpn/awgpolicy"
+	"github.com/sagernet/sing-box/protocol/routervpnamnezia"
+)
+
+var compactPQModes = []string{"wg-pq", "awg2-pq", "max-quic-wg", "max-quic-awg", "max-tls-wg", "max-tls-awg"}
+
+type compactPQPreset struct {
+	Parameters map[string]string
+	MTU int
+	SourceSHA256 string
+}
+type compactPQFixtureInputs struct {
+	Sources map[string]string
+	AWG map[string]compactPQPreset
+}
+
+func compactPQParameterDigest(parameters map[string]string) (string, error) {
+	raw, err := AP.ParametersUAPI(parameters)
+	if err != nil { return "", err }
+	return qCompactMAXDigest([]byte(raw)), nil
+}
+
+type compactPQClose struct {
+	name string
+	close func(context.Context) error
+	retired func(context.Context) (map[string]any, error)
+}
+
+// The enclosing phase calls this fixed six-mode body only after the old
+// eighteen append and three complete cases and their original child group join.
+func compactRunPQRow(parent context.Context, tools *compactPQTools, mode string, inputs compactPQFixtureInputs) (receipt map[string]any, failure error) {
+	if parent == nil || parent.Err() != nil || tools == nil || tools.Namespace() == nil { return nil, compactNativeError }
+	deadline, bounded := parent.Deadline()
+	if !bounded || time.Until(deadline) < 570*time.Second { return nil, compactNativeError }
+	base, outer, generated := qCompactMAXModes(mode)
+	if base == "" { return nil, compactNativeError }
+	row, endRow := context.WithTimeout(parent, 570*time.Second)
+	defer endRow()
+	ctx, endWork := context.WithTimeout(row, 540*time.Second)
+	defer endWork()
+	started := time.Now()
+	receipt = map[string]any{"schema": 1, "case": "complete-"+mode, "mode": mode,
+		"status": "failed", "work_budget_seconds": 540, "unwind_budget_seconds": 30,
+		"started_at_unix_nano": started.UnixNano()}
+	ports := &compactPorts{}
+	owners := []compactPQClose{{"physical-ports", func(call context.Context) error {
+		if ports.active { return ports.change(call, false) }; return nil
+	}, func(call context.Context) (map[string]any, error) {
+		actual, _, err := compactReadPorts(call)
+		if err != nil || ports.active || len(actual["tcp_ports"]) != 0 || len(actual["udp_ports"]) != 0 {
+			return nil, errors.Join(err, compactNativeError)
+		}
+		return map[string]any{"original_elements_removed": true, "tcp": ports.tcp, "udp": ports.udp}, nil
+	}}}
+	add := func(name string, close func(context.Context) error, retired func(context.Context) (map[string]any, error)) {
+		owners = append(owners, compactPQClose{name, close, retired})
+	}
+	var namespace os.FileInfo
+	var baseline string
+	var observe *compactPQObservation
+	defer func() {
+		unwind, finish := context.WithTimeout(row, 30*time.Second)
+		defer finish()
+		if failure != nil && observe != nil {
+			if actual, err := observe.snapshot(unwind); err == nil { receipt["failure_snapshot"] = actual.receipt() }
+		}
+		var cleanupFailure error
+		cleanup := make([]map[string]any, 0, len(owners))
+		for i := len(owners)-1; i >= 0; i-- {
+			owned := owners[i]
+			record := map[string]any{"owner": owned.name}
+			if owned.name == "rosenpass-keys" && cleanupFailure != nil {
+				record["original_close_returned"], record["retained_for_original_outer_join"] = false, true
+				record["close_error"] = "original native or reference user retirement is unproved"
+				cleanup = append(cleanup, record)
+				continue
+			}
+			err := owned.close(unwind)
+			record["original_close_returned"] = true
+			if err != nil { record["close_error"] = err.Error(); cleanupFailure = errors.Join(cleanupFailure, err) }
+			if owned.retired != nil {
+				actual, retiredErr := owned.retired(unwind)
+				if actual != nil { record["retirement"] = actual }
+				if retiredErr != nil { record["retirement_error"] = retiredErr.Error(); cleanupFailure = errors.Join(cleanupFailure, retiredErr) }
+			}
+			cleanup = append(cleanup, record)
+		}
+		receipt["cleanup"] = cleanup
+		network, networkErr := compactNetwork(unwind)
+		current, namespaceErr := os.Stat("/proc/self/ns/net")
+		restored := networkErr == nil && namespaceErr == nil && baseline != "" && network == baseline &&
+			namespace != nil && os.SameFile(namespace, current) && !ports.active
+		receipt["network_restored"], receipt["original_namespace_unchanged"] = restored, namespaceErr == nil && namespace != nil && os.SameFile(namespace, current)
+		if !restored { cleanupFailure = errors.Join(cleanupFailure, networkErr, namespaceErr, compactNativeError) }
+		receipt["all_original_row_owners_joined"] = cleanupFailure == nil
+		failure = errors.Join(failure, cleanupFailure)
+		receipt["finished_at_unix_nano"] = time.Now().UnixNano()
+		if failure == nil && receipt["measurements_passed"] == true {
+			receipt["status"] = "passed"
+		} else {
+			if failure != nil { receipt["failure"] = failure.Error() }
+		}
+	}()
+	var err error
+	namespace, err = tools.Namespace().Stat()
+	if err != nil { return receipt, err }
+	baseline, err = compactNetwork(ctx)
+	if err != nil { return receipt, err }
+	// The phase owner has removed only its captured original public alias.
+	// Keeping the old alias here would let an application bypass the TUN.
+	devices, err := net.Interfaces()
+	if err != nil { return receipt, err }
+	for _, device := range devices {
+		addresses, err := device.Addrs()
+		if err != nil { return receipt, err }
+		for _, address := range addresses {
+			prefix, err := netip.ParsePrefix(address.String())
+			if err != nil || prefix.Addr() == netip.MustParseAddr("1.1.1.1") { return receipt, compactNativeError }
+		}
+	}
+	parameters, mtu := map[string]string(nil), 1280
+	if base == "awg2-pq" {
+		presetName := "awg2-pq"
+		if outer != "" { presetName = "awg2-strong" }
+		preset, exists := inputs.AWG[presetName]
+		if !exists || !compactPQHex(preset.SourceSHA256) ||
+			preset.SourceSHA256 != inputs.Sources["server/init/noninteractive.sh"] || preset.MTU < 1280 || preset.MTU > 1500 {
+			return receipt, compactNativeError
+		}
+		parameters, mtu = map[string]string{}, preset.MTU
+		for key, value := range preset.Parameters { parameters[key] = value }
+		digest, err := compactPQParameterDigest(parameters)
+		if err != nil { return receipt, err }
+		receipt["generated_awg"] = map[string]any{"mode": presetName, "source_sha256": preset.SourceSHA256,
+			"parameters_sha256": digest, "parameters": parameters, "mtu": mtu}
+	}
+	directory, err := tools.NewDirectory(ctx, "row-"+mode)
+	if err != nil { return receipt, err }
+	keys, err := compactPQGenerateKeys(ctx, tools, tools.Namespace())
+	if keys != nil { add("rosenpass-keys", keys.CloseContext, nil) }
+	if err != nil { return receipt, err }
+	receipt["original_key_generation"] = keys.Receipt()
+	clientPrivate, err := compactKey()
+	if err != nil { return receipt, err }
+	defer clear(clientPrivate[:])
+	serverPrivate, err := compactKey()
+	if err != nil { return receipt, err }
+	defer clear(serverPrivate[:])
+	initial, err := compactKey()
+	if err != nil { return receipt, err }
+	defer clear(initial[:])
+	clientKey, err := ecdh.X25519().NewPrivateKey(clientPrivate[:])
+	if err != nil { return receipt, err }
+	serverKey, err := ecdh.X25519().NewPrivateKey(serverPrivate[:])
+	if err != nil { return receipt, err }
+	var clientPublic, serverPublic [32]byte
+	copy(clientPublic[:], clientKey.PublicKey().Bytes()); copy(serverPublic[:], serverKey.PublicKey().Bytes())
+	if clientPublic == serverPublic { return receipt, compactNativeError }
+	certificate, trust, err := compactCertificateForDNS([]string{"localhost", "routervpn-smoke.invalid"})
+	if err != nil { return receipt, err }
+	target, err := compactOpenPQTLSTarget(ctx, certificate, trust)
+	if target != nil { add("tls-target", target.CloseContext, target.Retired) }
+	if err != nil { return receipt, err }
+	dns, err := compactDNSPeer()
+	if dns != nil {
+		add("literal-dns-boundary", dns.CloseContext, func(call context.Context) (map[string]any, error) {
+			if call.Err() != nil || !compactDone(dns.done) || dns.err != nil || dns.requests.Load() != 0 { return nil, compactNativeError }
+			return map[string]any{"original_socket_joined": true, "requests": dns.requests.Load()}, nil
+		})
+	}
+	if err != nil { return receipt, err }
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "10.79.0.1:0")
+	if err != nil { return receipt, err }
+	var api *compactHTTP
+	add("private-api", func(call context.Context) error {
+		if api != nil { return api.CloseContext(call) }; return listener.Close()
+	}, func(call context.Context) (map[string]any, error) {
+		if call.Err() != nil || api == nil || !compactDone(api.done) { return nil, compactNativeError }
+		actual := api.snapshot()
+		if actual["bad"] != false || actual["open_connections"] != 0 { return nil, compactNativeError }
+		return actual, nil
+	})
+	token, err := compactNonce()
+	if err != nil { return receipt, err }
+	address, clientAddress := netip.MustParseAddr(generated), netip.MustParseAddr("10.77.0.2")
+	if base == "awg2-pq" { clientAddress = netip.MustParseAddr("10.78.0.2") }
+	layers := []*compactMAXLayer{}
+	var peer compactPQPacketPeer
+	if base == "wg-pq" {
+		layer, err := compactOpenMAXLayer(ctx, row, "base-wg", 0, "", certificate,
+			[]netip.AddrPort{netip.MustParseAddrPort("1.1.1.1:443")}, clientAddress, target.address)
+		if layer != nil { add("base-router", layer.CloseContext, layer.Retirement); layers = append(layers, layer) }
+		if err != nil { return receipt, err }
+		actual, err := routervpnamnezia.QualificationNewPQWireGuardPeer(row, "pq-peer", serverPrivate, clientPublic, initial,
+			address, clientAddress, mtu, layer.peer.handler)
+		if actual != nil {
+			peer = actual
+			add("original-packet-peer", actual.CloseContext, func(call context.Context) (map[string]any, error) { return actual.Retired(call, actual.Owner()) })
+		}
+		if err != nil { return receipt, err }
+	} else {
+		actual, err := compactNewPQAWGPeer(ctx, tools, tools.Namespace(), "pq-peer", serverPrivate, clientPublic, initial,
+			address, clientAddress, mtu, parameters, 30091, target.address)
+		if actual != nil {
+			peer = actual
+			add("original-packet-peer", actual.CloseContext, func(call context.Context) (map[string]any, error) { return actual.Retired(call, actual.Owner()) })
+		}
+		if err != nil { return receipt, err }
+	}
+	if peer == nil || peer.PublicKey() != hex.EncodeToString(serverPublic[:]) || peer.ListenPort() == 0 ||
+		peer.ListenPort() >= 30092 && peer.ListenPort() <= 30097 { return receipt, compactNativeError }
+	initialPeer, err := peer.Snapshot(ctx, peer.Owner())
+	if err != nil || initialPeer["psk_sha256"] != qCompactMAXDigest(initial[:]) || initialPeer["owner"] != peer.Owner() {
+		return receipt, errors.Join(err, compactNativeError)
+	}
+	receipt["initial_server"] = initialPeer
+	rpAddress := "198.19.101.1"
+	if outer != "" { rpAddress = "10.79.0.1" }
+	rpEndpoint := netip.AddrPortFrom(netip.MustParseAddr(rpAddress), 30092)
+	rp, err := compactPQStartRosenpass(ctx, tools, tools.Namespace(), keys, rpEndpoint, 2)
+	if rp != nil { add("original-rosenpass-peer", rp.CloseContext, rp.Retired) }
+	if err != nil { return receipt, err }
+	spec := qCompactMAXSpec{ID: "complete-"+mode, Mode: mode, PhysicalHost: "198.19.100.1",
+		API: "http://"+listener.Addr().String(), APIToken: token, ClientAddress: clientAddress.String(),
+		DNSHost: "10.80.0.1", DNSPort: uint16(dns.conn.LocalAddr().(*net.UDPAddr).Port),
+		BasePort: peer.ListenPort(), RPPort: 30092, MTU: mtu, ClientPrivate: clientPrivate, PeerPublic: serverPublic,
+		AWG: parameters, PQSecret: keys.ClientSecret, PQPublic: keys.ClientPublic, PQPeer: keys.ServerPublic}
+	external := []*compactPQChild{}
+	if outer != "" {
+		spec.OuterPort, spec.MiddlePort, spec.LocalRelayPort = 30094, 30093, 30095
+		password, err := compactKey()
+		if err != nil { return receipt, err }
+		spec.SSPassword = base64.StdEncoding.EncodeToString(password[:]); clear(password[:])
+		ss, err := compactOpenMAXLayer(ctx, row, "middle-ss", spec.MiddlePort, spec.SSPassword, certificate,
+			[]netip.AddrPort{netip.AddrPortFrom(netip.MustParseAddr("10.79.0.1"), spec.BasePort),
+				netip.AddrPortFrom(netip.MustParseAddr("10.79.0.1"), spec.RPPort)}, netip.Addr{}, netip.AddrPort{})
+		if ss != nil { add("original-ss-middle", ss.CloseContext, ss.Retirement); layers = append(layers, ss) }
+		if err != nil { return receipt, err }
+		if outer == "hysteria2" {
+			password, err := compactNonce()
+			if err != nil { return receipt, err }
+			spec.HY2Password, spec.TLSCertificatePEM = password, string(trust)
+			layer, err := compactOpenMAXLayer(ctx, row, "outer-hy2", spec.OuterPort, password, certificate,
+				[]netip.AddrPort{netip.AddrPortFrom(netip.MustParseAddr("10.79.0.1"), spec.MiddlePort)}, netip.Addr{}, netip.AddrPort{})
+			if layer != nil { add("original-hy2-outer", layer.CloseContext, layer.Retirement); layers = append(layers, layer) }
+			if err != nil { return receipt, err }
+		} else {
+			for path, want := range qCompactMAXTLSGeneratorSources() {
+				if inputs.Sources[path] != want { return receipt, compactNativeError }
+			}
+			var outputs []string
+			var commands []map[string]any
+			for _, command := range []string{"x25519", "vlessenc", "uuid"} {
+				call, cancel := context.WithTimeout(ctx, 10*time.Second)
+				raw, joined, err := tools.Run(call, "xray", []string{command}, tools.Namespace())
+				cancel()
+				if err != nil { clear(raw); return receipt, err }
+				outputs = append(outputs, string(raw)); clear(raw)
+				commands = append(commands, joined)
+			}
+			short, err := compactNonce()
+			if err != nil { return receipt, err }
+			pathNonce, err := compactNonce()
+			if err != nil { return receipt, err }
+			coverAddress := netip.MustParseAddrPort("127.0.0.1:30097")
+			fixture, err := qCompactMAXTLSInputs(outputs[0], outputs[1], outputs[2], short[:16], pathNonce[:32],
+				spec.PhysicalHost, "198.19.101.1", spec.OuterPort, 30096,
+				netip.AddrPortFrom(netip.MustParseAddr("10.79.0.1"), spec.MiddlePort), coverAddress)
+			outputs = nil
+			if err != nil { return receipt, err }
+			var chain []byte
+			for _, der := range certificate.Certificate { chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})...) }
+			private, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
+			if err != nil { return receipt, err }
+			privatePEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}); clear(private)
+			certPath, keyPath, serverPath := filepath.Join(directory, "cover.pem"), filepath.Join(directory, "cover.key"), filepath.Join(directory, "outer.json")
+			files := map[string]map[string]any{}
+			for _, item := range []struct { path string; data []byte }{{certPath, chain}, {keyPath, privatePEM}, {serverPath, []byte(fixture.server)}} {
+				actual, err := tools.WriteFile(ctx, item.path, item.data)
+				clear(item.data)
+				if err != nil { return receipt, err }
+				files[filepath.Base(item.path)] = actual
+			}
+			cover, err := tools.Start(ctx, "awg", []string{"cover-pq", coverAddress.String(), certPath, keyPath}, tools.Namespace())
+			if cover != nil {
+				add("original-cover", func(call context.Context) error {
+					inputErr := cover.CloseInput()
+					_, waitErr := cover.Wait(call)
+					closeErr := cover.CloseContext(call)
+					return errors.Join(inputErr, waitErr, closeErr)
+				}, cover.Wait)
+				external = append(external, cover)
+			}
+			if err != nil { return receipt, err }
+			ready, err := cover.ReadLine(ctx)
+			if err != nil || string(ready) != "Native HTTP2 smoke cover ready\n" { return receipt, errors.Join(err, compactNativeError) }
+			xray, err := tools.Start(ctx, "xray", []string{"run", "-c", serverPath}, tools.Namespace())
+			if xray != nil { add("original-xray-outer", xray.CloseContext, xray.Wait); external = append(external, xray) }
+			if err != nil { return receipt, err }
+			spec.TLSOuterJSON = fixture.client
+			receipt["original_xray"] = map[string]any{"key_commands": commands, "key_output_sha256": fixture.keyOutputSHA256,
+				"generator_sources": qCompactMAXTLSGeneratorSources(), "generator_sources_sha256": fixture.sourceSHA256,
+				"server_sha256": qCompactMAXDigest([]byte(fixture.server)), "client_sha256": qCompactMAXDigest([]byte(fixture.client)),
+				"ss_udp_target": fixture.middle, "physical_target": netip.AddrPortFrom(netip.MustParseAddr(spec.PhysicalHost), spec.OuterPort).String(),
+				"cover": fixture.cover, "input_files": files}
+		}
+	}
+	source, err := qCompactMAXSource(spec)
+	clear(spec.ClientPrivate[:]); spec.PQSecret = nil; spec.SSPassword, spec.HY2Password, spec.TLSOuterJSON = "", "", ""
+	if err != nil { return receipt, err }
+	api = compactAPI(listener, &qCompactNodePair{id: source.spec.ID, mode: mode, nodeID: source.nodeID, api: source.spec.API, token: token}, nil)
+	if outer == "" { ports.udp = []int{int(source.spec.BasePort), int(source.spec.RPPort)} } else if outer == "hysteria2" {
+		ports.udp = []int{int(source.spec.OuterPort)}
+	} else { ports.tcp = []int{int(source.spec.OuterPort)} }
+	sort.Ints(ports.tcp); sort.Ints(ports.udp)
+	if err := ports.change(ctx, true); err != nil { return receipt, err }
+	guard, err := compactOpenPQGuard(ctx, tools.Namespace(), source)
+	if guard != nil { add("original-layer-guard", guard.CloseContext, guard.Retired) }
+	if err != nil { return receipt, err }
+	native, err := compactOpenMAXNative(ctx, row, source)
+	if native != nil {
+		add("original-complete-client", native.CloseContext, func(call context.Context) (map[string]any, error) {
+			actual, err := native.Retirement(call)
+			if err != nil { return actual, err }
+			return actual, compactPQNativeRetired(actual, native.token)
+		})
+	}
+	if err != nil { return receipt, err }
+	observe, err = compactPQObservationFor(native, peer, rp, guard, target, layers, external,
+		hex.EncodeToString(clientPublic[:]), qCompactMAXDigest(initial[:]))
+	if err != nil { return receipt, err }
+	first, err := observe.await(ctx, nil)
+	if err != nil { return receipt, err }
+	firstProof, firstAfter, err := observe.positive(ctx, first)
+	receipt["first_key"] = firstProof
+	if err != nil { return receipt, err }
+	controls := []string{"base"}
+	if outer != "" { controls = []string{"outer", "ss", "base"} }
+	losses := make([]map[string]any, 0, len(controls))
+	receipt["layer_loss"] = losses
+	for _, role := range controls {
+		actual, err := observe.loss(ctx, role)
+		losses = append(losses, actual); receipt["layer_loss"] = losses
+		if err != nil { return receipt, err }
+	}
+	second, err := observe.await(ctx, firstAfter)
+	if err != nil { return receipt, err }
+	secondProof, _, err := observe.positive(ctx, second)
+	receipt["second_key"], receipt["original_key_events"] = secondProof, observe.events
+	if err != nil { return receipt, err }
+	receipt["source"] = map[string]any{"source_sha256": source.source, "config_sha256": source.config,
+		"launch_sha256": qCompactMAXDigest([]byte(source.launch)), "pairing_sha256": source.pairing,
+		"node_id": source.nodeID, "pq_client_identity": source.pqIdentity, "mode": mode, "physical_egress": source.physical}
+	receipt["measurement_finished_at_unix_nano"] = time.Now().UnixNano()
+	receipt["measurements_passed"] = true
+	return receipt, nil
+}
+

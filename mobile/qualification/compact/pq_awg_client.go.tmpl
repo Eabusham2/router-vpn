@@ -1,0 +1,209 @@
+//go:build linux && cgo && routervpn_native_pq
+
+package routervpnamnezia
+
+// Private qualification observations run under the existing endpoint life lock.
+// The hooks record the original return path and never change its result.
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	awg "github.com/amnezia-vpn/amneziawg-go/v3/device"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilepq"
+	N "github.com/sagernet/sing/common/network"
+)
+
+var qualificationAWGPQError = errors.New("original qualification AWG owner changed")
+
+type qualificationAWGPQ struct {
+	endpoint *Endpoint
+	stack *nativeTun
+	bind *peerBind
+	dialer N.Dialer
+	context context.Context
+	device *awg.Device
+	readback *mobilepq.QualificationPQReadback
+	tag, staged string
+	public [32]byte
+	addresses []netip.Prefix
+	remote netip.AddrPort
+	mtu, padding int
+	connection net.Conn
+	generation uint64
+	bad bool
+}
+
+func qualificationAWGHash(raw []byte) string {
+	value := sha256.Sum256(raw)
+	return hex.EncodeToString(value[:])
+}
+func (e *Endpoint) qualificationPQAccess(ctx context.Context) error {
+	if e == nil || ctx == nil || ctx.Err() != nil { return qualificationAWGPQError }
+	if _, bounded := ctx.Deadline(); !bounded { return qualificationAWGPQError }
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		if e.life.TryLock() {
+			if ctx.Err() != nil { e.life.Unlock(); return ctx.Err() }
+			return nil
+		}
+		select {
+		case <-ctx.Done(): return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+func (e *Endpoint) RouterVPNQualificationPQBind() (string, error) {
+	if e == nil || !e.life.TryLock() { return "", qualificationAWGPQError }
+	defer e.life.Unlock()
+	if e.qualificationPQ != nil || e.closed || e.started.Load() || e.device != nil ||
+		e.ctx == nil || e.ctx.Err() != nil || e.stack == nil || e.bind == nil ||
+		reflect.TypeOf(e.ctx) == nil || !reflect.TypeOf(e.ctx).Comparable() ||
+		reflect.TypeOf(e.bind.dialer) == nil || !reflect.TypeOf(e.bind.dialer).Comparable() ||
+		e.runtime.UAPI == "" || len(e.runtime.UAPI) > 32768 {
+		return "", qualificationAWGPQError
+	}
+	fields := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(e.runtime.UAPI, "\n"), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || value == "" || len(fields[key]) > 0 && key != "allowed_ip" {
+			return "", qualificationAWGPQError
+		}
+		fields[key] = append(fields[key], value)
+	}
+	one := func(key string) string {
+		if len(fields[key]) != 1 { return "" }
+		return fields[key][0]
+	}
+	parameters := map[string]string{}
+	for _, key := range []string{"jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4"} {
+		parameters[key] = one(key)
+	}
+	for key := range fields {
+		switch key {
+		case "private_key", "public_key", "preshared_key", "endpoint", "allowed_ip",
+			"persistent_keepalive_interval", "replace_peers":
+		default:
+			if _, ok := parameters[key]; !ok { return "", qualificationAWGPQError }
+		}
+	}
+	if one("replace_peers") != "true" || one("public_key") != hex.EncodeToString(e.runtime.PeerPublic[:]) ||
+		one("endpoint") != e.runtime.Remote.String() { return "", qualificationAWGPQError }
+	var private awg.NoisePrivateKey
+	if private.FromHex(one("private_key")) != nil { return "", qualificationAWGPQError }
+	privateDigest := qualificationAWGHash(private[:])
+	clear(private[:])
+	readback, err := mobilepq.NewQualificationPQReadback(mobilepq.QualificationPQSource{
+		Mode: "awg2-pq", Tag: e.Tag(), PeerPublicKey: hex.EncodeToString(e.runtime.PeerPublic[:]),
+		PrivateKeySHA256: privateDigest, MTU: e.runtime.MTU, AWGParameters: parameters,
+		Expected: map[string][]string{"allowed_ip": fields["allowed_ip"],
+			"persistent_keepalive_interval": fields["persistent_keepalive_interval"],
+			"endpoint": fields["endpoint"], "listen_port": {"0"}}})
+	if err != nil { return "", qualificationAWGPQError }
+	e.qualificationPQ = &qualificationAWGPQ{endpoint: e, stack: e.stack, bind: e.bind,
+		dialer: e.bind.dialer, context: e.ctx, readback: readback, tag: e.Tag(),
+		public: e.runtime.PeerPublic, addresses: append([]netip.Prefix(nil), e.runtime.Addresses...),
+		remote: e.runtime.Remote, mtu: e.runtime.MTU, padding: e.runtime.TransportPadding}
+	return readback.Owner(), nil
+}
+func (e *Endpoint) qualificationPQSame(r *qualificationAWGPQ) bool {
+	return e != nil && r != nil && e.qualificationPQ == r && r.endpoint == e &&
+		e.stack == r.stack && e.bind == r.bind && e.ctx == r.context && e.Tag() == r.tag &&
+		e.bind.dialer == r.dialer && e.bind.target == r.remote &&
+		e.runtime.PeerPublic == r.public && e.runtime.Remote == r.remote &&
+		e.runtime.MTU == r.mtu && e.runtime.TransportPadding == r.padding &&
+		slices.Equal(e.runtime.Addresses, r.addresses)
+}
+func (e *Endpoint) qualificationPQStaged(key []byte) {
+	r := e.qualificationPQ
+	if r == nil { return }
+	if !e.qualificationPQSame(r) || e.device != nil || r.device != nil ||
+		e.started.Load() || e.closed || e.ctx.Err() != nil || len(key) != 32 {
+		r.bad = true
+		return
+	}
+	r.staged = qualificationAWGHash(key)
+}
+func (e *Endpoint) qualificationPQCreated(device *awg.Device) {
+	at := time.Now()
+	r := e.qualificationPQ
+	if r == nil { return }
+	if !e.qualificationPQSame(r) || device == nil || r.device != nil || e.device != nil ||
+		e.closed || e.ctx.Err() != nil || r.staged == "" {
+		r.bad = true
+		return
+	}
+	r.device = device
+	raw, err := device.IpcGet()
+	if err != nil || r.readback.Applied(raw, r.staged, at) != nil { r.bad = true }
+}
+func (e *Endpoint) qualificationPQApplied(key []byte) {
+	at := time.Now()
+	r := e.qualificationPQ
+	if r == nil { return }
+	if !e.qualificationPQSame(r) || e.device == nil || e.device != r.device ||
+		e.closed || e.ctx.Err() != nil || len(key) != 32 {
+		r.bad = true
+		return
+	}
+	raw, err := e.device.IpcGet()
+	if err != nil || r.readback.Applied(raw, qualificationAWGHash(key), at) != nil { r.bad = true }
+}
+func (e *Endpoint) qualificationPQBindCurrent(r *qualificationAWGPQ) bool {
+	r.bind.mu.Lock()
+	defer r.bind.mu.Unlock()
+	if r.bind.conn == nil || r.bind.cancel == nil || r.bind.ctx.Err() != nil ||
+		reflect.TypeOf(r.bind.conn) == nil || !reflect.TypeOf(r.bind.conn).Comparable() {
+		return false
+	}
+	if r.connection == nil { r.connection, r.generation = r.bind.conn, r.bind.generation }
+	return r.connection == r.bind.conn && r.generation == r.bind.generation
+}
+func (e *Endpoint) RouterVPNQualificationPQSnapshot(ctx context.Context, owner string) (map[string]any, error) {
+	if err := e.qualificationPQAccess(ctx); err != nil { return nil, err }
+	defer e.life.Unlock()
+	r := e.qualificationPQ
+	if !e.qualificationPQSame(r) || r.bad || owner != r.readback.Owner() ||
+		ctx.Err() != nil || e.ctx.Err() != nil || e.closed || !e.started.Load() ||
+		e.device == nil || r.device != e.device || !e.qualificationPQBindCurrent(r) {
+		return nil, qualificationAWGPQError
+	}
+	select { case <-r.device.Wait(): r.bad = true; return nil, qualificationAWGPQError; default: }
+	mtu, err := r.stack.MTU()
+	if err != nil { r.bad = true; return nil, qualificationAWGPQError }
+	raw, err := r.device.IpcGet()
+	if err != nil { r.bad = true; return nil, qualificationAWGPQError }
+	value, err := r.readback.Snapshot(raw, mtu, time.Now())
+	if err != nil || ctx.Err() != nil || e.ctx.Err() != nil || !e.qualificationPQSame(r) ||
+		!e.qualificationPQBindCurrent(r) { r.bad = true; return nil, qualificationAWGPQError }
+	select { case <-r.device.Wait(): r.bad = true; return nil, qualificationAWGPQError; default: }
+	return value, nil
+}
+func (e *Endpoint) RouterVPNQualificationPQRetired(ctx context.Context, owner string) (map[string]any, error) {
+	if err := e.qualificationPQAccess(ctx); err != nil { return nil, err }
+	defer e.life.Unlock()
+	r := e.qualificationPQ
+	if !e.qualificationPQSame(r) || owner != r.readback.Owner() || ctx.Err() != nil ||
+		!e.closed || e.started.Load() || e.ctx.Err() == nil || e.device != nil || r.device == nil {
+		return nil, qualificationAWGPQError
+	}
+	select { case <-r.device.Wait(): default: return nil, qualificationAWGPQError }
+	select { case <-r.stack.done: default: return nil, qualificationAWGPQError }
+	// Actual AWG Close joins nativeTun.Close, including its original pumps,
+	// before closing this captured device's Wait channel.
+	r.bind.mu.Lock()
+	bindClosed := r.bind.conn == nil && r.bind.cancel == nil
+	r.bind.mu.Unlock()
+	if !bindClosed { return nil, qualificationAWGPQError }
+	return map[string]any{"schema": 1, "owner": r.readback.Owner(), "base_mode": "awg2-pq", "tag": r.tag,
+		"device_wait_closed": true, "endpoint_closed": true, "original_identity_unchanged": true,
+		"stack_closed": true, "bind_closed": true, "observation_failed": r.bad}, nil
+}

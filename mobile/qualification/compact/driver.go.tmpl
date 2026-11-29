@@ -330,6 +330,38 @@ func compactPeerEvidence(ctx context.Context, peers []*compactPeer) ([]map[strin
 	}
 	return out, nil
 }
+// Record only existing original owners after a failed startup. This passive
+// readback neither retries a proof nor supplies a measurement/retirement pass.
+func compactStartupFailure(ctx context.Context, spec compactCase, round int, native *compactNativeOwner, peers []*compactPeer, agent *compactAgent) {
+	record := map[string]any{"schema": 1, "purpose": "compact-original-startup-failure",
+		"case": spec.Name, "round": round, "phase": "original-prefix-start"}
+	actual, err := compactPeerEvidence(ctx, peers)
+	record["peer_readback_failed"] = err != nil
+	if err == nil {
+		record["peers"] = actual
+	}
+	rejected := make([]int64, len(peers))
+	for i, peer := range peers {
+		if peer != nil && peer.handler != nil {
+			rejected[i] = peer.handler.rejected.Load()
+		}
+	}
+	record["packet_handler_rejections"] = rejected
+	if agent != nil && agent.http != nil {
+		record["entry_api"] = agent.http.snapshot()
+	}
+	if native != nil {
+		record["source_sha256"], record["config_sha256"], record["capture_sha256"] = native.source, native.config, native.capture
+		record["original_native_current"] = native.current(ctx) == nil
+	}
+	raw, encodeErr := json.Marshal(record)
+	if encodeErr == nil && len(raw) <= 65536 {
+		fmt.Fprintln(os.Stderr, "compact-original-startup-failure "+string(raw))
+	} else {
+		fmt.Fprintln(os.Stderr, "compact-original-startup-failure: original scalar readback unavailable")
+	}
+}
+
 func compactPeerDelta(before, after []map[string]any, used int) error {
 	if len(before) != len(after) {
 		return compactNativeError
@@ -723,6 +755,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			return nil, err
 		}
 		if err = native.runtime.StartContext(operation); err != nil {
+			compactStartupFailure(operation, spec, round, native, peers, agent)
 			finish()
 			return nil, err
 		}

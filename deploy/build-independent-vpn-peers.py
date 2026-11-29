@@ -225,10 +225,12 @@ def read_owned(path):
     return raw, before
 
 
-def metadata(argv, cwd, env):
+def metadata(argv, cwd, env, *, timeout=30):
+    if not isinstance(timeout, (int, float)) or not 0 < timeout <= 30:
+        raise ValueError("Original metadata command budget differs")
     result = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            timeout=30, check=True)
+                            timeout=timeout, check=True)
     return result.stdout
 
 
@@ -388,6 +390,187 @@ def load_builder(repo):
     spec.loader.exec_module(module)
     return module
 
+def rosenpass_reference_source(repo, builder):
+    path = repo / "server/rosenpass/Dockerfile"
+    lines = path.read_text().splitlines()
+    match = re.fullmatch(r"FROM (ghcr\.io/rosenpass/rosenpass:sha-([0-9a-f]{7})) AS rosenpass", lines[0] if lines else "")
+    revision = builder.PQ.REVISION
+    if not match or not re.fullmatch(r"[0-9a-f]{40}", revision) or match[2] != revision[:7]:
+        raise ValueError("The shipping Rosenpass reference image does not match the native protocol revision")
+    return {"image": match[1], "revision": revision, "platform": "linux/amd64",
+            "version": "rosenpass 0.3.0-dev",
+            "source_files": {str(p.relative_to(repo)): digest(p) for p in
+                             (path, repo / "deploy/build-desktop-pq.py")}}
+
+
+def acquire_rosenpass_reference(plan, repo, work, stage, builder, deadline):
+    # The existing compiler root owns these bounded commands. The original
+    # source image is copied from a never-started container; no new compiler,
+    # container runtime, reference daemon or host VPN is launched here.
+    expected = rosenpass_reference_source(repo, builder)
+    if expected != plan["rosenpass_reference"]:
+        raise ValueError("The captured Rosenpass reference source changed")
+    found = shutil.which("docker")
+    if not found:
+        raise ValueError("The original reference-image acquisition tool is unavailable")
+    docker = Path(found).resolve(strict=True)
+    docker_sha = digest(docker)
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH")}
+    commands = []
+    def invoke(args, *, cleanup=False):
+        # Three original inspect/remove/list commands can each consume 30s.
+        # Keep their 95s reserve before admitting another acquisition command.
+        reserve = 5 if cleanup else 95
+        if digest(docker) != docker_sha:
+            raise ValueError("Reference acquisition lost its original tool")
+        remaining = deadline-time.monotonic()
+        if remaining <= reserve:
+            raise ValueError("Reference acquisition lost its original cleanup reserve")
+        timeout = min(30, remaining-reserve)
+        started_command = time.monotonic()
+        raw = metadata([str(docker), *args], work, env, timeout=timeout)
+        if len(raw) > 1 << 20:
+            raise ValueError("Original reference metadata exceeded its bound")
+        commands.append({"argv": args, "exit_code": 0, "command_joined": True,
+                         "timeout_seconds": timeout, "elapsed_seconds": time.monotonic()-started_command,
+                         "stdout_bytes": len(raw), "stdout_sha256": hashlib.sha256(raw).hexdigest()})
+        return raw
+    contexts = json.loads(invoke(["context", "inspect"]))
+    if len(contexts) != 1:
+        raise ValueError("The original local Docker context is ambiguous")
+    endpoint = contexts[0].get("Endpoints", {}).get("docker", {}).get("Host", "")
+    if not endpoint.startswith("unix:///"):
+        raise ValueError("Reference acquisition requires its actual local Docker socket")
+    socket_path = Path(endpoint.removeprefix("unix://"))
+    socket_info = socket_path.stat()
+    if not stat.S_ISSOCK(socket_info.st_mode):
+        raise ValueError("The original reference Docker socket is unavailable")
+    def command(args, *, cleanup=False):
+        if not os.path.samestat(socket_path.stat(), socket_info):
+            raise ValueError("The original reference Docker socket changed")
+        return invoke(["--host", endpoint, *args], cleanup=cleanup)
+    version = json.loads(command(["version", "--format", "{{json .}}"]))
+    server = version.get("Server") or {}
+    if server.get("Os") != "linux" or server.get("Arch") != "amd64":
+        raise ValueError("The original reference Docker server has a different platform")
+    command(["pull", "--platform", "linux/amd64", expected["image"]])
+    images = json.loads(command(["image", "inspect", expected["image"]]))
+    if len(images) != 1:
+        raise ValueError("The original reference image is ambiguous")
+    image = images[0]
+    image_id = image.get("Id", "")
+    labels = (image.get("Config") or {}).get("Labels") or {}
+    digests = image.get("RepoDigests") or []
+    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+            or image.get("Os") != "linux" or image.get("Architecture") != "amd64"
+            or labels.get("org.opencontainers.image.revision") != expected["revision"]
+            or labels.get("org.opencontainers.image.source") != "https://github.com/rosenpass/rosenpass"
+            or not any(re.fullmatch(r"ghcr\.io/rosenpass/rosenpass@sha256:[0-9a-f]{64}", v) for v in digests)):
+        raise ValueError("The actual reference image does not bind the pinned Rosenpass source")
+    cidfile = work / "original-rosenpass-container-id"
+    target = work / "reference-rosenpass"
+    if cidfile.exists() or cidfile.is_symlink() or target.exists() or target.is_symlink():
+        raise ValueError("The original reference output is not fresh")
+    container, removed, inspected = "", False, None
+    def original_container():
+        raw, _ = read_owned(cidfile)
+        value = raw.decode("ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", value) or container and container != value:
+            raise ValueError("The original reference container ID changed")
+        return value
+    def inspect_original(value, *, cleanup=False):
+        rows = json.loads(command(["container", "inspect", value], cleanup=cleanup))
+        if len(rows) != 1:
+            raise ValueError("The original reference container is ambiguous")
+        row = rows[0]
+        state, host = row.get("State") or {}, row.get("HostConfig") or {}
+        if (row.get("Id") != value or row.get("Image") != image_id
+                or row.get("Path") != "/usr/local/bin/rosenpass" or row.get("Args") != ["--version"]
+                or state.get("Status") != "created" or state.get("Running") is not False
+                or state.get("Pid") != 0 or host.get("NetworkMode") != "none"
+                or host.get("ReadonlyRootfs") is not True):
+            raise ValueError("The original reference container was not retained unstarted")
+        return row
+    try:
+        returned = command(["create", "--cidfile", str(cidfile), "--platform", "linux/amd64",
+                            "--network", "none", "--read-only", "--cap-drop", "ALL",
+                            "--entrypoint", "/usr/local/bin/rosenpass", image_id, "--version"]).decode("ascii").strip()
+        container = original_container()
+        if returned != container:
+            raise ValueError("The original reference create result changed")
+        inspected = inspect_original(container)
+        command(["cp", container + ":/usr/local/bin/rosenpass", str(target)])
+        raw, info = read_owned(target)
+        if (not info.st_mode & 0o100 or len(raw) < 64 or raw[:7] != b"\x7fELF\x02\x01\x01"
+                or int.from_bytes(raw[18:20], "little") != 62):
+            raise ValueError("The copied original reference is not a Linux AMD64 executable")
+        inspect_original(container)
+    finally:
+        # The cidfile is the original create command's exclusive receipt,
+        # including when that command raised before returning stdout.
+        if cidfile.exists():
+            container = original_container()
+            inspect_original(container, cleanup=True)
+            returned = command(["rm", container], cleanup=True).decode("ascii").strip()
+            if returned != container or command(["ps", "-a", "--no-trunc", "--filter", "id="+container,
+                                                  "--format", "{{.ID}}"], cleanup=True).strip():
+                raise ValueError("The original unstarted reference container did not retire")
+            removed = True
+    if not removed or inspected is None or digest(target) != hashlib.sha256(raw).hexdigest():
+        raise ValueError("Original reference acquisition or copied identity did not complete")
+    # This is the same upstream --version read used by installed SMART.
+    # It is inside the original compiler group and does not start a peer.
+    remaining = deadline-time.monotonic()
+    if remaining <= 5:
+        raise ValueError("Reference version read lost its original bounded reserve")
+    actual_version = metadata([str(target), "--version"], work, env,
+                              timeout=min(30, remaining-5)).decode("utf-8").strip()
+    if actual_version != expected["version"]:
+        raise ValueError("The copied original reference CLI version differs")
+    if rosenpass_reference_source(repo, builder) != expected or digest(target) != hashlib.sha256(raw).hexdigest():
+        raise ValueError("The original reference source or executable changed")
+    record = {"schema": 1, "status": "passed", "phase": "reference-acquisition",
+              "new_compilation": False, "runtime_qualified": False,
+              "binary_path": str(target), "binary_bytes": len(raw), "binary_sha256": digest(target),
+              "source": expected, "image_id": image_id, "repository_digests": sorted(digests),
+              "image_revision": labels["org.opencontainers.image.revision"],
+              "image_source": labels["org.opencontainers.image.source"],
+              "container_id": container, "container_never_started": True, "container_removed": True,
+              "actual_version": actual_version, "version_command_joined": True,
+              "docker": {"path": str(docker), "sha256": docker_sha, "version": version,
+                         "endpoint": endpoint, "socket": identity(socket_info)},
+              "commands": commands, "original_root_join_required": True}
+    validate_rosenpass_reference_record(plan, record)
+    write_new(stage / "rosenpass-acquisition.json", record)
+    return record
+
+
+def validate_rosenpass_reference_record(plan, record):
+    source = plan["rosenpass_reference"]
+    if (record.get("schema") != 1 or record.get("status") != "passed"
+            or record.get("phase") != "reference-acquisition" or record.get("new_compilation") is not False
+            or record.get("runtime_qualified") is not False or record.get("source") != source
+            or record.get("binary_path") != str(Path(plan["work"]) / "reference-rosenpass")
+            or record.get("image_revision") != source["revision"]
+            or record.get("image_source") != "https://github.com/rosenpass/rosenpass"
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", record.get("image_id", ""))
+            or not re.fullmatch(r"[0-9a-f]{64}", record.get("container_id", ""))
+            or not any(re.fullmatch(r"ghcr\.io/rosenpass/rosenpass@sha256:[0-9a-f]{64}", v)
+                       for v in record.get("repository_digests", []))
+            or record.get("actual_version") != source["version"]
+            or any(record.get(key) is not True for key in
+                   ("container_never_started", "container_removed", "version_command_joined",
+                    "original_root_join_required"))
+            or len(record.get("commands", [])) < 10
+            or any(row.get("command_joined") is not True or row.get("exit_code") != 0
+                   or type(row.get("timeout_seconds")) not in (int, float)
+                   or not 0 < row["timeout_seconds"] <= 30
+                   or type(row.get("elapsed_seconds")) not in (int, float) or row["elapsed_seconds"] < 0
+                   for row in record["commands"])):
+        raise ValueError("Original pinned reference acquisition did not close")
+
+
 def compile_peers(plan_path, plan_sha256):
     plan_path = Path(plan_path)
     if digest(plan_path) != plan_sha256:
@@ -421,7 +604,9 @@ def compile_peers(plan_path, plan_sha256):
             or builder.POLICY.XRAY.XRAY_PIN != plan["xray_pin"]
             or builder.digest() != plan["builder_policy_sha256"]
             or checked_policy_sources(builder, repo, source_map) != plan["xray_policy_sources"]
-            or builder.XRAY_SERVER.digest() != plan["xray_server_policy_sha256"]):
+            or builder.XRAY_SERVER.digest() != plan["xray_server_policy_sha256"]
+            or builder.awg_peer_readback_inputs()[1] != plan["awg_readback_inputs"]
+            or rosenpass_reference_source(repo, builder) != plan["rosenpass_reference"]):
         raise ValueError("Current shipping peer policy differs")
     env = os.environ.copy()
     work.mkdir(mode=0o700)
@@ -439,12 +624,15 @@ def compile_peers(plan_path, plan_sha256):
             "binary_bytes": awg.stat().st_size, "binary_sha256": digest(awg),
             "helper_source_sha256": hashlib.sha256(builder.AWG_SMOKE_PEER.encode()).hexdigest(),
             "adapter_sha256": digest(repo / "mobile/amnezia/tun.go.tmpl"),
+            "readback_inputs": builder.awg_peer_readback_inputs(core)[1],
             "builder_sha256": digest(repo / "deploy/build-native-runtime.py"),
             "core_pin": builder.PIN, "toolchain": builder.TOOLCHAIN,
             "prepared_go_mod_sha256": digest(core / "go.mod"),
             "prepared_go_sum_sha256": digest(core / "go.sum"),
         }
-        if awg_record["helper_source_sha256"] != plan["awg_helper_sha256"] or awg_record["adapter_sha256"] != plan["awg_adapter_sha256"]:
+        if (awg_record["helper_source_sha256"] != plan["awg_helper_sha256"]
+                or awg_record["adapter_sha256"] != plan["awg_adapter_sha256"]
+                or awg_record["readback_inputs"] != plan["awg_readback_inputs"]):
             raise ValueError("actual AWG helper or adapter differs")
         verify_source()
         write_new(stage / "awg-compilation.json", awg_record)
@@ -471,12 +659,16 @@ def compile_peers(plan_path, plan_sha256):
                 raise ValueError("new peer output ownership differs")
         verify_source()
         write_new(stage / "xray-compilation.json", xray_record)
+        acquire_rosenpass_reference(plan, repo, work, stage, builder,
+                                   started + plan["compiler_budget_seconds"] - 15)
+        verify_source()
         write_new(stage / "compiler-result.json", {
             "schema": 1, "status": "passed", "phase": "compilation",
             "elapsed_seconds": time.monotonic() - started,
             "plan_sha256": digest(plan_path), "source_commit": plan["source_commit"],
             "awg_receipt_sha256": digest(stage / "awg-compilation.json"),
             "xray_receipt_sha256": digest(stage / "xray-compilation.json"),
+            "rosenpass_receipt_sha256": digest(stage / "rosenpass-acquisition.json"),
             "runtime_qualified": False, "original_root_join_required": True,
         })
         print(json.dumps({"phase": "compilation", "status": "passed", "runtime_qualified": False}))
@@ -529,27 +721,34 @@ def deliver_binaries(output, plan, result):
     destination = output / "bin"
     destination.mkdir(mode=0o700)
     binaries = {}
-    for label, filename in (("awg", "passive-native-peer"), ("xray", "reference-xray")):
-        receipt_path = stage / (label + "-compilation.json")
+    for label, filename in (("awg", "passive-native-peer"), ("xray", "reference-xray"),
+                            ("rosenpass", "reference-rosenpass")):
+        receipt_path = stage / (label + ("-acquisition.json" if label == "rosenpass" else "-compilation.json"))
         receipt = json.loads(receipt_path.read_text())
-        if (digest(receipt_path) != result[label + "_receipt_sha256"]
-                or receipt.get("phase") != "compilation"
-                or receipt.get("new_compilation") is not True
-                or receipt.get("runtime_qualified") is not False
-                or receipt.get("builder_sha256") != plan["builder_sha256"]
-                or receipt.get("toolchain") != plan["toolchain"]
-                or receipt.get("binary_path") != str(work / filename)):
-            raise ValueError("Original peer compilation receipt differs")
-        if label == "awg":
-            if (receipt["helper_source_sha256"] != plan["awg_helper_sha256"]
-                    or receipt["adapter_sha256"] != plan["awg_adapter_sha256"]
-                    or receipt["core_pin"] != plan["core_pin"]):
-                raise ValueError("Original AWG recipe binding differs")
-        elif (receipt.get("status") != "passed"
-                or receipt["xray_pin"] != plan["xray_pin"]
-                or receipt["server_policy_sha256"] != plan["xray_server_policy_sha256"]
-                or receipt["policy_sources"] != plan["xray_policy_sources"]):
-            raise ValueError("Original Xray recipe binding differs")
+        if label == "rosenpass":
+            if digest(receipt_path) != result["rosenpass_receipt_sha256"]:
+                raise ValueError("Original reference acquisition receipt changed")
+            validate_rosenpass_reference_record(plan, receipt)
+        else:
+            if (digest(receipt_path) != result[label + "_receipt_sha256"]
+                    or receipt.get("phase") != "compilation"
+                    or receipt.get("new_compilation") is not True
+                    or receipt.get("runtime_qualified") is not False
+                    or receipt.get("builder_sha256") != plan["builder_sha256"]
+                    or receipt.get("toolchain") != plan["toolchain"]
+                    or receipt.get("binary_path") != str(work / filename)):
+                raise ValueError("Original peer compilation receipt differs")
+            if label == "awg":
+                if (receipt["helper_source_sha256"] != plan["awg_helper_sha256"]
+                        or receipt["adapter_sha256"] != plan["awg_adapter_sha256"]
+                        or receipt["readback_inputs"] != plan["awg_readback_inputs"]
+                        or receipt["core_pin"] != plan["core_pin"]):
+                    raise ValueError("Original AWG recipe binding differs")
+            elif (receipt.get("status") != "passed"
+                    or receipt["xray_pin"] != plan["xray_pin"]
+                    or receipt["server_policy_sha256"] != plan["xray_server_policy_sha256"]
+                    or receipt["policy_sources"] != plan["xray_policy_sources"]):
+                raise ValueError("Original Xray recipe binding differs")
         raw, info = read_owned(work / filename)
         if (not info.st_mode & 0o100 or not raw
                 or len(raw) != receipt["binary_bytes"]
@@ -587,7 +786,8 @@ def seal_package(output, plan, binaries):
                 "evidence/original-compiler-start.json", "evidence/original-compiler.log",
                 "evidence/original-compiler-join.json", "evidence/compiler-result.json",
                 "evidence/awg-compilation.json", "evidence/xray-compilation.json",
-                "bin/passive-native-peer", "bin/reference-xray"}
+                "evidence/rosenpass-acquisition.json",
+                "bin/passive-native-peer", "bin/reference-xray", "bin/reference-rosenpass"}
     if set(files) != required:
         raise ValueError("The accepted peer payload does not have its exact member set")
     index = {
@@ -715,6 +915,8 @@ def supervise(output):
             "builder_policy_sha256": builder.digest(),
             "awg_helper_sha256": hashlib.sha256(builder.AWG_SMOKE_PEER.encode()).hexdigest(),
             "awg_adapter_sha256": digest(source / "mobile/amnezia/tun.go.tmpl"),
+            "awg_readback_inputs": builder.awg_peer_readback_inputs()[1],
+            "rosenpass_reference": rosenpass_reference_source(source, builder),
             "core_pin": builder.PIN, "xray_pin": builder.POLICY.XRAY.XRAY_PIN,
             "xray_server_policy_sha256": builder.XRAY_SERVER.digest(),
             "xray_policy_sources": policy_sources, "toolchain": builder.TOOLCHAIN,

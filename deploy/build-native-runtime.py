@@ -412,6 +412,76 @@ def reuse(directory, target, policy=None, env=None, metadata_reader=None):
     return receipt
 
 
+def qualification_pq_sources(core=None):
+    records = {}
+    for name, target in POLICY.PQ.COPIES.items():
+        raw = regular(ROOT/name, MAX_LICENSE)
+        projected = POLICY.PQ.C_TAG+raw if target.endswith('.c') else raw
+        if core is not None and regular(Path(core)/target, MAX_LICENSE) != projected:
+            raise ValueError('Original native PQ factory source changed before capture')
+        records[name] = {**payload(raw), 'target': target,
+                         'projected_sha256': hashlib.sha256(projected).hexdigest()}
+    return records
+
+
+def verify_qualification_pq(directory, native, policy):
+    """Read the original build's private link input; this grants no runtime pass."""
+    directory, native = Path(directory), Path(native)
+    if (directory.is_symlink() or not directory.is_dir()
+            or set(p.name for p in directory.iterdir()) != {'link', 'QUALIFICATION-PQ.json'}):
+        raise ValueError('Original private native PQ input is unavailable')
+    receipt = PQ.verify(directory/'link', 'linux/amd64')
+    native_receipt = regular(native/'NATIVE-RUNTIME.json', 32768)
+    record = json.loads(native_receipt, object_pairs_hook=unique_object)
+    if record.get('target') != 'linux/amd64' or record.get('policy_sha256') != policy:
+        raise ValueError('Private PQ input lost its original native engine')
+    expected = {'schema': 1, 'purpose': 'native-pq-qualification-link-input',
+                'target': 'linux/amd64', 'policy_sha256': policy,
+                'native_binary': payload(regular(native/binary_name('linux/amd64'), MAX_BINARY)),
+                'native_receipt': payload(native_receipt), 'pq': receipt,
+                'factory_sources': qualification_pq_sources()}
+    actual = json.loads(regular(directory/'QUALIFICATION-PQ.json', 16384),
+                        object_pairs_hook=unique_object)
+    if actual != expected or actual['native_binary'] != {
+            'size': record.get('size'), 'sha256': record.get('sha256')}:
+        raise ValueError('Private native PQ link input changed source or build identity')
+    return actual
+
+
+def capture_qualification_pq(directory, pq, native, source, policy, original_receipt):
+    """Preserve this build's already-linked archive outside every app bundle."""
+    directory, pq, native = Path(directory), Path(pq), Path(native)
+    if directory.exists() and (directory.is_symlink() or not directory.is_dir()
+                               or any(directory.iterdir())):
+        raise ValueError('Unowned private native PQ capture destination')
+    if PQ.verify(pq, 'linux/amd64') != original_receipt:
+        raise ValueError('Original native PQ archive changed after the engine build')
+    sources = qualification_pq_sources(source)
+    native_receipt = regular(native/'NATIVE-RUNTIME.json', 32768)
+    record = {'schema': 1, 'purpose': 'native-pq-qualification-link-input',
+              'target': 'linux/amd64', 'policy_sha256': policy,
+              'native_binary': payload(regular(native/binary_name('linux/amd64'), MAX_BINARY)),
+              'native_receipt': payload(native_receipt), 'pq': original_receipt,
+              'factory_sources': sources}
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.native-pq-input-', dir=directory.parent) as temporary:
+        stage = Path(temporary)/'input'
+        stage.mkdir(mode=0o700)
+        (stage/'link').mkdir(mode=0o700)
+        for name in ('libroutervpn_rosenpass.a', 'DESKTOP-PQ.json'):
+            shutil.copyfile(pq/name, stage/'link'/name)
+            (stage/'link'/name).chmod(0o600)
+        (stage/'QUALIFICATION-PQ.json').write_bytes(
+            (json.dumps(record, sort_keys=True, indent=2)+'\n').encode('utf-8'))
+        (stage/'QUALIFICATION-PQ.json').chmod(0o600)
+        if verify_qualification_pq(stage, native, policy) != record:
+            raise ValueError('Private native PQ capture readback changed')
+        if directory.exists():
+            directory.rmdir()
+        os.replace(stage, directory)
+    return record
+
+
 def checkout(path, repository, revision):
     run(['git', 'init', path])
     # Keep pinned upstream blobs identical on Windows too. The application's
@@ -482,6 +552,40 @@ def prepare_native_sources(source, xray, env):
     POLICY.AMNEZIA.verify(source)
 
 
+def awg_peer_readback_inputs(source=None):
+    """Project one qualification parser into the existing passive peer build."""
+    path = ROOT/'mobile/qualification/compact/pq_readback.go.tmpl'
+    raw = path.read_bytes()
+    boundary = b'//go:build linux && cgo && routervpn_native_pq\n\npackage mobilepq\n'
+    if path.is_symlink() or not raw.startswith(boundary) or not raw.endswith(b'\n') or len(raw) > 65536:
+        raise ValueError('Qualification readback source boundary changed')
+    projected = b'package main\n'+raw[len(boundary):]
+    policies = {}
+    prepared = None if source is None else Path(source)/'experimental/libbox/routervpn/awgpolicy'
+    paths = [p for p in POLICY.AMNEZIA.policy_inputs() if p.parent.name == 'awgpolicy']
+    if not paths or prepared is not None and {p.name for p in prepared.glob('*.go')} != {p.name for p in paths}:
+        raise ValueError('Prepared AWG policy source set differs')
+    for original in paths:
+        data = original.read_bytes()
+        expected = POLICY.AMNEZIA.OBSERVATION.rewrite(data)
+        for package in POLICY.AMNEZIA.POLICY_PACKAGES:
+            expected = expected.replace(('"router-vpn/internal/'+package+'"').encode(),
+                ('"github.com/sagernet/sing-box/experimental/libbox/routervpn/'+package+'"').encode())
+        if b'"router-vpn/internal/' in expected or original.is_symlink():
+            raise ValueError('Qualification AWG policy import closure differs')
+        if prepared is not None:
+            target = prepared/original.name
+            if target.is_symlink() or not target.is_file() or target.read_bytes() != expected:
+                raise ValueError('Actual prepared AWG policy differs from the shipping source')
+        policies[original.relative_to(ROOT).as_posix()] = {
+            'source_sha256': hashlib.sha256(data).hexdigest(),
+            'prepared_sha256': hashlib.sha256(expected).hexdigest()}
+    return projected, {'schema': 1, 'source': path.relative_to(ROOT).as_posix(),
+                       'source_sha256': hashlib.sha256(raw).hexdigest(),
+                       'projected_sha256': hashlib.sha256(projected).hexdigest(),
+                       'policy_sources': policies}
+
+
 def build_awg_smoke_peer(destination, env, source=None):
     """Compile a disposable passive peer; never add a listener to the client."""
     if run(['go', 'env', 'GOVERSION'], env=env) != TOOLCHAIN:
@@ -511,13 +615,17 @@ def build_awg_smoke_peer(destination, env, source=None):
     package = b'package routervpnamnezia\n'
     if not adapter.startswith(package):
         raise ValueError('Native AWG adapter package boundary changed')
+    readback, readback_inputs = awg_peer_readback_inputs(source)
     with tempfile.TemporaryDirectory(prefix='routervpn-awg-smoke-', dir=source/'cmd') as generated:
         generated = Path(generated)
         (generated/'tun.go').write_bytes(b'package main\n'+adapter[len(package):])
         (generated/'main.go').write_text(AWG_SMOKE_PEER, encoding='utf-8')
+        (generated/'readback.go').write_bytes(readback)
         run(['go', 'build', '-mod=readonly', '-trimpath', '-buildvcs=false',
              '-tags=with_wireguard,with_gvisor', '-ldflags=-s -w -buildid= -checklinkname=0',
              '-o', destination, './cmd/'+generated.name], cwd=source, env=env)
+        if (generated/'readback.go').read_bytes() != readback or awg_peer_readback_inputs(source) != (readback, readback_inputs):
+            raise ValueError('Original qualification parser or AWG policy changed during peer compilation')
     if not destination.is_file() or destination.is_symlink():
         raise ValueError('Passive AWG smoke executable was not produced')
     return destination
@@ -625,10 +733,13 @@ def pq_smoke_configurations(peer, env, protocol, host, target_port, upstream, pr
 AWG_SMOKE_PEER = r'''package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -788,7 +899,296 @@ func peer() error {
 }
 
 
-func cover() (result error) {
+
+// This qualification-only role keeps its original pipe and AWG device across
+// negotiated epochs. The ordinary passive smoke role above remains bounded
+// by its original thirty-second lifetime.
+// Only the PQ role rewrites its one logical application target to the
+// captured private listener. Original targetHandler still owns both sockets
+// and their exact close/join path; ordinary smoke forwarding is unchanged.
+type pqForwardHandler struct {
+	*targetHandler
+	logical netip.AddrPort
+}
+func (h *pqForwardHandler) JudgeFlow(network uint8, source, target netip.AddrPort, packet []byte) tun.FlowVerdict {
+	if target != h.logical { return tun.FlowVerdict{Action: tun.ActionDrop} }
+	return h.targetHandler.JudgeFlow(network, source, h.target, packet)
+}
+func (h *pqForwardHandler) NewConnectionEx(ctx context.Context, c net.Conn, source, target M.Socksaddr, closed N.CloseHandlerFunc) {
+	if target.Addr != h.logical.Addr() || target.Port != h.logical.Port() || target.String() != h.logical.String() {
+		_ = c.Close()
+		if closed != nil { closed(net.ErrClosed) }
+		return
+	}
+	h.targetHandler.NewConnectionEx(ctx, c, source, M.Socksaddr{Addr: h.target.Addr(), Port: h.target.Port()}, closed)
+}
+
+type pqPeerConfig struct {
+	Peer peerConfig `json:"peer"`
+	Tag string `json:"tag"`
+	InitialKey string `json:"initial_key"`
+	Address string `json:"address"`
+	ClientAddress string `json:"client_address"`
+	ForwardTarget string `json:"forward_target"`
+}
+type pqPeerRequest struct {
+	Schema int `json:"schema"`
+	Request string `json:"request_id"`
+	Owner string `json:"owner_id"`
+	Action string `json:"action"`
+	Peer string `json:"peer_public_key"`
+	Epoch uint64 `json:"epoch"`
+	Sequence uint64 `json:"apply_sequence"`
+	Key string `json:"key,omitempty"`
+}
+type pqPeerObservation struct {
+	device, original *awg.Device
+	tun *nativeTun
+	ctx context.Context
+	readback *QualificationPQReadback
+	owner, config, public, key string
+	address, clientAddress netip.Addr
+	target, forward netip.AddrPort
+	mtu, port int
+	epoch, sequence uint64
+}
+
+func pqPeerToken(value string, size int) bool {
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(value) == size && hex.EncodeToString(decoded) == value
+}
+func pqPeerKey(value string) ([]byte, error) {
+	key, err := base64.StdEncoding.Strict().DecodeString(value)
+	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != value {
+		clear(key)
+		return nil, errors.New("invalid PQ peer key")
+	}
+	var nonzero byte
+	for _, value := range key { nonzero |= value }
+	if nonzero == 0 { clear(key); return nil, errors.New("empty PQ peer key") }
+	return key, nil
+}
+
+func (p *pqPeerObservation) snapshot(kind, request string) (map[string]any, error) {
+	bad := errors.New("original PQ peer readback changed")
+	if p.device == nil || p.device != p.original || p.ctx.Err() != nil ||
+		p.readback == nil || p.readback.Owner() != p.owner { return nil, bad }
+	select { case <-p.original.Wait(): return nil, bad; default: }
+	raw, err := p.original.IpcGet()
+	if err != nil { return nil, bad }
+	mtu, err := p.tun.MTU()
+	if err != nil || mtu != p.mtu { return nil, bad }
+	base, err := p.readback.Snapshot(raw, mtu, time.Now())
+	if err != nil || p.ctx.Err() != nil { return nil, bad }
+	p.epoch = base["key_epoch"].(uint64)
+	p.sequence = base["apply_sequence"].(uint64)
+	p.key = base["psk_sha256"].(string)
+	return map[string]any{
+		"schema": 1, "kind": kind, "request_id": request, "owner_id": p.owner,
+		"config_sha256": p.config, "listen_port": p.port,
+		"address": p.address.String(), "client_address": p.clientAddress.String(),
+		"logical_target": p.target.String(), "forward_target": p.forward.String(),
+		"original_device_unchanged": true, "base": base,
+	}, nil
+}
+
+func pqPeer() (result error) {
+	if len(os.Args) != 3 { return errors.New("missing private PQ peer configuration") }
+	raw, err := os.ReadFile(os.Args[2])
+	if err != nil || len(raw) == 0 || len(raw) > 4096 { return errors.New("invalid private PQ peer configuration") }
+	var config pqPeerConfig
+	decoder := json.NewDecoder(strings.NewReader(string(raw)))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&config) != nil || decoder.Decode(new(any)) != io.EOF ||
+		config.Peer.ListenPort < 1 || config.Peer.ListenPort > 65535 || len(config.Peer.Parameters) != 11 {
+		return errors.New("invalid private PQ peer configuration")
+	}
+	address, err := netip.ParseAddr(config.Address)
+	if err != nil || !address.Is4() || !address.IsPrivate() || address.String() != config.Address {
+		return errors.New("invalid PQ peer private address")
+	}
+	clientAddress, err := netip.ParseAddr(config.ClientAddress)
+	if err != nil || !clientAddress.Is4() || !clientAddress.IsPrivate() || clientAddress.String() != config.ClientAddress || clientAddress == address {
+		return errors.New("invalid PQ peer captured client address")
+	}
+	mtu := 1280
+	if config.Peer.MTU != nil { mtu = *config.Peer.MTU }
+	if mtu < 1280 || mtu > 1500 { return errors.New("invalid PQ peer MTU") }
+	private, err := pqPeerKey(config.Peer.PrivateKey)
+	if err != nil { return err }
+	defer clear(private)
+	var nativePrivate awg.NoisePrivateKey
+	if nativePrivate.FromHex(hex.EncodeToString(private)) != nil { return errors.New("invalid PQ peer private key") }
+	defer clear(nativePrivate[:])
+	public, err := pqPeerKey(config.Peer.ClientKey)
+	if err != nil { return err }
+	defer clear(public)
+	initial, err := pqPeerKey(config.InitialKey)
+	if err != nil { return err }
+	defer clear(initial)
+	target, err := netip.ParseAddrPort(config.Peer.Target)
+	if err != nil || target.String() != config.Peer.Target || target != netip.MustParseAddrPort("1.1.1.1:443") {
+		return errors.New("invalid PQ peer logical target")
+	}
+	forward, err := netip.ParseAddrPort(config.ForwardTarget)
+	if err != nil || forward.String() != config.ForwardTarget || forward.Addr() != netip.MustParseAddr("10.80.0.1") || forward.Port() == 0 {
+		return errors.New("invalid PQ peer captured forwarding target")
+	}
+	parameters, err := awgpolicy.ParametersUAPI(config.Peer.Parameters)
+	if err != nil { return errors.New("invalid PQ peer header policy") }
+	padding, err := strconv.Atoi(config.Peer.Parameters["s4"])
+	if err != nil || padding > 1280 { return errors.New("invalid PQ peer padding") }
+	privateDigest := sha256.Sum256(nativePrivate[:])
+	readback, err := NewQualificationPQReadback(QualificationPQSource{
+		Mode: "awg2-pq", Tag: config.Tag, PeerPublicKey: hex.EncodeToString(public),
+		PrivateKeySHA256: hex.EncodeToString(privateDigest[:]), MTU: mtu,
+		Expected: map[string][]string{
+			"allowed_ip": {clientAddress.String()+"/32"},
+			"listen_port": {strconv.Itoa(config.Peer.ListenPort)},
+			"persistent_keepalive_interval": {"0"}},
+		AWGParameters: config.Peer.Parameters,
+	})
+	if err != nil { return errors.New("PQ peer source readback unavailable") }
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Second)
+	defer cancel()
+	handler := &targetHandler{ctx: ctx, target: forward, flows: make(map[net.Conn]struct{})}
+	forwarding := &pqForwardHandler{targetHandler: handler, logical: target}
+	stack, err := wg.NewDevice(wg.DeviceOptions{Context: ctx, Logger: logger.NOP(), System: false,
+		Handler: forwarding, UDPTimeout: 30*time.Second, ICMPTimeout: 30*time.Second,
+		Name: "routervpn-passive-awg-pq", MTU: uint32(mtu),
+		Address: []netip.Prefix{netip.PrefixFrom(address, 32)},
+		AllowedAddress: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}})
+	if err != nil { return errors.New("PQ peer raw stack failed") }
+	wrapped := wrapTun(stack)
+	device := awg.NewDevice(&passiveTun{wrapped}, awgconn.NewDefaultBind(), &awg.Logger{Verbosef: func(string,...any){}, Errorf: func(string,...any){}})
+	input := os.Stdin
+	encoder := json.NewEncoder(os.Stdout)
+	var inputDone chan struct{}
+	var last map[string]any
+	var state *pqPeerObservation
+	defer func() {
+		cancel()
+		closeErr := input.Close()
+		if closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+			result = errors.Join(result, errors.New("original PQ peer input did not close"))
+		}
+		if inputDone != nil { <-inputDone }
+		handler.close()
+		device.Close()
+		deviceJoined, rawJoined := false, false
+		select { case <-device.Wait(): deviceJoined = true; default: result = errors.Join(result, errors.New("original PQ peer device did not join")) }
+		select { case <-wrapped.done: rawJoined = true; default: result = errors.Join(result, errors.New("original PQ peer raw adapter did not join")) }
+		handler.mu.Lock()
+		flowsJoined := handler.closed && len(handler.flows) == 0
+		handler.mu.Unlock()
+		if !flowsJoined { result = errors.Join(result, errors.New("original PQ peer flows did not join")) }
+		if last != nil && inputDone != nil {
+			last["kind"], last["request_id"] = "closed", ""
+			// The nested base is the last actual pre-close readback.
+			last["retired_at_unix_nano"] = time.Now().UnixNano()
+			last["original_input_joined"], last["original_device_joined"] = true, deviceJoined
+			last["original_raw_adapter_joined"], last["original_target_flows_joined"] = rawJoined, flowsJoined
+			last["failed"] = result != nil
+			if encoder.Encode(last) != nil { result = errors.Join(result, errors.New("PQ peer terminal receipt failed")) }
+		}
+	}()
+	ipc := fmt.Sprintf("private_key=%x\nlisten_port=%d\n%sreplace_peers=true\npublic_key=%x\npreshared_key=%x\nallowed_ip=%s/32\n",
+		nativePrivate[:], config.Peer.ListenPort, parameters, public, initial, clientAddress)
+	err = device.IpcSet(ipc)
+	applied := time.Now()
+	if err != nil { return errors.New("PQ peer startup failed") }
+	actual, err := device.IpcGet()
+	initialDigest := sha256.Sum256(initial)
+	if err != nil || readback.Applied(actual, hex.EncodeToString(initialDigest[:]), applied) != nil ||
+		wrapped.configuredPadding(padding) != nil || stack.Start() != nil || device.Up() != nil {
+		return errors.New("PQ peer startup failed")
+	}
+	configDigest := sha256.Sum256(raw)
+	state = &pqPeerObservation{device: device, original: device, tun: wrapped, ctx: ctx,
+		readback: readback, owner: readback.Owner(), config: hex.EncodeToString(configDigest[:]),
+		public: hex.EncodeToString(public),
+		mtu: mtu, port: config.Peer.ListenPort, address: address, clientAddress: clientAddress, target: target, forward: forward}
+	last, err = state.snapshot("ready", "")
+	if err != nil || encoder.Encode(last) != nil { return errors.New("PQ peer readiness readback failed") }
+	type command struct { data []byte; failed bool }
+	commands := make(chan command, 1)
+	inputDone = make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		defer close(commands)
+		scanner := bufio.NewScanner(input)
+		scanner.Buffer(make([]byte, 1024), 4096)
+		for scanner.Scan() {
+			data := append([]byte(nil), scanner.Bytes()...)
+			select { case commands <- command{data: data}: case <-ctx.Done(): clear(data); return }
+		}
+		if scanner.Err() != nil {
+			select { case commands <- command{failed: true}: case <-ctx.Done(): }
+		}
+	}()
+	requests := map[string]bool{}
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.New("PQ peer ownership deadline expired")
+		case item, ok := <-commands:
+			if !ok {
+				last, err = state.snapshot("retiring", "")
+				return err
+			}
+			if item.failed { return errors.New("original PQ peer input failed") }
+			var request pqPeerRequest
+			decoder := json.NewDecoder(strings.NewReader(string(item.data)))
+			decoder.DisallowUnknownFields()
+			decodeErr := decoder.Decode(&request)
+			endErr := decoder.Decode(new(any))
+			clear(item.data)
+			if decodeErr != nil || endErr != io.EOF || request.Schema != 1 ||
+				!pqPeerToken(request.Request, 32) || requests[request.Request] || len(requests) >= 1024 ||
+				request.Owner != state.owner || request.Peer != state.public || input != os.Stdin {
+				return errors.New("PQ peer request changed its original capture")
+			}
+			requests[request.Request] = true
+			switch request.Action {
+			case "snapshot":
+				if request.Epoch != state.epoch || request.Sequence != state.sequence || request.Key != "" { return errors.New("PQ peer snapshot epoch changed") }
+			case "apply":
+				if _, err := state.snapshot("before-adoption", request.Request); err != nil { return err }
+				key, err := pqPeerKey(request.Key)
+				if err != nil { return err }
+				digest := sha256.Sum256(key)
+				keyDigest := hex.EncodeToString(digest[:])
+				epoch := state.epoch
+				if keyDigest != state.key { epoch++ }
+				if request.Epoch != epoch || request.Sequence != state.sequence+1 {
+					clear(key)
+					return errors.New("PQ peer adoption epoch changed")
+				}
+				err = device.IpcSet("public_key="+state.public+"\nupdate_only=true\npreshared_key="+hex.EncodeToString(key)+"\n")
+				applied := time.Now()
+				clear(key)
+				if err != nil || ctx.Err() != nil { return errors.New("original PQ peer rejected its epoch") }
+				actual, err := device.IpcGet()
+				if err != nil || state.readback.Applied(actual, keyDigest, applied) != nil {
+					return errors.New("original PQ peer epoch readback changed")
+				}
+			default:
+				return errors.New("unknown PQ peer request")
+			}
+			last, err = state.snapshot(request.Action, request.Request)
+			if err != nil { return err }
+			if encoder.Encode(last) != nil { return errors.New("PQ peer readback could not be delivered") }
+		}
+	}
+}
+
+func cover() error { return coverOriginal(90*time.Second) }
+
+// Natural PQ rekey qualification uses the same original cover owner under a
+// separate fixed ceiling. The ordinary smoke role keeps its ninety seconds.
+func coverPQ() error { return coverOriginal(600*time.Second) }
+
+func coverOriginal(lifetime time.Duration) (result error) {
 	if len(os.Args) != 5 { return errors.New("invalid smoke cover arguments") }
 	address, err := netip.ParseAddrPort(os.Args[2])
 	if err != nil || !address.Addr().IsLoopback() || address.Port() == 0 { return errors.New("invalid smoke cover bind") }
@@ -836,7 +1236,7 @@ func cover() (result error) {
 	input := make(chan struct{})
 	go func() { _, _ = io.Copy(io.Discard, os.Stdin); close(input) }()
 	fmt.Println("Native HTTP2 smoke cover ready")
-	deadline := time.NewTimer(90*time.Second)
+	deadline := time.NewTimer(lifetime)
 	defer deadline.Stop()
 	select {
 	case <-input:
@@ -850,7 +1250,7 @@ func cover() (result error) {
 
 func main() {
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "cover" { err = cover() } else { err = peer() }
+	if len(os.Args) > 1 && os.Args[1] == "cover" { err = cover() } else if len(os.Args) > 1 && os.Args[1] == "cover-pq" { err = coverPQ() } else if len(os.Args) > 1 && os.Args[1] == "pq-peer" { err = pqPeer() } else { err = peer() }
 	if err != nil {
 		// Never emit peer-supplied IPC errors or credentials.
 		fmt.Fprintln(os.Stderr, "Native smoke helper failed:", err)
@@ -1429,7 +1829,7 @@ def smoke_protocols(binary, env, *, source=None):
                     close_target(datagram_target, datagram_worker)
 
 
-def build(target, destination, *, source=None, xray=None, pq=None, cache=None, tor_compiled=None, dnssec_compiled=None):
+def build(target, destination, *, source=None, xray=None, pq=None, cache=None, tor_compiled=None, dnssec_compiled=None, qualification_pq=None):
     env, policy = environment(target, compiler=True), digest()
     host = ('darwin' if platform.system() == 'Darwin' else platform.system().lower())+'/'+{
         'x86_64': 'amd64', 'AMD64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64', 'ARM64': 'arm64'}.get(platform.machine(), '')
@@ -1446,12 +1846,25 @@ def build(target, destination, *, source=None, xray=None, pq=None, cache=None, t
     if destination.is_symlink():
         raise ValueError('Refusing a linked native runtime destination')
     destination.parent.mkdir(parents=True, exist_ok=True)
+    if qualification_pq is not None:
+        qualification_pq = Path(qualification_pq).absolute()
+        if (target != 'linux/amd64' or target != host
+                or qualification_pq == destination or qualification_pq.is_relative_to(destination)
+                or destination.resolve().is_relative_to(qualification_pq.resolve())
+                or qualification_pq.resolve().is_relative_to(destination.resolve())
+                or any(p.is_symlink() for p in (qualification_pq, *qualification_pq.parents))):
+            raise ValueError('Private PQ qualification input requires its own native Linux destination')
     if destination.exists() and any(destination.iterdir()):
         reuse(destination, target, policy, env)
+        if qualification_pq is not None:
+            verify_qualification_pq(qualification_pq, destination, policy)
         if target == host:
             smoke_protocols(destination/binary_name(target), env)
         print('Reused verified complete native runtime '+target, flush=True)
         return destination
+    if qualification_pq is not None and qualification_pq.exists() and (
+            not qualification_pq.is_dir() or any(qualification_pq.iterdir())):
+        raise ValueError('Unowned private native PQ capture destination')
     if run(['go', 'env', 'GOVERSION'], env=env) != TOOLCHAIN:
         raise ValueError('Incorrect pinned native Go compiler')
     with tempfile.TemporaryDirectory(prefix='.routervpn-native-', dir=destination.parent) as temp:
@@ -1529,6 +1942,8 @@ def build(target, destination, *, source=None, xray=None, pq=None, cache=None, t
         if destination.exists():
             destination.rmdir()
         os.replace(stage, destination)
+        if qualification_pq is not None:
+            capture_qualification_pq(qualification_pq, pq, destination, source, policy, pq_receipt)
     print('Built complete pinned native runtime '+target+' '+policy, flush=True)
     return destination
 
@@ -1667,35 +2082,56 @@ class AndroidConnectionQualification:
         self.original_settings = self.settings()
         if self.original_settings != {'package': '', 'lockdown': False, 'allowlist': ''}:
             raise ValueError('The fresh original emulator already has a VPN policy owner')
-        # sys.boot_completed can precede the emulator's actual IPv4 underlay.
-        # Capture the baseline only after its original interface has a route to
-        # the fixed host-alias network; retain the existing setup deadline.
+        # Boot completion can precede the other present emulator underlay.
+        # Admit the one baseline only after all present underlays initialize
+        # and the complete observed topology is stable within setup's deadline.
         underlay_deadline = min(end, time.monotonic()+60)
-        underlay = None
+        underlay = previous = accepted = None
+        stable = observations = 0
+        stable_since = None
         while time.monotonic() < underlay_deadline:
             if self.emulator.poll() is not None:
-                raise ValueError('The original emulator exited before IPv4 underlay readiness')
-            addresses = self.adb('shell', 'ip', '-o', '-4', 'addr', 'show', 'scope', 'global',
-                                 timeout=min(5, underlay_deadline-time.monotonic()))
+                raise ValueError('The original emulator exited before network readiness')
+            observed = self.snapshot('startup', persist=False, deadline=underlay_deadline)
             if time.monotonic() >= underlay_deadline:
                 break
-            routes = self.adb('shell', 'ip', '-4', 'route', 'show', 'table', 'all',
-                              timeout=min(5, underlay_deadline-time.monotonic()))
-            for interface, address in re.findall(
-                    r'(?m)^[0-9]+: (eth0|wlan0)\s+inet (10\.0\.2\.[0-9]{1,3})/[0-9]+\b', addresses):
-                route = re.search(r'(?m)^default(?:\s+via\s+10\.0\.2\.2)?\s+dev\s+'+
-                                  re.escape(interface)+r'\b[^\n]*', routes)
-                if 2 < int(address.rsplit('.', 1)[1]) < 255 and route:
-                    underlay = {'interface': interface, 'address': address, 'route': route.group(0)}
+            observations += 1
+            names = sorted(row['name'] for row in observed['interfaces'] if row['name'] in ('eth0', 'wlan0'))
+            ready = []
+            for interface in names:
+                rows = [row for row in observed['address_rows']
+                        if re.match(r'^[0-9]+: '+re.escape(interface)+r'\s', row)]
+                addresses = [match[1] for row in rows for match in re.finditer(
+                    r'\binet (10\.0\.2\.[0-9]{1,3})/[0-9]+\b', row)
+                    if 2 < int(match[1].rsplit('.',1)[1]) < 255]
+                routes = [row for row in observed['route4_rows'] if re.match(
+                    r'^default(?:\s+via\s+10\.0\.2\.2)?\s+dev\s+'+re.escape(interface)+r'\b', row)]
+                if (len(addresses)==1 and routes and not any(
+                        re.search(r'\b(?:tentative|optimistic|dadfailed)\b', row) for row in rows)):
+                    ready.append({'interface':interface,'address':addresses[0],'route':routes[0]})
+            current = json.dumps(self.network_identity(observed),sort_keys=True,separators=(',',':'))
+            if names and len(ready)==len(names) and observed['settings']==self.original_settings:
+                if current == previous:
+                    stable += 1
+                else:
+                    stable, stable_since = 1, time.monotonic()
+                previous = current
+                if stable>=3 and time.monotonic()-stable_since>=2:
+                    underlay, accepted = ready[0], observed
+                    self.result['android_underlay_readiness']={
+                        'interfaces':names,'observations':observations,'stable_observations':stable,
+                        'stable_seconds':time.monotonic()-stable_since,
+                        'topology_sha256':hashlib.sha256(current.encode()).hexdigest()}
                     break
-            if underlay is not None:
-                break
+            else:
+                previous, stable, stable_since = None, 0, None
             if time.monotonic() < underlay_deadline:
-                time.sleep(min(1, underlay_deadline-time.monotonic()))
-        if underlay is None:
-            raise ValueError('The original emulator did not establish its IPv4 underlay within setup')
+                time.sleep(min(1,underlay_deadline-time.monotonic()))
+        if accepted is None:
+            raise ValueError('The original emulator network did not stabilize within setup')
         self.result['android_underlay'] = underlay
-        self.before = self.snapshot('before')
+        self.before = accepted
+        self.publish(self.evidence/'android-network-before.json',self.before)
         if not any(row['name'] == underlay['interface'] for row in self.before['interfaces']) or not any(
                 row['address'] == underlay['address'] for row in self.before['addresses']):
             raise ValueError('The original emulator underlay changed before baseline capture')
@@ -1727,11 +2163,27 @@ class AndroidConnectionQualification:
                 'lockdown': raw['always_on_vpn_lockdown'] == '1',
                 'allowlist': '' if raw['always_on_vpn_lockdown_whitelist'] == 'null' else raw['always_on_vpn_lockdown_whitelist']}
 
-    def snapshot(self, phase):
-        links = self.adb('shell', 'ip', '-o', 'link', inspection=(phase, 'links'))
-        addresses = self.adb('shell', 'ip', '-o', 'addr', 'show', inspection=(phase, 'addresses'))
-        routes4 = self.adb('shell', 'ip', '-4', 'route', 'show', 'table', 'all', inspection=(phase, 'routes4'))
-        routes6 = self.adb('shell', 'ip', '-6', 'route', 'show', 'table', 'all', inspection=(phase, 'routes6'))
+    @staticmethod
+    def network_identity(value):
+        # Retain every raw field and row. Only positive finite countdowns are
+        # equivalent; forever and zero/expired remain distinct observations.
+        result=dict(value)
+        result['address_rows']=[re.sub(r'\b((?:valid_lft|preferred_lft)\s+)[1-9][0-9]*sec\b',
+                                      r'\1<positive-finite-sec>',row) for row in value['address_rows']]
+        result['route6_rows']=[re.sub(r'\b(expires\s+)[1-9][0-9]*sec\b',
+                                     r'\1<positive-finite-sec>',row) for row in value['route6_rows']]
+        return result
+
+    def snapshot(self, phase, *, persist=True, deadline=None):
+        def observe(args, detail):
+            timeout=20 if deadline is None else min(5,deadline-time.monotonic())
+            if timeout<=0:
+                raise ValueError('Original Android network observation exceeded its setup bound')
+            return self.adb(*args,timeout=timeout,inspection=(phase,detail))
+        links = observe(('shell', 'ip', '-o', 'link'), 'links')
+        addresses = observe(('shell', 'ip', '-o', 'addr', 'show'), 'addresses')
+        routes4 = observe(('shell', 'ip', '-4', 'route', 'show', 'table', 'all'), 'routes4')
+        routes6 = observe(('shell', 'ip', '-6', 'route', 'show', 'table', 'all'), 'routes6')
         interfaces = []
         for line in links.splitlines():
             match = re.match(r'([0-9]+): ([^:@ ]+)(?:@[^: ]+)?:.*\bmtu ([0-9]+)', line)
@@ -1752,8 +2204,9 @@ class AndroidConnectionQualification:
                   'routes': sorted(prefixes,key=lambda row:row['prefix']),
                   'link_rows': sorted(links.splitlines()), 'address_rows': sorted(addresses.splitlines()),
                   'route4_rows': sorted(routes4.splitlines()), 'route6_rows': sorted(routes6.splitlines()),
-                  'settings': self.settings()}
-        self.publish(self.evidence/('android-network-'+phase+'.json'),result)
+                  'settings': self.settings(deadline)}
+        if persist:
+            self.publish(self.evidence/('android-network-'+phase+'.json'),result)
         return result
 
     def ui(self):
@@ -2321,7 +2774,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
                     not isinstance(android_inspection, tuple) or len(android_inspection) != 2):
                 raise ValueError('Unknown fixed Android inspection')
             phase, kind = android_inspection
-            network = phase in ('before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6')
+            network = phase in ('startup', 'before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6')
             publication = (phase in ('fixture','peer-stopped','settings-restored','cancel') and
                            kind == 'phase-publication' and input_data is not None)
             if (not (network or publication) or kind not in fixed_android or
@@ -2537,6 +2990,16 @@ $v | ConvertTo-Json -Depth 6 -Compress
             if provenance.get('source_sha') != os.environ.get('GITHUB_SHA') or provenance.get('repository') != os.environ.get('GITHUB_REPOSITORY'):
                 raise ValueError('The connection gate requires the exact same-run package')
             native = payload_root/'runtime/native'
+        if (family == 'macos' and os.environ.get('GITHUB_ACTIONS') == 'true'
+                and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'):
+            stage = 'environment-admission'
+            limitation = ('The hosted macOS runner shares this whole-device PF/TUN network; '
+                          'the private fixture cannot carry runner control traffic. '
+                          'An independently controlled isolated Mac is required for this connection gate.')
+            result.update(source_sha=provenance['source_sha'], target=target,
+                          environment_limitation=limitation, qualification_started=False,
+                          network_mutation_attempted=False)
+            raise ValueError(limitation)
         native_receipt = reuse(native, target, metadata_reader=command)
         binary = native/binary_name(target)
         result.update(source_sha=provenance['source_sha'], target=target,
@@ -2841,7 +3304,7 @@ $v | ConvertTo-Json -Depth 6 -Compress
             if final.get('status')!='passed' or any(final.get(key) is not True for key in ('connect','traffic','loss','disconnect','worker_joined','supervisor_joined','cleanup_proved')) or final.get('connect_clicks')!=2 or final.get('disconnect_clicks')!=1:
                 raise ValueError('The original Android service did not prove its complete lifecycle')
             after=android_session.snapshot('after');result['after']=after;result['android-network-after']=after
-            if canonical(before)!=canonical(after):
+            if canonical(android_session.network_identity(before))!=canonical(android_session.network_identity(after)):
                 raise ValueError('Original emulator interfaces, routes or OS VPN settings did not return')
             with lock:
                 if counts['payload']!=first_counts['payload'] or counts['control']!=first_counts['control']+3:
@@ -2995,7 +3458,9 @@ $v | ConvertTo-Json -Depth 6 -Compress
             except BaseException as failure:
                 cleanup.append(type(failure).__name__)
         result['restoration_proved'] = ('before' in result and 'after' in result and
-                                        canonical(result['before']) == canonical(result['after']))
+                (canonical(android_session.network_identity(result['before'])) ==
+                 canonical(android_session.network_identity(result['after'])) if android else
+                 canonical(result['before']) == canonical(result['after'])))
         inspections = []
         for child in command_children:
             joined, code = False, None
@@ -3103,8 +3568,9 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path, help='pristine disposable exact core checkout')
     parser.add_argument('--xray', type=Path, help='pristine disposable exact Xray checkout')
     parser.add_argument('--pq', type=Path, help='verified desktop PQ link-input directory')
+    parser.add_argument('--qualification-pq', type=Path, help='private Linux qualification copy of this original native PQ link input')
     parser.add_argument('--cache', type=Path, help='owned Rust incremental build cache')
     parser.add_argument('--tor-compiled', type=Path, help='exact Windows Tor compile artifact; accepted only after native tests')
     parser.add_argument('--dnssec-compiled', type=Path, help='exact native Linux pinned validator build; verified and cryptographically tested before packaging')
     args = parser.parse_args()
-    build(args.target, args.destination, source=args.source, xray=args.xray, pq=args.pq, cache=args.cache, tor_compiled=args.tor_compiled, dnssec_compiled=args.dnssec_compiled)
+    build(args.target, args.destination, source=args.source, xray=args.xray, pq=args.pq, cache=args.cache, tor_compiled=args.tor_compiled, dnssec_compiled=args.dnssec_compiled, qualification_pq=args.qualification_pq)

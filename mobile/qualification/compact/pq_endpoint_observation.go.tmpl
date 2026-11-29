@@ -1,0 +1,101 @@
+//go:build linux && cgo && routervpn_native_pq
+
+package routervpnpq
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"sync/atomic"
+
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilepq"
+)
+
+var qualificationPQEndpointError = errors.New("original qualification PQ wrapper changed")
+
+type qualificationPQBase interface {
+	RouterVPNQualificationPQBind() (string, error)
+	RouterVPNQualificationPQSnapshot(context.Context, string) (map[string]any, error)
+	RouterVPNQualificationPQRetired(context.Context, string) (map[string]any, error)
+}
+type qualificationPQSlot struct { atomic.Pointer[qualificationPQEndpoint] }
+type qualificationPQEndpoint struct {
+	endpoint *Endpoint
+	base adapter.Endpoint
+	flow adapter.FlowOutbound
+	judge flowJudge
+	peer *nativePeer
+	owner *mobilepq.PeerOwner
+	capture *mobilepq.QualificationPQOwner
+	observer qualificationPQBase
+	tag, mode, baseType string
+}
+func qualificationPQEndpointComparable(value any) bool {
+	return value != nil && reflect.TypeOf(value).Comparable()
+}
+func (e *Endpoint) RouterVPNQualificationPQBind() (string, error) {
+	if e == nil || e.Type() != mobilemultihop.PQType || e.Tag() == "" ||
+		e.owner == nil || e.qualificationPeer == nil || e.qualificationPeer.base != e.base ||
+		!qualificationPQEndpointComparable(e.base) || !qualificationPQEndpointComparable(e.flow) ||
+		!qualificationPQEndpointComparable(e.judge) {
+		return "", qualificationPQEndpointError
+	}
+	mode := e.qualificationMode
+	if mode == "wg-pq" && e.base.Type() != "wireguard" ||
+		mode == "awg2-pq" && e.base.Type() != mobilemultihop.AmneziaType ||
+		mode != "wg-pq" && mode != "awg2-pq" || e.base.Tag() != e.Tag() {
+		return "", qualificationPQEndpointError
+	}
+	// One pre-Start caller claims the observer. A failed bind is not retried.
+	claim := &qualificationPQEndpoint{}
+	if !e.qualificationPQ.CompareAndSwap(nil, claim) { return "", qualificationPQEndpointError }
+	observer, ok := e.base.(qualificationPQBase)
+	if !ok { return "", qualificationPQEndpointError }
+	capture, err := mobilepq.QualificationCapturePQOwner(e.owner, e.qualificationPeer, observer.RouterVPNQualificationPQBind)
+	if err != nil { return "", err }
+	r := &qualificationPQEndpoint{endpoint: e, base: e.base, flow: e.flow, judge: e.judge,
+		peer: e.qualificationPeer, owner: e.owner, capture: capture, observer: observer,
+		tag: e.Tag(), mode: mode, baseType: e.base.Type()}
+	if !e.qualificationPQ.CompareAndSwap(claim, r) { return "", qualificationPQEndpointError }
+	return capture.Owner(), nil
+}
+func (e *Endpoint) qualificationPQCurrent() *qualificationPQEndpoint {
+	if e == nil { return nil }
+	r := e.qualificationPQ.Load()
+	if r == nil || r.capture == nil || r.endpoint != e || e.base != r.base ||
+		e.flow != r.flow || e.judge != r.judge || e.owner != r.owner ||
+		e.qualificationPeer != r.peer || r.peer.base != r.base ||
+		e.qualificationMode != r.mode || e.Type() != mobilemultihop.PQType ||
+		e.Tag() != r.tag || e.base.Type() != r.baseType || e.base.Tag() != r.tag {
+		return nil
+	}
+	return r
+}
+func (e *Endpoint) qualificationPQReceipt(r *qualificationPQEndpoint, value map[string]any) (map[string]any, error) {
+	if r == nil || e.qualificationPQCurrent() != r || value == nil { return nil, qualificationPQEndpointError }
+	base, ok := value["base"].(map[string]any)
+	if !ok || base["base_mode"] != r.mode || base["tag"] != r.tag { return nil, qualificationPQEndpointError }
+	value["endpoint_type"], value["tag"], value["base_mode"] = mobilemultihop.PQType, r.tag, r.mode
+	value["wrapper_retained"] = true
+	return value, nil
+}
+func (e *Endpoint) RouterVPNQualificationPQSnapshot(ctx context.Context, owner string) (map[string]any, error) {
+	r := e.qualificationPQCurrent()
+	if r == nil { return nil, qualificationPQEndpointError }
+	value, err := r.capture.Snapshot(ctx, owner, func() (map[string]any, error) {
+		return r.observer.RouterVPNQualificationPQSnapshot(ctx, owner)
+	})
+	if err != nil { return nil, err }
+	return e.qualificationPQReceipt(r, value)
+}
+func (e *Endpoint) RouterVPNQualificationPQRetired(ctx context.Context, owner string) (map[string]any, error) {
+	r := e.qualificationPQCurrent()
+	if r == nil { return nil, qualificationPQEndpointError }
+	value, err := r.capture.Retired(ctx, owner, func() (map[string]any, error) {
+		return r.observer.RouterVPNQualificationPQRetired(ctx, owner)
+	})
+	if err != nil { return nil, err }
+	return e.qualificationPQReceipt(r, value)
+}

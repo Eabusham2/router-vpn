@@ -338,7 +338,10 @@ public final class ProductActivity extends Activity {
                 requireSource();JSONObject refused=attempt(0);
                 if(connectClicks!=1||disconnectClicks!=0||!refused.getBoolean("strict_marker")||!refused.getBoolean("strict_refused")
                         ||refused.getBoolean("native_created")||refused.getBoolean("tun_created")||refused.getBoolean("ready")
-                        ||VpnService.prepare(activity)!=null||!noOwnedVPN())throw new IllegalStateException("Strict mode did not refuse before native/TUN creation.");
+                        ||!refused.getBoolean("admission_created")||!refused.getBoolean("admission_policy_read")
+                        ||!refused.getBoolean("admission_closed")
+                        ||refused.getBoolean("admission_always_on")&&refused.getBoolean("admission_lockdown")
+                        ||VpnService.prepare(activity)!=null||!noOwnedVPN())throw new IllegalStateException("Strict mode did not retire its unread admission before native startup.");
                 requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
                 publish("strict-refused",new JSONObject().put("service",service.snapshot()).put("physical_control",true));
                 stage="connected";
@@ -347,7 +350,9 @@ public final class ProductActivity extends Activity {
                 requireSource();JSONObject connected=attempt(1);AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(activity);
                 if(connectClicks!=2||failures!=1||successes!=1||!"base-raw".equals(home.logicalMode)||!"wg".equals(home.runtimeMode)||!importedID.equals(home.activeNodeId)
                         ||!connected.getBoolean("always_on")||!connected.getBoolean("lockdown")||!connected.getBoolean("current")
-                        ||!connected.getBoolean("strict_marker")||!connected.getBoolean("native_created")||!connected.getBoolean("tun_created"))
+                        ||!connected.getBoolean("strict_marker")||!connected.getBoolean("native_created")||!connected.getBoolean("tun_created")
+                        ||!connected.getBoolean("admission_created")||!connected.getBoolean("admission_policy_read")
+                        ||!connected.getBoolean("admission_always_on")||!connected.getBoolean("admission_lockdown")||!connected.getBoolean("admission_closed"))
                     throw new IllegalStateException("The actual connected original path or OS lockdown changed.");
                 JSONObject vpn=actualVPN();java.net.InetAddress[] resolved=java.net.InetAddress.getAllByName(dnsHost);
                 if(resolved.length==0)throw new IllegalStateException("Private DNS nonce was not resolved.");

@@ -6,6 +6,31 @@ ROOT=Path(__file__).resolve().parents[1]
 _stack_spec=importlib.util.spec_from_file_location('routervpn_wireguard_stack',ROOT/'deploy/mobile_wireguard_stack_policy.py')
 STACK=importlib.util.module_from_spec(_stack_spec)
 _stack_spec.loader.exec_module(STACK)
+# Reuse the existing exact-module owner. Its ordinary QUIC/HY2 default stays
+# separate; this fixed WG spec changes only original GRO ancillary propagation.
+_module_spec=importlib.util.spec_from_file_location('routervpn_wireguard_module_owner',ROOT/'deploy/prepare-hysteria2-deadlines.py')
+MODULE_OWNER=importlib.util.module_from_spec(_module_spec)
+_module_spec.loader.exec_module(MODULE_OWNER)
+GRO_MODULE={
+    'module': 'github.com/sagernet/wireguard-go',
+    'version': 'v0.0.6',
+    'sum': 'h1:zAjWSzufYThDsyLHxPLyyR+XdpBMlFDWD7WxJAvynSw=',
+    'copy': 'routervpn-patched-wireguard',
+    'guards': {'conn/bind_std.go': '2ec0aa7b8c4b4a5292fee45cb31084891136416e'},
+    'patches': {'conn/bind_std.go': ((
+        '''			msgs[n].N = copied
+			msgs[n].Addr = msg.Addr
+''',
+        '''			msgs[n].N = copied
+			msgs[n].Addr = msg.Addr
+			// Each split datagram retains the original receive control data.
+			// append handles an overlapping destination and grows a short OOB buffer.
+			msgs[n].OOB = append(msgs[n].OOB[:0], msg.OOB[:msg.NN]...)
+			msgs[n].NN = msg.NN
+''',
+    ),)},
+    'extra': {},
+}
 SOURCE_SHA='b423558e90f6aa2f1d14258ad9ea311c455cd038'
 LEGACY_OLD='''func (c *ClientBind) connect() (*wireConn, error) {
 	serverConn := c.conn
@@ -481,7 +506,7 @@ func (c *ClientBind) Send(bufs [][]byte, ep conn.Endpoint, offset int) error {
 '''
 
 def blobsha(data):return hashlib.sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()
-def inputs():return [Path(__file__).resolve()]+STACK.inputs()
+def inputs():return [Path(__file__).resolve(),ROOT/'deploy/prepare-hysteria2-deadlines.py']+STACK.inputs()
 def patch(source):
     original=source
     if source.count(NEW)==1:
@@ -518,6 +543,7 @@ def patch_endpoint(source):
     return result
 
 def prepare(vendor):
+    MODULE_OWNER.prepare(vendor, modules=(GRO_MODULE,))
     STACK.prepare(vendor)
     file=Path(vendor)/"transport/wireguard/client_bind.go"
     if file.is_symlink():raise ValueError("WireGuard bind source is a symlink")
@@ -528,3 +554,6 @@ def prepare(vendor):
     file.write_text(result)
     endpoint.write_text(endpoint_result)
     print("Verified WireGuard original bind lifecycle and connection publication")
+
+def verify(vendor):
+    MODULE_OWNER.verify(vendor, modules=(GRO_MODULE,))

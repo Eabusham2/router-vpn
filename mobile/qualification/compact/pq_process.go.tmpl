@@ -1,0 +1,589 @@
+//go:build linux && cgo && routervpn_native_pq && with_gvisor && with_wireguard
+
+package main
+
+// Reference tools are direct children of the original qualification process.
+// Their actual Cmd, pidfd, pipes and sole Wait remain retained until retirement.
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+var compactPQProcessError = errors.New("original qualification reference process changed")
+var compactPQDigestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+type compactPQToolFile struct {
+	Path string `json:"path"`
+	SHA256 string `json:"sha256"`
+	Bytes int64 `json:"bytes"`
+}
+type compactPQNamespace struct {
+	Device uint64 `json:"device"`
+	Inode uint64 `json:"inode"`
+}
+type compactPQToolInput struct {
+	Schema int `json:"schema"`
+	SourceHead string `json:"source_head"`
+	ProjectionSHA256 string `json:"projection_sha256"`
+	Work string `json:"work"`
+	Namespace compactPQNamespace `json:"namespace"`
+	Binaries map[string]compactPQToolFile `json:"binaries"`
+}
+type compactPQTools struct {
+	input compactPQToolInput
+	namespace *os.File
+	directory os.FileInfo
+	mu sync.Mutex
+	children []*compactPQChild
+	files, directories map[string]os.FileInfo
+	closing, closed bool
+	closeErr error
+}
+type compactPQLine struct {
+	Raw []byte
+	ReadAtUnixNano int64
+}
+type compactPQOutput struct {
+	file *os.File
+	done chan struct{}
+	lines chan compactPQLine
+	mu sync.Mutex
+	raw []byte
+	err error
+	eof, closed bool
+}
+type compactPQChild struct {
+	tools *compactPQTools
+	label string
+	binary compactPQToolFile
+	original *exec.Cmd
+	namespace *os.File
+	stdin *os.File
+	out, stderr *compactPQOutput
+	inputOnce sync.Once
+	inputErr error
+	inputClosed bool
+	waitDone chan struct{}
+	mu sync.Mutex
+	waitErr error
+	startErr error
+	started, namespaceObserved, forced bool
+	pidfd, pid, group int
+	pidfile *os.File
+	startedAt int64
+	retire chan struct{}
+	receipt map[string]any
+	receiptErr error
+}
+
+func compactPQBounded(ctx context.Context) error {
+	if ctx == nil || ctx.Err() != nil { return compactPQProcessError }
+	if _, ok := ctx.Deadline(); !ok { return compactPQProcessError }
+	return nil
+}
+func compactPQNamespaceOf(file *os.File) (compactPQNamespace, error) {
+	if file == nil { return compactPQNamespace{}, compactPQProcessError }
+	info, err := file.Stat()
+	if err != nil { return compactPQNamespace{}, err }
+	raw, ok := info.Sys().(*syscall.Stat_t)
+	if !ok { return compactPQNamespace{}, compactPQProcessError }
+	return compactPQNamespace{Device: uint64(raw.Dev), Inode: raw.Ino}, nil
+}
+func compactPQReadOwned(path string, maximum int64, mode os.FileMode) ([]byte, os.FileInfo, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path { return nil, nil, compactPQProcessError }
+	before, err := os.Lstat(path)
+	if err != nil { return nil, nil, err }
+	stat, ok := before.Sys().(*syscall.Stat_t)
+	if !ok || !before.Mode().IsRegular() || stat.Uid != uint32(os.Geteuid()) ||
+		stat.Nlink != 1 || before.Mode().Perm() != mode || before.Size() <= 0 || before.Size() > maximum {
+		return nil, nil, compactPQProcessError
+	}
+	file, err := os.Open(path)
+	if err != nil { return nil, nil, err }
+	opened, statErr := file.Stat()
+	if statErr != nil || !os.SameFile(before, opened) {
+		return nil, nil, errors.Join(compactPQProcessError, file.Close())
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(file, maximum+1))
+	final, finalErr := file.Stat()
+	closeErr := file.Close()
+	named, namedErr := os.Lstat(path)
+	if readErr != nil || finalErr != nil || closeErr != nil || namedErr != nil ||
+		int64(len(raw)) != before.Size() || !os.SameFile(before, final) || !os.SameFile(before, named) ||
+		final.Size() != before.Size() || named.Mode() != before.Mode() ||
+		!final.ModTime().Equal(before.ModTime()) || !named.ModTime().Equal(before.ModTime()) {
+		clear(raw)
+		return nil, nil, errors.Join(compactPQProcessError, readErr, finalErr, closeErr, namedErr)
+	}
+	return raw, before, nil
+}
+func compactPQToolCurrent(file compactPQToolFile) error {
+	if !compactPQDigestPattern.MatchString(file.SHA256) || file.Bytes <= 0 || file.Bytes > 256<<20 {
+		return compactPQProcessError
+	}
+	raw, _, err := compactPQReadOwned(file.Path, 256<<20, 0555)
+	if err != nil { return err }
+	digest := sha256.Sum256(raw)
+	valid := int64(len(raw)) == file.Bytes && hex.EncodeToString(digest[:]) == file.SHA256
+	clear(raw)
+	if !valid { return compactPQProcessError }
+	return nil
+}
+func compactPQOpenTools(ctx context.Context) (*compactPQTools, error) {
+	if err := compactPQBounded(ctx); err != nil { return nil, err }
+	path, expected := os.Getenv("ROUTERVPN_COMPACT_PQ_TOOLS"), os.Getenv("ROUTERVPN_COMPACT_PQ_TOOLS_SHA256")
+	if !compactPQDigestPattern.MatchString(expected) { return nil, compactPQProcessError }
+	raw, _, err := compactPQReadOwned(path, 65536, 0600)
+	if err != nil { return nil, err }
+	digest := sha256.Sum256(raw)
+	if hex.EncodeToString(digest[:]) != expected { return nil, compactPQProcessError }
+	var input compactPQToolInput
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF ||
+		input.Schema != 1 || input.SourceHead != os.Getenv("ROUTERVPN_COMPACT_SOURCE_HEAD") ||
+		input.ProjectionSHA256 != os.Getenv("ROUTERVPN_COMPACT_PROJECTION_SHA256") ||
+		!compactPQDigestPattern.MatchString(input.ProjectionSHA256) || len(input.Binaries) != 3 {
+		return nil, compactPQProcessError
+	}
+	for _, label := range []string{"awg", "xray", "rosenpass"} {
+		file, ok := input.Binaries[label]
+		if !ok || compactPQToolCurrent(file) != nil { return nil, compactPQProcessError }
+	}
+	if !filepath.IsAbs(input.Work) || filepath.Clean(input.Work) != input.Work { return nil, compactPQProcessError }
+	info, err := os.Lstat(input.Work)
+	if err != nil { return nil, err }
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.IsDir() || info.Mode().Perm() != 0700 || stat.Uid != uint32(os.Geteuid()) {
+		return nil, compactPQProcessError
+	}
+	namespace, err := os.Open("/proc/self/ns/net")
+	if err != nil { return nil, err }
+	actual, err := compactPQNamespaceOf(namespace)
+	if err != nil || actual != input.Namespace {
+		return nil, errors.Join(compactPQProcessError, namespace.Close())
+	}
+	return &compactPQTools{input: input, namespace: namespace, directory: info,
+		files: map[string]os.FileInfo{}, directories: map[string]os.FileInfo{}}, nil
+}
+func (t *compactPQTools) Namespace() *os.File { if t == nil { return nil }; return t.namespace }
+func (t *compactPQTools) Directory() string { if t == nil { return "" }; return t.input.Work }
+func (t *compactPQTools) current(ctx context.Context, namespace *os.File) error {
+	if err := compactPQBounded(ctx); err != nil { return err }
+	if t == nil || namespace == nil || namespace != t.namespace { return compactPQProcessError }
+	info, err := os.Lstat(t.input.Work)
+	if err != nil || !os.SameFile(info, t.directory) || info.Mode().Perm() != 0700 { return compactPQProcessError }
+	actual, err := compactPQNamespaceOf(namespace)
+	if err != nil || actual != t.input.Namespace { return compactPQProcessError }
+	current, err := os.Open("/proc/thread-self/ns/net")
+	if err != nil { return err }
+	here, readErr := compactPQNamespaceOf(current)
+	closeErr := current.Close()
+	if readErr != nil || closeErr != nil || here != actual { return compactPQProcessError }
+	return ctx.Err()
+}
+func compactPQOutputStart(file *os.File, maximum int, lines bool) *compactPQOutput {
+	o := &compactPQOutput{file: file, done: make(chan struct{})}
+	if lines { o.lines = make(chan compactPQLine, 256) }
+	go func() {
+		defer close(o.done)
+		if o.lines != nil { defer close(o.lines) }
+		pending := []byte{}
+		buffer := make([]byte, 4096)
+		for {
+			n, err := file.Read(buffer)
+			if n > 0 {
+				o.mu.Lock()
+				if len(o.raw)+n > maximum { o.err = compactPQProcessError } else { o.raw = append(o.raw, buffer[:n]...) }
+				failed := o.err != nil
+				o.mu.Unlock()
+				if lines && !failed {
+					pending = append(pending, buffer[:n]...)
+					for {
+						end := bytes.IndexByte(pending, '\n')
+						if end < 0 { break }
+						line := append([]byte(nil), pending[:end+1]...)
+						select { case o.lines <- compactPQLine{Raw: line, ReadAtUnixNano: time.Now().UnixNano()}:
+						default: o.mu.Lock(); o.err = compactPQProcessError; o.mu.Unlock() }
+						pending = pending[end+1:]
+					}
+					if len(pending) > 65536 { o.mu.Lock(); o.err = compactPQProcessError; o.mu.Unlock(); pending = nil }
+				}
+			}
+			if err != nil {
+				o.mu.Lock()
+				if err == io.EOF { o.eof = true } else { o.err = errors.Join(o.err, err) }
+				o.mu.Unlock()
+				break
+			}
+		}
+		if len(pending) != 0 && o.lines != nil {
+			select { case o.lines <- compactPQLine{Raw: append([]byte(nil), pending...), ReadAtUnixNano: time.Now().UnixNano()}:
+			default: o.mu.Lock(); o.err = compactPQProcessError; o.mu.Unlock() }
+		}
+		err := file.Close()
+		o.mu.Lock(); o.closed = err == nil; o.err = errors.Join(o.err, err); o.mu.Unlock()
+	}()
+	return o
+}
+func (t *compactPQTools) Start(ctx context.Context, label string, args []string, namespace *os.File) (*compactPQChild, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := t.current(ctx, namespace); err != nil { return nil, err }
+	binary, ok := t.input.Binaries[label]
+	if !ok || len(args) == 0 || len(args) > 64 { return nil, compactPQProcessError }
+	for _, arg := range args { if len(arg) > 16384 || strings.ContainsRune(arg, 0) { return nil, compactPQProcessError } }
+	if err := compactPQToolCurrent(binary); err != nil { return nil, err }
+	c := &compactPQChild{tools: t, label: label, binary: binary, namespace: namespace,
+		pidfd: -1, waitDone: make(chan struct{}), retire: make(chan struct{}, 1)}
+	t.mu.Lock()
+	if t.closing || len(t.children) >= 96 { t.mu.Unlock(); return nil, compactPQProcessError }
+	t.children = append(t.children, c)
+	t.mu.Unlock()
+	stdin, input, err := os.Pipe()
+	if err != nil { c.startErr = err; close(c.waitDone); return c, err }
+	c.stdin = input
+	output, stdout, err := os.Pipe()
+	if err != nil { _ = stdin.Close(); c.startErr = errors.Join(err, c.CloseInput()); close(c.waitDone); return c, c.startErr }
+	errout, stderr, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close(); _ = stdout.Close(); _ = output.Close()
+		c.startErr = errors.Join(err, c.CloseInput()); close(c.waitDone); return c, c.startErr
+	}
+	c.out, c.stderr = compactPQOutputStart(output, 1<<20, true), compactPQOutputStart(errout, 65536, false)
+	command := exec.Command(binary.Path, args...)
+	command.Dir = t.input.Work
+	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C", "LC_ALL=C", "RUST_LOG=error"}
+	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, stderr
+	// The kernel supplies the original pidfd atomically with this exact Start.
+	command.SysProcAttr = &syscall.SysProcAttr{PidFD: &c.pidfd}
+	c.original = command
+	c.group = syscall.Getpgrp()
+	c.startedAt = time.Now().UnixNano()
+	err = command.Start()
+	closeErr := errors.Join(stdin.Close(), stdout.Close(), stderr.Close())
+	if err != nil {
+		c.startErr = errors.Join(err, closeErr, c.CloseInput())
+		close(c.waitDone)
+		return c, c.startErr
+	}
+	c.started, c.pid = true, command.Process.Pid
+	if c.pidfd < 0 { err = compactPQProcessError } else { c.pidfile = os.NewFile(uintptr(c.pidfd), "original-reference-pidfd") }
+	go func() {
+		waitErr := command.Wait()
+		c.mu.Lock(); c.waitErr = waitErr; c.mu.Unlock()
+		close(c.waitDone)
+	}()
+	if err != nil || closeErr != nil || t.current(ctx, namespace) != nil {
+		c.startErr = errors.Join(compactPQProcessError, err, closeErr)
+		return c, c.startErr
+	}
+	if err := c.observeNamespace(); err != nil {
+		c.startErr = err
+		return c, err
+	}
+	return c, nil
+}
+func (c *compactPQChild) terminal() bool {
+	if c == nil || c.pidfile == nil { return false }
+	raw, err := c.pidfile.SyscallConn()
+	if err != nil { return false }
+	terminal := false
+	err = raw.Control(func(fd uintptr) {
+		rows := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+		n, pollErr := unix.Poll(rows, 0)
+		terminal = pollErr == nil && n == 1 && rows[0].Revents&unix.POLLIN != 0
+	})
+	return err == nil && terminal
+}
+func (c *compactPQChild) signal(signal unix.Signal) error {
+	if c == nil || c.pidfile == nil { return compactPQProcessError }
+	raw, err := c.pidfile.SyscallConn()
+	if err != nil { return err }
+	var failure error
+	err = raw.Control(func(fd uintptr) { failure = unix.PidfdSendSignal(int(fd), signal, nil, 0) })
+	if failure == unix.ESRCH { failure = nil }
+	return errors.Join(err, failure)
+}
+func (c *compactPQChild) observeNamespace() error {
+	if c == nil || c.original == nil || !c.started || c.pidfile == nil { return compactPQProcessError }
+	if c.terminal() { return nil }
+	file, err := os.Open(fmt.Sprintf("/proc/%d/ns/net", c.pid))
+	if err != nil {
+		// A successful short command may already have exited. It inherited the
+		// captured current namespace directly; it was never sent through setns.
+		if c.terminal() { return nil }
+		return err
+	}
+	actual, readErr := compactPQNamespaceOf(file)
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil || actual != c.tools.input.Namespace { return compactPQProcessError }
+	group, err := syscall.Getpgid(c.pid)
+	if err != nil {
+		if c.terminal() { return nil }
+		return err
+	}
+	if group != c.group { return compactPQProcessError }
+	if c.terminal() { return nil }
+	c.mu.Lock(); c.namespaceObserved = true; c.mu.Unlock()
+	return nil
+}
+func (c *compactPQChild) Current(ctx context.Context) error {
+	if c == nil || c.tools == nil || c.startErr != nil || !c.started ||
+		c.original == nil || c.original.Process == nil || c.original.Process.Pid != c.pid ||
+		c.tools.current(ctx, c.namespace) != nil { return compactPQProcessError }
+	select { case <-c.waitDone: return compactPQProcessError; default: }
+	if c.terminal() { return compactPQProcessError }
+	if err := c.observeNamespace(); err != nil { return err }
+	actual, err := os.Stat(fmt.Sprintf("/proc/%d/exe", c.pid))
+	captured, other := os.Stat(c.binary.Path)
+	if err != nil || other != nil || !os.SameFile(actual, captured) || c.terminal() { return compactPQProcessError }
+	select { case <-c.waitDone: return compactPQProcessError; default: }
+	return ctx.Err()
+}
+func (c *compactPQChild) Write(ctx context.Context, raw []byte) error {
+	if len(raw) == 0 || len(raw) > 1<<20 || c.Current(ctx) != nil || c.stdin == nil { return compactPQProcessError }
+	deadline, _ := ctx.Deadline()
+	if err := c.stdin.SetWriteDeadline(deadline); err != nil { return err }
+	n, err := c.stdin.Write(raw)
+	if err != nil || n != len(raw) { return errors.Join(compactPQProcessError, err) }
+	return ctx.Err()
+}
+func (c *compactPQChild) ReadLine(ctx context.Context) ([]byte, error) {
+	line, err := c.ReadObservedLine(ctx)
+	return line.Raw, err
+}
+func (c *compactPQChild) ReadObservedLine(ctx context.Context) (compactPQLine, error) {
+	if err := compactPQBounded(ctx); err != nil { return compactPQLine{}, err }
+	if c == nil || c.out == nil || c.out.lines == nil { return compactPQLine{}, compactPQProcessError }
+	select {
+	case line, ok := <-c.out.lines:
+		if !ok { return compactPQLine{}, io.EOF }
+		c.out.mu.Lock(); err := c.out.err; c.out.mu.Unlock()
+		if err != nil { return compactPQLine{}, err }
+		return line, ctx.Err()
+	case <-ctx.Done(): return compactPQLine{}, ctx.Err()
+	}
+}
+func (c *compactPQChild) CloseInput() error {
+	if c == nil { return nil }
+	c.inputOnce.Do(func() {
+		if c.stdin != nil { c.inputErr = c.stdin.Close(); c.inputClosed = c.inputErr == nil } else { c.inputClosed = true }
+	})
+	return c.inputErr
+}
+func (c *compactPQChild) Wait(ctx context.Context) (map[string]any, error) {
+	if err := compactPQBounded(ctx); err != nil { return nil, err }
+	if c == nil { return nil, compactPQProcessError }
+	select { case c.retire <- struct{}{}: case <-ctx.Done(): return nil, ctx.Err() }
+	defer func() { <-c.retire }()
+	c.mu.Lock(); prior, priorErr := c.receipt, c.receiptErr; c.mu.Unlock()
+	if prior != nil { return prior, errors.Join(priorErr, ctx.Err()) }
+	if err := compactWait(ctx, c.waitDone); err != nil { return nil, err }
+	if c.out != nil { if err := compactWait(ctx, c.out.done); err != nil { return nil, err } }
+	if c.stderr != nil { if err := compactWait(ctx, c.stderr.done); err != nil { return nil, err } }
+	inputErr := c.CloseInput()
+	c.mu.Lock(); waitErr, forced, observed := c.waitErr, c.forced, c.namespaceObserved; c.mu.Unlock()
+	if !c.started || c.original == nil || c.original.ProcessState == nil { return nil, compactPQProcessError }
+	terminal := c.pidfile != nil && c.terminal()
+	exit := c.original.ProcessState.ExitCode()
+	outputs := map[string]any{}
+	var streamErr error
+	for name, stream := range map[string]*compactPQOutput{"stdout": c.out, "stderr": c.stderr} {
+		if stream == nil { return nil, compactPQProcessError }
+		stream.mu.Lock()
+		digest := sha256.Sum256(stream.raw)
+		outputs[name] = map[string]any{"bytes": len(stream.raw), "sha256": hex.EncodeToString(digest[:]),
+			"eof": stream.eof, "original_pipe_closed": stream.closed}
+		if !stream.eof || !stream.closed || stream.err != nil { streamErr = errors.Join(streamErr, compactPQProcessError, stream.err) }
+		stream.mu.Unlock()
+	}
+	closed := false
+	if c.pidfile != nil {
+		if err := c.pidfile.Close(); err != nil { return nil, err }
+		closed = true
+	}
+	receipt := map[string]any{"schema": 1, "label": c.label, "binary_sha256": c.binary.SHA256,
+		"pid": c.pid, "process_group": c.group, "started_at_unix_nano": c.startedAt,
+		"original_wait_joined": true, "exit_code": exit, "pidfd_terminal": terminal, "pidfd_closed": closed,
+		"namespace": c.tools.input.Namespace, "namespace_inherited_from_captured_current": true,
+		"live_namespace_observed": observed, "original_input_closed": c.inputClosed,
+		"forced_retirement": forced, "streams": outputs, "retired_at_unix_nano": time.Now().UnixNano()}
+	var failure error
+	if exit != 0 || waitErr != nil || forced || inputErr != nil || streamErr != nil || c.startErr != nil || !terminal || !closed {
+		failure = errors.Join(compactPQProcessError, waitErr, inputErr, streamErr, c.startErr)
+	}
+	c.mu.Lock(); c.receipt, c.receiptErr = receipt, failure; c.mu.Unlock()
+	return receipt, errors.Join(failure, ctx.Err())
+}
+func (c *compactPQChild) CloseContext(ctx context.Context) error {
+	if c == nil { return nil }
+	if err := compactPQBounded(ctx); err != nil { return err }
+	inputErr := c.CloseInput()
+	if !c.started {
+		if c.out != nil { if err := compactWait(ctx, c.out.done); err != nil { return err } }
+		if c.stderr != nil { if err := compactWait(ctx, c.stderr.done); err != nil { return err } }
+		return errors.Join(c.startErr, inputErr)
+	}
+	select {
+	case <-c.waitDone:
+		_, err := c.Wait(ctx); return errors.Join(inputErr, err)
+	default:
+	}
+	if c.label != "awg" && c.pidfile != nil {
+		if err := c.signal(unix.SIGINT); err != nil {
+			select { case <-c.waitDone: _, joined := c.Wait(ctx); return errors.Join(inputErr, joined); default: return err }
+		}
+	}
+	stop, cancel := context.WithTimeout(ctx, 5*time.Second)
+	_, err := c.Wait(stop)
+	cancel()
+	if err == nil { return inputErr }
+	select {
+	case <-c.waitDone:
+		_, joined := c.Wait(ctx); return errors.Join(inputErr, err, joined)
+	default:
+	}
+	c.mu.Lock(); c.forced = true; c.mu.Unlock()
+	if c.pidfile != nil {
+		if killed := c.signal(unix.SIGKILL); killed != nil { return errors.Join(err, killed) }
+	} else if c.original != nil && c.original.Process != nil {
+		if killed := c.original.Process.Kill(); killed != nil && !errors.Is(killed, os.ErrProcessDone) { return errors.Join(err, killed) }
+	}
+	_, joined := c.Wait(ctx)
+	return errors.Join(compactPQProcessError, inputErr, err, joined)
+}
+func (t *compactPQTools) Run(ctx context.Context, label string, args []string, namespace *os.File) ([]byte, map[string]any, error) {
+	child, err := t.Start(ctx, label, args, namespace)
+	if err != nil { return nil, nil, err }
+	receipt, err := child.Wait(ctx)
+	if err != nil { return nil, receipt, err }
+	child.out.mu.Lock(); raw := append([]byte(nil), child.out.raw...); child.out.mu.Unlock()
+	return raw, receipt, ctx.Err()
+}
+func (t *compactPQTools) CloseContext(ctx context.Context) error {
+	if t == nil { return nil }
+	if err := compactPQBounded(ctx); err != nil { return err }
+	t.mu.Lock()
+	if t.closed { err := t.closeErr; t.mu.Unlock(); return errors.Join(err, ctx.Err()) }
+	t.closing = true; children := append([]*compactPQChild(nil), t.children...); t.mu.Unlock()
+	var failure error
+	for i := len(children)-1; i >= 0; i-- { failure = errors.Join(failure, children[i].CloseContext(ctx)) }
+	for _, child := range children {
+		select { case <-child.waitDone: default: return errors.Join(failure, compactPQProcessError) }
+		for _, stream := range []*compactPQOutput{child.out, child.stderr} {
+			if stream != nil { select { case <-stream.done: default: return errors.Join(failure, compactPQProcessError) } }
+		}
+	}
+	t.mu.Lock(); files, directories := []string{}, []string{}
+	for path := range t.files { files = append(files, path) }
+	for path := range t.directories { directories = append(directories, path) }
+	t.mu.Unlock()
+	for _, path := range files { failure = errors.Join(failure, t.removeFile(path)) }
+	sort.Slice(directories, func(i,j int) bool { return len(directories[i]) > len(directories[j]) })
+	for _, path := range directories {
+		t.mu.Lock(); original := t.directories[path]; t.mu.Unlock()
+		actual, err := os.Lstat(path)
+		if err != nil || !os.SameFile(original, actual) { failure = errors.Join(failure, compactPQProcessError); continue }
+		if err := os.Remove(path); err != nil { failure = errors.Join(failure, err) } else {
+			t.mu.Lock(); delete(t.directories, path); t.mu.Unlock()
+		}
+	}
+	failure = errors.Join(failure, t.namespace.Close())
+	t.mu.Lock(); t.closed, t.closeErr = true, failure; t.mu.Unlock()
+	return errors.Join(failure, ctx.Err())
+}
+
+func (t *compactPQTools) NewDirectory(ctx context.Context, label string) (string, error) {
+	if err := t.current(ctx, t.namespace); err != nil { return "", err }
+	if !regexp.MustCompile("^[a-z0-9-]{1,48}$").MatchString(label) { return "", compactPQProcessError }
+	t.mu.Lock(); closing := t.closing; t.mu.Unlock()
+	if closing { return "", compactPQProcessError }
+	path, err := os.MkdirTemp(t.input.Work, label+"-")
+	if err != nil { return "", err }
+	info, err := os.Lstat(path)
+	if err != nil { return path, err }
+	t.mu.Lock(); t.directories[path] = info; t.mu.Unlock()
+	if !info.IsDir() || info.Mode().Perm() != 0700 { return path, compactPQProcessError }
+	return path, ctx.Err()
+}
+func (t *compactPQTools) privateParent(ctx context.Context, path string) error {
+	if err := t.current(ctx, t.namespace); err != nil { return err }
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path { return compactPQProcessError }
+	t.mu.Lock(); parent := t.directories[filepath.Dir(path)]; closing := t.closing; t.mu.Unlock()
+	if parent == nil || closing { return compactPQProcessError }
+	actual, err := os.Lstat(filepath.Dir(path))
+	if err != nil || !os.SameFile(parent, actual) || actual.Mode().Perm() != 0700 { return compactPQProcessError }
+	return ctx.Err()
+}
+func (t *compactPQTools) rememberFile(path string, info os.FileInfo) error {
+	t.mu.Lock(); defer t.mu.Unlock()
+	prior := t.files[path]
+	if prior != nil && !os.SameFile(prior, info) { return compactPQProcessError }
+	t.files[path] = info
+	return nil
+}
+func (t *compactPQTools) WriteFile(ctx context.Context, path string, raw []byte) (map[string]any, error) {
+	if err := t.privateParent(ctx, path); err != nil { return nil, err }
+	if len(raw) == 0 || len(raw) > 4<<20 { return nil, compactPQProcessError }
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil { return nil, err }
+	info, statErr := file.Stat()
+	if statErr != nil { return nil, errors.Join(statErr, file.Close()) }
+	if err := t.rememberFile(path, info); err != nil { return nil, errors.Join(err, file.Close()) }
+	n, writeErr := file.Write(raw)
+	syncErr, closeErr := file.Sync(), file.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil || n != len(raw) {
+		return nil, errors.Join(compactPQProcessError, writeErr, syncErr, closeErr)
+	}
+	actual, _, err := compactPQReadOwned(path, 4<<20, 0600)
+	if err != nil { return nil, err }
+	equal := bytes.Equal(raw, actual)
+	digest := sha256.Sum256(actual); clear(actual)
+	if !equal { return nil, compactPQProcessError }
+	return map[string]any{"path": path, "bytes": len(raw), "sha256": hex.EncodeToString(digest[:])}, ctx.Err()
+}
+func (t *compactPQTools) removeFile(path string) error {
+	t.mu.Lock(); original := t.files[path]; t.mu.Unlock()
+	if original == nil { return compactPQProcessError }
+	actual, err := os.Lstat(path)
+	if err != nil || !os.SameFile(original, actual) { return compactPQProcessError }
+	if err := os.Remove(path); err != nil { return err }
+	t.mu.Lock(); delete(t.files, path); t.mu.Unlock()
+	return nil
+}
+func (t *compactPQTools) Retired(ctx context.Context) (map[string]any, error) {
+	if err := compactPQBounded(ctx); err != nil { return nil, err }
+	if t == nil { return nil, compactPQProcessError }
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.closed || t.closeErr != nil || len(t.files) != 0 || len(t.directories) != 0 { return nil, compactPQProcessError }
+	children := []any{}
+	for _, child := range t.children {
+		child.mu.Lock(); receipt, err := child.receipt, child.receiptErr; child.mu.Unlock()
+		if receipt == nil || err != nil { return nil, compactPQProcessError }
+		children = append(children, receipt)
+	}
+	return map[string]any{"schema": 1, "source_head": t.input.SourceHead,
+		"projection_sha256": t.input.ProjectionSHA256, "binaries": t.input.Binaries,
+		"namespace": t.input.Namespace, "original_namespace_fd_closed": true,
+		"original_children": children, "private_files_removed": true}, ctx.Err()
+}

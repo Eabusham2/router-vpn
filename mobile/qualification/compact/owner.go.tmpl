@@ -70,6 +70,13 @@ func compactOpenBox(ctx, lifetime context.Context, config string) (*compactNativ
 	return compactOpenTrackedBox(ctx, lifetime, config, nil)
 }
 func compactOpenTrackedBox(ctx, lifetime context.Context, config string, tracker adapter.ConnectionTracker) (*compactNativeBox, error) {
+	return compactOpenCapturedBox(ctx, lifetime, config, tracker, nil)
+}
+
+// A private observer may bind the actual constructed Box before its original
+// Start. The callback is part of that same start call and must join before
+// startDone; the owner and its original close path remain unchanged.
+func compactOpenCapturedBox(ctx, lifetime context.Context, config string, tracker adapter.ConnectionTracker, capture func(context.Context, *box.Box) error) (*compactNativeBox, error) {
 	if ctx == nil || lifetime == nil || ctx.Err() != nil || lifetime.Err() != nil || config == "" {
 		return nil, compactNativeError
 	}
@@ -93,7 +100,19 @@ func compactOpenTrackedBox(ctx, lifetime context.Context, config string, tracker
 			if original == nil {
 				err = compactNativeError
 			} else {
-				err = original.Start()
+				if capture != nil {
+					if _, bounded := ctx.Deadline(); !bounded {
+						err = compactNativeError
+					} else {
+						err = capture(ctx, original)
+						if err == nil {
+							err = ctx.Err()
+						}
+					}
+				}
+				if err == nil {
+					err = original.Start()
+				}
 			}
 		}
 		o.mu.Lock()

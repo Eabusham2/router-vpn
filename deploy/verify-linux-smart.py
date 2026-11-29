@@ -2080,8 +2080,20 @@ class OrderedNativeObserver:
                             all(ordered_sha(member.get(field))
                                 for field in ('source_sha256','config_sha256','metadata_sha256')),
                             'Actual native launch changed a complete paired node or its original WG assets')
+            # The successful Connect updates usage after capturing these inputs.
+            # Bind every other constructor value and the actual per-node config;
+            # native source/hash/inode checks still apply within each live owner.
+            uses,used_at=profile.get('use_count',0),profile.get('last_used_at','')
+            ordered_require(type(uses) is int and uses>=0 and isinstance(used_at,str) and
+                            (not used_at or re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z',used_at)),
+                            'Original ordered profile usage is malformed')
+            replay={key:member[key] for key in ('mode','files','start','dns_bootstrap')}
+            replay['profile']={key:value for key,value in profile.items()
+                               if key not in ('use_count','last_used_at')}
             original_rows.append({'id':node['id'],'mode':node['mode'],'node_id':proof,
-                                  'source_sha256':member['source_sha256'],
+                                  'source_sha256':member['source_sha256'],'config_sha256':member['config_sha256'],
+                                  'replay_inputs_sha256':hashlib.sha256(json.dumps(replay,sort_keys=True,separators=(',',':')).encode()).hexdigest(),
+                                  'use_count':uses,'last_used_at':used_at,
                                   'identity_assets_sha256':hashlib.sha256(companion.encode()).hexdigest()})
         ordered_require(ready['schema']==1 and ready['kind']=='routervpn-node-chain-ready-v1' and
                         ready['source_sha256']==physical['source_sha256']==flags['--physical-source-sha256'] and
@@ -2116,8 +2128,14 @@ class OrderedNativeObserver:
         ordered_require(any(row.get('chain',{}).get('name')=='output' and
                             row['chain'].get('hook')=='output' and row['chain'].get('policy')=='drop'
                             for row in nft['nftables']), 'Original protected OUTPUT policy is absent')
+        # Complete graph tags contain the per-node source hash, so a legitimate
+        # usage update also changes the compiled chain's names. Retain its raw
+        # hash above, and bind every projection option except the fresh session.
+        projection={key:value for key,value in source.items() if key not in
+                    ('nodes','identity_sources','source_sha256','config_sha256','metadata_sha256',
+                     'original_config_sha256','session_id')}
         result=dict(invariant,pid=pid,original_rows=original_rows,source_file_sha256=source_info[3],config_file_sha256=config_info[3],
-                    inherited_parent_capture=flags['--linux-parent-capture'],observed_at=ready['observed_at'])
+                    replay_projection=projection,inherited_parent_capture=flags['--linux-parent-capture'],observed_at=ready['observed_at'])
         if self.first is None:
             self.first=result
         return result
@@ -2242,7 +2260,7 @@ def ordered_last(nodes,peers):
     return record,info[3]
 
 
-def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline):
+def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline,result):
     # The old controller must already be joined. This fresh launch alone invokes
     # serveClientHTTP -> scheduleStartupPolicy -> original owned Local Connect.
     ordered_require(deadline-time.monotonic()>185,
@@ -2250,9 +2268,9 @@ def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline):
     replay_work=work/'startup-replay';replay_work.mkdir(mode=0o711)
     last,last_digest=ordered_last(nodes,peers)
     observer=None
-    result={}
     primary=None
     errors=[]
+    result['cleanup_errors']=errors
     started=time.time_ns()//1000000
     try:
         with canary(peers.topology['peer'],'on-connect') as (armed,control,retire), \
@@ -2272,11 +2290,19 @@ def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline):
                 observer=OrderedNativeObserver(owner,started,nodes,[member.profile['node_proof_id'] for member in peers.members],
                         [member.assets['wg'] for member in peers.members])
                 current=observer.capture()
-                ordered_require(current['identity']['source_sha256']==first['identity']['source_sha256'] and
-                                current['config_file_sha256']==first['config_file_sha256'] and
-                                current['original_rows']==first['original_rows'] and
-                                current['identity']['session_id']!=first['identity']['session_id'] and
-                                current['pid']!=first['pid'],
+                result.update(automatic=True,connect_http_called=False,native=current,last_before_sha256=last_digest)
+                stable=[[{key:value for key,value in row.items()
+                          if key not in ('source_sha256','use_count','last_used_at')}
+                         for row in captured['original_rows']] for captured in (first,current)]
+                checks={'constructor_inputs_equal':stable[0]==stable[1],
+                        'projection_equal':current['replay_projection']==first['replay_projection'],
+                        'one_usage_update':all(new['use_count']==old['use_count']+1 and
+                            bool(new['last_used_at']) and new['last_used_at']>=old['last_used_at']
+                            for old,new in zip(first['original_rows'],current['original_rows'])),
+                        'fresh_session':current['identity']['session_id']!=first['identity']['session_id'],
+                        'fresh_pid':current['pid']!=first['pid']}
+                result['source_comparison']=checks
+                ordered_require(all(checks.values()),
                                 'Automatic startup substituted a source or reused the retired native owner')
                 armed.set()
                 before=peers.observation()
@@ -2291,9 +2317,8 @@ def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline):
                 again,digest=ordered_last(nodes,peers)
                 ordered_require(again['node_chain']==last['node_chain'],
                                 'Automatic Last replay changed its exact original source inventory')
-                result={'automatic':True,'connect_http_called':False,'native':current,
-                        'last_before_sha256':last_digest,'last_after_sha256':digest,
-                        'application_public_tls':public,'encrypted_before':before,'encrypted_after':after}
+                result.update(last_after_sha256=digest,application_public_tls=public,
+                              encrypted_before=before,encrypted_after=after)
             except BaseException as error:
                 primary=error
                 raise
@@ -2322,10 +2347,17 @@ def ordered_replay(work,user,password,nodes,peers,baseline,first,deadline):
             raise primary
         result['controller_retired']=True
         return result
+    except BaseException as error:
+        result['failure_type']=type(primary if primary is not None else error).__name__
+        raise
     finally:
         signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGINT,signal.SIGTERM})
         if observer is not None:
-            observer.close()
+            try:
+                observer.close()
+            except BaseException as error:
+                errors.append('native-handle:'+type(error).__name__)
+                raise
         if errors and primary is None:
             raise RuntimeError('Original automatic startup owner retirement failed')
 
@@ -2501,7 +2533,9 @@ def qualify_ordered(work,user,password,topology_file):
                 raise primary
             observer.close()
             signal.pthread_sigmask(signal.SIG_SETMASK,cleanup_mask)
-            result['automatic_startup']=ordered_replay(work,user,password,nodes,peers,baseline,result['native'],deadline)
+            result['stage']='automatic-startup'
+            result['automatic_startup']={}
+            ordered_replay(work,user,password,nodes,peers,baseline,result['native'],deadline,result['automatic_startup'])
             result['peer_retirement']=peers.close()
         if primary is not None:
             raise primary

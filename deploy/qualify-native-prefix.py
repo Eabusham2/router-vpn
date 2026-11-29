@@ -17,6 +17,8 @@ from pathlib import Path
 import re
 import select
 import signal
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -53,19 +55,19 @@ COMPLETE_SS_ONLY_CASE_CONTRACT = {
     "modes": ["wg", "shadowsocks", "shadowsocks"],
 }
 COMPLETE_SCOPE = "common complete Local native engine; separate from desktop controller qualification"
-TAGS = "with_wireguard,with_gvisor,with_quic,with_utls,with_openvpn,with_purego"
+TAGS = "with_wireguard,with_gvisor,with_quic,with_utls,with_openvpn,with_purego,routervpn_native_pq"
 NATIVE_LIMITS = {"GOMAXPROCS": "1", "GOGC": "40", "GOMEMLIMIT": "256MiB",
-                 "CGO_ENABLED": "0", "GOFLAGS": "", "GOTOOLCHAIN": "local"}
+                 "CGO_ENABLED": "1", "GOFLAGS": "", "GOTOOLCHAIN": "local", "GOENV": "off"}
 PEER_FILES = {
     "source-map.json", "source-tree.json", "evidence/plan.json",
     "evidence/compiler-helper.py", "evidence/owner.json",
     "evidence/original-compiler-start.json", "evidence/original-compiler.log",
     "evidence/original-compiler-join.json", "evidence/compiler-result.json",
-    "evidence/awg-compilation.json", "evidence/xray-compilation.json",
-    "bin/passive-native-peer", "bin/reference-xray",
+    "evidence/awg-compilation.json", "evidence/xray-compilation.json", "evidence/rosenpass-acquisition.json",
+    "bin/passive-native-peer", "bin/reference-xray", "bin/reference-rosenpass",
 }
 PEER_METADATA = tuple(sorted((PEER_FILES - {
-    "source-map.json", "source-tree.json", "bin/passive-native-peer", "bin/reference-xray",
+    "source-map.json", "source-tree.json", "bin/passive-native-peer", "bin/reference-xray", "bin/reference-rosenpass",
 }) | {"package-index.json", "SHA256SUMS"}))
 ADAPTER_PATH = "deploy/qualify-native-prefix.py"
 OWNER_PATH = "deploy/build-independent-vpn-peers.py"
@@ -144,14 +146,14 @@ def file_inventory(root, *, uid=None):
         result[path.relative_to(root).as_posix()] = {"bytes": len(raw), "sha256": sha(raw)}
     return result
 
-def load_module(path, expected, name):
-    raw, _ = read_file(path)
+def load_module(path, expected, name, *, uid=None):
+    raw, _ = read_file(path, uid=uid)
     require(sha(raw) == expected, "Current source module hash differs")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
-    require(read_file(path)[0] == raw, "Current source module changed while loading")
+    require(read_file(path, uid=uid)[0] == raw, "Current source module changed while loading")
     return module
 
 def verify_source_records(source_map, tree, commit):
@@ -279,11 +281,46 @@ def peer_records(owner, raw, source_map_raw, tree_raw, commit, ci=None):
         if label == "awg":
             require(receipt.get("helper_source_sha256") == plan["awg_helper_sha256"]
                     and receipt.get("adapter_sha256") == plan["awg_adapter_sha256"]
-                    and receipt.get("core_pin") == plan["core_pin"], "Original AWG policy differs")
+                    and receipt.get("core_pin") == plan["core_pin"]
+                    and receipt.get("readback_inputs") == plan.get("awg_readback_inputs"), "Original AWG policy differs")
         else:
             require(receipt.get("status") == "passed" and receipt.get("xray_pin") == plan["xray_pin"]
                     and receipt.get("server_policy_sha256") == plan["xray_server_policy_sha256"]
                     and receipt.get("policy_sources") == plan["xray_policy_sources"], "Original Xray policy differs")
+    readback = plan.get("awg_readback_inputs")
+    require(isinstance(readback, dict) and set(readback) == {
+                "schema", "source", "source_sha256", "projected_sha256", "policy_sources"}
+            and readback["schema"] == 1
+            and readback["source"] == "mobile/qualification/compact/pq_readback.go.tmpl"
+            and source_map.get(readback["source"]) == readback["source_sha256"]
+            and hexsha(readback["projected_sha256"])
+            and isinstance(readback["policy_sources"], dict) and readback["policy_sources"],
+            "Original peer shared readback projection differs")
+    for path, policy in readback["policy_sources"].items():
+        require(path.startswith("internal/awgpolicy/") and path.endswith(".go")
+                and set(policy) == {"source_sha256", "prepared_sha256"}
+                and source_map.get(path) == policy["source_sha256"] and hexsha(policy["prepared_sha256"]),
+                "Original peer AWG policy source differs")
+    reference = plan.get("rosenpass_reference")
+    require(isinstance(reference, dict) and set(reference) == {
+                "image", "revision", "platform", "version", "source_files"}
+            and hexsha(reference["revision"], 40) and reference["platform"] == "linux/amd64"
+            and reference["image"] == "ghcr.io/rosenpass/rosenpass:sha-" + reference["revision"][:7]
+            and reference["version"] == "rosenpass 0.3.0-dev"
+            and set(reference["source_files"]) == {"server/rosenpass/Dockerfile", "deploy/build-desktop-pq.py"}
+            and all(source_map.get(path) == digest for path, digest in reference["source_files"].items()),
+            "Original Rosenpass reference source differs")
+    acquired_raw = raw["evidence/rosenpass-acquisition.json"]
+    acquired = decode(acquired_raw)
+    owner.validate_rosenpass_reference_record(plan, acquired)
+    delivered = index.get("binaries", {}).get("rosenpass", {})
+    require(result.get("rosenpass_receipt_sha256") == sha(acquired_raw)
+            and delivered.get("member") == "bin/reference-rosenpass"
+            and delivered.get("receipt_sha256") == sha(acquired_raw)
+            and delivered.get("sha256") == acquired.get("binary_sha256")
+            and index["files"]["bin/reference-rosenpass"] == {
+                "bytes": acquired.get("binary_bytes"), "sha256": acquired.get("binary_sha256")},
+            "Original reference Rosenpass delivery differs")
     return index, plan, source_map, tree
 
 def cancelled(signum, frame):
@@ -331,7 +368,8 @@ def peer_input(owner, peer_output, commit, ci=None):
     index, plan, source_map, tree = peer_records(owner, raw, map_raw, tree_raw, commit, ci)
     require({name: inventory[name] for name in PEER_FILES} == index["files"],
             "Original sealed peer payload bytes differ")
-    for label, member in (("awg", "bin/passive-native-peer"), ("xray", "bin/reference-xray")):
+    for label, member in (("awg", "bin/passive-native-peer"), ("xray", "bin/reference-xray"),
+                          ("rosenpass", "bin/reference-rosenpass")):
         info = (peer_output / member).lstat()
         require(info.st_mode & 0o100 and info_record(info) == index["binaries"][label]["delivered_ci_identity"],
                 "Actual original delivered peer identity changed")
@@ -347,7 +385,233 @@ def peer_input(owner, peer_output, commit, ci=None):
     return {"raw": raw, "map_raw": map_raw, "tree_raw": tree_raw, "index": index,
             "plan": plan, "source_map": source_map, "tree": tree, "inventory": inventory}
 
-def native_env(owner, peer_plan, head, tree):
+def native_pq_tools():
+    """Capture the existing native toolchain; this performs no compiler command."""
+    records, contents = {}, {}
+    for name, default in (("CC", "cc"), ("CXX", "c++"), ("AR", "ar")):
+        requested = os.environ.get(name, default)
+        require(isinstance(requested, str) and requested and not any(c.isspace() for c in requested),
+                "Qualification native compiler selection is not one executable")
+        resolved = shutil.which(requested)
+        require(resolved is not None, "Qualification lost an existing native compiler")
+        selected = Path(resolved)
+        require(selected.is_absolute() and not any(c.isspace() for c in str(selected)),
+                "Qualification lost the selected native compiler path")
+        selected_info = selected.lstat()
+        real = selected.resolve(strict=True)
+        info = real.lstat()
+        require(selected_info.st_uid in (0, os.geteuid())
+                and stat.S_ISREG(info.st_mode) and info.st_uid in (0, os.geteuid())
+                and not info.st_mode & 0o022 and info.st_mode & 0o100,
+                "Original native compiler ownership changed")
+        if str(real) not in contents:
+            raw, retained = read_file(real, uid=info.st_uid, limit=256 << 20)
+            contents[str(real)] = {"sha256": sha(raw), "bytes": len(raw),
+                                   "identity": info_record(retained)}
+        require(info_record(real.lstat()) == contents[str(real)]["identity"]
+                and info_record(selected.lstat()) == info_record(selected_info),
+                "Original native compiler changed during capture")
+        records[name] = {"path": str(selected), "resolved_path": str(real),
+                         "selected_identity": info_record(selected_info), **contents[str(real)]}
+    return records
+
+def native_pq_environment(record):
+    tools = record["tools"]
+    return {"CGO_ENABLED": "1", "GOENV": "off",
+            "CC": tools["CC"]["path"], "CXX": tools["CXX"]["path"], "AR": tools["AR"]["path"],
+            "CGO_CFLAGS": "-O2 -g", "CGO_CPPFLAGS": "", "CGO_CXXFLAGS": "-O2 -g",
+            "CGO_LDFLAGS": shlex.join(["-L" + str(Path(record["input_path"]) / "link"),
+                                      *decode(record["library_json"])["native_static_libs"]])}
+
+def verify_native_pq_record(record, repo, source_map, *, uid=None):
+    """Verify sealed link metadata without executing or adopting an artifact."""
+    require(isinstance(record, dict) and set(record) == {
+        "schema", "purpose", "native_path", "input_path", "capture_json", "library_json",
+        "native_json", "files", "tools", "runner_uid"},
+        "Private native PQ admission shape differs")
+    require(record["schema"] == 1 and record["purpose"] == "original-native-pq-link-admission"
+            and type(record["runner_uid"]) is int and record["runner_uid"] > 0,
+            "Private native PQ admission owner differs")
+    builder = load_module(Path(repo) / "deploy/build-native-runtime.py",
+                          source_map["deploy/build-native-runtime.py"], "routervpn_qualified_pq_input", uid=uid)
+    capture, library, native = (decode(record[key]) for key in
+                                ("capture_json", "library_json", "native_json"))
+    policy = builder.digest()
+    for key, value in builder.receipt_fields("linux/amd64", policy).items():
+        require(native.get(key) == value, "Original native engine receipt differs")
+    flags = library.get("native_static_libs")
+    require(isinstance(flags, list) and builder.PQ.link_flags(
+            "note: native-static-libs: " + " ".join(flags)) == flags,
+            "Original native PQ dependency names differ")
+    require(library == {**builder.PQ.receipt_fields("linux/amd64", library.get("size"),
+                                                  library.get("sha256")),
+                        "native_static_libs": flags},
+            "Original native PQ source/target receipt differs")
+    native_size, native_sha = native.get("size"), native.get("sha256")
+    require(type(native_size) is int and 0 < native_size <= builder.MAX_BINARY and hexsha(native_sha),
+            "Original linked native binary identity is missing")
+    expected = {"schema": 1, "purpose": "native-pq-qualification-link-input",
+                "target": "linux/amd64", "policy_sha256": policy,
+                "native_binary": {"size": native_size, "sha256": native_sha},
+                "native_receipt": {"size": len(record["native_json"].encode()),
+                                   "sha256": sha(record["native_json"].encode())},
+                "pq": library, "factory_sources": builder.qualification_pq_sources()}
+    require(capture == expected, "Original native link capture is not exact current source")
+    require(all(source_map.get(path) == value["sha256"]
+                for path, value in capture["factory_sources"].items()),
+            "Native PQ C ABI/header/factory source is outside the captured tree")
+    files = record["files"]
+    wanted = {"QUALIFICATION-PQ.json": record["capture_json"].encode(),
+              "link/DESKTOP-PQ.json": record["library_json"].encode()}
+    require(isinstance(files, dict) and set(files) == {*wanted, "link/libroutervpn_rosenpass.a"},
+            "Private native link file inventory differs")
+    for path, value in files.items():
+        require(isinstance(value, dict) and set(value) == {"bytes", "sha256", "identity"}
+                and type(value["bytes"]) is int and value["bytes"] > 0 and hexsha(value["sha256"])
+                and value["identity"]["st_uid"] == record["runner_uid"]
+                and stat.S_IMODE(value["identity"]["st_mode"]) == 0o600
+                and stat.S_ISREG(value["identity"]["st_mode"])
+                and value["identity"]["st_nlink"] == 1
+                and value["identity"]["st_size"] == value["bytes"],
+                "Original private link input ownership differs")
+        if path in wanted:
+            require(value["bytes"] == len(wanted[path]) and value["sha256"] == sha(wanted[path]),
+                    "Original private link metadata hash differs")
+        else:
+            require(value["bytes"] == library["size"] and value["sha256"] == library["sha256"],
+                    "Original linked static archive identity differs")
+    require(set(record["tools"]) == {"CC", "CXX", "AR"}, "Original native compiler inventory differs")
+    for value in record["tools"].values():
+        require(set(value) == {"path", "resolved_path", "selected_identity", "sha256", "bytes", "identity"}
+                and Path(value["path"]).is_absolute() and Path(value["resolved_path"]).is_absolute()
+                and not any(c.isspace() for c in value["path"])
+                and hexsha(value["sha256"]) and type(value["bytes"]) is int and value["bytes"] > 0
+                and value["identity"]["st_uid"] in (0, record["runner_uid"])
+                and stat.S_ISREG(value["identity"]["st_mode"])
+                and value["identity"]["st_mode"] & 0o100
+                and not value["identity"]["st_mode"] & 0o022
+                and value["identity"]["st_size"] == value["bytes"],
+                "Original native compiler receipt differs")
+    return capture
+
+def native_pq_input(repo, native, directory, source_map):
+    native, directory = Path(native), Path(directory)
+    require(native.is_absolute() and directory.is_absolute()
+            and native.resolve(strict=True) == native and directory.resolve(strict=True) == directory
+            and not directory.is_relative_to(native) and not native.is_relative_to(directory)
+            and not any(path.is_symlink() for path in (native, directory, *directory.parents)),
+            "Private native PQ input is not separate from the original bundle")
+    require(directory.is_dir() and directory.stat().st_uid == os.geteuid()
+            and stat.S_IMODE(directory.stat().st_mode) == 0o700,
+            "Private native PQ input directory is not owned")
+    builder = load_module(Path(repo) / "deploy/build-native-runtime.py",
+                          source_map["deploy/build-native-runtime.py"], "routervpn_original_pq_input")
+    builder.verify_qualification_pq(directory, native, builder.digest())
+    records, metadata = {}, {}
+    for relative, limit in (("QUALIFICATION-PQ.json", 16384), ("link/DESKTOP-PQ.json", 16384),
+                            ("link/libroutervpn_rosenpass.a", builder.PQ.MAX_LIBRARY)):
+        raw, info = read_file(directory / relative, limit=limit)
+        records[relative] = {"bytes": len(raw), "sha256": sha(raw), "identity": info_record(info)}
+        if not relative.endswith(".a"):
+            metadata[relative] = raw.decode("utf-8")
+    native_raw, _ = read_file(native / "NATIVE-RUNTIME.json", limit=32768)
+    record = {"schema": 1, "purpose": "original-native-pq-link-admission",
+              "native_path": str(native), "input_path": str(directory), "runner_uid": os.geteuid(),
+              "capture_json": metadata["QUALIFICATION-PQ.json"],
+              "library_json": metadata["link/DESKTOP-PQ.json"],
+              "native_json": native_raw.decode("utf-8"), "files": records, "tools": native_pq_tools()}
+    verify_native_pq_record(record, repo, source_map)
+    return record
+
+
+
+def pq_generated_presets(repo, source_map, *, uid=None):
+    """Reuse the reviewed literal generator parser; do not run initialization."""
+    path = "deploy/qualify-native-tun.py"
+    generator = load_module(Path(repo) / path, source_map[path], "routervpn_pq_preset_source", uid=uid)
+    source = Path(repo) / generator.AWG_INITIALIZER
+    raw, _ = read_file(source, uid=uid, limit=1 << 20)
+    require(sha(raw) == source_map[generator.AWG_INITIALIZER], "Original AWG initializer source differs")
+    parsed = generator.generated_awg_presets(Path(repo))
+    require(parsed["source"] == generator.AWG_INITIALIZER and parsed["source_sha256"] == sha(raw)
+            and read_file(source, uid=uid, limit=1 << 20)[0] == raw,
+            "Original AWG generator source changed while reading")
+    # The existing parser has checked the single shared literal template and
+    # all three exact calls. Only jc/jmax/MTU differ at the captured PQ call.
+    calls = re.findall(r"(?m)^make_awg awg2-pq ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9}) ([1-9][0-9]{0,9})$", raw.decode())
+    require(len(calls) == 1, "Original AWG PQ preset call is not unique")
+    jc, jmax, mtu = map(int, calls[0])
+    parameters = dict(parsed["modes"]["awg2-strong"]["parameters"])
+    require(0 < jc <= 65535 and int(parameters["jmin"]) <= jmax <= 65535 and 1280 <= mtu <= 1500,
+            "Original AWG PQ preset bounds differ")
+    parameters.update(jc=str(jc), jmax=str(jmax))
+    return {
+        "awg2-strong": {**parsed["modes"]["awg2-strong"], "source_sha256": sha(raw)},
+        "awg2-pq": {"parameters": parameters, "mtu": mtu, "source_sha256": sha(raw)},
+    }
+
+def pq_admission(input_raw, tools_raw, identity, plan, namespace):
+    document, tool_input = decode(input_raw), decode(tools_raw)
+    require(document == plan["pq_input"] and len(input_raw) <= 4 << 20
+            and tool_input == {
+                "schema": 1, "source_head": plan["source_head"],
+                "projection_sha256": plan["projection_sha256"],
+                "work": str(Path(plan["private_root"]) / "pq-work"),
+                "namespace": {"device": namespace[0], "inode": namespace[1]},
+                "binaries": plan["pq_binaries"]},
+            "Original PQ phase input or reference tool admission differs")
+    require(stat.S_ISREG(identity["st_mode"]) and stat.S_IMODE(identity["st_mode"]) == 0o600
+            and identity["st_uid"] == 0 and identity["st_nlink"] == 1
+            and identity["st_size"] == len(input_raw),
+            "Original PQ input file identity differs")
+    return {"document": document, "sha256": sha(input_raw),
+            "identity": {"device": identity["st_dev"], "inode": identity["st_ino"],
+                         "bytes": identity["st_size"], "mode": identity["st_mode"], "uid": identity["st_uid"]},
+            "tools_sha256": sha(tools_raw), "tools": tool_input}
+
+def pq_topology_equal(before, after):
+    # Keep complete raw rows. Re-adding only the original alias can move its
+    # address/local-route serialization position; no field or row is removed.
+    def normalized(value):
+        value = decode(json.dumps(value))
+        require(isinstance(value, dict) and isinstance(value.get("client_addresses"), list)
+                and isinstance(value.get("client_routes"), list), "PQ topology shape differs")
+        loopbacks = [row for row in value["client_addresses"] if row.get("ifname") == "lo"]
+        require(len(loopbacks) == 1 and isinstance(loopbacks[0].get("addr_info"), list),
+                "Original loopback topology is missing")
+        loopbacks[0]["addr_info"].sort(key=lambda row: json.dumps(row, sort_keys=True))
+        alias, remaining = [], []
+        for row in value["client_routes"]:
+            selected = (row.get("dev") == "lo" and row.get("type") == "local"
+                        and row.get("table") == "local" and row.get("dst") in ("1.1.1.1", "1.1.1.1/32"))
+            (alias if selected else remaining).append(row)
+        require(len(alias) == 1, "Original payload alias local route differs")
+        value["client_routes"] = remaining + alias
+        return value
+    return normalized(before) == normalized(after)
+
+def runtime_children_joined(owner, original, holder, identities):
+    require(owner.read_identity(os.getpid()) == original and original["pgrp"] == os.getpid()
+            and holder is not None and not child_terminal(holder, owner),
+            "Original runtime or peer holder changed before phase handoff")
+    allowed = {os.getpid(), holder["process"].pid}
+    remaining = []
+    for path in Path("/proc").iterdir():
+        if not path.name.isdigit() or int(path.name) in allowed:
+            continue
+        try:
+            current = owner.read_identity(int(path.name))
+            if current["pgrp"] == original["pgrp"]:
+                remaining.append({"pid": int(path.name), "identity": current})
+        except (FileNotFoundError, ProcessLookupError):
+            pass
+    users = [row for row in namespace_users(identities) if row["pid"] not in allowed]
+    require(not remaining and not users, "An original test descendant remains before phase handoff")
+    return {"original_runtime_pid": os.getpid(), "original_runtime_identity": original,
+            "original_holder_pid": holder["process"].pid, "original_holder_identity": holder["identity"],
+            "remaining_group_members": remaining, "remaining_namespace_users": users}
+
+def native_env(owner, peer_plan, head, tree, native_pq):
     go = Path(peer_plan["go_executable"])
     require(go.is_absolute() and go.resolve(strict=True) == go
             and (Path(peer_plan["go_root"]) / "bin/go").resolve(strict=True) == go
@@ -355,6 +619,7 @@ def native_env(owner, peer_plan, head, tree):
             "Captured pinned Go executable changed")
     env = owner.ordinary_env(go)
     env.update(NATIVE_LIMITS)
+    env.update(native_pq_environment(native_pq))
     env.update(peer_plan["cache_paths"])
     env.update(GOROOT=peer_plan["go_root"], ROUTERVPN_COMPACT_SOURCE_HEAD=head,
                ROUTERVPN_COMPACT_SOURCE_TREE=tree)
@@ -378,12 +643,18 @@ def compile_native(plan_path, plan_sha):
             and plan["source_tree"] == peer["tree"]["source_tree"]
             and repo == Path(peer["plan"]["repo"]) and core == Path(peer["plan"]["work"]) / "core",
             "Native compiler did not retain the original peer work/source")
-    env = native_env(owner, peer["plan"], plan["source_head"], plan["source_tree"])
+    native_pq = native_pq_input(repo, plan["native_pq"]["native_path"],
+                                plan["native_pq"]["input_path"], peer["source_map"])
+    require(native_pq == plan["native_pq"], "Original native PQ input changed before compilation")
+    require(plan.get("pq_awg") == pq_generated_presets(repo, peer["source_map"]),
+            "Original generated AWG PQ/MAX presets changed before compilation")
+    env = native_env(owner, peer["plan"], plan["source_head"], plan["source_tree"], native_pq)
     require(all(os.environ.get(key) == env[key] for key in
                 (*NATIVE_LIMITS, *peer["plan"]["cache_paths"], "GOROOT",
                  "GOPROXY", "GOSUMDB", "PYTHONDONTWRITEBYTECODE", "GOWORK",
                  "GOOS", "GOARCH", "GOAMD64", "ROUTERVPN_COMPACT_SOURCE_HEAD",
-                 "ROUTERVPN_COMPACT_SOURCE_TREE")), "Actual native compiler environment differs")
+                 "ROUTERVPN_COMPACT_SOURCE_TREE", *native_pq_environment(native_pq))),
+            "Actual native compiler environment differs")
     require(not work.exists() and not work.is_symlink(), "Native compiler work already exists")
     work.mkdir(mode=0o700)
     started = time.monotonic()
@@ -405,7 +676,12 @@ def compile_native(plan_path, plan_sha):
                             "GOOS": "linux", "GOARCH": "amd64"}, "Captured native Go target differs")
         preparation = load_module(repo / PREPARER_PATH, peer["source_map"][PREPARER_PATH],
                                   "routervpn_fixed_native_prefix_preparation")
-        prepared = preparation.prepare(repo, core, work)
+        native_link = {"admission_sha256": sha((json.dumps(native_pq, sort_keys=True, indent=2) + "\n").encode()),
+                       "factory_sources": decode(native_pq["capture_json"])["factory_sources"],
+                       "archive": {"sha256": decode(native_pq["library_json"])["sha256"],
+                                   "bytes": decode(native_pq["library_json"])["size"]},
+                       "environment": native_pq_environment(native_pq)}
+        prepared = preparation.prepare(repo, core, work, native_link)
         expected_keys = {"schema", "purpose", "source_head", "source_tree", "core_pin",
                          "manifest_path", "manifest_sha256", "agent_package", "worker_package",
                          "test_binary", "worker_binary", "cases"}
@@ -426,6 +702,8 @@ def compile_native(plan_path, plan_sha):
         projection_raw, _ = read_file(manifest)
         require(sha(projection_raw) == prepared["manifest_sha256"], "Projection readback differs")
         preparation.validate_projection(decode(projection_raw), plan["source_head"], repo=repo)
+        require(decode(projection_raw).get("native_pq_link") == native_link,
+                "Projection does not bind the original PQ archive and compiler environment")
         require(decode(projection_raw).get("complete_case_contract") == COMPLETE_CASE_CONTRACT
                 and decode(projection_raw).get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT
                 and decode(projection_raw).get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT,
@@ -434,6 +712,7 @@ def compile_native(plan_path, plan_sha):
         require(native_before == decode(projection_raw)["native_source_files"],
                 "Actual projected native source differs from its original manifest")
         native_map_sha = sha((json.dumps(native_before, sort_keys=True, separators=(",", ":")) + "\n").encode())
+        write_json(stage / "native-pq-input.json", native_pq)
         write_bytes(stage / "projection.json", projection_raw)
         prepared["manifest_path"] = str(manifest)
         prepared["test_binary"], prepared["worker_binary"] = str(prepared["test_binary"]), str(prepared["worker_binary"])
@@ -457,6 +736,10 @@ def compile_native(plan_path, plan_sha):
         require(preparation.native_source_map(core) == native_before,
                 "Actual projected native source changed during compilation")
         preparation.validate_projection(decode(projection_raw), plan["source_head"], repo=repo)
+        require(decode(projection_raw).get("native_pq_link") == native_link,
+                "Projection does not bind the original PQ archive and compiler environment")
+        require(native_pq_input(repo, native_pq["native_path"], native_pq["input_path"], peer["source_map"]) == native_pq,
+                "Original native PQ archive or compiler changed during compilation")
         owner.check_source(repo, peer["source_map"], peer["tree"])
         require(file_inventory(Path(plan["peer_output"])) == peer["inventory"],
                 "Sealed peer output changed during native compilation")
@@ -474,7 +757,8 @@ def compile_native(plan_path, plan_sha):
             "preparation_sha256": sha(read_file(stage / "preparation.json")[0]),
             "native_source_map_sha256": native_map_sha, "native_source_unchanged": True,
             "peer_index_sha256": plan["peer_index_sha256"], "commands": command_results,
-            "environment_limits": NATIVE_LIMITS, "elapsed_seconds": time.monotonic() - started,
+            "environment_limits": NATIVE_LIMITS, "native_pq_link": native_link,
+            "elapsed_seconds": time.monotonic() - started,
             "original_root_join_required": True, "binaries": binaries,
         })
     finally:
@@ -1173,6 +1457,324 @@ LOOPBACK_ADDRESSES = ("198.19.101.1", "10.77.1.1", "10.77.1.2", "10.79.0.1",
                       "10.80.0.1", "1.1.1.1", "1.0.0.1")
 RETURN_ADDRESSES = ("198.19.101.1", "10.77.1.1", "10.77.1.2", "10.79.0.1")
 
+def pq_phase_receipt(raw, head, projection, inputs):
+    """Accept the exact-source six-row consumer and its original retirement ledger."""
+    require(type(raw) is bytes and 0 < len(raw) <= 16 << 20, "PQ phase receipt is missing or unbounded")
+    value = decode(raw)
+    modes = ["wg-pq", "awg2-pq", "max-quic-wg", "max-quic-awg", "max-tls-wg", "max-tls-awg"]
+    def number(n):
+        require(type(n) is int and 0 <= n < 1 << 64, "PQ phase integer differs")
+        return n
+    def flags(row, names):
+        require(isinstance(row, dict) and all(row.get(name) is True for name in names.split()),
+                "PQ original work or retirement is unproved")
+    def progress(before, after, names, strict=False):
+        require(all(number(after[name]) > number(before[name]) if strict else
+                    number(after[name]) >= number(before[name]) for name in names.split()),
+                "PQ original observations or counters did not advance")
+    flags(value, "measurements_passed all_original_phase_owners_joined original_inputs_unchanged tools_retirement_attempted")
+    document, tools_input = inputs["document"], inputs["tools"]
+    require(value["schema"] == 1 and value["purpose"] == "native-pq-six-row-qualification"
+            and value["status"] == "passed" and "failure" not in value and value["modes"] == modes
+            and value["source_head"] == document["source_head"] == tools_input["source_head"] == head
+            and value["projection_sha256"] == document["projection_sha256"] == tools_input["projection_sha256"] == projection
+            and value["input_sha256"] == inputs["sha256"] and value["input_identity"] == inputs["identity"]
+            and value["tools_input_sha256"] == inputs["tools_sha256"]
+            and value["original_owners_retained_for_outer_join"] is False, "PQ original input/source binding differs")
+    require((value["root_budget_seconds"], value["setup_budget_seconds"], value["row_work_seconds"],
+             value["row_unwind_seconds"], value["final_retirement_reserve_seconds"]) == (3600, 60, 540, 30, 120),
+            "PQ phase deadlines changed")
+    ns = 1_000_000_000
+    start, end, setup, rows_end, closing, finish = [number(value[name]) for name in
+        ("started_at_unix_nano", "phase_deadline_unix_nano", "setup_finished_at_unix_nano",
+         "rows_finished_at_unix_nano", "cleanup_started_at_unix_nano", "finished_at_unix_nano")]
+    require(start > 0 and end - start == 3600 * ns and start <= setup <= start + 60 * ns
+            and setup <= rows_end <= end - 120 * ns and rows_end <= closing <= finish <= end
+            and finish - closing <= 120 * ns, "PQ phase crossed its original work/retirement bound")
+    tools = value["tools_retirement"]
+    flags(tools, "original_namespace_fd_closed private_files_removed")
+    require(tools["schema"] == 1 and tools["source_head"] == head and tools["projection_sha256"] == projection
+            and tools["binaries"] == tools_input["binaries"] and tools["namespace"] == tools_input["namespace"],
+            "PQ original tools source or namespace changed")
+    children, claimed, groups = {}, set(), set()
+    def joined(row, label=None, register=False):
+        flags(row, "original_wait_joined pidfd_terminal pidfd_closed namespace_inherited_from_captured_current original_input_closed")
+        require(row["schema"] == 1 and row["exit_code"] == 0 and row["forced_retirement"] is False
+                and row["label"] in tools["binaries"] and (label is None or row["label"] == label)
+                and row["binary_sha256"] == tools["binaries"][row["label"]]["sha256"]
+                and row["namespace"] == tools["namespace"], "PQ original reference process did not retire normally")
+        began, stopped = number(row["started_at_unix_nano"]), number(row["retired_at_unix_nano"])
+        require(start <= began <= stopped <= finish and number(row["pid"]) > 0
+                and number(row["process_group"]) > 0, "PQ child lifetime differs")
+        groups.add(row["process_group"])
+        require(set(row["streams"]) == {"stdout", "stderr"}, "PQ original pipe ledger differs")
+        for stream in row["streams"].values():
+            flags(stream, "eof original_pipe_closed")
+            require(hexsha(stream["sha256"]) and number(stream["bytes"]) >= 0, "PQ original pipe receipt differs")
+        key = (row["pid"], began)
+        if register:
+            require(key not in children, "PQ original child repeated")
+            children[key] = row
+        else:
+            require(children.get(key) == row, "PQ row claims an unretained or changed child")
+            claimed.add(key)
+        return row
+    require(isinstance(tools["original_children"], list) and tools["original_children"], "PQ original child ledger missing")
+    for child in tools["original_children"]:
+        joined(child, register=True)
+    require(len(groups) == 1, "PQ references changed their inherited original process group")
+    rows, admissions = value["rows"], value["row_admissions"]
+    require(len(rows) == len(admissions) == 6 and [row["mode"] for row in rows] == modes,
+            "PQ original six-row matrix differs")
+    nonces, positives, denials, prior = set(), 0, 0, setup
+    for mode, row, admission in zip(modes, rows, admissions):
+        composite, awg, xhttp = mode.startswith("max-"), mode.endswith("awg") or mode == "awg2-pq", mode.startswith("max-tls-")
+        controls = ["outer", "ss", "base"] if composite else ["base"]
+        base_mode = "awg2-pq" if awg else "wg-pq"
+        flags(row, "measurements_passed all_original_row_owners_joined network_restored original_namespace_unchanged")
+        require(row["schema"] == 1 and row["case"] == "complete-" + mode and row["status"] == "passed"
+                and "failure" not in row and "failure_snapshot" not in row
+                and (row["work_budget_seconds"], row["unwind_budget_seconds"]) == (540, 30), "PQ row identity differs")
+        admitted, began, measured, stopped = [number(item) for item in
+            (admission["admitted_at_unix_nano"], row["started_at_unix_nano"],
+             row["measurement_finished_at_unix_nano"], row["finished_at_unix_nano"])]
+        require(admission["mode"] == mode and prior <= admitted <= began <= measured <= stopped <= rows_end
+                and measured - began <= 540 * ns and stopped - began <= 570 * ns
+                and 570 * ns <= number(admission["remaining_before_final_retirement_ns"]) <= end - 120 * ns - admitted,
+                "PQ row escaped its original admission/work/unwind bound")
+        prior = stopped
+        source, initial = row["source"], row["initial_server"]
+        require(source["mode"] == mode and all(hexsha(source[name]) for name in
+                ("source_sha256", "config_sha256", "launch_sha256", "pairing_sha256", "node_id", "pq_client_identity")),
+                "PQ canonical compiled source capture is missing")
+        mtu, parameters = 1280, None
+        if awg:
+            generated = row["generated_awg"]
+            preset_name = "awg2-strong" if composite else "awg2-pq"
+            preset = document["awg"][preset_name]
+            require(generated["mode"] == preset_name and
+                    all(generated[name] == preset[name] for name in ("mtu", "parameters", "source_sha256")),
+                    "PQ actual AWG preset differs from original admission")
+            mtu, parameters = preset["mtu"], generated["parameters_sha256"]
+            require(parameters == sha("".join(k + "=" + preset["parameters"][k] + "\n"
+                                              for k in sorted(preset["parameters"])).encode()), "PQ actual AWG UAPI policy differs")
+        origin = row["first_key"]["before"]
+        client_origin, server_origin = origin["client"]["pq"]["base"], origin["server"]
+        client_owner, server_owner = client_origin["owner"], server_origin["owner"]
+        require(hexsha(client_owner) and hexsha(server_owner) and client_owner != server_owner
+                and initial["owner"] == server_owner and initial["psk_sha256"] != server_origin["psk_sha256"]
+                and initial["peer_public_key"] == server_origin["peer_public_key"]
+                and initial["immutable_device_sha256"] == server_origin["immutable_device_sha256"],
+                "PQ independent packet-owner capture differs")
+        base_identity = "owner base_mode tag peer_public_key mtu immutable_device_sha256 peer_endpoint endpoint_binding".split()
+        wrapper_origin = origin["client"]["pq"]
+        keygen = row["original_key_generation"]
+        require(keygen["generator"] == "original-reference-rosenpass"
+                and keygen["binary_sha256"] == tools["binaries"]["rosenpass"]["sha256"]
+                and wrapper_origin["rp_public_sha256"] == keygen["client_public_sha256"]
+                and wrapper_origin["rp_peer_sha256"] == keygen["server_public_sha256"]
+                and len(keygen["original_generator_joins"]) == 2, "PQ independent key generation binding differs")
+        for child in keygen["original_generator_joins"]:
+            joined(child, "rosenpass")
+            require(began <= child["started_at_unix_nano"] <= child["retired_at_unix_nano"] <= measured,
+                    "PQ key generation escaped its original row")
+        def bases(observation):
+            native, server = observation["client"], observation["server"]
+            flags(native, "original_native_unchanged")
+            require(native["mode"] == mode and native["profile_id"] == row["case"]
+                    and all(native[name] == source[name] for name in
+                            ("source_sha256", "config_sha256", "launch_sha256", "pairing_sha256",
+                             "node_id", "pq_client_identity", "physical_egress"))
+                    and all(native[name] == origin["client"][name] for name in ("tun_name", "tun_index", "tun_mtu")),
+                    "PQ original Box/source/TUN changed")
+            wrapper = native["pq"]
+            flags(wrapper, "original_identity_unchanged wrapper_retained controller_started controller_ready "
+                          "native_protocol_open protected_connection_retained")
+            require(all(wrapper[name] == wrapper_origin[name] for name in
+                        ("owner", "packet_peer_public_key", "rp_public_sha256", "rp_peer_sha256", "rp_endpoint",
+                         "rp_version", "endpoint_type", "tag", "base_mode")), "PQ original controller capture changed")
+            client = wrapper["base"]
+            for actual, original, tag in ((client, client_origin, "proxy"), (server, server_origin, "pq-peer")):
+                require(all(actual[name] == original[name] for name in base_identity) and actual["tag"] == tag
+                        and actual["base_mode"] == base_mode and actual["mtu"] == mtu
+                        and actual.get("parameters_sha256") == parameters and hexsha(actual["psk_sha256"]),
+                        "PQ actual packet identity changed")
+                adopted, applied, observed = [number(actual[name]) for name in
+                    ("key_adopted_at_unix_nano", "last_apply_at_unix_nano", "observed_at_unix_nano")]
+                handshake = number(actual["last_handshake_time_sec"]) * ns + number(actual["last_handshake_time_nsec"])
+                require(began <= adopted <= applied <= observed <= stopped
+                        and actual["last_handshake_time_nsec"] < ns and adopted < handshake <= observed
+                        and 1 <= number(actual["key_epoch"]) <= 8
+                        and actual["key_epoch"] <= number(actual["apply_sequence"]) <= 4096,
+                        "PQ actual post-adoption handshake or epoch is missing")
+            require(client["psk_sha256"] == server["psk_sha256"] != initial["psk_sha256"]
+                    and client["peer_public_key"] != server["peer_public_key"]
+                    and client["endpoint_binding"] == "captured" and server["endpoint_binding"] == "learned"
+                    and client["peer_endpoint"] and server["peer_endpoint"], "PQ original peers did not adopt the same real key")
+            return client, server
+        def same(before, after):
+            for old, new in zip(before, after):
+                progress(old, new, "key_epoch apply_sequence key_adopted_at_unix_nano last_apply_at_unix_nano "
+                                  "observed_at_unix_nano received_bytes sent_bytes")
+        guard_identity = "table table_handle owner source_sha256 immutable_rules_sha256".split()
+        def guard(actual, blocked=""):
+            require(all(actual[name] == origin["guard"][name] for name in guard_identity)
+                    and actual["blocked"] == blocked and
+                    actual["counters"]["physical-deny"] == {"packets": 0, "bytes": 0},
+                    "PQ original layer guard changed or admitted a physical bypass")
+        cleanup = row["cleanup"]
+        owners = ["original-complete-client", "original-layer-guard"]
+        owners += ["original-xray-outer", "original-cover"] if xhttp else ["original-hy2-outer"] if composite else []
+        owners += ["original-ss-middle"] if composite else []
+        owners += ["original-rosenpass-peer", "original-packet-peer"] + ([] if awg else ["base-router"])
+        owners += ["private-api", "literal-dns-boundary", "tls-target", "rosenpass-keys", "physical-ports"]
+        require([item["owner"] for item in cleanup] == owners, "PQ users-before-keys retirement order changed")
+        retired = {}
+        for item in cleanup:
+            require(set(item) == ({"owner", "original_close_returned"} if item["owner"] == "rosenpass-keys" else
+                                 {"owner", "original_close_returned", "retirement"})
+                    and item["original_close_returned"] is True, "PQ original row owner did not close")
+            if "retirement" in item:
+                retired[item["owner"]] = item["retirement"]
+        rp = retired["original-rosenpass-peer"]
+        flags(rp, "key_reads_joined")
+        rp_join = joined(rp["original_reference_join"], "rosenpass")
+        events = row["original_key_events"]
+        require(2 <= len(events) <= 64 and [event["sequence"] for event in events] == list(range(1, len(events) + 1))
+                and rp["key_events"] == [event["original_output"] for event in events], "PQ original key-event ledger changed")
+        for event in events:
+            output, adoption = event["original_output"], event["actual_server_adoption"]
+            require(output["event"] == "exchanged" and output["sequence"] == event["sequence"]
+                    and output["psk_sha256"] == adoption["psk_sha256"] == event["psk_sha256"]
+                    and output["observed_at_unix_nano"] == event["output_observed_at_unix_nano"]
+                    and output["original_process_id"] == rp_join["pid"]
+                    and output["original_reference_sha256"] == rp_join["binary_sha256"]
+                    and output["config_sha256"] == rp["config_sha256"]
+                    and adoption["owner"] == server_owner
+                    and number(adoption["last_apply_at_unix_nano"]) >= number(event["output_observed_at_unix_nano"]),
+                    "PQ actual server adoption is not bound to its original independent key output")
+        def probe(actual, accepted, before, after):
+            nonlocal positives, denials
+            route, native = actual["route"], origin["client"]
+            nonce = actual["nonce"]
+            require(hexsha(nonce, 32) and nonce not in nonces and hexsha(actual["payload_sha256"])
+                    and actual["logical_target"] == "1.1.1.1:443" and actual["expected_success"] is accepted
+                    and actual["forward_target"] == row["first_key"]["probe"]["forward_target"]
+                    and actual["trust_sha256"] == row["first_key"]["probe"]["trust_sha256"]
+                    and route["destination"] == "1.1.1.1" and route["device"] == native["tun_name"]
+                    and route["tun_index"] == native["tun_index"] and route["original_command_exit"] == 0
+                    and route["original_namespace_unchanged"] is True, "PQ fresh literal TUN/TLS proof changed")
+            nonces.add(nonce)
+            began_probe, ended_probe = number(actual["started_at_unix_nano"]), number(actual["finished_at_unix_nano"])
+            require(began <= began_probe < ended_probe <= measured
+                    and max(item["observed_at_unix_nano"] for item in before) <= began_probe
+                    and min(item["observed_at_unix_nano"] for item in after) >= ended_probe
+                    and actual["original_connection_closed"] is actual["original_connection_acquired"],
+                    "PQ original connection or surrounding native snapshots did not join")
+            if accepted:
+                require(actual["original_connection_acquired"] is True and
+                        (actual["uploaded_bytes"], actual["downloaded_bytes"], actual["tls_version"]) == (32768, 32768, 0x0304)
+                        and actual["tls_resumed"] is False and actual["server_received_original_request"] is True,
+                        "PQ original fresh TLS payload was not proved")
+                positives += 1
+            else:
+                require(actual["refused"] is True and actual["refusal"] == "original-application-deadline"
+                        and actual["server_received_original_request"] is False, "PQ layer loss did not deny actual application traffic")
+                denials += 1
+        def positive(record):
+            before, after = bases(record["before"]), bases(record["after"])
+            same(before, after)
+            for old, new in zip(before, after):
+                require(all(new[name] == old[name] for name in ("psk_sha256", "key_epoch", "key_adopted_at_unix_nano")),
+                        "PQ fresh payload crossed an unbound key epoch")
+                progress(old, new, "received_bytes sent_bytes", True)
+            guard(record["before"]["guard"]); guard(record["after"]["guard"])
+            for direction in ("rx", "tx"):
+                require(number(record["after"]["client"]["tun_bytes"][direction]) -
+                        number(record["before"]["client"]["tun_bytes"][direction]) >= 32768,
+                        "PQ original kernel TUN did not carry fresh payload")
+            for role in controls:
+                progress(record["before"]["guard"]["counters"]["tuple-" + role],
+                         record["after"]["guard"]["counters"]["tuple-" + role], "packets bytes", True)
+            output = record["original_key_output"]
+            require(output in events and output["psk_sha256"] == after[0]["psk_sha256"],
+                    "PQ accepted key has no original output and actual adoption")
+            probe(record["probe"], True, before, after)
+            return before, after
+        first_before, first_after = positive(row["first_key"])
+        previous = first_after
+        require([loss["role"] for loss in row["layer_loss"]] == controls, "PQ distinct mandatory layer-loss matrix differs")
+        for loss in row["layer_loss"]:
+            before, after = bases(loss["before"]), bases(loss["after"])
+            same(previous, before); same(before, after)
+            require(all(old["psk_sha256"] == new["psk_sha256"] for old, new in zip(before, after)),
+                    "PQ layer loss replaced its original key")
+            role = loss["role"]
+            guard(loss["before"]["guard"]); guard(loss["blocked"], role); guard(loss["after"]["guard"], role)
+            require(number(loss["blocked"]["block_handle"]) > 0
+                    and loss["blocked"]["block_handle"] == loss["after"]["guard"]["block_handle"],
+                    "PQ negative probe changed its original layer drop")
+            progress(loss["blocked"]["counters"]["deny-" + role],
+                     loss["after"]["guard"]["counters"]["deny-" + role], "packets bytes", True)
+            probe(loss["probe"], False, before, after)
+            restored, previous = positive(loss["restoration"])
+            same(after, restored)
+        second_before, second_after = positive(row["second_key"])
+        same(previous, second_before)
+        for old, new in zip(first_after, second_before):
+            require(new["psk_sha256"] != old["psk_sha256"], "PQ second key is not distinct")
+            progress(old, new, "key_epoch apply_sequence key_adopted_at_unix_nano", True)
+        native = retired["original-complete-client"]
+        flags(native, "original_native_joined original_tun_removed namespace_identity_unchanged network_restored")
+        require(native["mode"] == mode and native["source_sha256"] == source["source_sha256"]
+                and native["config_sha256"] == source["config_sha256"], "PQ original native retirement source differs")
+        wrapper, base = native["pq"], native["pq"]["base"]
+        flags(wrapper, "original_identity_unchanged wrapper_retained controller_joined native_protocol_joined "
+                       "protected_connection_closed peer_owner_closed")
+        require(wrapper["owner"] == base["owner"] == client_owner and wrapper["observation_failed"] is False,
+                "PQ original client controller retirement differs")
+        flags(base, "device_wait_closed endpoint_closed original_identity_unchanged stack_closed")
+        require(base["base_mode"] == base_mode and base["observation_failed"] is False
+                and (not awg or base["bind_closed"] is True), "PQ actual base retirement differs")
+        packet = retired["original-packet-peer"]
+        require(packet["owner"] == server_owner and packet["observation_failed"] is False, "PQ original packet owner retirement differs")
+        if awg:
+            external = packet["original_external_peer"]
+            flags(external, "original_device_unchanged original_input_joined original_device_joined "
+                            "original_raw_adapter_joined original_target_flows_joined")
+            require(external["kind"] == "closed" and external["owner_id"] == server_owner and external["failed"] is False
+                    and external["base"]["psk_sha256"] == second_after[1]["psk_sha256"], "PQ original AWG terminal record differs")
+            joined(packet["original_process_join"], "awg")
+        else:
+            flags(packet, "device_wait_closed endpoint_closed original_identity_unchanged stack_closed")
+        flags(retired["original-layer-guard"], "original_table_removed original_namespace_unchanged")
+        require(all(retired["original-layer-guard"][name] == origin["guard"][name] for name in guard_identity),
+                "PQ retired layer table is not the original")
+        for owner in ("base-router", "original-ss-middle", "original-hy2-outer"):
+            if owner in retired:
+                flags(retired[owner], "original_box_joined original_flows_joined")
+        if xhttp:
+            require(len(row["original_xray"]["key_commands"]) == 3, "PQ actual Xray key generators missing")
+            for child in row["original_xray"]["key_commands"]:
+                joined(child, "xray")
+            joined(retired["original-xray-outer"], "xray"); joined(retired["original-cover"], "awg")
+        flags(retired["literal-dns-boundary"], "original_socket_joined")
+        require(retired["literal-dns-boundary"]["requests"] == 0, "PQ literal proof used DNS")
+        target = retired["tls-target"]
+        flags(target, "original_server_joined original_connections_joined")
+        require(target["requests"] == 2 + 2 * len(controls) and target["http"]["tls"] == 2 + len(controls),
+                "PQ original TLS request ledger differs")
+        for http in (target["http"], retired["private-api"]):
+            require(http["bad"] is False and http["open_connections"] == 0, "PQ original HTTP connections did not retire")
+        flags(retired["physical-ports"], "original_elements_removed")
+    require(claimed == set(children) and (positives, denials) == (26, 14), "PQ original children or complete traffic matrix differs")
+    return {"status": "passed", "source_head": head, "projection_sha256": projection, "phase_sha256": sha(raw),
+            "input_sha256": inputs["sha256"], "tools_input_sha256": inputs["tools_sha256"],
+            "case_count": 6, "case_ids": ["complete-" + mode for mode in modes],
+            "distinct_key_epochs": 12, "fresh_tls_exchanges": positives, "layer_loss_denials": denials,
+            "payload_bytes_per_success": 32768, "all_original_phase_owners_joined": True,
+            "original_namespace_fd_closed": True, "private_files_removed": True}
+
 def namespace_identity(path):
     info = os.stat(path)
     return [info.st_dev, info.st_ino]
@@ -1251,6 +1853,7 @@ def successful_child(record):
 
 def runtime_child(plan_path, plan_sha):
     import shutil
+    runtime_end = time.monotonic() + 4380
     raw, _ = read_file(plan_path)
     plan = decode(raw)
     require(os.geteuid() == 0 and sha(raw) == plan_sha
@@ -1258,7 +1861,7 @@ def runtime_child(plan_path, plan_sha):
             and plan.get("driver_sha256") == sha(read_file(__file__)[0])
             and plan.get("cases") == list(CASES)
             and (plan.get("runtime_budget_seconds"), plan.get("root_budget_seconds"),
-                 plan.get("termination_grace_seconds")) == (600, 610, 15),
+                 plan.get("termination_grace_seconds")) == (4380, 4410, 15),
             "Fixed privileged runtime contract differs")
     root = Path(plan["private_root"])
     results = root / "results"
@@ -1309,11 +1912,34 @@ def runtime_child(plan_path, plan_sha):
                 and not os.path.lexists("/run/dbus/system_bus_socket"),
                 "Private runtime mount exposed or changed the system resolver")
     mounts, created, holder, test, peer_fd, native_log = [], [], None, None, None, None
+    pq_test, pq_log, alias_capture, peer_id = None, None, None, None
+    original_runtime = owner.read_identity(os.getpid())
     errors, failure, link, table = [], None, False, False
+    def loopback_alias():
+        rows = decode(command(["ip", "-j", "address", "show", "dev", "lo"]))
+        require(len(rows) == 1 and rows[0].get("ifname") == "lo"
+                and type(rows[0].get("ifindex")) is int, "Original loopback identity differs")
+        aliases = [row for row in rows[0].get("addr_info", [])
+                   if row.get("family") == "inet" and row.get("local") == "1.1.1.1"]
+        require(len(aliases) <= 1, "Payload alias is not unique")
+        return rows[0]["ifindex"], aliases
+    def restore_alias():
+        if alias_capture is None:
+            return
+        index, aliases = loopback_alias()
+        require(index == alias_capture["ifindex"], "Original loopback changed before alias restoration")
+        if not aliases:
+            command(["ip", "address", "add", "1.1.1.1/32", "dev", "lo"])
+        index, aliases = loopback_alias()
+        require(index == alias_capture["ifindex"] and aliases == [alias_capture["address"]],
+                "Original payload alias was not restored exactly")
+        record["pq_alias_restored"] = True
     def interrupted(signum, frame):
         raise InterruptedError("Original isolated runtime was cancelled")
     signal.signal(signal.SIGTERM, interrupted)
     signal.signal(signal.SIGINT, interrupted)
+    signal.signal(signal.SIGALRM, interrupted)
+    signal.setitimer(signal.ITIMER_REAL, max(0.001, runtime_end - time.monotonic()))
     try:
         command(["mount", "--make-rprivate", "/"])
         for source, destination in (
@@ -1428,8 +2054,80 @@ def runtime_child(plan_path, plan_sha):
         record["complete_ss_only_case"] = complete_receipt(
             read_file(results / "compact-complete-ss-only.json", limit=2 << 20)[0],
             plan["source_head"], plan["projection_sha256"], COMPLETE_SS_ONLY_CASE_CONTRACT)
+        record["compact_final_topology"] = topology()
+        require(record["compact_final_topology"] == baseline, "Original compact topology was not restored")
+        record["compact_children_joined"] = runtime_children_joined(
+            owner, original_runtime, holder, (client_net, client_mnt, peer_id))
+        for name in ("tcp_ports", "udp_ports"):
+            data = decode(command(["nft", "-j", "list", "set", "ip", "rv_selected", name], peer_fd=peer_fd))
+            sets = [row["set"] for row in data["nftables"] if "set" in row]
+            require(len(sets) == 1 and sets[0].get("elem", []) == [],
+                    "Original compact peer ports remain before PQ admission")
+        # The new phase follows the actual original 18+3 child/group join.
+        # Its 3600-second parent is inside a separate 3610-second test wait;
+        # leave the enclosing owner its own restoration allowance.
+        require(time.monotonic() + 3610 + 30 <= runtime_end,
+                "Original runtime cannot admit the bounded PQ phase and its retirement")
+        require(plan["pq_input"]["schema"] == 1
+                and plan["pq_input"]["source_head"] == plan["source_head"]
+                and plan["pq_input"]["projection_sha256"] == plan["projection_sha256"]
+                and set(plan["pq_binaries"]) == {"awg", "xray", "rosenpass"},
+                "Original PQ phase plan differs")
+        for value in plan["pq_binaries"].values():
+            actual, info = read_file(value["path"], limit=256 << 20)
+            require(len(actual) == value["bytes"] and sha(actual) == value["sha256"]
+                    and stat.S_IMODE(info.st_mode) == 0o555,
+                    "Actual original reference executable changed before the PQ phase")
+        pq_work = root / "pq-work"
+        pq_work.mkdir(mode=0o700)
+        pq_work_info = pq_work.lstat()
+        input_path, tools_path = results / "pq-inputs.json", results / "pq-tools.json"
+        write_json(input_path, plan["pq_input"])
+        write_json(tools_path, {
+            "schema": 1, "source_head": plan["source_head"], "projection_sha256": plan["projection_sha256"],
+            "work": str(pq_work), "namespace": {"device": client_net[0], "inode": client_net[1]},
+            "binaries": plan["pq_binaries"]})
+        input_raw, input_info = read_file(input_path, limit=4 << 20)
+        tools_raw, _ = read_file(tools_path, limit=65536)
+        admission = pq_admission(input_raw, tools_raw, info_record(input_info), plan, client_net)
+        record["pq_admission"] = admission
+        alias_index, aliases = loopback_alias()
+        require(len(aliases) == 1 and aliases[0].get("prefixlen") == 32,
+                "Original isolated payload alias is missing")
+        alias_capture = {"ifindex": alias_index, "address": aliases[0]}
+        record["pq_original_alias"] = alias_capture
+        command(["ip", "address", "del", "1.1.1.1/32", "dev", "lo"])
+        alias_index, aliases = loopback_alias()
+        require(alias_index == alias_capture["ifindex"] and not aliases,
+                "The captured payload alias remains local before the PQ TUN phase")
+        record["pq_alias_removed"] = True
+        pq_env = {**env, "ROUTERVPN_COMPACT_PQ_INPUTS": str(input_path),
+                  "ROUTERVPN_COMPACT_PQ_INPUTS_SHA256": admission["sha256"],
+                  "ROUTERVPN_COMPACT_PQ_TOOLS": str(tools_path),
+                  "ROUTERVPN_COMPACT_PQ_TOOLS_SHA256": admission["tools_sha256"]}
+        pq_log = (results / "pq-native.log").open("xb")
+        pq_test = spawn_original(
+            [str(test_path), "-test.run=^TestNativePQQualification$", "-test.timeout=3610s", "-test.v"],
+            owner, log=pq_log, env=pq_env, pass_fds=(peer_fd,))
+        pq_join = join_child(pq_test, owner, seconds=3610, retire=True)
+        write_json(results / "pq-test-join.json", pq_join)
+        record["pq_children_joined"] = runtime_children_joined(
+            owner, original_runtime, holder, (client_net, client_mnt, peer_id))
+        require(successful_child(pq_join), "Original PQ qualification child did not join successfully")
+        require(read_file(input_path, limit=4 << 20)[0] == input_raw
+                and read_file(tools_path, limit=65536)[0] == tools_raw
+                and info_record(input_path.lstat()) == info_record(input_info),
+                "Original PQ phase inputs changed")
+        record["pq_phase"] = pq_phase_receipt(
+            read_file(results / "compact-pq.json", limit=16 << 20)[0],
+            plan["source_head"], plan["projection_sha256"], admission)
+        require(os.path.samestat(pq_work_info, pq_work.lstat()) and not any(pq_work.iterdir()),
+                "Original PQ phase private files remain after successful retirement")
+        restore_alias()
+        private_run_current()
         record["final_topology"] = topology()
-        require(record["final_topology"] == baseline, "Original physical topology was not restored")
+        require(pq_topology_equal(baseline, record["final_topology"]),
+                "Original physical topology was not restored after the PQ phase")
         for name in ("tcp_ports", "udp_ports"):
             data = decode(command(["nft", "-j", "list", "set", "ip", "rv_selected", name], peer_fd=peer_fd))
             sets = [row["set"] for row in data["nftables"] if "set" in row]
@@ -1447,7 +2145,8 @@ def runtime_child(plan_path, plan_sha):
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        for child, name in ((test, "test"),):
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        for child, name in ((pq_test, "pq-test"), (test, "test")):
             if child is not None and child.get("join") is None:
                 try:
                     join_child(child, owner, retire=True)
@@ -1455,9 +2154,22 @@ def runtime_child(plan_path, plan_sha):
                     errors.append(name + "-join:" + type(error).__name__)
             if child is not None and child.get("join") is not None and not (results / (name + "-join.json")).exists():
                 write_json(results / (name + "-join.json"), child["join"])
-        if native_log is not None and not native_log.closed:
-            native_log.close()
-        native_joined = test is None or test.get("join") is not None
+        for stream in (pq_log, native_log):
+            if stream is not None and not stream.closed:
+                stream.close()
+        native_joined = all(child is None or child.get("join") is not None for child in (test, pq_test))
+        if native_joined and holder is not None:
+            try:
+                runtime_children_joined(owner, original_runtime, holder,
+                                        [value for value in (client_net, client_mnt, peer_id) if value is not None])
+            except BaseException as error:
+                native_joined = False
+                errors.append("original-descendants:" + type(error).__name__)
+        if native_joined and alias_capture is not None:
+            try:
+                restore_alias()
+            except BaseException as error:
+                errors.append("payload-alias:" + type(error).__name__)
         if not native_joined:
             errors.append("original native child remains retained for root-group retirement")
         if table and peer_fd is not None and native_joined:
@@ -1558,7 +2270,7 @@ def root_runtime(plan_path, plan_sha):
             and destination.stat().st_uid == caller_uid and not any(destination.iterdir()),
             "Original caller output is not a fresh private directory")
     root = Path(tempfile.mkdtemp(prefix="routervpn-native-prefix-root-", dir="/tmp"))
-    for name in ("inputs", "results", "runtime-owner", "bin", "worker-mount", "catalog", "run", "tmp"):
+    for name in ("inputs", "results", "runtime-owner", "bin", "pq-bin", "worker-mount", "catalog", "run", "tmp"):
         (root / name).mkdir(mode=0o700)
     (root / "run/router-vpn-relays").mkdir(mode=0o700)
     map_raw = read_file(output / "source-map.json", uid=caller_uid)[0]
@@ -1578,7 +2290,7 @@ def root_runtime(plan_path, plan_sha):
     owner = load_module(root / "owner-helper.py", sha(owner_raw), "routervpn_privileged_original_owner")
     preserved = {}
     source_names = ["source-map.json", "source-tree.json", "runtime-handoff.json",
-                    "compile/plan.json", "compile/preparation.json", "compile/projection.json",
+                    "compile/plan.json", "compile/preparation.json", "compile/projection.json", "compile/native-pq-input.json",
                     "compile/compiler-result.json", "compile/owner.json",
                     "compile/original-compiler-start.json", "compile/original-compiler.log",
                     "compile/original-compiler-join.json"]
@@ -1592,7 +2304,7 @@ def root_runtime(plan_path, plan_sha):
                            "original_ci_path": str(output / name), "root_copy_path": str(target),
                            "root_copy_identity": actual}
     peer_raw = {name: read_file(root / "inputs" / "peer" / name)[0] for name in PEER_METADATA}
-    peer_records(owner, peer_raw, map_raw, tree_raw, handoff["source_head"])
+    peer_index, _, _, _ = peer_records(owner, peer_raw, map_raw, tree_raw, handoff["source_head"])
     compile_raw = read_file(root / "inputs/compile/plan.json")[0]
     compile_plan = decode(compile_raw)
     compile_result = decode(read_file(root / "inputs/compile/compiler-result.json")[0])
@@ -1612,6 +2324,34 @@ def root_runtime(plan_path, plan_sha):
             "Actual successful native compilation is not bound to the runtime handoff")
     validate_join(owner, compile_join, compile_raw, sha(adapter_raw),
                   read_file(root / "inputs/compile/original-compiler.log")[0])
+    native_pq = decode(read_file(root / "inputs/compile/native-pq-input.json")[0])
+    require(native_pq == compile_plan.get("native_pq"), "Original native PQ link admission changed at handoff")
+    verify_native_pq_record(native_pq, repo, source_map, uid=caller_uid)
+    require(compile_plan.get("pq_awg") == pq_generated_presets(repo, source_map, uid=caller_uid),
+            "Original generated AWG presets changed at privileged handoff")
+    projection = decode(read_file(root / "inputs/compile/projection.json")[0])
+    link = {"admission_sha256": sha(read_file(root / "inputs/compile/native-pq-input.json")[0]),
+            "factory_sources": decode(native_pq["capture_json"])["factory_sources"],
+            "archive": {"sha256": decode(native_pq["library_json"])["sha256"],
+                        "bytes": decode(native_pq["library_json"])["size"]},
+            "environment": native_pq_environment(native_pq)}
+    require(projection.get("native_pq_link") == link and compile_result.get("native_pq_link") == link,
+            "Actual qualification binaries are not bound to the original native PQ archive")
+    peer_binaries = {}
+    for label, member in (("awg", "bin/passive-native-peer"), ("xray", "bin/reference-xray"),
+                          ("rosenpass", "bin/reference-rosenpass")):
+        binary = peer_index["binaries"][label]
+        source = Path(compile_plan["peer_output"]) / member
+        value, before = read_file(source, uid=caller_uid, limit=256 << 20)
+        require(binary["member"] == member and sha(value) == binary["sha256"]
+                and peer_index["files"][member] == {"sha256": sha(value), "bytes": len(value)}
+                and info_record(before) == binary["delivered_ci_identity"] and before.st_mode & 0o100,
+                "Actual original reference executable changed before root copy")
+        target = root / "pq-bin" / label
+        copied = write_bytes(target, value, mode=0o555)
+        peer_binaries[label] = {"path": str(target), "sha256": sha(value), "bytes": len(value),
+                                "member": member, "original_ci_path": str(source),
+                                "original_ci_identity": info_record(before), "root_copy_identity": copied}
     binaries = {}
     for label, target in (("test", root / "bin/native-append.test"),
                           ("worker", root / "worker-mount/sing-box")):
@@ -1633,7 +2373,8 @@ def root_runtime(plan_path, plan_sha):
                   "caller_uid_observed": caller_uid, "actual_runtime_uid": os.geteuid(),
                   "original_handoff_identity": info_record(caller_info), "handoff_sha256": plan_sha,
                   "compiler_join_sha256": handoff["compiler_join_sha256"],
-                  "raw_receipts_unchanged": True, "files": preserved, "binaries": binaries}
+                  "raw_receipts_unchanged": True, "files": preserved, "binaries": binaries,
+                  "pq_binaries": peer_binaries}
     write_json(root / "root-copy.json", relocation)
     host_ids = [namespace_identity("/proc/self/ns/net"), namespace_identity("/proc/self/ns/mnt")]
     runtime_plan = {
@@ -1647,7 +2388,12 @@ def root_runtime(plan_path, plan_sha):
         "driver_sha256": sha(adapter_raw), "owner_sha256": sha(owner_raw), "cases": list(CASES),
         "test_binary": {"path": binaries["test"]["path"], "sha256": binaries["test"]["sha256"]},
         "worker_binary": {"path": binaries["worker"]["path"], "sha256": binaries["worker"]["sha256"]},
-        "runtime_budget_seconds": 600, "root_budget_seconds": 610, "termination_grace_seconds": 15,
+        "pq_input": {"schema": 1, "source_head": handoff["source_head"],
+                     "projection_sha256": handoff["projection_sha256"],
+                     "sources": source_map, "awg": compile_plan["pq_awg"]},
+        "pq_binaries": {label: {key: value[key] for key in ("path", "sha256", "bytes")}
+                        for label, value in peer_binaries.items()},
+        "runtime_budget_seconds": 4380, "root_budget_seconds": 4410, "termination_grace_seconds": 15,
     }
     create_master(Path(runtime_plan["master"]), runtime_plan["purpose"])
     runtime_plan_path = root / "runtime-plan.json"
@@ -1692,7 +2438,10 @@ def root_runtime(plan_path, plan_sha):
                 and ns.get("private_mounts_restored") is True
                 and ns.get("owned_firewall_removed") is True
                 and ns.get("owned_veth_removed") is True
-                and ns.get("peer_namespace_fd_closed") is True,
+                and ns.get("peer_namespace_fd_closed") is True
+                and ns.get("pq_alias_removed") is True and ns.get("pq_alias_restored") is True
+                and ns.get("compact_final_topology") == ns.get("original_topology")
+                and pq_topology_equal(ns["original_topology"], ns["final_topology"]),
                 "Original namespace/runtime cleanup did not pass")
         rows, totals = case_receipts(read_file(root / "results/compact-cases.jsonl")[0],
                                     handoff["source_head"], handoff["projection_sha256"])
@@ -1707,13 +2456,23 @@ def root_runtime(plan_path, plan_sha):
                                             handoff["source_head"], handoff["projection_sha256"], COMPLETE_SS_ONLY_CASE_CONTRACT)
         require(ns.get("complete_ss_only_case") == complete_ss_only,
                 "Original complete SS-only Local receipt changed after the namespace join")
+        input_raw, input_info = read_file(root / "results/pq-inputs.json", limit=4 << 20)
+        tools_raw, _ = read_file(root / "results/pq-tools.json", limit=65536)
+        admission = pq_admission(input_raw, tools_raw, info_record(input_info),
+                                 runtime_plan, ns["client_network_namespace"])
+        require(ns.get("pq_admission") == admission
+                and successful_child(decode(read_file(root / "results/pq-test-join.json")[0])),
+                "Original PQ phase admission or actual child join differs")
+        pq = pq_phase_receipt(read_file(root / "results/compact-pq.json", limit=16 << 20)[0],
+                              handoff["source_head"], handoff["projection_sha256"], admission)
+        require(ns.get("pq_phase") == pq, "Original PQ phase receipt changed after namespace retirement")
         identities = [ns["client_network_namespace"], ns["client_mount_namespace"], ns["peer_network_namespace"]]
         users = namespace_users(identities)
         require(users == [], "An original runtime namespace still has an actual user")
         require([namespace_identity("/proc/self/ns/net"), namespace_identity("/proc/self/ns/mnt")] == host_ids,
                 "The privileged supervisor namespace changed")
         result.update(passed=True, runtime_qualified=True, totals=totals, complete_case=complete, complete_ss_case=complete_ss,
-                      complete_ss_only_case=complete_ss_only,
+                      complete_ss_only_case=complete_ss_only, pq_phase=pq,
                       namespace_result_sha256=sha(ns_raw), namespace_users=users,
                       original_root_join_sha256=sha(read_file(root / "runtime-owner/original-compiler-join.json")[0]),
                       original_supervisor_namespace_unchanged=True)
@@ -1781,7 +2540,7 @@ def sudo_runtime(output, handoff, owner, driver):
                                    stderr=subprocess.STDOUT, start_new_session=True)
         descriptor = os.pidfd_open(process.pid)
         original_identity = owner.read_identity(process.pid)
-        # The privileged supervisor owns610/15 itself. The runner never
+        # The privileged supervisor owns4410/15 itself. The runner never
         # signals or reconstructs privileged descendants from recorded PIDs.
         while True:
             require(process.returncode is None and owner.read_identity(process.pid) == original_identity,
@@ -1849,11 +2608,13 @@ NATIVE_FILES = {
     "peer-input-readback.json", "runtime-handoff.json", "sudo.log", "sudo-join.json",
     "compile/plan.json", "compile/owner.json", "compile/original-compiler-start.json",
     "compile/original-compiler.log", "compile/original-compiler-join.json",
-    "compile/preparation.json", "compile/projection.json", "compile/compiler-result.json",
+    "compile/preparation.json", "compile/projection.json", "compile/native-pq-input.json", "compile/compiler-result.json",
     "runtime/runtime-plan.json", "runtime/root-copy.json", "runtime/runtime-result.json", "runtime/delivery.json",
     "runtime/runtime-owner/owner.json", "runtime/runtime-owner/original-compiler-start.json",
     "runtime/runtime-owner/original-compiler.log", "runtime/runtime-owner/original-compiler-join.json",
     "runtime/results/native.log", "runtime/results/test-join.json", "runtime/results/holder-join.json",
+    "runtime/results/pq-native.log", "runtime/results/pq-test-join.json",
+    "runtime/results/pq-inputs.json", "runtime/results/pq-tools.json", "runtime/results/compact-pq.json",
     "runtime/results/compact-cases.jsonl", "runtime/results/compact-complete.json",
     "runtime/results/compact-complete-ss.json", "runtime/results/compact-complete-ss-only.json",
     "runtime/results/namespace-result.json",
@@ -1918,6 +2679,19 @@ def verify_payload(output, commit, owner):
     preparer = load_module(current_repo / PREPARER_PATH, source_map[PREPARER_PATH],
                           "routervpn_readonly_prefix_projection")
     preparer.validate_projection(projection_record, commit, repo=current_repo)
+    native_pq = decode(raw["compile/native-pq-input.json"])
+    require(native_pq == plan.get("native_pq"), "Original native PQ admission changed")
+    verify_native_pq_record(native_pq, current_repo, source_map)
+    require(plan.get("pq_awg") == pq_generated_presets(current_repo, source_map),
+            "Verified PQ/MAX presets are not from the original generated source")
+    native_link = {"admission_sha256": sha(raw["compile/native-pq-input.json"]),
+                   "factory_sources": decode(native_pq["capture_json"])["factory_sources"],
+                   "archive": {"sha256": decode(native_pq["library_json"])["sha256"],
+                               "bytes": decode(native_pq["library_json"])["size"]},
+                   "environment": native_pq_environment(native_pq)}
+    require(projection_record.get("native_pq_link") == native_link
+            and compiler.get("native_pq_link") == native_link,
+            "Original native PQ compilation is not bound to the captured static archive")
     require(projection_record.get("complete_case_contract") == COMPLETE_CASE_CONTRACT
             and projection_record.get("complete_ss_case_contract") == COMPLETE_SS_CASE_CONTRACT
             and projection_record.get("complete_ss_only_case_contract") == COMPLETE_SS_ONLY_CASE_CONTRACT,
@@ -1957,11 +2731,14 @@ def verify_payload(output, commit, owner):
             and root_plan.get("driver_sha256") == source_map[ADAPTER_PATH]
             and root_plan.get("owner_sha256") == source_map[OWNER_PATH]
             and (root_plan.get("runtime_budget_seconds"), root_plan.get("root_budget_seconds"),
-                 root_plan.get("termination_grace_seconds")) == (600, 610, 15)
+                 root_plan.get("termination_grace_seconds")) == (4380, 4410, 15)
             and copied.get("raw_receipts_unchanged") is True
             and copied.get("actual_runtime_uid") == 0 and copied.get("caller_uid_observed") == plan["runner_uid"]
             and copied.get("handoff_sha256") == sha(raw["runtime-handoff.json"])
-            and copied.get("compiler_join_sha256") == sha(join_raw),
+            and copied.get("compiler_join_sha256") == sha(join_raw)
+            and root_plan.get("pq_input") == {
+                "schema": 1, "source_head": commit, "projection_sha256": projection,
+                "sources": source_map, "awg": plan["pq_awg"]},
             "Original privileged handoff or root-copy binding differs")
     for label in ("test", "worker"):
         binary, copy = compiler["binaries"][label], copied["binaries"][label]
@@ -1975,8 +2752,22 @@ def verify_payload(output, commit, owner):
                 and stat.S_IMODE(copy["root_copy_identity"]["st_mode"]) == 0o555
                 and root_plan[label + "_binary"] == {"path": copy["path"], "sha256": copy["sha256"]},
                 "Actual compiled image/root-copy identity differs")
+    require(set(copied.get("pq_binaries", {})) == set(root_plan.get("pq_binaries", {}))
+            == {"awg", "xray", "rosenpass"}, "Original PQ reference root copies are incomplete")
+    for label, copy in copied["pq_binaries"].items():
+        original = peer_index["binaries"][label]
+        require(copy.get("member") == original["member"]
+                and copy.get("original_ci_identity") == original["delivered_ci_identity"]
+                and copy.get("original_ci_path") == str(Path(plan["peer_output"]) / original["member"])
+                and {"bytes": copy.get("bytes"), "sha256": copy.get("sha256")} == peer_index["files"][original["member"]]
+                and copy["original_ci_identity"]["st_uid"] == plan["runner_uid"]
+                and copy["root_copy_identity"]["st_uid"] == 0 and copy["root_copy_identity"]["st_nlink"] == 1
+                and stat.S_ISREG(copy["root_copy_identity"]["st_mode"])
+                and stat.S_IMODE(copy["root_copy_identity"]["st_mode"]) == 0o555
+                and root_plan["pq_binaries"][label] == {key: copy[key] for key in ("path", "sha256", "bytes")},
+                "Original reference executable/root-copy identity differs")
     expected_copies = {"source-map.json", "source-tree.json", "runtime-handoff.json",
-                       "compile/plan.json", "compile/preparation.json", "compile/projection.json",
+                       "compile/plan.json", "compile/preparation.json", "compile/projection.json", "compile/native-pq-input.json",
                        "compile/compiler-result.json", "compile/owner.json",
                        "compile/original-compiler-start.json", "compile/original-compiler.log",
                        "compile/original-compiler-join.json"} | {"peer/" + name for name in PEER_METADATA}
@@ -2008,10 +2799,11 @@ def verify_payload(output, commit, owner):
     runtime = decode(raw["runtime/runtime-result.json"])
     require(ns.get("passed") is True and ns.get("cleanup_errors") == [] and ns.get("failure") is None
             and ns.get("source_head") == commit and ns.get("projection_sha256") == projection
-            and ns.get("original_topology") == ns.get("final_topology")
+            and ns.get("original_topology") == ns.get("compact_final_topology")
+            and pq_topology_equal(ns["original_topology"], ns["final_topology"])
             and all(ns.get(key) is True for key in
                     ("measurements_passed", "private_run_isolated", "private_mounts_restored", "owned_firewall_removed",
-                     "owned_veth_removed", "peer_namespace_fd_closed"))
+                     "owned_veth_removed", "peer_namespace_fd_closed", "pq_alias_removed", "pq_alias_restored"))
             and runtime.get("passed") is True and runtime.get("runtime_qualified") is True
             and runtime.get("source_head") == commit and runtime.get("source_tree") == tree["source_tree"]
             and runtime.get("projection_sha256") == projection
@@ -2026,9 +2818,31 @@ def verify_payload(output, commit, owner):
     require(ids[0] != ids[1] and all(value not in (ns["original_network_namespace"], ns["host_network_namespace"]) for value in ids)
             and ns["client_mount_namespace"] not in (ns["original_mount_namespace"], ns["host_mount_namespace"]),
             "Actual isolated namespace identities differ")
-    for name in ("test", "holder"):
+    for name in ("test", "pq-test", "holder"):
         require(successful_child(decode(raw["runtime/results/" + name + "-join.json"])),
                 "An original runtime child did not join cleanly")
+    for key in ("compact_children_joined", "pq_children_joined"):
+        closure = ns.get(key, {})
+        require(closure.get("original_runtime_pid") == runtime_join["original_pid"]
+                and closure.get("original_runtime_identity") == runtime_join["identity"]
+                and closure.get("original_holder_pid") == decode(raw["runtime/results/holder-join.json"])["original_pid"]
+                and closure.get("original_holder_identity") == decode(raw["runtime/results/holder-join.json"])["identity"]
+                and closure.get("remaining_group_members") == [] and closure.get("remaining_namespace_users") == [],
+                "Original sequential native child/group boundary is unproved")
+    pq_test = decode(raw["runtime/results/pq-test-join.json"])
+    require(pq_test["argv"] == [root_plan["test_binary"]["path"],
+            "-test.run=^TestNativePQQualification$", "-test.timeout=3610s", "-test.v"]
+            and decode(raw["runtime/results/test-join.json"])["argv"] == [
+                root_plan["test_binary"]["path"], "-test.run=^TestCompactAppend$", "-test.timeout=600s", "-test.v"],
+            "Original sequential test entry or deadline differs")
+    delivery = decode(raw["runtime/delivery.json"])
+    admission = pq_admission(raw["runtime/results/pq-inputs.json"], raw["runtime/results/pq-tools.json"],
+        delivery["files"]["results/pq-inputs.json"]["original_root_identity"],
+        root_plan, ns["client_network_namespace"])
+    require(admission == ns.get("pq_admission"), "Original PQ phase input identity was not preserved")
+    pq = pq_phase_receipt(raw["runtime/results/compact-pq.json"], commit, projection, admission)
+    require(runtime.get("pq_phase") == ns.get("pq_phase") == pq,
+            "Original six-row PQ/MAX result differs across actual joins")
     _, totals = case_receipts(raw["runtime/results/compact-cases.jsonl"], commit, projection)
     require(runtime.get("totals") == ns.get("totals") == totals, "Runtime actual totals differ")
     complete = complete_receipt(raw["runtime/results/compact-complete.json"], commit, projection)
@@ -2072,8 +2886,8 @@ def verify_payload(output, commit, owner):
             "status": "passed", "runtime_qualified": True, "source_commit": commit,
             "source_tree": tree["source_tree"], "ci": ci, "projection_sha256": projection,
             "totals": totals, "complete_case": complete, "complete_ss_case": complete_ss,
-            "complete_ss_only_case": complete_ss_only,
-            "scope": "Fixed native prefix Server/Compare matrix and separate complete Local engine in owned Linux namespaces",
+            "complete_ss_only_case": complete_ss_only, "pq_phase": pq,
+            "scope": "Fixed native prefix Server/Compare and complete Local matrix, then six actual two-epoch PQ/MAX rows in owned Linux namespaces; excludes RP-loss expiry",
             "historical_process_or_inode_claim": False,
             "identity_scope": "Actual original CI compile/root-runtime identities; artifact copies are evidence only."}
 
@@ -2098,7 +2912,7 @@ def verify_output(output, commit):
     print(json.dumps({"status": "passed", "source_commit": commit, "totals": expected["totals"],
                       "package_index_sha256": sha(index_raw)}))
 
-def supervise(peer_output, output):
+def supervise(peer_output, output, native_output, pq_input):
     require(sys.dont_write_bytecode and os.geteuid() != 0, "Run the qualification adapter as the original runner with python -B")
     repo = Path(__file__).resolve().parents[1]
     owner = load_module(repo / OWNER_PATH, sha(read_file(repo / OWNER_PATH)[0]), "routervpn_native_phase_owner")
@@ -2121,7 +2935,8 @@ def supervise(peer_output, output):
         private_repo, peer_work = Path(peer["plan"]["repo"]), Path(peer["plan"]["work"])
         require(read_file(private_repo / ADAPTER_PATH)[0] == read_file(__file__)[0],
                 "Current qualification adapter differs from the actual captured source")
-        env = native_env(owner, peer["plan"], ci["source_commit"], peer["tree"]["source_tree"])
+        native_pq = native_pq_input(private_repo, native_output, pq_input, peer["source_map"])
+        env = native_env(owner, peer["plan"], ci["source_commit"], peer["tree"]["source_tree"], native_pq)
         actual = owner.tracked_source(repo, ci, env)
         require(actual == {key: value for key, value in peer["tree"].items() if key != "private_source_path"},
                 "Current checkout differs from the original peer source")
@@ -2150,7 +2965,8 @@ def supervise(peer_output, output):
             "go_executable": peer["plan"]["go_executable"],
             "go_executable_sha256": peer["plan"]["go_executable_sha256"],
             "go_root": peer["plan"]["go_root"], "cache_paths": peer["plan"]["cache_paths"],
-            "environment_limits": NATIVE_LIMITS, "cases": list(CASES),
+            "environment_limits": NATIVE_LIMITS, "cases": list(CASES), "native_pq": native_pq,
+            "pq_awg": pq_generated_presets(private_repo, peer["source_map"]),
             "compiler_budget_seconds": 900, "root_budget_seconds": 930, "termination_grace_seconds": 15,
         }
         plan_path = stage / "plan.json"
@@ -2211,13 +3027,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--peer-output")
     parser.add_argument("--output")
+    parser.add_argument("--native-output")
+    parser.add_argument("--native-pq-input")
     parser.add_argument("--verify-output")
     parser.add_argument("--source-sha")
     request = parser.parse_args()
-    if request.verify_output and request.source_sha and not request.peer_output and not request.output:
+    if request.verify_output and request.source_sha and not any((request.peer_output, request.output,
+                                                                 request.native_output, request.native_pq_input)):
         verify_output(Path(request.verify_output), request.source_sha)
-    elif request.peer_output and request.output and not request.verify_output and not request.source_sha:
-        supervise(request.peer_output, request.output)
+    elif all((request.peer_output, request.output, request.native_output, request.native_pq_input)) and not request.verify_output and not request.source_sha:
+        supervise(request.peer_output, request.output, request.native_output, request.native_pq_input)
     else:
         parser.error("Use the fixed qualification command or the read-only verification command")
 

@@ -79,6 +79,7 @@ def prepare(vendor):
 def verify(vendor):
     SCHEDULER.verify(vendor)
     PACKET.verify(vendor)
+    WIREGUARD_BIND.verify(vendor)
     if (TIMERS.MODULE,TIMERS.VERSION,TIMERS.SUM)!=(MODULE,VERSION,SUM):
         raise ValueError('native AmneziaWG timer owner changed the original dependency pin')
     license=TIMERS.verify(vendor)/'LICENSE'

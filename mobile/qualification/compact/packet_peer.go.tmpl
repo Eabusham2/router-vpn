@@ -65,8 +65,19 @@ func (t *qualificationAWGSingleRead) Read(buffers [][]byte, sizes []int, offset 
 }
 
 func QualificationNewPacketPeer(parent context.Context, mode string, private [32]byte, clients map[netip.Addr][32]byte, address netip.Addr, mtu int, parameters map[string]string, handler tun.Handler) (*QualificationPacketPeer, error) {
+	return qualificationNewPacketPeer(parent, mode, private, clients, address, mtu, parameters, handler, nil, nil)
+}
+
+// The existing append peer keeps two independent clients. The separate PQ
+// owner supplies one WG client, a real initial PSK and its passive callback.
+func qualificationNewPacketPeer(parent context.Context, mode string, private [32]byte, clients map[netip.Addr][32]byte, address netip.Addr, mtu int, parameters map[string]string, handler tun.Handler, initial *[32]byte, observe func(*QualificationPacketPeer)) (*QualificationPacketPeer, error) {
 	bad := errors.New("qualification packet peer lost its actual independent clients")
-	if parent == nil || parent.Err() != nil || handler == nil || private == [32]byte{} || len(clients) != 2 ||
+	pq := initial != nil || observe != nil
+	if pq && (initial == nil || *initial == [32]byte{} || observe == nil || mode != "wg" || len(clients) != 1) ||
+		!pq && len(clients) != 2 {
+		return nil, bad
+	}
+	if parent == nil || parent.Err() != nil || handler == nil || private == [32]byte{} ||
 		!address.Is4() || !address.IsPrivate() || mtu < 1280 || mtu > 9000 ||
 		mode != "wg" && !awgpolicy.IsMode(mode) {
 		return nil, bad
@@ -111,6 +122,9 @@ func QualificationNewPacketPeer(parent context.Context, mode string, private [32
 	for _, ip := range addresses {
 		client := clients[ip]
 		fmt.Fprintf(&ipc, "public_key=%x\nallowed_ip=%s/32\n", client, ip)
+		if initial != nil {
+			fmt.Fprintf(&ipc, "preshared_key=%x\n", initial[:])
+		}
 		p.clients[hex.EncodeToString(client[:])] = true
 	}
 	if mode == "wg" {
@@ -118,6 +132,9 @@ func QualificationNewPacketPeer(parent context.Context, mode string, private [32
 			&wgdevice.Logger{Verbosef: func(string, ...any) {}, Errorf: func(string, ...any) {}}, 1)
 		p.stack.SetDevice(p.wire)
 		if err = p.wire.IpcSet(ipc.String()); err == nil {
+			if observe != nil {
+				observe(p)
+			}
 			err = p.stack.Start()
 		}
 		if err == nil {

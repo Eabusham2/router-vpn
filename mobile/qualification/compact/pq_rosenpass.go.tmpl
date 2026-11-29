@@ -1,0 +1,338 @@
+//go:build linux && cgo && routervpn_native_pq && with_gvisor && with_wireguard
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+type compactPQKeyFile struct {
+	path string
+	sha256 string
+	size int64
+}
+type compactPQKeys struct {
+	ClientPublic, ClientSecret, ServerPublic, ServerSecret []byte
+	tools *compactPQTools
+	directory string
+	files map[string]compactPQKeyFile
+	generated []map[string]any
+	gate chan struct{}
+	active *compactPQRosenpass
+	closed bool
+}
+type compactPQKeyEvent struct {
+	Key []byte
+	SHA256 string
+	Sequence uint64
+	ObservedAtUnixNano int64
+	Receipt map[string]any
+}
+type compactPQRosenpass struct {
+	tools *compactPQTools
+	keys *compactPQKeys
+	child *compactPQChild
+	namespace *os.File
+	gate chan struct{}
+	configPath, configSHA256, outputPath string
+	endpoint netip.AddrPort
+	version int
+	peerID string
+	sequence uint64
+	events []map[string]any
+	outputInfo os.FileInfo
+	closed, closing, observationFailed atomic.Bool
+	stop chan struct{}
+	stopOnce sync.Once
+	failure error
+	join map[string]any
+}
+func compactPQKeyHash(raw []byte) string {
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:])
+}
+func compactPQGenerateKeys(ctx context.Context, tools *compactPQTools, namespace *os.File) (*compactPQKeys, error) {
+	if tools == nil || tools.current(ctx, namespace) != nil { return nil, compactPQProcessError }
+	k := &compactPQKeys{tools: tools, files: map[string]compactPQKeyFile{}, gate: make(chan struct{}, 1)}
+	var err error
+	k.directory, err = tools.NewDirectory(ctx, "rosenpass")
+	if err != nil { return k, err }
+	for _, role := range []string{"client", "server"} {
+		public := filepath.Join(k.directory, role+".public")
+		secret := filepath.Join(k.directory, role+".secret")
+		operation, cancel := context.WithTimeout(ctx, 10*time.Second)
+		output, receipt, err := tools.Run(operation, "rosenpass",
+			[]string{"gen-keys", "--public-key="+public, "--secret-key="+secret}, namespace)
+		cancel()
+		clear(output)
+		if err != nil { return k, err }
+		k.generated = append(k.generated, receipt)
+		for _, file := range []struct{ name, path string; destination *[]byte }{
+			{role+".public", public, nil}, {role+".secret", secret, nil},
+		} {
+			raw, info, err := compactPQReadOwned(file.path, 2<<20, 0600)
+			if err != nil { return k, err }
+			if len(raw) < 32 { clear(raw); return k, compactPQProcessError }
+			if err := tools.rememberFile(file.path, info); err != nil { clear(raw); return k, err }
+			k.files[file.name] = compactPQKeyFile{path: file.path, sha256: compactPQKeyHash(raw), size: int64(len(raw))}
+			switch file.name {
+			case "client.public": k.ClientPublic = raw
+			case "client.secret": k.ClientSecret = raw
+			case "server.public": k.ServerPublic = raw
+			case "server.secret": k.ServerSecret = raw
+			}
+		}
+	}
+	if compactPQKeyHash(k.ClientPublic) == compactPQKeyHash(k.ServerPublic) ||
+		compactPQKeyHash(k.ClientSecret) == compactPQKeyHash(k.ServerSecret) {
+		return k, compactPQProcessError
+	}
+	return k, ctx.Err()
+}
+func (k *compactPQKeys) directoryCurrent(ctx context.Context) error {
+	if k == nil || k.tools == nil || k.tools.current(ctx, k.tools.Namespace()) != nil ||
+		!filepath.IsAbs(k.directory) || filepath.Clean(k.directory) != k.directory ||
+		filepath.Dir(k.directory) != k.tools.Directory() {
+		return compactPQProcessError
+	}
+	k.tools.mu.Lock(); original := k.tools.directories[k.directory]; k.tools.mu.Unlock()
+	if original == nil { return compactPQProcessError }
+	for path, captured := range map[string]os.FileInfo{k.tools.Directory(): k.tools.directory, k.directory: original} {
+		actual, err := os.Lstat(path)
+		if err != nil { return err }
+		stat, ok := actual.Sys().(*syscall.Stat_t)
+		if !ok || !actual.IsDir() || actual.Mode().Perm() != 0700 ||
+			stat.Uid != uint32(os.Geteuid()) || !os.SameFile(captured, actual) {
+			return compactPQProcessError
+		}
+	}
+	return ctx.Err()
+}
+func (k *compactPQKeys) current(ctx context.Context) error {
+	if err := compactPQBounded(ctx); err != nil { return err }
+	if k == nil { return compactPQProcessError }
+	select { case k.gate <- struct{}{}: case <-ctx.Done(): return ctx.Err() }
+	defer func() { <-k.gate }()
+	if k.closed || len(k.generated) != 2 || len(k.files) != 4 || k.directoryCurrent(ctx) != nil { return compactPQProcessError }
+	for _, value := range k.files {
+		raw, _, err := compactPQReadOwned(value.path, 2<<20, 0600)
+		if err != nil { return err }
+		same := int64(len(raw)) == value.size && compactPQKeyHash(raw) == value.sha256
+		clear(raw)
+		if !same { return compactPQProcessError }
+	}
+	return ctx.Err()
+}
+func (k *compactPQKeys) Receipt() map[string]any {
+	if k == nil { return nil }
+	// The driver serializes this after key generation, before cleanup; no raw
+	// secret/public key payload is included in the qualification receipt.
+	files := map[string]any{}
+	for name, file := range k.files {
+		files[name] = map[string]any{"bytes": file.size, "sha256": file.sha256}
+	}
+	return map[string]any{"schema": 1, "generator": "original-reference-rosenpass",
+		"binary_sha256": k.tools.input.Binaries["rosenpass"].SHA256,
+		"client_public_sha256": k.files["client.public"].sha256,
+		"server_public_sha256": k.files["server.public"].sha256,
+		"generated_files": files, "original_generator_joins": k.generated}
+}
+func (k *compactPQKeys) CloseContext(ctx context.Context) error {
+	if k == nil { return nil }
+	if err := compactPQBounded(ctx); err != nil { return err }
+	select { case k.gate <- struct{}{}: case <-ctx.Done(): return ctx.Err() }
+	defer func() { <-k.gate }()
+	if k.closed { return nil }
+	// A failed directory admission owns no key paths. Never resolve names
+	// relative to the qualification working directory during partial cleanup.
+	if k.directory == "" {
+		clear(k.ClientPublic); clear(k.ClientSecret); clear(k.ServerPublic); clear(k.ServerSecret)
+		k.closed = true
+		return ctx.Err()
+	}
+	if err := k.directoryCurrent(ctx); err != nil { return err }
+	if k.active != nil && !k.active.closed.Load() { return compactPQProcessError }
+	// On a failed generator, its original child remains in tools' retained
+	// inventory. Never touch a possibly still-written key before its Wait.
+	k.tools.mu.Lock(); children := append([]*compactPQChild(nil), k.tools.children...); k.tools.mu.Unlock()
+	for _, child := range children {
+		select { case <-child.waitDone: default:
+			if child.label == "rosenpass" { return compactPQProcessError }
+		}
+	}
+	defer func() { clear(k.ClientPublic); clear(k.ClientSecret); clear(k.ServerPublic); clear(k.ServerSecret) }()
+	var failure error
+	for _, name := range []string{"client.public", "client.secret", "server.public", "server.secret"} {
+		path := filepath.Join(k.directory, name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			if _, accepted := k.files[name]; accepted { failure = errors.Join(failure, compactPQProcessError) }
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			failure = errors.Join(failure, compactPQProcessError, err); continue
+		}
+		if err := k.tools.rememberFile(path, info); err != nil { failure = errors.Join(failure, err); continue }
+		failure = errors.Join(failure, k.tools.removeFile(path))
+	}
+	if failure != nil { return failure }
+	k.closed = true
+	return ctx.Err()
+}
+func compactPQStartRosenpass(ctx context.Context, tools *compactPQTools, namespace *os.File,
+	keys *compactPQKeys, endpoint netip.AddrPort, version int) (*compactPQRosenpass, error) {
+	if tools == nil || keys == nil || keys.tools != tools || tools.current(ctx, namespace) != nil ||
+		keys.current(ctx) != nil || endpoint.Port() == 0 ||
+		endpoint.Addr() != netip.MustParseAddr("198.19.101.1") && endpoint.Addr() != netip.MustParseAddr("10.79.0.1") ||
+		version != 2 && version != 3 {
+		return nil, compactPQProcessError
+	}
+	p := &compactPQRosenpass{tools: tools, keys: keys, namespace: namespace,
+		endpoint: endpoint, version: version, gate: make(chan struct{}, 1), stop: make(chan struct{})}
+	select { case keys.gate <- struct{}{}: case <-ctx.Done(): return p, ctx.Err() }
+	if keys.active != nil || keys.closed { <-keys.gate; return p, compactPQProcessError }
+	keys.active = p
+	<-keys.gate
+	p.configPath, p.outputPath = filepath.Join(keys.directory, "server.toml"), filepath.Join(keys.directory, "negotiated.psk")
+	if _, err := os.Lstat(p.outputPath); !errors.Is(err, os.ErrNotExist) { return p, compactPQProcessError }
+	config := fmt.Sprintf("public_key = %s\nsecret_key = %s\nlisten = [%s]\nverbosity = \"Quiet\"\n[[peers]]\npublic_key = %s\nkey_out = %s\nprotocol_version = \"V0%d\"\n",
+		strconv.Quote(keys.files["server.public"].path), strconv.Quote(keys.files["server.secret"].path),
+		strconv.Quote(endpoint.String()), strconv.Quote(keys.files["client.public"].path), strconv.Quote(p.outputPath), version)
+	p.configSHA256 = compactPQKeyHash([]byte(config))
+	if _, err := tools.WriteFile(ctx, p.configPath, []byte(config)); err != nil { return p, err }
+	child, err := tools.Start(ctx, "rosenpass", []string{"exchange-config", p.configPath}, namespace)
+	p.child = child
+	if err != nil { return p, err }
+	if err := p.Current(ctx); err != nil { return p, err }
+	return p, nil
+}
+func (p *compactPQRosenpass) current(ctx context.Context) error {
+	if p == nil || p.child == nil || p.closed.Load() || p.closing.Load() || p.observationFailed.Load() ||
+		p.keys == nil || p.keys.active != p || p.child.Current(ctx) != nil || p.keys.current(ctx) != nil {
+		return compactPQProcessError
+	}
+	raw, _, err := compactPQReadOwned(p.configPath, 65536, 0600)
+	if err != nil { return err }
+	same := compactPQKeyHash(raw) == p.configSHA256
+	clear(raw)
+	if !same { return compactPQProcessError }
+	return ctx.Err()
+}
+func (p *compactPQRosenpass) enter(ctx context.Context) error {
+	if err := compactPQBounded(ctx); err != nil { return err }
+	if p == nil { return compactPQProcessError }
+	select { case p.gate <- struct{}{}: return nil; case <-ctx.Done(): return ctx.Err() }
+}
+func (p *compactPQRosenpass) Current(ctx context.Context) error { return p.current(ctx) }
+func (p *compactPQRosenpass) NextKey(ctx context.Context) (compactPQKeyEvent, error) {
+	if err := p.enter(ctx); err != nil { return compactPQKeyEvent{}, err }
+	defer func() { <-p.gate }()
+	bad := func(err error) (compactPQKeyEvent, error) {
+		if p.closing.Load() || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return compactPQKeyEvent{}, err
+		}
+		p.failure = errors.Join(compactPQProcessError, err)
+		p.observationFailed.Store(true)
+		return compactPQKeyEvent{}, p.failure
+	}
+	if err := p.current(ctx); err != nil { return bad(err) }
+	if p.sequence >= 64 { return bad(compactPQProcessError) }
+	var line compactPQLine
+	select {
+	case actual, ok := <-p.child.out.lines:
+		if !ok { return bad(compactPQProcessError) }
+		line = actual
+	case <-ctx.Done(): return bad(ctx.Err())
+	case <-p.stop: return compactPQKeyEvent{}, context.Canceled
+	}
+	p.child.out.mu.Lock(); outputErr := p.child.out.err; p.child.out.mu.Unlock()
+	if outputErr != nil { return bad(outputErr) }
+	prefix := "output-key peer "
+	suffix := " key-file "+strconv.Quote(p.outputPath)+" exchanged\n"
+	if !bytes.HasPrefix(line.Raw, []byte(prefix)) || !bytes.HasSuffix(line.Raw, []byte(suffix)) {
+		return bad(compactPQProcessError)
+	}
+	peer := string(line.Raw[len(prefix):len(line.Raw)-len(suffix)])
+	peerRaw, err := base64.StdEncoding.Strict().DecodeString(peer)
+	if err != nil || len(peerRaw) != 32 || base64.StdEncoding.EncodeToString(peerRaw) != peer ||
+		p.peerID != "" && p.peerID != peer {
+		clear(peerRaw); return bad(compactPQProcessError)
+	}
+	clear(peerRaw)
+	raw, info, err := compactPQReadOwned(p.outputPath, 45, 0600)
+	if err != nil { return bad(err) }
+	defer clear(raw)
+	if info.ModTime().UnixNano() > line.ReadAtUnixNano || line.ReadAtUnixNano > time.Now().UnixNano() ||
+		p.outputInfo != nil && !os.SameFile(p.outputInfo, info) {
+		return bad(compactPQProcessError)
+	}
+	encoded := strings.TrimSuffix(string(raw), "\n")
+	key, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != encoded ||
+		len(raw) != len(encoded) && len(raw) != len(encoded)+1 {
+		clear(key); return bad(compactPQProcessError)
+	}
+	var nonzero byte
+	for _, value := range key { nonzero |= value }
+	if nonzero == 0 { clear(key); return bad(compactPQProcessError) }
+	if err := p.tools.rememberFile(p.outputPath, info); err != nil { clear(key); return bad(err) }
+	if err := p.current(ctx); err != nil { clear(key); return bad(err) }
+	p.outputInfo, p.peerID = info, peer
+	p.sequence++
+	observed := time.Now().UnixNano()
+	digest := compactPQKeyHash(key)
+	receipt := map[string]any{"schema": 1, "event": "exchanged", "sequence": p.sequence,
+		"psk_sha256": digest, "peer_id": peer, "client_public_sha256": p.keys.files["client.public"].sha256,
+		"server_public_sha256": p.keys.files["server.public"].sha256,
+		"rp_version": p.version, "rp_endpoint": p.endpoint.String(), "config_sha256": p.configSHA256,
+		"output_line_sha256": compactPQKeyHash(line.Raw), "output_read_at_unix_nano": line.ReadAtUnixNano,
+		"key_file_sha256": compactPQKeyHash(raw), "key_file_bytes": len(raw),
+		"key_file_modified_at_unix_nano": info.ModTime().UnixNano(), "observed_at_unix_nano": observed,
+		"original_process_id": p.child.pid, "original_reference_sha256": p.child.binary.SHA256}
+	p.events = append(p.events, receipt)
+	return compactPQKeyEvent{Key: key, SHA256: digest, Sequence: p.sequence, ObservedAtUnixNano: observed, Receipt: receipt}, nil
+}
+func (p *compactPQRosenpass) CloseContext(ctx context.Context) error {
+	if p == nil { return nil }
+	p.closing.Store(true)
+	p.stopOnce.Do(func() { close(p.stop) })
+	if err := p.enter(ctx); err != nil { return err }
+	defer func() { <-p.gate }()
+	if p.closed.Load() { return p.failure }
+	var failure error
+	if p.child != nil {
+		failure = p.child.CloseContext(ctx)
+		join, err := p.child.Wait(ctx)
+		p.join = join
+		failure = errors.Join(failure, err)
+	}
+	if failure != nil { return failure }
+	p.closed.Store(true)
+	return p.failure
+}
+func (p *compactPQRosenpass) Retired(ctx context.Context) (map[string]any, error) {
+	if err := p.enter(ctx); err != nil { return nil, err }
+	defer func() { <-p.gate }()
+	if !p.closed.Load() || p.failure != nil || p.join == nil || p.sequence == 0 {
+		return nil, compactPQProcessError
+	}
+	return map[string]any{"schema": 1, "rp_version": p.version, "rp_endpoint": p.endpoint.String(),
+		"config_sha256": p.configSHA256, "client_public_sha256": p.keys.files["client.public"].sha256,
+		"server_public_sha256": p.keys.files["server.public"].sha256,
+		"original_reference_join": p.join, "key_events": p.events, "key_reads_joined": true}, ctx.Err()
+}

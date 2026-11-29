@@ -84,10 +84,10 @@ final class AndroidExternalProtection {
         return selected || predecessor;
     }
 
-    /** Runs after the native graph and capture have been independently checked. */
-    static void requireSession(boolean marker, boolean required, int sdk, boolean alwaysOn, boolean lockdown) {
+    /** Capture validation precedes the service's owned TUN and live OS policy check. */
+    static void requireSession(boolean marker, boolean required, int sdk) {
         if (marker != required) throw new IllegalStateException("The captured external protection and its private session marker disagree.");
-        if (required && (sdk < 29 || !alwaysOn || !lockdown)) {
+        if (required && sdk < 29) {
             throw new IllegalStateException("This captured external path requires Android 10 or newer, Always-on VPN and Block connections without VPN.");
         }
     }

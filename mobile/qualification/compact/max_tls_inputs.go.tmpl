@@ -1,0 +1,138 @@
+//go:build linux && cgo && routervpn_native_pq && with_gvisor && with_wireguard
+
+package main
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// These are the same data fields as the captured shipping generator. The live
+// driver obtains all three key outputs from its one admitted reference Xray,
+// then binds this private source to that original process and input receipt.
+type qCompactMAXTLSFixture struct {
+	server, client string
+	identity, realityPublic, keyOutputSHA256, sourceSHA256 string
+	physical, bind, middle, cover string
+	upstream, socks uint16
+}
+
+var qCompactMAXUUID = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
+
+func qCompactMAXTLSGeneratorSources() map[string]string {
+	return map[string]string{
+		"server/scripts/generate-xray-pq.sh": "652af0600d3d2ed682ed477c9d69c68730e54230dec02702a303e4538c697f3b",
+		"server/scripts/generate-advanced-profiles.sh": "aeb3a646e755b8dbb6085274e5199209ba5c31ff1b9c58689cec0cca44560d94",
+	}
+}
+
+func qCompactMAXTLSInputs(x25519, vlessenc, uuidOutput, shortID, pathNonce,
+	physical, bind string, upstream, socks uint16, middle, cover netip.AddrPort) (*qCompactMAXTLSFixture, error) {
+	bad := errors.New("complete MAX TLS lost its original generated inputs")
+	if len(x25519) == 0 || len(x25519) > 4096 || len(vlessenc) == 0 || len(vlessenc) > 32768 ||
+		len(uuidOutput) == 0 || len(uuidOutput) > 128 || !qCompactIPv4(physical, false) ||
+		!qCompactIPv4(bind, false) || physical == bind || upstream == 0 || socks == 0 ||
+		!middle.Addr().Is4() || !middle.Addr().IsPrivate() || middle.Port() == 0 ||
+		!cover.Addr().Is4() || !cover.Addr().IsLoopback() || cover.Port() == 0 {
+		return nil, bad
+	}
+	decodeHex := func(value string, size int) bool {
+		raw, err := hex.DecodeString(value)
+		return err == nil && len(raw) == size && hex.EncodeToString(raw) == value
+	}
+	if !decodeHex(shortID, 8) || !decodeHex(pathNonce, 16) { return nil, bad }
+	keys := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(x25519), "\n") {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), ": ")
+		if !ok { continue }
+		switch name {
+		case "PrivateKey", "Password (PublicKey)", "Password", "PublicKey":
+			if value == "" || keys[name] != "" { return nil, bad }
+			keys[name] = value
+		}
+	}
+	privateText, publicText := keys["PrivateKey"], ""
+	for _, name := range []string{"Password (PublicKey)", "Password", "PublicKey"} {
+		if keys[name] != "" {
+			if publicText != "" && publicText != keys[name] { return nil, bad }
+			publicText = keys[name]
+		}
+	}
+	private, err := base64.RawURLEncoding.Strict().DecodeString(privateText)
+	if err != nil || len(private) != 32 || base64.RawURLEncoding.EncodeToString(private) != privateText {
+		clear(private); return nil, bad
+	}
+	defer clear(private)
+	public, err := base64.RawURLEncoding.Strict().DecodeString(publicText)
+	if err != nil || len(public) != 32 || base64.RawURLEncoding.EncodeToString(public) != publicText {
+		clear(public); return nil, bad
+	}
+	defer clear(public)
+	original, err := ecdh.X25519().NewPrivateKey(private)
+	if err != nil || !bytes.Equal(original.PublicKey().Bytes(), public) { return nil, bad }
+	const marker = "Authentication: ML-KEM-768"
+	if strings.Count(vlessenc, marker) != 1 { return nil, bad }
+	_, selected, _ := strings.Cut(vlessenc, marker)
+	pq := map[string]string{}
+	for _, line := range strings.Split(selected, "\n") {
+		if !strings.HasPrefix(line, "\"decryption\":") && !strings.HasPrefix(line, "\"encryption\":") { continue }
+		var field map[string]string
+		if json.Unmarshal([]byte("{"+line+"}"), &field) != nil || len(field) != 1 { return nil, bad }
+		for key, value := range field {
+			if key != "decryption" && key != "encryption" || pq[key] != "" ||
+				!strings.HasPrefix(value, "mlkem768x25519plus.") || len(value) > 16384 ||
+				strings.ContainsAny(value, "\r\n\x00") { return nil, bad }
+			pq[key] = value
+		}
+	}
+	if len(pq) != 2 || pq["decryption"] == pq["encryption"] { return nil, bad }
+	identity := strings.TrimSpace(uuidOutput)
+	if !qCompactMAXUUID.MatchString(identity) || identity == "00000000-0000-0000-0000-000000000000" { return nil, bad }
+	finalmask := map[string]any{"tcp": []any{map[string]any{"type": "fragment",
+		"settings": map[string]any{"packets": "tlshello", "length": "100-300", "delay": "10-30", "maxSplit": "3-7"}}}}
+	xhttp := map[string]any{"path": "/"+pathNonce, "mode": "auto"}
+	inbound := map[string]any{
+		"tag": "max-xhttp-in", "listen": bind, "port": int(upstream), "protocol": "vless",
+		"settings": map[string]any{"clients": []any{map[string]any{"id": identity, "email": "router-vpn-max"}}, "decryption": pq["decryption"]},
+		"streamSettings": map[string]any{"network": "xhttp", "security": "reality",
+			"xhttpSettings": xhttp,
+			"realitySettings": map[string]any{"show": false, "target": cover.String(), "xver": 0,
+				"serverNames": []string{"localhost"}, "privateKey": privateText, "shortIds": []string{shortID}},
+			"finalmask": finalmask},
+		"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true},
+	}
+	// The logical SS destination is UDP. The physical XHTTP carrier remains
+	// TCP; a TCP-only HTTPS grant here would bypass the required middle layer.
+	server, err := json.Marshal(map[string]any{"log": map[string]any{"loglevel": "error"},
+		"inbounds": []any{inbound}, "outbounds": []any{map[string]any{"protocol": "freedom", "tag": "direct",
+			"settings": map[string]any{"finalRules": []any{
+				map[string]any{"action": "allow", "network": "udp", "ip": []string{middle.Addr().String()+"/32"}, "port": strconv.Itoa(int(middle.Port()))},
+				map[string]any{"action": "block"}}}}}})
+	if err != nil { return nil, bad }
+	client, err := json.Marshal(map[string]any{
+		"log": map[string]any{"loglevel": "warning"},
+		"inbounds": []any{map[string]any{"tag": "local-outer-socks", "listen": "127.0.0.1", "port": int(socks), "protocol": "socks",
+			"settings": map[string]any{"auth": "noauth", "udp": true}}},
+		"outbounds": []any{map[string]any{"tag": "proxy", "protocol": "vless",
+			"settings": map[string]any{"vnext": []any{map[string]any{"address": physical, "port": int(upstream),
+				"users": []any{map[string]any{"id": identity, "encryption": pq["encryption"]}}}}},
+			"streamSettings": map[string]any{"network": "xhttp", "security": "reality", "xhttpSettings": xhttp,
+				"realitySettings": map[string]any{"serverName": "localhost", "fingerprint": "chrome", "password": publicText, "shortId": shortID},
+				"finalmask": finalmask}}}})
+	if err != nil { clear(server); return nil, bad }
+	defer clear(server); defer clear(client)
+	sources, err := json.Marshal(qCompactMAXTLSGeneratorSources())
+	if err != nil { return nil, bad }
+	return &qCompactMAXTLSFixture{server: string(server), client: string(client), identity: identity,
+		realityPublic: publicText, keyOutputSHA256: qCompactMAXDigest([]byte(x25519+"\x00"+vlessenc+"\x00"+uuidOutput)),
+		sourceSHA256: qCompactMAXDigest(sources), physical: physical, bind: bind, middle: middle.String(), cover: cover.String(),
+		upstream: upstream, socks: socks}, nil
+}

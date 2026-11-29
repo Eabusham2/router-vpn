@@ -1,0 +1,342 @@
+//go:build linux && cgo && routervpn_native_pq && with_gvisor && with_wireguard
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type compactPQTuple struct {
+	role, network, device string
+	target netip.AddrPort
+}
+type compactPQGuard struct {
+	namespace *os.File
+	identity os.FileInfo
+	name, owner, source, immutable, blocking string
+	tuples []compactPQTuple
+	interfaces map[string]int
+	handle uint64
+	created, closed bool
+	gate chan struct{}
+}
+
+func compactPQGuardJSON(value any) string {
+	raw, _ := json.Marshal(value)
+	return string(raw)
+}
+func (g *compactPQGuard) lock(ctx context.Context) error {
+	if g == nil || ctx == nil || ctx.Err() != nil || g.gate == nil { return compactNativeError }
+	if _, bounded := ctx.Deadline(); !bounded { return compactNativeError }
+	select {
+	case g.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil { <-g.gate; return err }
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (g *compactPQGuard) command(ctx context.Context, input string, args ...string) ([]byte, error) {
+	if ctx == nil || ctx.Err() != nil || g.namespace == nil || g.identity == nil { return nil, compactNativeError }
+	captured, err := g.namespace.Stat()
+	current, currentErr := os.Stat("/proc/self/ns/net")
+	if err != nil || currentErr != nil || !os.SameFile(captured, g.identity) || !os.SameFile(current, g.identity) {
+		return nil, errors.Join(err, currentErr, compactNativeError)
+	}
+	for name, index := range g.interfaces {
+		actual, err := net.InterfaceByName(name)
+		if err != nil || actual.Index != index || actual.Flags&net.FlagUp == 0 { return nil, errors.Join(err, compactNativeError) }
+	}
+	call, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(call, "nft", args...)
+	cmd.Stdin = strings.NewReader(input)
+	raw, err := cmd.Output()
+	if err != nil || cmd.ProcessState == nil || !cmd.ProcessState.Exited() || cmd.ProcessState.ExitCode() != 0 ||
+		len(raw) > 128<<10 { return nil, errors.Join(err, call.Err(), compactNativeError) }
+	after, err := g.namespace.Stat()
+	actual, actualErr := os.Stat("/proc/self/ns/net")
+	if err != nil || actualErr != nil || !os.SameFile(after, g.identity) || !os.SameFile(actual, g.identity) {
+		return nil, errors.Join(err, actualErr, compactNativeError)
+	}
+	return raw, call.Err()
+}
+func (g *compactPQGuard) absent(ctx context.Context) error {
+	raw, err := g.command(ctx, "", "-j", "list", "tables")
+	if err != nil { return err }
+	var doc struct { Rows []map[string]json.RawMessage `json:"nftables"` }
+	if json.Unmarshal(raw, &doc) != nil { return compactNativeError }
+	for _, row := range doc.Rows {
+		if row["table"] == nil { continue }
+		var table struct { Family, Name string }
+		if json.Unmarshal(row["table"], &table) != nil || table.Family == "ip" && table.Name == g.name {
+			return compactNativeError
+		}
+	}
+	return nil
+}
+func compactOpenPQGuard(ctx context.Context, namespace *os.File, source *qCompactMAXCapture) (*compactPQGuard, error) {
+	if namespace == nil || source == nil || source.current() != nil { return nil, compactNativeError }
+	base, outer, _ := qCompactMAXModes(source.spec.Mode)
+	if base == "" || source.spec.PhysicalHost != "198.19.100.1" { return nil, compactNativeError }
+	nonce, err := compactNonce()
+	if err != nil { return nil, err }
+	g := &compactPQGuard{namespace: namespace, name: "rv_pq_"+nonce, owner: nonce,
+		source: source.source, interfaces: map[string]int{}, gate: make(chan struct{}, 1)}
+	g.identity, err = namespace.Stat()
+	if err != nil { return g, err }
+	tuple := func(role, host, network, device string, port uint16) compactPQTuple {
+		return compactPQTuple{role, network, device, netip.AddrPortFrom(netip.MustParseAddr(host), port)}
+	}
+	if outer == "" {
+		g.tuples = []compactPQTuple{
+			tuple("base", "198.19.100.1", "udp", "rv-root", source.spec.BasePort),
+			tuple("rp", "198.19.100.1", "udp", "rv-root", source.spec.RPPort)}
+	} else {
+		if !strings.HasPrefix(source.spec.API, "http://10.79.0.1:") { return g, compactNativeError }
+		network := "udp"
+		if outer == "reality-xhttp" { network = "tcp" }
+		g.tuples = []compactPQTuple{
+			tuple("outer", "198.19.100.1", network, "rv-root", source.spec.OuterPort),
+			tuple("ss", "10.79.0.1", "udp", "lo", source.spec.MiddlePort),
+			tuple("base", "10.79.0.1", "udp", "lo", source.spec.BasePort),
+			tuple("rp", "10.79.0.1", "udp", "lo", source.spec.RPPort)}
+	}
+	if err := g.lock(ctx); err != nil { return g, err }
+	defer func() { <-g.gate }()
+	if err := g.absent(ctx); err != nil { return g, err }
+	for _, item := range g.tuples {
+		if item.target.Port() == 0 { return g, compactNativeError }
+		dev, err := net.InterfaceByName(item.device)
+		if err != nil || dev.Flags&net.FlagUp == 0 || item.device == "lo" && dev.Flags&net.FlagLoopback == 0 ||
+			item.device == "rv-root" && dev.Flags&net.FlagLoopback != 0 { return g, errors.Join(err, compactNativeError) }
+		g.interfaces[item.device] = dev.Index
+	}
+	var script strings.Builder
+	fmt.Fprintf(&script, "add table ip %s { comment \"%s\"; }\n", g.name, g.owner)
+	fmt.Fprintf(&script, "add chain ip %s out { type filter hook output priority -150; policy accept; }\n", g.name)
+	for _, item := range g.tuples {
+		fmt.Fprintf(&script, "add chain ip %s p_%s\n", g.name, item.role)
+		fmt.Fprintf(&script, "add rule ip %s out oifname \"%s\" ip daddr %s %s dport %d counter jump p_%s comment \"tuple-%s\"\n",
+			g.name, item.device, item.target.Addr(), item.network, item.target.Port(), item.role, item.role)
+		fmt.Fprintf(&script, "add rule ip %s p_%s accept comment \"allow-%s\"\n", g.name, item.role, item.role)
+	}
+	// Only the captured relay tuples may leave toward the physical relay.
+	// The original reference replies return to 198.18.10.2, not this address.
+	fmt.Fprintf(&script, "add rule ip %s out ip daddr 198.19.100.1 counter drop comment \"physical-deny\"\n", g.name)
+	g.created = true
+	if _, err := g.command(ctx, script.String(), "-f", "-"); err != nil { return g, err }
+	if _, err := g.read(ctx); err != nil { return g, err }
+	return g, nil
+}
+
+func (g *compactPQGuard) expected(item compactPQTuple) []any {
+	match := func(left, right any) any { return map[string]any{"match": map[string]any{"op": "==", "left": left, "right": right}} }
+	return []any{
+		match(map[string]any{"meta": map[string]any{"key": "oifname"}}, item.device),
+		match(map[string]any{"payload": map[string]any{"protocol": "ip", "field": "daddr"}}, item.target.Addr().String()),
+		match(map[string]any{"payload": map[string]any{"protocol": item.network, "field": "dport"}}, int(item.target.Port())),
+		map[string]any{"counter": map[string]any{"packets": 0, "bytes": 0}},
+		map[string]any{"jump": map[string]any{"target": "p_"+item.role}},
+	}
+}
+func (g *compactPQGuard) read(ctx context.Context) (map[string]any, error) {
+	raw, err := g.command(ctx, "", "-j", "-a", "list", "table", "ip", g.name)
+	if err != nil { return nil, err }
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw)); decoder.UseNumber()
+	if decoder.Decode(&doc) != nil { return nil, compactNativeError }
+	rows, ok := doc["nftables"].([]any)
+	if !ok || len(rows) > 64 { return nil, compactNativeError }
+	roles := map[string]compactPQTuple{}
+	for _, item := range g.tuples { roles[item.role] = item }
+	chains := map[string]bool{"out": false}
+	for role := range roles { chains["p_"+role] = false }
+	rules, counters, frozen := map[string]bool{}, map[string]any{}, []string{}
+	tables, blocked := 0, ""
+	var blockHandle uint64
+	for _, untyped := range rows {
+		row, ok := untyped.(map[string]any)
+		if !ok || len(row) != 1 { return nil, compactNativeError }
+		if row["metainfo"] != nil { continue }
+		kind := ""
+		for key := range row { kind = key }
+		record, ok := row[kind].(map[string]any)
+		if !ok || record["family"] != "ip" { return nil, compactNativeError }
+		handle, handleOK := compactPQUint(record["handle"])
+		if !handleOK || handle == 0 { return nil, compactNativeError }
+		if kind == "table" {
+			tables++
+			if record["name"] != g.name || record["comment"] != g.owner || tables != 1 ||
+				g.handle != 0 && handle != g.handle { return nil, compactNativeError }
+			g.handle = handle
+		} else {
+			if record["table"] != g.name { return nil, compactNativeError }
+			if kind == "chain" {
+				name, _ := record["name"].(string)
+				seen, exists := chains[name]
+				if !exists || seen { return nil, compactNativeError }
+				chains[name] = true
+				if name == "out" {
+					if record["type"] != "filter" || record["hook"] != "output" || record["policy"] != "accept" ||
+						fmt.Sprint(record["prio"]) != "-150" { return nil, compactNativeError }
+				} else if record["hook"] != nil || record["type"] != nil || record["policy"] != nil {
+					return nil, compactNativeError
+				}
+			} else if kind == "rule" {
+				comment, _ := record["comment"].(string)
+				if comment == "" || rules[comment] { return nil, compactNativeError }
+				rules[comment] = true
+				expressions, ok := record["expr"].([]any)
+				if !ok || len(expressions) > 8 { return nil, compactNativeError }
+				for _, entry := range expressions {
+					object, ok := entry.(map[string]any)
+					if !ok || len(object) != 1 { return nil, compactNativeError }
+					if object["counter"] != nil {
+						count, ok := object["counter"].(map[string]any)
+						if !ok || len(count) != 2 || counters[comment] != nil { return nil, compactNativeError }
+						packets, pOK := compactPQUint(count["packets"])
+						size, bOK := compactPQUint(count["bytes"])
+						if !pOK || !bOK { return nil, compactNativeError }
+						counters[comment] = map[string]uint64{"packets": packets, "bytes": size}
+						object["counter"] = map[string]any{"packets": 0, "bytes": 0}
+					}
+				}
+				var expected []any
+				switch {
+				case strings.HasPrefix(comment, "tuple-"):
+					role := strings.TrimPrefix(comment, "tuple-")
+					item, exists := roles[role]
+					if !exists || record["chain"] != "out" { return nil, compactNativeError }
+					expected = g.expected(item)
+				case strings.HasPrefix(comment, "allow-"):
+					role := strings.TrimPrefix(comment, "allow-")
+					if _, exists := roles[role]; !exists || record["chain"] != "p_"+role { return nil, compactNativeError }
+					expected = []any{map[string]any{"accept": nil}}
+				case comment == "physical-deny":
+					if record["chain"] != "out" { return nil, compactNativeError }
+					expected = []any{
+						map[string]any{"match": map[string]any{"op": "==",
+							"left": map[string]any{"payload": map[string]any{"protocol": "ip", "field": "daddr"}}, "right": "198.19.100.1"}},
+						map[string]any{"counter": map[string]any{"packets": 0, "bytes": 0}}, map[string]any{"drop": nil}}
+				case strings.HasPrefix(comment, "deny-"):
+					role := strings.TrimPrefix(comment, "deny-")
+					if _, exists := roles[role]; !exists || role == "rp" || record["chain"] != "p_"+role ||
+						role != g.blocking || blocked != "" || rules["allow-"+role] { return nil, compactNativeError }
+					expected = []any{map[string]any{"counter": map[string]any{"packets": 0, "bytes": 0}}, map[string]any{"drop": nil}}
+					blocked, blockHandle = role, handle
+				default:
+					return nil, compactNativeError
+				}
+				if compactPQGuardJSON(expressions) != compactPQGuardJSON(expected) {
+					// Accept only the same rule with one redundant protocol dependency.
+					// Its actual presence is retained in the immutable readback seal.
+					item, tuple := roles[strings.TrimPrefix(comment, "tuple-")]
+					if !tuple || !strings.HasPrefix(comment, "tuple-") || len(expressions) != len(expected)+1 { return nil, compactNativeError }
+					matched := false
+					for i := 0; i < 3; i++ {
+						for _, left := range []any{
+							map[string]any{"payload": map[string]any{"protocol": "ip", "field": "protocol"}},
+							map[string]any{"meta": map[string]any{"key": "l4proto"}},
+						} {
+							extra := map[string]any{"match": map[string]any{"op": "==", "left": left, "right": item.network}}
+							candidate := append(append([]any(nil), expressions[:i]...), expressions[i+1:]...)
+							matched = matched || compactPQGuardJSON(expressions[i]) == compactPQGuardJSON(extra) &&
+								compactPQGuardJSON(candidate) == compactPQGuardJSON(expected)
+						}
+					}
+					if !matched { return nil, compactNativeError }
+				}
+				if strings.HasPrefix(comment, "deny-") { continue }
+			} else { return nil, compactNativeError }
+		}
+		frozen = append(frozen, compactPQGuardJSON(row))
+	}
+	for _, seen := range chains { if !seen { return nil, compactNativeError } }
+	if tables != 1 || blocked != g.blocking || len(rules) != 2*len(roles)+1+map[bool]int{true: 1}[blocked != ""] ||
+		!rules["physical-deny"] || counters["physical-deny"] == nil { return nil, compactNativeError }
+	for role := range roles {
+		if !rules["tuple-"+role] || !rules["allow-"+role] || counters["tuple-"+role] == nil { return nil, compactNativeError }
+	}
+	// Preserve rule ordering within the actual table; only counter values and
+	// this owner's one explicitly tracked inserted drop may change.
+	seal := qCompactMAXDigest([]byte(strings.Join(frozen, "\n")+"\n"))
+	if g.immutable == "" { g.immutable = seal } else if seal != g.immutable { return nil, compactNativeError }
+	return map[string]any{"schema": 1, "table": g.name, "table_handle": g.handle, "owner": g.owner,
+		"source_sha256": g.source, "immutable_rules_sha256": seal, "blocked": blocked,
+		"block_handle": blockHandle, "counters": counters, "observed_at_unix_nano": time.Now().UnixNano()}, nil
+}
+
+func (g *compactPQGuard) Snapshot(ctx context.Context) (map[string]any, error) {
+	if err := g.lock(ctx); err != nil { return nil, err }
+	defer func() { <-g.gate }()
+	if !g.created || g.closed { return nil, compactNativeError }
+	return g.read(ctx)
+}
+func (g *compactPQGuard) Block(ctx context.Context, role string) error {
+	if err := g.lock(ctx); err != nil { return err }
+	defer func() { <-g.gate }()
+	if g.closed || !g.created || g.blocking != "" || role == "rp" { return compactNativeError }
+	found := false
+	for _, item := range g.tuples { found = found || item.role == role }
+	if !found { return compactNativeError }
+	if _, err := g.read(ctx); err != nil { return err }
+	g.blocking = role
+	command := fmt.Sprintf("insert rule ip %s p_%s counter drop comment \"deny-%s\"\n", g.name, role, role)
+	if _, err := g.command(ctx, command, "-f", "-"); err != nil { return err }
+	actual, err := g.read(ctx)
+	if err != nil || actual["blocked"] != role { return errors.Join(err, compactNativeError) }
+	return nil
+}
+func (g *compactPQGuard) Restore(ctx context.Context) error {
+	if err := g.lock(ctx); err != nil { return err }
+	defer func() { <-g.gate }()
+	if g.closed || g.blocking == "" { return compactNativeError }
+	actual, err := g.read(ctx)
+	if err != nil || actual["blocked"] != g.blocking { return errors.Join(err, compactNativeError) }
+	handle, ok := compactPQUint(actual["block_handle"])
+	if !ok || handle == 0 { return compactNativeError }
+	if _, err := g.command(ctx, "", "delete", "rule", "ip", g.name, "p_"+g.blocking, "handle", strconv.FormatUint(handle, 10)); err != nil { return err }
+	g.blocking = ""
+	actual, err = g.read(ctx)
+	if err != nil || actual["blocked"] != "" { return errors.Join(err, compactNativeError) }
+	return nil
+}
+func (g *compactPQGuard) CloseContext(ctx context.Context) error {
+	if g == nil { return nil }
+	if err := g.lock(ctx); err != nil { return err }
+	defer func() { <-g.gate }()
+	if g.closed { return ctx.Err() }
+	if g.created {
+		if _, err := g.read(ctx); err != nil {
+			if absent := g.absent(ctx); absent != nil { return errors.Join(err, absent) }
+		} else if _, err := g.command(ctx, "", "delete", "table", "ip", g.name); err != nil { return err }
+	}
+	if err := g.absent(ctx); err != nil { return err }
+	g.closed = true
+	return nil
+}
+func (g *compactPQGuard) Retired(ctx context.Context) (map[string]any, error) {
+	if err := g.lock(ctx); err != nil { return nil, err }
+	defer func() { <-g.gate }()
+	if !g.closed { return nil, compactNativeError }
+	if err := g.absent(ctx); err != nil { return nil, err }
+	roles := []string{}
+	for _, item := range g.tuples { roles = append(roles, item.role) }
+	sort.Strings(roles)
+	return map[string]any{"schema": 1, "table": g.name, "table_handle": g.handle, "owner": g.owner,
+		"source_sha256": g.source, "immutable_rules_sha256": g.immutable, "roles": roles,
+		"original_table_removed": true, "original_namespace_unchanged": true}, nil
+}

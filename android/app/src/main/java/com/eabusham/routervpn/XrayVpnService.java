@@ -49,10 +49,15 @@ public final class XrayVpnService extends VpnService {
     private volatile boolean explicitStop;
     private AndroidUnderlyingNetworkMonitor networkMonitor;
     private boolean controllerRegistered;
+    private volatile boolean strictLockdown;
 
     private final RouterXrayDialerController socketProtector = new RouterXrayDialerController() {
         @Override public boolean protectFd(long fd) {
             if (fd < 0 || fd > Integer.MAX_VALUE) return false;
+            try {
+                if (strictLockdown && (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !isAlwaysOn() || !isLockdownEnabled()))
+                    return false;
+            } catch (RuntimeException unavailable) { return false; }
             return protect((int) fd);
         }
     };
@@ -115,7 +120,9 @@ public final class XrayVpnService extends VpnService {
             File sessionsRoot = new File(getFilesDir(), "xray-sessions").getCanonicalFile();
             File session = new File(sessionsRoot, sessionId).getCanonicalFile();
             if (!session.getParentFile().equals(sessionsRoot) || !session.isDirectory()) throw new IllegalStateException("Xray session is missing or unsafe.");
-            verifyStrictLockdown(session);
+            final boolean strictRequested = new File(session, AndroidKillSwitchPolicy.SESSION_MARKER).isFile();
+            if (strictRequested && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q)
+                throw new IllegalStateException("Strict Android kill switch requires Android 10 or newer lockdown APIs.");
             JSONObject config = readJson(new File(session, NativeXrayController.CONFIG_FILE), MAX_CONFIG);
             JSONObject meta = readJson(new File(session, NativeXrayController.META_FILE), MAX_META);
             AndroidDeviceMTU deviceMTU=AndroidDeviceMTU.fromLaunch(this,meta.optString(AndroidDeviceMTU.KEY,""));
@@ -145,6 +152,7 @@ public final class XrayVpnService extends VpnService {
                 activeDns = dns;
                 activeConfig = config;
                 activeDeviceMTU=deviceMTU;
+                strictLockdown=strictRequested;
             }
             registerSocketProtection();
             runCoreAndProve();
@@ -157,8 +165,11 @@ public final class XrayVpnService extends VpnService {
         }
     }
 
-    private void verifyStrictLockdown(File session) throws Exception {
-        if (!new File(session, AndroidKillSwitchPolicy.SESSION_MARKER).isFile()) return;
+    private void verifyStrictLockdown() throws Exception {
+        File session=activeSession;
+        if (session==null || new File(session,AndroidKillSwitchPolicy.SESSION_MARKER).isFile()!=strictLockdown)
+            throw new IllegalStateException("The captured Xray protection policy changed.");
+        if (!strictLockdown) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) throw new IllegalStateException("Strict Android kill switch requires Android 10 or newer lockdown APIs.");
         if (!isAlwaysOn() || !isLockdownEnabled()) throw new IllegalStateException(AndroidKillSwitchPolicy.requirementMessage());
     }
@@ -183,6 +194,9 @@ public final class XrayVpnService extends VpnService {
             dns = activeDns;
         }
         if (config == null || descriptor == null || descriptor.getFileDescriptor() == null || !descriptor.getFileDescriptor().valid()) throw new IllegalStateException("Xray runtime has no valid Android TUN.");
+        // The retained native TUN is still unread here. Android's policy APIs
+        // require this established owner; no DNS or Xray work starts before them.
+        verifyStrictLockdown();
         String dnsError = Libbox.routerXraySetDNS(socketProtector, dns);
         if (dnsError != null && !dnsError.isEmpty()) throw new IllegalStateException("Unable to install protected Xray bootstrap DNS: " + dnsError);
         JSONObject env = config.optJSONObject("env");
@@ -297,6 +311,7 @@ public final class XrayVpnService extends VpnService {
             try { tun.close(); } catch (Throwable ignored) { }
             tun = null;
         }
+        if (closeTun) strictLockdown=false;
     }
 
     private void publish(String newState, String mode, String error) {

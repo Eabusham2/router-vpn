@@ -1,0 +1,266 @@
+//go:build linux && cgo && routervpn_native_pq && with_gvisor && with_wireguard
+
+package main
+
+// Captured generated data for the two PQ bases and four complete MAX fixtures. This producer
+// opens no socket and grants no live owner; the driver supplies every actual
+// endpoint, key and private service before the production compiler is called.
+import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+
+	MM "router-vpn/internal/mobilemultihop"
+	"router-vpn/internal/awgpolicy"
+)
+
+type qCompactMAXSpec struct {
+	ID, Mode, PhysicalHost, API, APIToken string
+	ClientAddress, DNSHost string
+	OuterPort, MiddlePort, BasePort, RPPort, DNSPort, LocalRelayPort uint16
+	MTU int
+	ClientPrivate [32]byte
+	PeerPublic [32]byte
+	AWG map[string]string
+	SSPassword, HY2Password, TLSCertificatePEM, TLSOuterJSON string
+	PQSecret, PQPublic, PQPeer []byte
+}
+
+type qCompactMAXCapture struct {
+	spec qCompactMAXSpec
+	profile *MM.NodeProfile
+	launch, desktop, source, config, pairing, nodeID, clientPublic, pqIdentity string
+	tunTag string
+	tunMTU int
+	physical []MM.PhysicalEgress
+}
+
+func qCompactMAXModes(mode string) (base, outer, generatedAddress string) {
+	switch mode {
+	case "wg-pq":
+		return "wg-pq", "", "10.77.0.1"
+	case "awg2-pq":
+		return "awg2-pq", "", "10.78.0.1"
+	case "max-quic-wg":
+		return "wg-pq", "hysteria2", "10.77.0.1"
+	case "max-quic-awg":
+		return "awg2-pq", "hysteria2", "10.78.0.1"
+	case "max-tls-wg":
+		return "wg-pq", "reality-xhttp", "10.77.0.1"
+	case "max-tls-awg":
+		return "awg2-pq", "reality-xhttp", "10.78.0.1"
+	default:
+		return "", "", ""
+	}
+}
+
+func qCompactMAXDigest(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func qCompactMAXSource(spec qCompactMAXSpec) (*qCompactMAXCapture, error) {
+	bad := errors.New("complete MAX fixture lost its original captured source")
+	base, outerMode, generated := qCompactMAXModes(spec.Mode)
+	if base == "" || spec.ID != "complete-"+spec.Mode || !qCompactIPv4(spec.PhysicalHost, false) ||
+		!qCompactIPv4(spec.ClientAddress, true) || !qCompactIPv4(spec.DNSHost, true) ||
+		spec.ClientAddress == generated || spec.ClientPrivate == [32]byte{} || spec.PeerPublic == [32]byte{} ||
+		spec.BasePort == 0 || spec.RPPort == 0 || spec.DNSPort == 0 || spec.MTU < 1280 || spec.MTU > 1500 ||
+		spec.APIToken == "" || len(spec.APIToken) > 4096 {
+		return nil, bad
+	}
+	service, err := url.Parse(spec.API)
+	if err != nil || service == nil || service.Scheme != "http" || service.User != nil ||
+		service.RawQuery != "" || service.Fragment != "" || service.RawPath != "" || service.Path != "" ||
+		!qCompactIPv4(service.Hostname(), true) || service.Port() == "" {
+		return nil, bad
+	}
+	apiPort, err := strconv.ParseUint(service.Port(), 10, 16)
+	if err != nil || apiPort == 0 || strconv.FormatUint(apiPort, 10) != service.Port() {
+		return nil, bad
+	}
+	privatePorts := []uint16{spec.BasePort, spec.RPPort, uint16(apiPort)}
+	if outerMode != "" {
+		if spec.OuterPort == 0 || spec.MiddlePort == 0 || spec.LocalRelayPort == 0 { return nil, bad }
+		privatePorts = append(privatePorts, spec.MiddlePort)
+	} else if spec.OuterPort != 0 || spec.MiddlePort != 0 || spec.LocalRelayPort != 0 ||
+		spec.SSPassword != "" || spec.HY2Password != "" || spec.TLSCertificatePEM != "" || spec.TLSOuterJSON != "" {
+		return nil, bad
+	}
+	ports := map[uint16]bool{}
+	for _, port := range privatePorts {
+		if ports[port] { return nil, bad }
+		ports[port] = true
+	}
+	if outerMode != "" {
+		ssKey, err := base64.StdEncoding.Strict().DecodeString(spec.SSPassword)
+		if err != nil || len(ssKey) != 32 || base64.StdEncoding.EncodeToString(ssKey) != spec.SSPassword {
+			clear(ssKey)
+			return nil, bad
+		}
+		clear(ssKey)
+	}
+	private, err := ecdh.X25519().NewPrivateKey(spec.ClientPrivate[:])
+	if err != nil || bytes.Equal(private.PublicKey().Bytes(), spec.PeerPublic[:]) {
+		return nil, bad
+	}
+	clientPublic := base64.StdEncoding.EncodeToString(private.PublicKey().Bytes())
+	peerPublic := base64.StdEncoding.EncodeToString(spec.PeerPublic[:])
+	nodeID := qCompactMAXDigest([]byte("router-vpn-node-proof-v1\n"+peerPublic))
+	baseFile, tool := "wg.conf", "wg"
+	var baseAsset strings.Builder
+	fmt.Fprintf(&baseAsset, "[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = %s\nMTU = %d\n",
+		base64.StdEncoding.EncodeToString(spec.ClientPrivate[:]), spec.ClientAddress, spec.DNSHost, spec.MTU)
+	if base == "awg2-pq" {
+		baseFile, tool = "awg.conf", "awg"
+		if _, err := awgpolicy.ParametersUAPI(spec.AWG); err != nil { return nil, bad }
+		for _, name := range []string{"jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4"} {
+			fmt.Fprintf(&baseAsset, "%s = %s\n", name, spec.AWG[name])
+		}
+	} else if len(spec.AWG) != 0 {
+		return nil, bad
+	}
+	baseHost, basePort := "127.0.0.1", spec.LocalRelayPort
+	if outerMode == "" { baseHost, basePort = spec.PhysicalHost, spec.BasePort }
+	fmt.Fprintf(&baseAsset, "[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n",
+		peerPublic, net.JoinHostPort(baseHost, strconv.Itoa(int(basePort))))
+	assets := qCompactAssetMap(baseFile, []byte(baseAsset.String()))
+	put := func(name string, raw []byte) { assets[name] = base64.StdEncoding.EncodeToString(raw) }
+	put("rosenpass.env", []byte(fmt.Sprintf("ROSENPASS_TOOL=%s\nROSENPASS_INTERFACE=%s\nROSENPASS_WG_PEER=%s\nROSENPASS_KEY_OUT=rosenpass.psk\nROSENPASS_PORT=%d\n",
+		tool, tool, peerPublic, spec.RPPort)))
+	put("rosenpass.toml", []byte(fmt.Sprintf("public_key = \"rosenpass-client-public\"\nsecret_key = \"rosenpass-client-secret\"\nlisten = []\nverbosity = \"Quiet\"\n[[peers]]\npublic_key = \"rosenpass-server-public\"\nendpoint = \"%s\"\nkey_out = \"rosenpass.psk\"\n",
+		net.JoinHostPort(generated, strconv.Itoa(int(spec.RPPort))))))
+	put("rosenpass-client-secret", spec.PQSecret)
+	put("rosenpass-client-public", spec.PQPublic)
+	put("rosenpass-server-public", spec.PQPeer)
+	network := "udp"
+	if outerMode != "" {
+		var outer map[string]any
+		engine, layers := "sing-box", "rosenpass-pq>base>shadowsocks2022>hysteria2-quic"
+		if outerMode == "hysteria2" {
+			if spec.HY2Password == "" || spec.TLSCertificatePEM == "" || spec.TLSOuterJSON != "" { return nil, bad }
+			outer = map[string]any{"type": "hysteria2", "tag": "outer", "server": spec.PhysicalHost,
+				"server_port": int(spec.OuterPort), "password": spec.HY2Password,
+				"tls": map[string]any{"enabled": true, "insecure": false, "server_name": spec.PhysicalHost, "certificate_path": "cert.pem"}}
+			put("cert.pem", []byte(spec.TLSCertificatePEM))
+		} else {
+			if spec.TLSOuterJSON == "" || spec.HY2Password != "" || spec.TLSCertificatePEM != "" { return nil, bad }
+			var outerSource map[string]json.RawMessage
+			if json.Unmarshal([]byte(spec.TLSOuterJSON), &outerSource) != nil { return nil, bad }
+			var inbounds []map[string]any
+			if json.Unmarshal(outerSource["inbounds"], &inbounds) != nil || len(inbounds) != 1 ||
+				inbounds[0]["protocol"] != "socks" || inbounds[0]["listen"] != "127.0.0.1" { return nil, bad }
+			port, ok := inbounds[0]["port"].(float64)
+			if !ok || port < 1 || port > 65535 || float64(uint16(port)) != port { return nil, bad }
+			outer = map[string]any{"type": "socks", "tag": "outer", "server": "127.0.0.1", "server_port": port, "version": "5"}
+			put("outer-xray.json", []byte(spec.TLSOuterJSON))
+			engine, layers, network = "xray", "rosenpass-pq>base>shadowsocks2022>xray-vless-pq-reality-xhttp-finalmask", "tcp"
+		}
+		middle, err := json.Marshal(map[string]any{
+			"log": map[string]any{"level": "warn"},
+			"inbounds": []any{map[string]any{"type": "direct", "tag": "base-relay", "listen": "127.0.0.1",
+				"listen_port": int(spec.LocalRelayPort), "network": "udp", "override_address": "127.0.0.1", "override_port": int(spec.BasePort)}},
+			"outbounds": []any{outer, map[string]any{"type": "shadowsocks", "tag": "ss-hop", "server": "127.0.0.1",
+				"server_port": int(spec.MiddlePort), "method": "2022-blake3-aes-256-gcm", "password": spec.SSPassword, "detour": "outer"}},
+			"route": map[string]any{"final": "ss-hop"}})
+		if err != nil { return nil, err }
+		put("middle-sing-box.json", middle)
+		clear(middle)
+		put("chain.env", []byte(fmt.Sprintf("CHAIN_READY=1\nPQ_BASE=1\nOUTER_ENGINE=%s\nCHAIN_LAYERS=%s\nLOCAL_RELAY_PORT=%d\n",
+			engine, layers, spec.LocalRelayPort)))
+	}
+	files, err := json.Marshal(assets)
+	if err != nil { return nil, err }
+	defer clear(files)
+	// Both existing pure compilers validate the original captured private
+	// source. MAX additionally retains PairMAXChain/ValidateMAXChain closure.
+	var paired bytes.Buffer
+	if outerMode == "" {
+		err = compilePQRelayProfile(bytes.NewReader(files), &paired, spec.Mode, nodeID, spec.PhysicalHost)
+	} else {
+		err = compileMAXRelayProfile(bytes.NewReader(files), &paired, spec.Mode, nodeID, spec.PhysicalHost, spec.API)
+	}
+	if err != nil { return nil, err }
+	pairing := qCompactMAXDigest(paired.Bytes())
+	clear(paired.Bytes())
+	profileRaw, err := json.Marshal(map[string]any{
+		"id": spec.ID, "node_kind": "router-vpn", "node_proof_id": nodeID, "endpoint": spec.PhysicalHost,
+		"router_api": spec.API, "api_token": spec.APIToken, "start_layer": "off", "ipv6_mode": "off",
+		"home_lan_access": true, "dns_mode": "custom", "dns_protocol": "udp", "dns_host": spec.DNSHost,
+		"dns_port": int(spec.DNSPort), "mtu_policy": "auto"})
+	if err != nil { clear(files); return nil, err }
+	defer clear(profileRaw)
+	profile, err := MM.NewNodeProfile(spec.Mode, string(files), string(profileRaw), "", "")
+	if err != nil { clear(files); clear(profileRaw); return nil, err }
+	physical, err := profile.PhysicalEgress()
+	expected := []MM.PhysicalEgress{{Host: spec.PhysicalHost, Port: int(spec.OuterPort), Network: network}}
+	if outerMode == "" {
+		expected = []MM.PhysicalEgress{{Host: spec.PhysicalHost, Port: int(spec.BasePort), Network: "udp"},
+			{Host: spec.PhysicalHost, Port: int(spec.RPPort), Network: "udp"}}
+	}
+	if err != nil || len(physical) != len(expected) { return nil, bad }
+	seenPhysical := map[MM.PhysicalEgress]bool{}
+	for _, row := range physical {
+		matched := false
+		for _, want := range expected { matched = matched || row == want }
+		if !matched || seenPhysical[row] { return nil, bad }
+		seenPhysical[row] = true
+	}
+	var graph map[string]json.RawMessage
+	if json.Unmarshal([]byte(profile.Config()), &graph) != nil { return nil, bad }
+	var inbounds []map[string]any
+	if json.Unmarshal(graph["inbounds"], &inbounds) != nil || len(inbounds) != 1 || inbounds[0]["type"] != "tun" ||
+		inbounds[0]["tag"] != "tun-in" || inbounds[0]["mtu"] != float64(1280) ||
+		inbounds[0]["auto_route"] != true || inbounds[0]["strict_route"] != true || inbounds[0]["stack"] != "system" { return nil, bad }
+	launch, err := profile.LaunchInput()
+	if err != nil { return nil, err }
+	desktop, err := profile.DesktopCapture()
+	if err != nil || desktop.ProfileID != spec.ID || desktop.NodeID != nodeID || desktop.Mode != spec.Mode ||
+		desktop.StartLayer != "" || desktop.FinalTag != "proxy" || desktop.TUNTag != "tun-in" ||
+		desktop.ConfiguredMTU != 1280 || desktop.MTUPolicy != "auto" || desktop.IPv6Mode != "off" ||
+		!desktop.HomeLANAccess || !desktop.UDPAvailable || desktop.CaptureSHA256 != qCompactMAXDigest([]byte(launch)) { return nil, bad }
+	desktopRaw, err := json.Marshal(desktop)
+	if err != nil { return nil, err }
+	pqIdentity, err := profile.PQClientIdentity()
+	if err != nil || pqIdentity == "" { return nil, bad }
+	// The retained source is canonical immutable text. Caller-owned maps and
+	// byte slices are not retained as alternative source authority.
+	spec.AWG = nil
+	captured := &qCompactMAXCapture{spec: spec, profile: profile, launch: launch, desktop: string(desktopRaw), pqIdentity: pqIdentity,
+		source: profile.SourceSHA256(), config: qCompactMAXDigest([]byte(profile.Config())), pairing: pairing,
+		nodeID: nodeID, clientPublic: clientPublic, tunTag: "tun-in", tunMTU: 1280, physical: append([]MM.PhysicalEgress(nil), physical...)}
+	clear(files)
+	clear(profileRaw)
+	captured.spec.PQSecret, captured.spec.PQPublic, captured.spec.PQPeer = nil, nil, nil
+	captured.spec.ClientPrivate = [32]byte{}
+	captured.spec.SSPassword, captured.spec.HY2Password, captured.spec.TLSOuterJSON = "", "", ""
+	return captured, nil
+}
+
+func (c *qCompactMAXCapture) current() error {
+	if c == nil || c.profile == nil { return errors.New("complete MAX source is unavailable") }
+	replayed, err := MM.ParseNodeLaunchInput(c.launch)
+	if err != nil || replayed.SourceSHA256() != c.source || replayed.Config() != c.profile.Config() ||
+		qCompactMAXDigest([]byte(replayed.Config())) != c.config { return errors.New("complete MAX source changed") }
+	physical, err := replayed.PhysicalEgress()
+	if err != nil || len(physical) != len(c.physical) { return errors.New("complete PQ physical capture changed") }
+	for i, row := range physical {
+		if row != c.physical[i] { return errors.New("complete PQ physical capture changed") }
+	}
+	desktop, err := replayed.DesktopCapture()
+	if err != nil { return err }
+	raw, err := json.Marshal(desktop)
+	if err != nil || string(raw) != c.desktop { return errors.New("complete MAX launch capture changed") }
+	pq, err := replayed.PQClientIdentity()
+	if err != nil || pq != c.pqIdentity { return errors.New("complete MAX negotiation source changed") }
+	return nil
+}

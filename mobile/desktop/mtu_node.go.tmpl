@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -554,6 +555,69 @@ func (owner *routerVPNNodeMTU) commandContext(ctx context.Context, request route
 	return nil
 }
 
+// Only fixed phase names, error classes and numeric OS codes reach the
+// original Windows output pipe. Private error text stays in the cause chain.
+type routerVPNNodeCommandFailure struct {
+	public string
+	cause  error
+}
+
+func (e *routerVPNNodeCommandFailure) Error() string { return e.public }
+func (e *routerVPNNodeCommandFailure) Unwrap() error { return e.cause }
+
+func routerVPNNodeFailure(phase string, cause error) error {
+	if runtime.GOOS != "windows" {
+		return routerVPNExternalFailure
+	}
+	if cause == nil {
+		cause = routerVPNExternalFailure
+	}
+	var previous *routerVPNNodeCommandFailure
+	if errors.As(cause, &previous) {
+		return &routerVPNNodeCommandFailure{previous.public, errors.Join(routerVPNExternalFailure, cause)}
+	}
+	switch phase {
+	case "command", "configuration", "native-registry", "physical-admission",
+		"native-construction", "physical-preparation", "native-start", "physical-activation",
+		"retained-tun", "mtu-owner", "live-input", "readiness",
+		"ready-admission", "ready-policy", "ready-binding", "ready-transfer",
+		"ready-dns", "ready-tun", "ready-cover", "ready-record", "ready-publish", "ready-currentness",
+		"native-retirement", "admission-retirement", "protection-retirement", "stopped-receipt":
+	default:
+		phase = "command"
+	}
+	class := "rejected"
+	var number syscall.Errno
+	var syntax *json.SyntaxError
+	var shape *json.UnmarshalTypeError
+	switch {
+	case errors.Is(cause, context.DeadlineExceeded):
+		class = "deadline"
+	case errors.Is(cause, context.Canceled):
+		class = "cancelled"
+	case errors.Is(cause, os.ErrNotExist):
+		class = "not-found"
+	case errors.Is(cause, os.ErrPermission):
+		class = "permission"
+	case errors.Is(cause, os.ErrClosed):
+		class = "closed"
+	case errors.Is(cause, io.EOF), errors.Is(cause, io.ErrUnexpectedEOF):
+		class = "end-of-stream"
+	case errors.As(cause, &syntax):
+		class = "json-syntax"
+	case errors.As(cause, &shape):
+		class = "json-type"
+	case errors.As(cause, &number):
+		class = "system"
+	}
+	public := "captured Router native failure: phase=" + phase + "; class=" + class
+	if errors.As(cause, &number) {
+		public += "; os_code=" + strconv.FormatUint(uint64(number), 10)
+	}
+	return &routerVPNNodeCommandFailure{public + "; private details withheld",
+		errors.Join(routerVPNExternalFailure, cause)}
+}
+
 func init() { mainCommand.AddCommand(routerVPNNewNodeCommandWithRun(routerVPNRunNodeWithControl)) }
 
 type routerVPNNodeCommandRun func(context.Context, string, string, string, string, string, string, int, routerVPNNodeJournalOptions, routerVPNNodeLinuxParentOptions, string) error
@@ -576,7 +640,11 @@ func routerVPNNewNodeCommandWithRun(run routerVPNNodeCommandRun) *cobra.Command 
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		return run(ctx, directory, session, config, physicalSource, importedSource, physicalTransfer, physicalMTU, journal, linuxParent, darwin)
+		err := run(ctx, directory, session, config, physicalSource, importedSource, physicalTransfer, physicalMTU, journal, linuxParent, darwin)
+		if err != nil && runtime.GOOS == "windows" {
+			return routerVPNNodeFailure("command", err)
+		}
+		return err
 	}}
 	command.Flags().StringVar(&directory, "runtime-dir", "", "absolute private runtime directory")
 	command.Flags().StringVar(&session, "session", "", "captured runtime identity")
@@ -817,12 +885,12 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 	}
 	options, err := SJ.UnmarshalExtendedContext[option.Options](ctx, raw)
 	if err != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("configuration", err)
 	}
 	options.Log = &option.LogOptions{Disabled: true}
 	for _, existing := range routerVPNExternalConstructed(ctx) {
 		if existing != nil {
-			return routerVPNExternalFailure
+			return routerVPNNodeFailure("native-registry", nil)
 		}
 	}
 	native = &routerVPNExternalNative{cancel: cancel, startupOwner: &routerVPNNodeStartupOwner{cancel: cancel}}
@@ -835,6 +903,15 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 	var prefix *routerVPNNodeCandidatePrefixRuntime
 	var stopped atomic.Bool
 	defer func() {
+		primaryFailure := failure
+		if runtime.GOOS == "windows" && primaryFailure != nil {
+			primaryFailure = routerVPNNodeFailure("command", primaryFailure)
+		}
+		defer func() {
+			if runtime.GOOS == "windows" && primaryFailure != nil {
+				failure = errors.Join(primaryFailure, failure)
+			}
+		}()
 		stopped.Store(true)
 		readyRetired := files.remove("node-ready.json")
 		dnsRetired := files.remove("node-dns-result.json")
@@ -891,27 +968,27 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 				return
 			}
 		} else {
-			for native.Close() != nil {
-				failure = routerVPNExternalFailure
+			for closeErr := native.Close(); closeErr != nil; closeErr = native.Close() {
+				failure = routerVPNNodeFailure("native-retirement", closeErr)
 				time.Sleep(100 * time.Millisecond)
 			}
 		}
 		// The exact entered handoff callback and its owned receipt must be
 		// retired before the command can acknowledge complete shutdown.
-		if admission.close() != nil || readyRetired != nil || dnsRetired != nil {
-			failure = routerVPNExternalFailure
+		if closeErr := admission.close(); closeErr != nil || readyRetired != nil || dnsRetired != nil {
+			failure = routerVPNNodeFailure("admission-retirement", errors.Join(closeErr, readyRetired, dnsRetired))
 			return
 		}
-		if routerVPNRetireNodeProtection(files, physicalPolicy, protectionTransfer, preparation, routerVPNReadNodeProtectionExpected) != nil {
-			failure = routerVPNExternalFailure
+		if retireErr := routerVPNRetireNodeProtection(files, physicalPolicy, protectionTransfer, preparation, routerVPNReadNodeProtectionExpected); retireErr != nil {
+			failure = routerVPNNodeFailure("protection-retirement", retireErr)
 			return
 		}
 		closed := struct {
 			routerVPNExternalStop
 			Closed bool `json:"closed"`
 		}{routerVPNExternalStop{Schema: 1, Session: session, SourceSHA256: config}, true}
-		if files.publish("stopped.json", closed) != nil {
-			failure = routerVPNExternalFailure
+		if publishErr := files.publish("stopped.json", closed); publishErr != nil {
+			failure = routerVPNNodeFailure("stopped-receipt", publishErr)
 		}
 	}()
 	if parent.Err() != nil || files.stopRequested(session, config) {
@@ -924,7 +1001,7 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 			ctx, admission, err = routerVPNPrepareNodeAdmission(ctx, files, physicalPolicy, protectionTransfer)
 		}
 		if err != nil {
-			return routerVPNExternalFailure
+			return routerVPNNodeFailure("physical-admission", err)
 		}
 	}
 	stopConstruction := routerVPNWatchNodeConstruction(parent, func() bool { return files.stopRequested(session, config) }, cancel)
@@ -943,7 +1020,7 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 				}
 			}
 		}
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("native-construction", err)
 	}
 
 	if physicalPolicy != nil {
@@ -982,16 +1059,16 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 			}
 		}
 		if prepareErr != nil {
-			return routerVPNExternalFailure
+			return routerVPNNodeFailure("physical-preparation", prepareErr)
 		}
 	}
 	if err = native.startupOwner.start(parent, func() bool { return files.stopRequested(session, config) }, instance.RouterVPNStrategyStart); err != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("native-start", err)
 	}
 	var physical *box.RouterVPNDesktopNodePhysical
 	if physicalPolicy != nil {
 		if !admission.admitted() {
-			return routerVPNExternalFailure
+			return routerVPNNodeFailure("physical-admission", nil)
 		}
 		switch policy := physicalPolicy.(type) {
 		case *mobilemultihop.DesktopNodePolicy:
@@ -1020,7 +1097,7 @@ func routerVPNRunNodeMTUTypedFamiliesCapturedPurpose(parent context.Context, dir
 			return routerVPNExternalFailure
 		}
 		if err != nil {
-			return routerVPNExternalFailure
+			return routerVPNNodeFailure("physical-activation", err)
 		}
 	}
 	if socksConstruction != nil {
@@ -1226,13 +1303,13 @@ func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *rou
 	for _, candidate := range inbounds {
 		if candidate.Type() == "tun" {
 			if inbound != nil {
-				return routerVPNExternalFailure
+				return routerVPNNodeFailure("retained-tun", nil)
 			}
 			inbound = candidate
 		}
 	}
 	if inbound == nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("retained-tun", nil)
 	}
 	path, err := routerVPNDesktopPhysicalPathContext(observe, instance)
 	if err != nil {
@@ -1262,11 +1339,11 @@ func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *rou
 	}
 	owner, err := newRouterVPNNodeMTUContext(observe, &routerVPNNodeMTUBox{instance: instance, tag: inbound.Tag(), physical: physical}, session, config, path, guard)
 	if err != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("mtu-owner", err)
 	}
 	raw, err := files.read("sing-box.json", 4<<20)
 	if err != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("live-input", err)
 	}
 	capture, stopCapture := context.WithTimeout(observe, 2*time.Second)
 	openVPN, err := newRouterVPNImportedOpenVPN(capture, instance, raw, owner)
@@ -1316,7 +1393,7 @@ func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *rou
 		}
 	}
 	if err := ready(); err != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("readiness", err)
 	}
 	if err := openVPN.healthy(observe); err != nil {
 		return err

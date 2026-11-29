@@ -208,7 +208,9 @@ jobs:
         id: engine-cache
         with:
           key: complete-native-v1-${{ runner.os }}-${{ matrix.slug }}-${{ steps.policy.outputs.sha256 }}-${{ hashFiles('deploy/setup-desktop-native-toolchain.py', 'deploy/install-desktop-windows-toolchain.py') }}
-          path: dist/native-runtime/${{ matrix.slug }}
+          path: |
+            dist/native-runtime/${{ matrix.slug }}
+            dist/.native-qualification-pq/${{ matrix.slug }}
       - uses: actions/cache@v4
         if: startsWith(matrix.target, 'linux/')
         with:
@@ -220,6 +222,9 @@ jobs:
           set -euo pipefail
           # macOS Bash 3.2 treats an empty array as unset under nounset.
           runtime_args=('${{ matrix.target }}' 'dist/native-runtime/${{ matrix.slug }}')
+          if [[ '${{ matrix.target }}' == 'linux/amd64' ]]; then
+            runtime_args+=(--qualification-pq "$PWD/dist/.native-qualification-pq/${{ matrix.slug }}")
+          fi
           if [[ '${{ matrix.target }}' == windows/* ]]; then
             runtime_args+=(--tor-compiled dist/tor-compiled/windows-amd64)
           fi
@@ -233,7 +238,9 @@ jobs:
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.engine-cache.outputs.cache-primary-key }}
-          path: dist/native-runtime/${{ matrix.slug }}
+          path: |
+            dist/native-runtime/${{ matrix.slug }}
+            dist/.native-qualification-pq/${{ matrix.slug }}
       - uses: actions/upload-artifact@v4
         with:
           name: RouterVPN-native-runtime-${{ matrix.slug }}-${{ github.sha }}
@@ -287,9 +294,11 @@ jobs:
         id: native_prefix_qualification
         if: ${{ matrix.target == 'linux/amd64' && steps.independent_peers.outcome == 'success' && steps.native_tun_retirement.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 95
         run: |
           python3 -B deploy/qualify-native-prefix.py \
+            --native-output "$PWD/dist/native-runtime/linux-amd64" \
+            --native-pq-input "$PWD/dist/.native-qualification-pq/linux-amd64" \
             --peer-output "$RUNNER_TEMP/routervpn-independent-vpn-peers-$GITHUB_SHA" \
             --output "$RUNNER_TEMP/routervpn-native-prefix-qualification-$GITHUB_SHA"
       - name: Preserve recursive native prefix qualification evidence
@@ -816,6 +825,8 @@ jobs:
     needs: native-runtimes
     name: macOS native AppKit amd64 + arm64
     runs-on: macos-15
+    outputs:
+      build_diagnostic: ${{ steps.build_diagnostic.outcome }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -841,6 +852,7 @@ jobs:
           ./deploy/package-macos-native.sh
           (cd dist/macos-native && shasum -a 256 -c SHA256SUMS)
       - name: Preserve native macOS build diagnostics
+        id: build_diagnostic
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -884,6 +896,7 @@ jobs:
   macos-intel-smoke:
     name: macOS packaged Intel AppKit launch
     needs: macos
+    if: ${{ !cancelled() && needs.macos.outputs.build_diagnostic == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 15
     steps:
@@ -895,7 +908,7 @@ jobs:
         with: {python-version: '3.12'}
       - uses: actions/download-artifact@v4
         with:
-          name: RouterVPN-macOS-release-candidate
+          name: RouterVPN-macOS-build-diagnostic-${{ github.sha }}
           path: ${{ runner.temp }}/routervpn-macos-packaged
       - name: Verify and launch the packaged Intel app
         env:
@@ -903,7 +916,22 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
-          cd "$RUNNER_TEMP/routervpn-macos-packaged"
+          package_artifact=$(python3 - "$RUNNER_TEMP/routervpn-macos-packaged" <<'PYMACARTIFACT'
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1]).resolve(strict=True)
+          manifests = list(root.rglob('SHA256SUMS'))
+          if len(manifests) != 1:
+              raise RuntimeError('The current Mac build diagnostic has no unique package inventory')
+          directory = manifests[0].parent
+          for name in ('SHA256SUMS', 'RouterVPN-darwin-amd64.tar.gz', 'RouterVPN-darwin-arm64.tar.gz'):
+              path = directory / name
+              if path.is_symlink() or not path.is_file() or not path.resolve(strict=True).is_relative_to(root):
+                  raise RuntimeError('The current Mac build diagnostic lost an original package')
+          print(directory)
+          PYMACARTIFACT
+          )
+          cd "$package_artifact"
           shasum -a 256 -c SHA256SUMS
           mkdir -p "$RUNNER_TEMP/routervpn-macos-intel"
           tar -xzf RouterVPN-darwin-amd64.tar.gz -C "$RUNNER_TEMP/routervpn-macos-intel"

@@ -229,15 +229,23 @@ def built_oqs_archive(output, target, cache):
     return static_oqs_archive(regular(candidates[0], MAX_OQS_LIBRARY), target)
 
 
+def receipt_fields(target, size, archive_sha256):
+    """The same pinned metadata contract is used for live and sealed inputs."""
+    if (target not in TARGETS or type(size) is not int or not 0 < size <= MAX_LIBRARY
+            or not isinstance(archive_sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', archive_sha256)):
+        raise ValueError('Invalid native PQ archive identity')
+    return {'schema_version': 1, 'abi': 1, 'target': target, 'rust_target': TARGETS[target],
+            'rust_toolchain': RUST, 'rosenpass_revision': REVISION,
+            'source_sha256': digest(), 'cargo_lock_sha256': MOBILE.validate_lock(),
+            'size': size, 'sha256': archive_sha256}
+
+
 def verify(directory, target):
     if target not in TARGETS or directory.is_symlink() or not directory.is_dir():
         raise ValueError('Invalid desktop PQ target or directory')
     raw = regular(directory/'libroutervpn_rosenpass.a', MAX_LIBRARY)
     receipt = json.loads(regular(directory/'DESKTOP-PQ.json', 16384))
-    required = {'schema_version': 1, 'abi': 1, 'target': target, 'rust_target': TARGETS[target],
-                'rust_toolchain': RUST, 'rosenpass_revision': REVISION,
-                'source_sha256': digest(), 'cargo_lock_sha256': MOBILE.validate_lock(),
-                'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+    required = receipt_fields(target, len(raw), hashlib.sha256(raw).hexdigest())
     flags = receipt.get('native_static_libs')
     if not isinstance(flags, list) or link_flags('note: native-static-libs: '+' '.join(flags)) != flags:
         raise ValueError('Invalid desktop PQ native dependency receipt')

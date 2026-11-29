@@ -77,7 +77,11 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     /** Null means the app has no live service from which to read the OS setting. */
     static Boolean currentLockdownState() {
         LayeredVpnService service = currentService.get();
-        return service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ? null : service.isLockdownEnabled();
+        if (service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+        synchronized (service.tunAccess) {
+            ParcelFileDescriptor descriptor = service.tunDescriptor != null ? service.tunDescriptor : service.lockdownAdmissionDescriptor;
+            return descriptor == null || !descriptor.getFileDescriptor().valid() ? null : service.isLockdownEnabled();
+        }
     }
 
 
@@ -110,7 +114,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                     .put("executor_terminated",host.executor.isTerminated())
                     .put("observation_executor_terminated",host.nodeChainObservations.isTerminated())
                     .put("current",currentService.get()==host).put("native_absent",host.commandServer==null)
-                    .put("tun_absent",host.tunDescriptor==null).put("session_absent",host.activeSession==null));
+                    .put("tun_absent",host.tunDescriptor==null).put("admission_absent",host.lockdownAdmissionDescriptor==null)
+                    .put("session_absent",host.activeSession==null));
             }
             return new org.json.JSONObject().put("run_id", run).put("valid", valid()).put("attempts", rows).put("services",services);
         }
@@ -120,7 +125,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             for (LayeredVpnService host : capturedHosts()) {
                 synchronized(host.lock) {
                     if(!host.hostDestroyed || !host.executor.isTerminated() || !host.nodeChainObservations.isTerminated()
-                            || currentService.get()==host || host.activeSession!=null || host.commandServer!=null || host.tunDescriptor!=null)
+                            || currentService.get()==host || host.activeSession!=null || host.commandServer!=null
+                            || host.tunDescriptor!=null || host.lockdownAdmissionDescriptor!=null)
                         return false;
                 }
             }
@@ -145,7 +151,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         final long generation;
         final String session, mode;
         CommandServer server;
-        ParcelFileDescriptor descriptor;
+        ParcelFileDescriptor descriptor, admissionDescriptor;
+        boolean admissionClosed, admissionPolicyRead, admissionAlwaysOn, admissionLockdown;
         boolean strictMarker, strictRefused, ready, finished, closeFailed;
         boolean serverServiceClosed, serverClosed, descriptorClosed, alwaysOn, lockdown;
         long stopCommand, acknowledged;
@@ -159,6 +166,14 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         synchronized void descriptor(ParcelFileDescriptor value) {
             if (descriptor != null && descriptor != value) closeFailed=true;
             descriptor=value;
+        }
+        synchronized void admission(ParcelFileDescriptor value) {
+            if (admissionDescriptor != null && admissionDescriptor != value) closeFailed=true;
+            admissionDescriptor=value;
+        }
+        synchronized void admissionClosed(ParcelFileDescriptor value, boolean ok) {
+            if (admissionDescriptor != value || !ok) closeFailed=true;
+            else admissionClosed=true;
         }
         synchronized void closed(CommandServer value, boolean service, boolean ok) {
             if (server != value) { closeFailed=true; return; }
@@ -174,17 +189,21 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             // hold the qualification-list monitor while acquiring host locks.
             synchronized (host.lock) { synchronized (this) {
                 boolean fdClosed=descriptor==null || descriptorClosed && !descriptor.getFileDescriptor().valid();
+                boolean admissionRetired=admissionDescriptor==null || admissionClosed && !admissionDescriptor.getFileDescriptor().valid();
                 boolean nativeClosed=server==null || serverServiceClosed && serverClosed;
                 boolean noCurrent=currentService.get()!=host;
                 boolean joined=finished && host.hostDestroyed && host.executor.isTerminated()
                     && host.nodeChainObservations.isTerminated() && noCurrent && host.activeSession==null
-                    && nativeClosed && fdClosed && !closeFailed
+                    && nativeClosed && fdClosed && admissionRetired && host.lockdownAdmissionDescriptor==null && !closeFailed
                     && !new File(new File(host.getFilesDir(), "layered-sessions"), session).exists();
                 return new org.json.JSONObject().put("generation", generation).put("mode", mode)
                     .put("strict_marker", strictMarker).put("strict_refused", strictRefused)
                     .put("ready", ready).put("always_on", alwaysOn).put("lockdown", lockdown)
                     .put("start_returned", finished).put("native_created", server!=null)
                     .put("tun_created", descriptor!=null).put("native_closed", nativeClosed)
+                    .put("admission_created", admissionDescriptor!=null).put("admission_closed", admissionRetired)
+                    .put("admission_policy_read", admissionPolicyRead).put("admission_always_on", admissionAlwaysOn)
+                    .put("admission_lockdown", admissionLockdown)
                     .put("tun_closed", fdClosed).put("close_failed", closeFailed)
                     .put("stop_command", stopCommand).put("stop_acknowledged", acknowledged>0 && acknowledged==stopCommand)
                     .put("joined", joined).put("current", currentService.get()==host)
@@ -1243,6 +1262,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         }); } catch(java.util.concurrent.RejectedExecutionException stopped) { nodeChainObservationPending.set(false); }
     }
     private volatile ParcelFileDescriptor tunDescriptor;
+    private volatile ParcelFileDescriptor lockdownAdmissionDescriptor;
+    private volatile File strictPolicySession;
     private AndroidStartLayerRelay startLayerRelay;
     private volatile File activeSession;
     private String activeMode = "";
@@ -1396,16 +1417,15 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             File sessionsRoot = new File(getFilesDir(), "layered-sessions").getCanonicalFile();
             File session = new File(sessionsRoot, sessionId).getCanonicalFile();
             if (!session.getParentFile().equals(sessionsRoot) || !session.isDirectory()) throw new IllegalStateException("Layered session is missing or unsafe.");
-            if (new File(session, AndroidKillSwitchPolicy.SESSION_MARKER).isFile()) {
+            final boolean strictRequested = new File(session, AndroidKillSwitchPolicy.SESSION_MARKER).isFile();
+            if (strictRequested) {
                 QualificationAttempt observed=qualificationAttempt;
                 if(observed!=null)synchronized(observed){observed.strictMarker=true;}
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                     throw new IllegalStateException("Strict Android kill switch requires Android 10 or newer lockdown APIs.");
                 }
-                if (!isAlwaysOn() || !isLockdownEnabled()) {
-                    if(observed!=null)synchronized(observed){observed.strictRefused=true;}
-                    throw new IllegalStateException(AndroidKillSwitchPolicy.requirementMessage());
-                }
+                // Android's live policy APIs require an established VPN interface.
+                // Read them on the owned, unread admission TUN before native startup.
             }
             File configFile = new File(session, "sing-box.json").getCanonicalFile();
             if (!configFile.getParentFile().equals(session) || !configFile.isFile()) throw new IllegalStateException("Layered session has no sing-box.json.");
@@ -1439,9 +1459,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 boolean required = externalMetadata != null
                         ? AndroidExternalProtection.externalCapture(new JSONObject(externalMetadata.getString("capture_json")))
                         : AndroidExternalProtection.torCapture(torMetadata);
-                AndroidExternalProtection.requireSession(new File(session, AndroidKillSwitchPolicy.SESSION_MARKER).isFile(), required,
-                        Build.VERSION.SDK_INT, Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isAlwaysOn(),
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isLockdownEnabled());
+                AndroidExternalProtection.requireSession(strictRequested, required, Build.VERSION.SDK_INT);
             }
             preparedMAX = AndroidMAXProfilePreparation.claim(this, session, sessionId, modeId, config, maxOwner);
 
@@ -1502,9 +1520,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 if(importedEntryFile.isFile()){
                     AndroidImportedRouterPath.requireSessionMode(modeId,metadata);
                     String original=AndroidTorProfile.strictText(readLimited(importedEntryFile,AndroidImportedRouterPath.MAX_INPUT));
-                    AndroidExternalProtection.requireSession(new File(session,AndroidKillSwitchPolicy.SESSION_MARKER).isFile(),
-                            AndroidImportedRouterPath.requiresProtection(original),Build.VERSION.SDK_INT,
-                            Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q&&isAlwaysOn(),Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q&&isLockdownEnabled());
+                    AndroidExternalProtection.requireSession(strictRequested,
+                            AndroidImportedRouterPath.requiresProtection(original),Build.VERSION.SDK_INT);
                     preparedExecution=AndroidImportedRouterPath.prepareExecution(config,metadata,original);
                 }else preparedExecution=AndroidMultihopStartLayer.prepareExecution(config,metadata,captured,capturedExit);
                 if(preparedExecution!=null)config=preparedExecution.config();
@@ -1549,6 +1566,9 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 if (preparedMAX != null && !preparedMAX.current(true)) throw new IllegalStateException("Complete MAX source changed before native startup.");
                 maxSession = preparedMAX;
                 activeSession = session;
+                if (new File(session, AndroidKillSwitchPolicy.SESSION_MARKER).isFile() != strictRequested)
+                    throw new IllegalStateException("The captured protection policy changed before native startup.");
+                strictPolicySession = strictRequested ? session : null;
                 activeMode = modeId;
                 activeConfig = config;
                 mtuMetadata=capturedMTU;
@@ -1567,6 +1587,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 else if(preparedChain!=null)executionNetwork=chainNetwork;
                 else if(preparedMAX!=null)executionNetwork=executionNetworkIdentity();
                 torOwner = torMetadata != null;
+                openLockdownAdmission(generation);
                 startLayerRelay = AndroidStartLayerRelay.prepareIfConfigured(this, session, message -> executor.execute(() -> {
                     if (!explicitStop && activeSession == session) shutdownRetainingOwner("FAILED", message);
                 }));
@@ -2099,6 +2120,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 if(qualificationAttempt!=null)qualificationAttempt.descriptorClosed(tunDescriptor,closed);
                 tunDescriptor=null;
             }
+            closeLockdownAdmissionLocked();
+            strictPolicySession=null;
         }
         unregisterInterfaceMonitorLocked();
         externalHomeOwner = null;
@@ -2169,6 +2192,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     @Override public LocalDNSTransport localDNSTransport() { return null; }
     @Override public boolean usePlatformAutoDetectInterfaceControl() { return true; }
     @Override public void autoDetectInterfaceControl(int fd) throws Exception {
+        requireStrictLockdown(false);
         if (!protect(fd)) throw new IllegalStateException("Android refused to protect an outbound socket from the VPN loop.");
         AndroidMAXProfilePreparation.Adopted max = maxSession;
         if (max != null) {
@@ -2193,6 +2217,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     }
 
     @Override public void protectRelaySocket(java.net.Socket socket)throws Exception{
+        requireStrictLockdown(false);
         if(!protect(socket))throw new IllegalStateException("Android refused the protected entry socket.");
         AndroidMAXProfilePreparation.Adopted max=maxSession;
         if(max!=null){requireMAXNetwork(max);max.physical.network.bindSocket(socket);requireMAXNetwork(max);}
@@ -2201,6 +2226,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         else if(nodeChainSession!=null){Network captured=nodeChainPhysicalNetwork;requireNodeChainNetwork(captured);captured.bindSocket(socket);requireNodeChainNetwork(captured);}
     }
     @Override public void protectRelaySocket(java.net.DatagramSocket socket)throws Exception{
+        requireStrictLockdown(false);
         if(!protect(socket))throw new IllegalStateException("Android refused the protected entry socket.");
         AndroidMAXProfilePreparation.Adopted max=maxSession;
         if(max!=null){requireMAXNetwork(max);max.physical.network.bindSocket(socket);requireMAXNetwork(max);}
@@ -2243,6 +2269,60 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         NetworkCapabilities caps=captured==null?null:connectivity.getNetworkCapabilities(captured);
         if(explicitStop||!externalOwner||captured!=externalPhysicalNetwork||caps==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 ||!executionNetwork.equals(executionNetworkIdentity()))throw new IllegalStateException("The captured external physical network changed; reconnect before opening traffic.");
+    }
+
+    // Android 15 answers the live Always-on/lockdown queries only for an
+    // established VPN owner. This unread TUN blocks both families while those
+    // APIs are checked, before any relay or native transport can start.
+    private void openLockdownAdmission(long generation) throws Exception {
+        if (strictPolicySession == null) return;
+        if (generation != lifecycle.get() || explicitStop || hostDestroyed || currentService.get()!=this
+                || tunDescriptor!=null || lockdownAdmissionDescriptor!=null)
+            throw new IllegalStateException("The protection admission lost its original service.");
+        ParcelFileDescriptor original = new Builder().setSession("Router VPN — checking protection").setMtu(1280)
+                .addAddress("192.0.2.1",32).addAddress("2001:db8::1",128)
+                .addRoute("0.0.0.0",0).addRoute("::",0).setMetered(false).establish();
+        if (original == null) throw new RevokedException("Android refused the protection admission interface.");
+        synchronized (tunAccess) {
+            // Retain immediately: every later failure uses the same cleanup owner.
+            lockdownAdmissionDescriptor=original;
+            if(qualificationAttempt!=null)qualificationAttempt.admission(original);
+            if (generation != lifecycle.get() || explicitStop || hostDestroyed || currentService.get()!=this)
+                throw new IllegalStateException("The protection admission was cancelled.");
+            requireStrictLockdown(true);
+        }
+    }
+
+    private void requireStrictLockdown(boolean admission) {
+        File expected = strictPolicySession;
+        if (expected == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || activeSession != expected
+                || !new File(expected,AndroidKillSwitchPolicy.SESSION_MARKER).isFile())
+            throw new IllegalStateException("The original strict protection policy is unavailable.");
+        boolean alwaysOn=isAlwaysOn(), lockdown=isLockdownEnabled();
+        QualificationAttempt observed=qualificationAttempt;
+        if(observed!=null)synchronized(observed){
+            if(admission){observed.admissionPolicyRead=true;observed.admissionAlwaysOn=alwaysOn;observed.admissionLockdown=lockdown;}
+            if(!alwaysOn||!lockdown)observed.strictRefused=true;
+        }
+        if(!alwaysOn||!lockdown)throw new IllegalStateException(AndroidKillSwitchPolicy.requirementMessage());
+    }
+
+    // Called under tunAccess, after native handoff or by original service cleanup.
+    private void closeLockdownAdmissionLocked() {
+        ParcelFileDescriptor original=lockdownAdmissionDescriptor;
+        if(original==null)return;
+        boolean closed=false;
+        try {
+            original.close();
+            closed=!original.getFileDescriptor().valid();
+        } catch(Exception failure) {
+            throw new IllegalStateException("The original protection interface did not close.",failure);
+        } finally {
+            if(qualificationAttempt!=null)qualificationAttempt.admissionClosed(original,closed);
+        }
+        if(!closed)throw new IllegalStateException("The original protection interface is still open.");
+        lockdownAdmissionDescriptor=null;
     }
 
     @Override public int openTun(TunOptions options) throws Exception {
@@ -2295,8 +2375,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             ParcelFileDescriptor previous=tunDescriptor;tunDescriptor=pfd;
             if(qualificationAttempt!=null)qualificationAttempt.descriptor(pfd);
             if(previous!=null)previous.close();
+            requireStrictLockdown(false);
+            closeLockdownAdmissionLocked();
+            if(opening!=mtuSession||explicitStop||hostDestroyed)
+                throw new IllegalStateException("The native TUN handoff was cancelled.");
+            return pfd.getFd();
         }
-        return pfd.getFd();
     }
 
     private static boolean addRoutes33(Builder builder, RoutePrefixIterator iterator, boolean exclude) throws Exception {

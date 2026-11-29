@@ -27,20 +27,20 @@ func routerVPNProveNodeReady(ctx context.Context, files *routerVPNExternalFiles,
 	expected *mobiletor.DesktopProtectionTransferRecord, owner routerVPNNodeDNSOwner) error {
 	if ctx == nil || ctx.Err() != nil || files == nil || files.root == nil || policy == nil || policy.Validate() != nil ||
 		expected == nil || expected.Validate() != nil || owner == nil || !owner.Current() {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-admission", nil)
 	}
 	_, meta, _, readErr := mobilemultihop.ReadDesktopPhysicalPolicy(policy)
 	if readErr != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-policy", readErr)
 	}
 	if expected.SessionID != meta.SessionID || expected.SourceSHA256 != meta.SourceSHA256 ||
 		expected.ConfigSHA256 != meta.ConfigSHA256 || expected.Policy != meta.KillSwitchPolicy ||
 		files.stopRequested(meta.SessionID, meta.ConfigSHA256) || !files.current("node-ready.json") {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-binding", nil)
 	}
 	transfer, err := mobiletor.DesktopProtectionTransferRecordSHA256(*expected)
 	if err != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-transfer", err)
 	}
 	return routerVPNProveNodeReadyCaptured(ctx, files, policy, transfer, owner)
 }
@@ -57,22 +57,22 @@ func routerVPNProveNodeReadyCapturedCover(ctx context.Context, files *routerVPNE
 	transfer string, owner routerVPNNodeDNSOwner, cover routerVPNNodeCoverOwner) error {
 	if ctx == nil || ctx.Err() != nil || files == nil || files.root == nil || policy == nil || policy.Validate() != nil ||
 		!routerVPNExternalSource.MatchString(transfer) || owner == nil || !owner.Current() {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-admission", nil)
 	}
 	_, meta, capture, readErr := mobilemultihop.ReadDesktopPhysicalPolicy(policy)
 	if readErr != nil {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-policy", readErr)
 	}
 	if files.stopRequested(meta.SessionID, meta.ConfigSHA256) || !files.current("node-ready.json") {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-binding", nil)
 	}
 	elapsed, err := owner.MeasureSelectedDNS(ctx)
 	if err != nil || elapsed <= 0 {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-dns", err)
 	}
 	name, index, mtu, err := owner.ClaimTUN(owner.Current)
 	if err != nil || index < 1 || uint64(index) > uint64(^uint32(0)) || ctx.Err() != nil || !owner.Current() || files.stopRequested(meta.SessionID, meta.ConfigSHA256) {
-		return routerVPNExternalFailure
+		return routerVPNNodeFailure("ready-tun", err)
 	}
 	record := mobilemultihop.DesktopNodeReadyRecord{Schema: 1, Kind: "routervpn-node-ready-v1", SessionID: meta.SessionID,
 		SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256, TransferSHA256: transfer,
@@ -81,11 +81,17 @@ func routerVPNProveNodeReadyCapturedCover(ctx context.Context, files *routerVPNE
 	if cover != nil {
 		record.CoverServices, record.CoverSHA256, err = cover.Readiness()
 		if err != nil {
-			return routerVPNExternalFailure
+			return routerVPNNodeFailure("ready-cover", err)
 		}
 	}
-	if record.Validate(policy, transfer) != nil || files.publish("node-ready.json", record) != nil || ctx.Err() != nil || !owner.Current() || cover != nil && !cover.Current() {
-		return routerVPNExternalFailure
+	if err := record.Validate(policy, transfer); err != nil {
+		return routerVPNNodeFailure("ready-record", err)
+	}
+	if err := files.publish("node-ready.json", record); err != nil {
+		return routerVPNNodeFailure("ready-publish", err)
+	}
+	if err := ctx.Err(); err != nil || !owner.Current() || cover != nil && !cover.Current() {
+		return routerVPNNodeFailure("ready-currentness", err)
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -177,6 +178,13 @@ func compactAPI(listener net.Listener, pair *qCompactNodePair, relay *server) *c
 	return compactServeHTTP(listener, mux, pair, nil)
 }
 func compactCertificate() (tls.Certificate, []byte, error) {
+	return compactCertificateForDNS(nil)
+}
+
+func compactCertificateForDNS(names []string) (tls.Certificate, []byte, error) {
+	if len(names) != 0 && (len(names) != 2 || names[0] != "localhost" || names[1] != "routervpn-smoke.invalid") {
+		return tls.Certificate{}, nil, compactNativeError
+	}
 	now := time.Now()
 	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -211,6 +219,7 @@ func compactCertificate() (tls.Certificate, []byte, error) {
 	leaf := base(3, "RouterVPN isolated qualification peer")
 	leaf.KeyUsage = x509.KeyUsageDigitalSignature
 	leaf.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	leaf.DNSNames = append([]string(nil), names...)
 	for _, address := range []string{"1.1.1.1", "1.0.0.1", "198.19.100.1"} {
 		leaf.IPAddresses = append(leaf.IPAddresses, net.ParseIP(address))
 	}
@@ -247,6 +256,7 @@ type compactFlow struct {
 	io                    sync.WaitGroup
 	closer                io.Closer
 	network, target       string
+	forwardedTarget       string
 	readBytes, writeBytes uint64
 	readMax, writeMax     int
 	closing, closed       bool
@@ -349,13 +359,23 @@ type compactPeerTracker struct {
 	mu           sync.Mutex
 	flows        []*compactFlow
 	allowed      map[string]bool
+	forwardLogical, forwardTarget string
 	closing, bad bool
 }
 
-func (t *compactPeerTracker) capture(network, target string, original io.Closer) *compactFlow {
+func (t *compactPeerTracker) capture(network string, metadata adapter.InboundContext, original io.Closer) *compactFlow {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	f := &compactFlow{closer: original, network: network, target: target}
+	target, forwarded := metadata.Destination.String(), ""
+	if t.forwardTarget != "" {
+		// Router tracking runs after its exact route override. Packet admission
+		// still uses the original logical target in the same allowed map.
+		if network != "tcp" || target != t.forwardTarget || metadata.RouteOriginalDestination.String() != t.forwardLogical {
+			t.bad = true
+		}
+		forwarded, target = target, t.forwardLogical
+	}
+	f := &compactFlow{closer: original, network: network, target: target, forwardedTarget: forwarded}
 	t.flows = append(t.flows, f)
 	if t.closing || !t.allowed[network+"/"+target] {
 		t.bad = true
@@ -363,10 +383,10 @@ func (t *compactPeerTracker) capture(network, target string, original io.Closer)
 	return f
 }
 func (t *compactPeerTracker) RoutedConnection(_ context.Context, c net.Conn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) net.Conn {
-	return &compactTCPFlow{c, t.capture("tcp", m.Destination.String(), c)}
+	return &compactTCPFlow{c, t.capture("tcp", m, c)}
 }
 func (t *compactPeerTracker) RoutedPacketConnection(_ context.Context, c N.PacketConn, m adapter.InboundContext, _ adapter.Rule, _ adapter.Outbound) N.PacketConn {
-	return &compactUDPFlow{c, t.capture("udp", m.Destination.String(), c)}
+	return &compactUDPFlow{c, t.capture("udp", m, c)}
 }
 func (t *compactPeerTracker) RoutedFlow(context.Context, adapter.InboundContext, adapter.Rule, adapter.Outbound) tun.FlowTracker {
 	return nil
@@ -514,6 +534,7 @@ type compactPeer struct {
 	handler *compactPacketHandler
 	tracker *compactPeerTracker
 	native  *compactNativeBox
+	routerSHA256 string
 	once    sync.Once
 	done    chan struct{}
 	err     error
@@ -570,6 +591,19 @@ func compactStartPacketPeer(ctx context.Context, s qCompactNodeSpec) (*compactPe
 	return p, nil
 }
 func (p *compactPeer) startRouter(ctx, lifetime context.Context, allowed map[string]bool, forwardSource string, certificate tls.Certificate) error {
+	return p.startRouterAt(ctx, lifetime, allowed, forwardSource, certificate, "198.19.101.1", p.packet != nil, netip.AddrPort{})
+}
+
+// The complete MAX fixture reuses this same router and retirement owner with
+// its captured private SS bind, or the original separately owned PQ packet base.
+func (p *compactPeer) startRouterAt(ctx, lifetime context.Context, allowed map[string]bool, forwardSource string, certificate tls.Certificate, bind string, packetBase bool, tlsForward netip.AddrPort) error {
+	if tlsForward.IsValid() {
+		if !packetBase || p.spec.Mode != "wg" || p.handler == nil || len(allowed) != 1 || !allowed["tcp/1.1.1.1:443"] ||
+			tlsForward.Addr() != netip.MustParseAddr("10.80.0.1") || tlsForward.Port() == 0 {
+			return compactNativeError
+		}
+		p.tracker.forwardLogical, p.tracker.forwardTarget = "1.1.1.1:443", tlsForward.String()
+	}
 	p.tracker.allowed = allowed
 	rules := []any{}
 	for target := range allowed {
@@ -586,12 +620,16 @@ func (p *compactPeer) startRouter(ctx, lifetime context.Context, allowed map[str
 		if host == "198.19.100.1" {
 			outbound = "physical"
 		}
-		rules = append(rules, map[string]any{"network": network, "ip_cidr": []string{host + "/32"}, "port": []int{port}, "action": "route", "outbound": outbound})
+		rule := map[string]any{"network": network, "ip_cidr": []string{host + "/32"}, "port": []int{port}, "action": "route", "outbound": outbound}
+		if tlsForward.IsValid() {
+			rule["override_address"], rule["override_port"] = tlsForward.Addr().String(), int(tlsForward.Port())
+		}
+		rules = append(rules, rule)
 	}
 	rules = append(rules, map[string]any{"action": "reject"})
 	inbounds := []any{}
-	if p.packet == nil {
-		in := map[string]any{"type": p.spec.Mode, "tag": "owned-peer", "listen": "198.19.101.1", "listen_port": int(p.spec.ListenPort)}
+	if !packetBase {
+		in := map[string]any{"type": p.spec.Mode, "tag": "owned-peer", "listen": bind, "listen_port": int(p.spec.ListenPort)}
 		if p.spec.Mode == "shadowsocks" {
 			in["method"] = "2022-blake3-aes-256-gcm"
 			in["password"] = p.spec.SSPassword
@@ -619,6 +657,8 @@ func (p *compactPeer) startRouter(ctx, lifetime context.Context, allowed map[str
 	if err != nil {
 		return err
 	}
+	source := sha256.Sum256(raw)
+	p.routerSHA256 = hex.EncodeToString(source[:])
 	p.native, err = compactOpenTrackedBox(ctx, lifetime, string(raw), p.tracker)
 	clear(raw)
 	if err == nil && p.handler != nil {
