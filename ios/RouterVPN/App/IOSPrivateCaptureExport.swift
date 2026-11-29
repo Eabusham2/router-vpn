@@ -177,7 +177,7 @@ enum IOSPrivateCaptureExport {
                 throw Failure.source
             }
             var failure: NSError?
-            let admitted = LibboxRouterNodeChainImportedMemberInput(captured.config, captured.capture, &failure)
+            let admitted: String? = LibboxRouterNodeChainImportedMemberInput(captured.config, captured.capture, &failure)
             guard failure == nil, let admitted, !admitted.isEmpty else { throw Failure.source }
             var payload = try JSONSerialization.data(withJSONObject: [
                 "config": captured.config, "capture": captured.capture,
