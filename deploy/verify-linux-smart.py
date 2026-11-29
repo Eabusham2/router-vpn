@@ -730,7 +730,7 @@ def captured_processes(parent):
             continue
 
 
-def snapshot(pid, directory):
+def snapshot(pid, directory, timeout=None):
     meta = read_json(directory / "capture.json")
     state = {"pid": pid, "mode": meta["mode"], "session": meta["session_id"]}
     try:
@@ -740,7 +740,7 @@ def snapshot(pid, directory):
                 ready["config_sha256"] == mtu["config_sha256"] == meta["config_sha256"] and
                 ready["interface_index"] == mtu["index"] and ready["mtu"] == mtu["mtu"]):
             raise RuntimeError("The engine's readiness and MTU records identify different owners")
-        interface = json.loads(subprocess.check_output(["ip", "-j", "link", "show", "dev", ready["interface_name"]]))[0]
+        interface = json.loads(subprocess.check_output(["ip", "-j", "link", "show", "dev", ready["interface_name"]], timeout=timeout))[0]
         if (interface["ifindex"], interface["mtu"]) != (mtu["index"], mtu["mtu"]):
             raise RuntimeError("The engine's observed TUN and live MTU differ from its receipts")
         state.update(ready=ready, mtu=mtu["mtu"], original={
@@ -783,6 +783,7 @@ def physical_rejections(peer):
 
 
 def qualify(work, user, password, peer_ns, source, candidate, policy, layer, succeed):
+    rotation_proof = None
     with open_peers(peer_ns, work, source, candidate, layer) as peers:
         profile = dict(peers.profile, kill_switch_policy=policy, home_lan_access=False, mtu_policy="manual", manual_mtu=1360)
         private_write(INSTALL / "routers.json", {"schema_version": 4, "selected_id": profile["id"], "profiles": [profile]})
@@ -900,6 +901,8 @@ def qualify(work, user, password, peer_ns, source, candidate, policy, layer, suc
                                  (source != "wg-pq" or now["pq_layer_packets"] > 0) and
                                  (not succeed or now["candidate_layer_packets"] > 0)))
                     wait_for(observed, "independent peer packet and protocol observations", 10)
+                    if (source, candidate, policy, layer, succeed) == ("wg-pq", "wg", "always", "off", False):
+                        rotation_proof = prove_restored_pq_rotation(owner, headers, peers, profile, final, trace_started + 420)
                     if physical_rejections(peer_ns) != rejected:
                         raise RuntimeError("SMART attempted direct physical access to a private proof or layered transport")
                     if monitor.poll() is not None:
@@ -943,24 +946,37 @@ def qualify(work, user, password, peer_ns, source, candidate, policy, layer, suc
                            row["chain"].get("comment") == "routervpn-owned-baseline:" + final["session"] + ":" +
                            final["ready"]["source_sha256"] for row in records):
                     raise RuntimeError("Always disconnect lost its live kernel drop policy")
+    if rotation_proof is not None:
+        print("Observed same-owner Rosenpass rotation " + json.dumps(rotation_proof, sort_keys=True), flush=True)
 
 
-def probe_private_dns(profile):
+def proof_timeout(deadline, maximum):
+    if deadline is None:
+        return maximum
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Rosenpass rotation exceeded the original SMART deadline")
+    return min(maximum, remaining)
+
+
+def probe_private_dns(profile, deadline=None):
     nonce = secrets.token_hex(12).encode()
     tx = secrets.randbelow(65536)
     labels = (nonce, b"router", b"test")
     request = struct.pack("!6H", tx, 0x0100, 1, 0, 0, 0)
     request += b"".join(bytes([len(label)]) + label for label in labels) + b"\0" + struct.pack("!HH", 1, 1)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-        udp.settimeout(6)
+        udp.settimeout(proof_timeout(deadline, 6))
         udp.connect((profile["adguard_ipv4"], 53))
         udp.send(request)
+        udp.settimeout(proof_timeout(deadline, 6))
         reply = udp.recv(4096)
+        proof_timeout(deadline, 6)
         if len(reply) < 12 or struct.unpack_from("!H", reply)[0] != tx or not (reply[2] & 0x80) or not reply[7]:
             raise RuntimeError("Final SMART tunnel lost its selected private DNS response")
 
 
-def challenge_private_router(profile):
+def challenge_private_router(profile, deadline=None):
     from urllib.parse import urlsplit
     parsed = urlsplit(profile["path_probe_url"])
     nonce = secrets.token_hex(16)
@@ -968,24 +984,189 @@ def challenge_private_router(profile):
     def sign(phase):
         message = f"routervpn-private-candidate-response-v1\n{phase}\n{node}\n{nonce}"
         return hmac.new(profile["api_token"].encode(), message.encode(), hashlib.sha256).hexdigest()
-    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=8)
+    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=proof_timeout(deadline, 8))
+    def budget():
+        conn.timeout = proof_timeout(deadline, 8)
+        if conn.sock is not None:
+            conn.sock.settimeout(conn.timeout)
     try:
         conn.request("GET", "/health")
+        budget()
         health = conn.getresponse()
+        budget()
         if health.status != 200 or json.loads(health.read(65536)) != {
                 "node_id": node, "ok": True, "proof": "router-vpn-private-agent-v1"}:
             raise RuntimeError("Final TUN failed the selected Router's private health proof")
+        budget()
         conn.request("GET", "/api/benchmark/candidate-response?nonce=" + nonce,
                      headers={"Authorization": "Bearer " + sign("request")})
+        budget()
         response = conn.getresponse()
         if response.status != 200:
             raise RuntimeError("Final TUN failed the private authenticated Router challenge")
+        budget()
         answer = json.loads(response.read(65536))
+        proof_timeout(deadline, 8)
         if answer.get("node_id") != node or answer.get("nonce") != nonce or not hmac.compare_digest(
                 answer.get("response", ""), sign("response")):
             raise RuntimeError("Final TUN returned a foreign or replayed Router response")
     finally:
         conn.close()
+
+
+def prove_restored_pq_rotation(owner, headers, peers, profile, final, deadline):
+    # One existing restore row retains this same live native owner. The pidfd
+    # only observes exit; the controller still owns every stop and join.
+    if peers.source != "wg-pq" or peers.candidate != "wg" or peers.layer != "off" or peers.enabled:
+        raise RuntimeError("Rosenpass rotation lost its original restored fixture")
+    children = list(captured_processes(owner))
+    if len(children) != 1 or children[0][0] != final["pid"]:
+        raise RuntimeError("Rosenpass rotation has no unique current restored owner")
+    pid, directory = children[0]
+    proc = Path("/proc") / str(pid)
+    original_proc, original_directory = proc.stat(), directory.stat()
+    started = (proc / "stat").read_text().rsplit(")", 1)[1].split()[19]
+    namespace = os.stat("/proc/self/ns/net")
+    peer_namespace = os.stat("/run/netns/" + peers.ns[-1])
+    peer_directory = peers.work.stat()
+    processes = tuple(peers.processes.items())
+    handle = None
+    began = time.monotonic()
+
+    def current():
+        proof_timeout(deadline, 5)
+        if (list(captured_processes(owner)) != [(pid, directory)] or
+                not os.path.samestat(original_proc, proc.stat()) or
+                not os.path.samestat(original_directory, directory.stat()) or
+                (proc / "stat").read_text().rsplit(")", 1)[1].split()[19] != started or
+                not os.path.samestat(namespace, (proc / "ns/net").stat()) or
+                handle is not None and select.select([handle], [], [], 0)[0] or
+                snapshot(pid, directory, timeout=proof_timeout(deadline, 5)) != final):
+            raise RuntimeError("Rosenpass rotation changed its original restored native owner")
+        status = api("/api/status", headers=headers, timeout=proof_timeout(deadline, 5))
+        if not (status["connected"] and status["phase"] == "connected" and status["runtime_mode"] == "wg-pq" and
+                status["logical_mode"] == "smart-auto" and status["router_id"] == profile["id"]):
+            raise RuntimeError("Rosenpass rotation lost its original connected selection")
+        proof_timeout(deadline, 5)
+
+    def peer_current():
+        if (tuple(peers.processes.items()) != processes or any(process.poll() is not None for _, process in processes) or
+                not os.path.samestat(peer_namespace, os.stat("/run/netns/" + peers.ns[-1])) or
+                not os.path.samestat(peer_directory, peers.work.stat())):
+            raise RuntimeError("Rosenpass rotation lost an original independent peer")
+
+    def output(args):
+        value = subprocess.run(peers.ns + args, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=proof_timeout(deadline, 5)).stdout
+        if len(value) > 4096:
+            raise RuntimeError("Rosenpass rotation readback exceeded its bound")
+        return value
+
+    def key_file(name):
+        descriptor = os.open(peers.work / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > 64:
+                raise RuntimeError("Rosenpass rotation key readback changed its file identity")
+            value = stream.read(65).strip()
+            after = os.fstat(stream.fileno())
+            named = os.stat(peers.work / name, follow_symlinks=False)
+            if not os.path.samestat(before, named) or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns:
+                return None
+        if len(value) != 44:
+            return None  # The original exporter may be between truncate and write.
+        decoded = base64.b64decode(value, validate=True)
+        if len(decoded) != 32 or not any(decoded) or base64.b64encode(decoded) != value:
+            raise RuntimeError("Rosenpass rotation key readback is not an actual canonical PSK")
+        return value
+
+    def wire():
+        peer_current()
+        links = json.loads(output(["ip", "-j", "link", "show", "dev", "wgpq"]))
+        if (len(links) != 1 or links[0].get("ifname") != "wgpq" or
+                type(links[0].get("ifindex")) is not int or links[0]["ifindex"] < 1 or
+                "UP" not in links[0].get("flags", [])):
+            raise RuntimeError("Rosenpass rotation lost its original packet device")
+        public = output(["wg", "show", "wgpq", "public-key"]).strip()
+        if public != peers.server_key.encode():
+            raise RuntimeError("Rosenpass rotation changed its original packet public identity")
+        def row(field, count):
+            rows = output(["wg", "show", "wgpq", field]).splitlines()
+            fields = rows[0].split() if len(rows) == 1 else []
+            if len(fields) != count or fields[0] != peers.client_keys["wg-pq"].encode():
+                raise RuntimeError("Rosenpass rotation changed its original packet peer")
+            return fields[1:]
+        installed = row("preshared-keys", 2)[0]
+        negotiated, initial = key_file("negotiated.psk"), key_file("initial.psk")
+        handshake = int(row("latest-handshakes", 2)[0])
+        received, sent = map(int, row("transfer", 3))
+        stable = row("preshared-keys", 2)[0]
+        peer_current()
+        proof_timeout(deadline, 5)
+        if installed != stable or negotiated is None or initial is None or installed != negotiated:
+            return None  # The original one-second key watcher may still be applying a fresh key.
+        if installed == initial or not 0 < handshake < (1 << 63) or not all(0 <= n < (1 << 64) for n in (received, sent)):
+            raise RuntimeError("Rosenpass rotation has no actual negotiated and installed packet key")
+        return {"interface_index": links[0]["ifindex"], "mtu": links[0]["mtu"],
+                "public_key_sha256": hashlib.sha256(public).hexdigest(),
+                "peer_public_key_sha256": hashlib.sha256(peers.client_keys["wg-pq"].encode()).hexdigest(),
+                "applied_psk_sha256": hashlib.sha256(base64.b64decode(installed, validate=True)).hexdigest(),
+                "handshake_seconds": handshake, "received_bytes": received, "sent_bytes": sent,
+                "observed_ms": round((time.monotonic() - began) * 1000)}
+
+    current()  # Admit the pidfd from this fresh live capture, never a historical PID.
+    handle = os.pidfd_open(pid)
+    try:
+        current()
+        baseline = rotated = epoch = previous = None
+        proofs = 0
+        while True:
+            current()
+            before = wire()
+            challenge_private_router(profile, deadline=deadline)
+            probe_private_dns(profile, deadline=deadline)
+            proofs += 1
+            after = wire()
+            current()
+            for value in (before, after):
+                if value is None:
+                    continue
+                if previous is not None and (
+                        any(value[key] != previous[key] for key in
+                            ("interface_index", "mtu", "public_key_sha256", "peer_public_key_sha256")) or
+                        any(value[key] < previous[key] for key in ("handshake_seconds", "received_bytes", "sent_bytes"))):
+                    raise RuntimeError("Rosenpass rotation changed or reset its original packet owner")
+                if epoch is None or value["applied_psk_sha256"] != epoch["applied_psk_sha256"]:
+                    epoch = value
+                previous = value
+                if baseline is None:
+                    baseline = value
+                elif value["applied_psk_sha256"] != baseline["applied_psk_sha256"]:
+                    if rotated is None:
+                        rotated = value
+                elif rotated is not None:
+                    raise RuntimeError("Rosenpass rotation reused its previous installed PSK")
+            # A key write alone does not prove that a new data session used it.
+            # Require a subsequent real handshake, then fresh proof traffic
+            # while a changed PSK remains applied to this same original peer.
+            if (before is not None and after is not None and rotated is not None and
+                    before["handshake_seconds"] > epoch["handshake_seconds"] and
+                    after["handshake_seconds"] >= before["handshake_seconds"] and
+                    before["applied_psk_sha256"] == after["applied_psk_sha256"] == epoch["applied_psk_sha256"] != baseline["applied_psk_sha256"] and
+                    after["received_bytes"] > before["received_bytes"] and after["sent_bytes"] > before["sent_bytes"]):
+                return {"schema": 1, "kind": "installed-smart-same-owner-rosenpass-rotation",
+                        "pid": pid, "process_start_ticks": int(started), "session_id": final["session"],
+                        "source_sha256": final["source_digest"].hex(), "config_sha256": final["ready"]["config_sha256"],
+                        "dns_sha256": hashlib.sha256(json.dumps(final["dns"], sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+                        "interface_name": final["ready"]["interface_name"], "interface_index": final["ready"]["interface_index"],
+                        "mtu": final["mtu"], "restored_mtu": final["restored"], "original": final["original"],
+                        "before": baseline, "first_rotated": rotated, "verified_epoch": epoch,
+                        "after": after, "authenticated_exchanges": proofs,
+                        "dns_exchanges": proofs, "elapsed_ms": round((time.monotonic() - began) * 1000),
+                        "original_controller_retains_stop_and_join": True}
+            time.sleep(proof_timeout(deadline, 5))
+    finally:
+        os.close(handle)
 
 
 def remove_namespace(name):

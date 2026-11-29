@@ -95,8 +95,14 @@ func readDesktopNodeMTUWith(launch *desktopNodeLaunch, read func(*desktopNodeLau
 		return record, errors.New("ordinary node has no captured native TUN owner")
 	}
 	raw, err := read(launch, "node-mtu-status.json", desktopNodeMTURecordLimit)
-	if err != nil || decodeRelayControlJSON(raw, &record) != nil {
-		return record, errors.New("native TUN readback is unavailable")
+	if err != nil {
+		// The native readiness proof can precede its first MTU heartbeat.
+		// Preserve absence for the existing bounded startup wait; every live
+		// reader still requires a successful, fully validated record.
+		return record, fmt.Errorf("native TUN readback is unavailable: %w", err)
+	}
+	if decodeRelayControlJSON(raw, &record) != nil {
+		return record, errors.New("native TUN readback is malformed")
 	}
 	now := time.Now().UnixMilli()
 	if record.Schema != 1 || record.Session != launch.mtuSession || record.Config != launch.configSHA256 || !desktopMTUPathPattern.MatchString(record.Path) || record.Reader < 1 || record.Index < 1 || record.MTU < 1280 || record.MTU > 9000 || validateMTULiveInterface(record.Interface) != nil || record.Heartbeat > now+2000 || record.Heartbeat < now-2000 || record.Request != "" && !desktopMTURequestPattern.MatchString(record.Request) || record.Lease != "" && !desktopMTURequestPattern.MatchString(record.Lease) || len(record.Failure) > 256 {

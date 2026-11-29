@@ -1679,6 +1679,7 @@ def sudo_runtime(output, handoff, owner, driver):
     log = (output / "sudo.log").open("xb")
     process, descriptor, original_identity = None, None, None
     started, sent, failure, terminal = time.monotonic(), False, None, False
+    stdin_close_failure = None
     def send_cancellation():
         nonlocal sent
         if process is not None and not sent:
@@ -1727,7 +1728,14 @@ def sudo_runtime(output, handoff, owner, driver):
                     time.sleep(0.2)
                 process.wait(timeout=0)
         if process is not None and process.stdin is not None and not process.stdin.closed:
-            process.stdin.close()
+            try:
+                process.stdin.close()
+            except BrokenPipeError as error:
+                # A failed child can exit before buffered cancellation is flushed.
+                # Retain both failures and still close the original log and pidfd.
+                stdin_close_failure = type(error).__name__ + ": " + str(error)[:2048]
+                failure = failure or stdin_close_failure
+        stdin_closed = process is not None and process.stdin is not None and process.stdin.closed
         log.close()
         if descriptor is not None:
             os.close(descriptor)
@@ -1737,12 +1745,13 @@ def sudo_runtime(output, handoff, owner, driver):
             "exit_code": process.returncode if process is not None else None,
             "original_wait_returned": process is not None and process.returncode is not None,
             "pidfd_terminal": terminal, "pidfd_closed": descriptor is not None,
-            "log_closed": log.closed,
+            "log_closed": log.closed, "stdin_closed": stdin_closed,
+            "stdin_close_failure": stdin_close_failure,
             "original_group_members": [] if process is not None and descriptor is not None else None,
             "caller_cancellation_sent": sent, "elapsed_seconds": time.monotonic() - started,
             "handoff_sha256": sha(read_file(plan_path)[0]), "log_sha256": sha(read_file(output / "sudo.log")[0]),
             "status": "passed" if failure is None and process is not None and process.returncode == 0
-                       and terminal and not sent and CANCELLED is None else "failed",
+                       and terminal and stdin_closed and not sent and CANCELLED is None else "failed",
             "failure": failure,
         }
         write_json(output / "sudo-join.json", receipt)
@@ -1936,9 +1945,11 @@ def verify_payload(output, commit, owner):
             "Original complete Local receipt/hash differs across runtime and namespace joins")
     sudo = decode(raw["sudo-join.json"])
     require(sudo.get("purpose") == "native-prefix-privileged-handoff"
+            and sudo.get("status") == "passed" and sudo.get("failure") is None
+            and sudo.get("stdin_close_failure") is None
             and sudo.get("exit_code") == 0 and sudo.get("caller_cancellation_sent") is False
             and sudo.get("original_group_members") == []
-            and all(sudo.get(key) is True for key in ("original_wait_returned", "pidfd_terminal", "pidfd_closed", "log_closed"))
+            and all(sudo.get(key) is True for key in ("original_wait_returned", "pidfd_terminal", "pidfd_closed", "log_closed", "stdin_closed"))
             and sudo.get("handoff_sha256") == sha(raw["runtime-handoff.json"])
             and sudo.get("log_sha256") == sha(raw["sudo.log"]), "Actual original sudo handoff did not join")
     delivery = decode(raw["runtime/delivery.json"])

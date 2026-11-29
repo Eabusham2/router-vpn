@@ -13,6 +13,7 @@ import ast
 import base64
 import errno
 import hashlib
+import hmac
 import http.client
 import http.server
 import importlib.util
@@ -23,6 +24,7 @@ import re
 import shlex
 import shutil
 import socket
+import socketserver
 import ssl
 import struct
 import subprocess
@@ -861,9 +863,10 @@ func main() {
 def smoke_protocols(binary, env, *, source=None):
     """Exercise the built host engine locally, without host routes or TUN.
 
-    One actual HTTPS exchange traverses each selected proxy. Stopping its
-    server must make a fresh exchange fail while the target remains reachable.
-    This is protocol data-plane evidence, not device VPN or kernel leak proof.
+    Actual HTTPS and authenticated datagram exchanges traverse the selected
+    transports. Combined modes keep UDP working after TCP loss, then refuse
+    both stopped lanes while independent targets remain reachable. This is
+    protocol data-plane evidence, not device VPN or kernel leak proof.
     """
     with tempfile.TemporaryDirectory(prefix='routervpn-protocol-smoke-') as directory:
         work = Path(directory)
@@ -937,7 +940,21 @@ def smoke_protocols(binary, env, *, source=None):
                 raise RuntimeError('Native protocol target did not stop')
 
         target, worker, target_port = start_target()
+        datagram_target = datagram_worker = None
+        datagram_port = None
         client_tls = ssl.create_default_context(cafile=str(certificate))
+
+        class DatagramTarget(socketserver.BaseRequestHandler):
+            def handle(self):
+                nonce, stream = self.request
+                if len(nonce) == 16:
+                    stream.sendto(nonce+hmac.digest(token, nonce, 'sha256'), self.client_address)
+
+        def start_datagram_target():
+            server = socketserver.UDPServer((target_host, port(socket.SOCK_DGRAM, address=target_host)), DatagramTarget)
+            thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.05), daemon=True)
+            thread.start()
+            return server, thread, server.server_address[1]
 
         def exact(stream, count):
             value = b''
@@ -975,6 +992,50 @@ def smoke_protocols(binary, env, *, source=None):
                     if response.status != 200 or response.read(4096) != token+path.encode('ascii'):
                         raise ValueError('Native protocol returned a different target or payload')
                     client_stage = 'verified'
+
+        def exchange_datagram(proxy_port=None):
+            nonlocal client_stage
+            nonce = os.urandom(16)
+            header = bytes((0, 0, 0, 1))+socket.inet_aton(target_host)+struct.pack('!H', datagram_port)
+            control = None
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as packet:
+                    packet.settimeout(3)
+                    packet.bind(('127.0.0.1' if proxy_port is not None else target_host, 0))
+                    destination = (target_host, datagram_port)
+                    request = nonce
+                    if proxy_port is not None:
+                        client_stage = 'udp_associate'
+                        control = socket.create_connection(('127.0.0.1', proxy_port), timeout=3)
+                        control.sendall(bytes((5, 1, 0)))
+                        if exact(control, 2) != bytes((5, 0)):
+                            raise ConnectionError('Native datagram SOCKS negotiation failed')
+                        local_host, local_port = packet.getsockname()
+                        control.sendall(bytes((5, 3, 0, 1))+socket.inet_aton(local_host)+struct.pack('!H', local_port))
+                        if exact(control, 4) != bytes((5, 0, 0, 1)):
+                            raise ConnectionError('Native datagram association was refused')
+                        relay_host = socket.inet_ntoa(exact(control, 4))
+                        relay_port = struct.unpack('!H', exact(control, 2))[0]
+                        if relay_host == '0.0.0.0':
+                            relay_host = '127.0.0.1'
+                        if relay_host != '127.0.0.1' or not relay_port:
+                            raise ValueError('Native datagram relay escaped its original local ingress')
+                        destination, request = (relay_host, relay_port), header+nonce
+                    client_stage = 'udp_exchange'
+                    packet.connect(destination)
+                    if packet.send(request) != len(request):
+                        raise OSError('Native datagram request was truncated')
+                    answer = packet.recv(4096)
+                    if proxy_port is not None:
+                        if not answer.startswith(header):
+                            raise ValueError('Native datagram response changed its exact target')
+                        answer = answer[len(header):]
+                    if not hmac.compare_digest(answer, nonce+hmac.digest(token, nonce, 'sha256')):
+                        raise ValueError('Native datagram response was foreign or replayed')
+                    client_stage = 'verified_datagram'
+            finally:
+                if control is not None:
+                    control.close()
 
         allocated_ports = {target_port}
 
@@ -1034,15 +1095,17 @@ def smoke_protocols(binary, env, *, source=None):
                 raise RuntimeError('Native smoke helper did not retire cleanly')
 
         try:
-            for protocol in ('socks', 'http', 'https', 'shadowsocks', 'hysteria2', 'naive-h2', 'naive-h3', 'wireguard', 'openvpn-tcp', 'openvpn-udp', 'amneziawg', 'reality-vision', 'reality-pq-vision', 'reality-xhttp'):
-                udp = protocol in ('hysteria2', 'naive-h3', 'wireguard', 'openvpn-udp', 'amneziawg')
-                wildcard = protocol in ('wireguard', 'amneziawg')
-                upstream_kinds = (socket.SOCK_DGRAM, socket.SOCK_STREAM) if protocol == 'shadowsocks' else (socket.SOCK_DGRAM if udp else socket.SOCK_STREAM,)
-                upstream_host = '0.0.0.0' if wildcard else target_host if protocol.startswith('reality-') else '127.0.0.1'
+            for protocol in ('socks', 'http', 'https', 'shadowsocks', 'hysteria2', 'naive-h2', 'naive-h3', 'wireguard', 'openvpn-tcp', 'openvpn-udp', 'amneziawg', 'reality-vision', 'reality-pq-vision', 'reality-xhttp', 'ss-v2ray', 'split', 'max'):
+                composite = protocol in ('ss-v2ray', 'split', 'max')
+                carrier = {'ss-v2ray': 'shadowsocks', 'split': 'reality-vision', 'max': 'reality-pq-vision'}.get(protocol, protocol)
+                udp = carrier in ('hysteria2', 'naive-h3', 'wireguard', 'openvpn-udp', 'amneziawg')
+                wildcard = carrier in ('wireguard', 'amneziawg')
+                upstream_kinds = (socket.SOCK_DGRAM, socket.SOCK_STREAM) if carrier == 'shadowsocks' and not composite else (socket.SOCK_DGRAM if udp else socket.SOCK_STREAM,)
+                upstream_host = '0.0.0.0' if wildcard else target_host if carrier.startswith('reality-') or composite else '127.0.0.1'
                 upstream_port, proxy_port = port(*upstream_kinds, address=upstream_host, dual_stack=wildcard), port()
-                pq_case = protocol in ('reality-pq-vision', 'reality-xhttp')
+                pq_case = carrier in ('reality-pq-vision', 'reality-xhttp')
                 cover_port = port() if pq_case else None
-                kind = 'http' if protocol == 'https' else 'naive' if protocol in ('naive-h2', 'naive-h3') else protocol
+                kind = 'http' if carrier == 'https' else 'naive' if carrier in ('naive-h2', 'naive-h3') else carrier
                 inbound = {'type': kind, 'listen': '127.0.0.1', 'listen_port': upstream_port}
                 outbound = {'type': kind, 'tag': 'selected', 'server': '127.0.0.1', 'server_port': upstream_port}
                 password = base64.b64encode(os.urandom(32)).decode('ascii')
@@ -1056,7 +1119,7 @@ def smoke_protocols(binary, env, *, source=None):
                                    users=[{'username': 'smoke', 'password': password}])
                     outbound.update(username='smoke', password=password, quic=protocol == 'naive-h3',
                                     udp_over_tcp={'enabled': True, 'version': 2})
-                elif protocol == 'shadowsocks':
+                elif carrier == 'shadowsocks':
                     inbound.update(method='2022-blake3-aes-256-gcm', password=password)
                     outbound.update(method=inbound['method'], password=password)
                 elif protocol == 'hysteria2':
@@ -1106,7 +1169,7 @@ def smoke_protocols(binary, env, *, source=None):
                         'tls': {'certificate_path': str(certificate), 'server_name': 'localhost', 'remote_certificate_tls': 'server'}}]
                     configurations[0].pop('inbounds')
                     configurations[1].pop('outbounds')
-                elif protocol == 'reality-vision':
+                elif carrier == 'reality-vision':
                     pair = dict(line.split(': ', 1) for line in run([binary, 'generate', 'reality-keypair'], env=env, timeout=10).splitlines())
                     identity, short_id, flow = str(uuid.uuid4()), os.urandom(8).hex(), 'xtls-rprx-vision'
                     inbound.update(type='vless', listen=target_host, users=[{'name': 'smoke', 'uuid': identity, 'flow': flow}],
@@ -1124,12 +1187,59 @@ def smoke_protocols(binary, env, *, source=None):
                     configurations[1]['outbounds'] = [{'type': 'routervpn-xray', 'tag': 'selected',
                                                       'mode': protocol, 'config_json': json.dumps(xray)}]
                 elif pq_case:
-                    server, xray = pq_smoke_configurations(xray_peer, env, protocol, target_host, target_port, upstream_port, proxy_port, cover_port)
+                    server, xray = pq_smoke_configurations(xray_peer, env, carrier, target_host, target_port, upstream_port, proxy_port, cover_port)
                     configurations = (server, configurations[1])
                     configurations[1]['outbounds'] = [{'type': 'routervpn-xray', 'tag': 'selected',
                                                       'mode': protocol, 'config_json': json.dumps(xray)}]
+                datagram_configuration = plugin_configuration = None
+                if composite:
+                    if datagram_target is None:
+                        datagram_target, datagram_worker, datagram_port = start_datagram_target()
+                    udp_port = port(socket.SOCK_DGRAM, address=target_host)
+                    udp_password = base64.b64encode(os.urandom(32)).decode('ascii')
+                    datagram_configuration = {
+                        'inbounds': [{'type': 'hysteria2', 'tag': 'datagram', 'listen': target_host, 'listen_port': udp_port,
+                            'users': [{'name': 'smoke', 'password': udp_password}],
+                            'obfs': {'type': 'salamander', 'password': udp_password},
+                            'tls': {'enabled': True, 'certificate_path': str(certificate), 'key_path': str(key)}}],
+                        'outbounds': [{'type': 'direct', 'tag': 'target'}],
+                        'route': {'rules': [
+                            {'inbound': ['datagram'], 'network': 'udp', 'ip_cidr': [target_host+'/32'],
+                             'port': [datagram_port], 'action': 'route', 'outbound': 'target'},
+                            {'action': 'reject'}]}}
+                    tcp_child = configurations[1]['outbounds'][0]
+                    tcp_child['tag'] = 'composite-tcp'
+                    if protocol == 'ss-v2ray':
+                        # Match the shipped SIP003 server: TLS/WebSocket with
+                        # its default MuxCool stream, then the actual SS2022 peer.
+                        plain_port = port()
+                        configurations[0]['inbounds'][0].update(listen_port=plain_port, network='tcp')
+                        ws_path = '/'+os.urandom(16).hex()
+                        trust = base64.b64encode(ssl.PEM_cert_to_DER_cert(certificate.read_text())).decode('ascii')
+                        tcp_child.update(server=target_host, network='tcp', plugin='v2ray-plugin',
+                            plugin_opts='tls;host=routervpn-smoke.invalid;path='+ws_path+';certRaw='+trust)
+                        plugin_configuration = {
+                            'inbounds': [{'listen': target_host, 'port': upstream_port, 'protocol': 'dokodemo-door',
+                                'settings': {'address': 'v1.mux.cool', 'network': 'tcp'},
+                                'streamSettings': {'network': 'ws', 'security': 'tls',
+                                    'wsSettings': {'path': ws_path},
+                                    'tlsSettings': {'certificates': [
+                                        {'certificateFile': str(certificate), 'keyFile': str(key)}]}}}],
+                            'outbounds': [{'protocol': 'freedom', 'tag': 'ss-peer',
+                                'settings': {'redirect': '127.0.0.1:'+str(plain_port), 'finalRules': [
+                                    {'action': 'allow', 'network': 'tcp', 'ip': ['127.0.0.1/32'], 'port': str(plain_port)},
+                                    {'action': 'block'}]}}]}
+                    udp_child = {'type': 'hysteria2', 'tag': 'composite-udp', 'server': target_host, 'server_port': udp_port,
+                        'password': udp_password, 'obfs': {'type': 'salamander', 'password': udp_password},
+                        'tls': {'enabled': True, 'server_name': 'routervpn-smoke.invalid', 'alpn': ['h3'],
+                            'certificate': certificate.read_text()}}
+                    configurations[1]['outbounds'] = [
+                        {'type': 'routervpn-composite', 'tag': 'selected', 'mode': protocol,
+                         'node_id': hashlib.sha256((protocol+password+str(upstream_port)).encode()).hexdigest(),
+                         'tcp': 'composite-tcp', 'udp': 'composite-udp'}, tcp_child, udp_child]
                 processes, logs, log_paths = [], [], []
-                cover_process, completed = None, False
+                cover_process = datagram_process = None
+                completed = False
                 started = time.monotonic()
                 phase, client_stage = 'startup', 'not_started'
                 failures = Counter()
@@ -1145,7 +1255,7 @@ def smoke_protocols(binary, env, *, source=None):
                 def launch(role, configuration):
                     config_path, log_path = work/(protocol+'-'+role+'.json'), work/(protocol+'-'+role+'.log')
                     passive = protocol == 'amneziawg' and role == 'server'
-                    reference = pq_case and role == 'server'
+                    reference = pq_case and role == 'server' or protocol == 'ss-v2ray' and role == 'plugin-server'
                     if not passive:
                         configuration['log'] = {'loglevel': 'error'} if reference else {'level': 'error', 'timestamp': False}
                     config_path.write_text(json.dumps(configuration), encoding='utf-8')
@@ -1153,7 +1263,10 @@ def smoke_protocols(binary, env, *, source=None):
                     log = log_path.open('wb'); logs.append(log); log_paths.append(log_path)
                     command = [str(awg_peer), str(config_path)] if passive else [str(xray_peer if reference else binary), 'run', '-c', str(config_path)]
                     process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE if passive else None, stdout=log, stderr=log)
-                    processes.append(process)
+                    if role.startswith('client'):
+                        processes.insert(1, process)
+                    else:
+                        processes.append(process)
                     if passive:
                         # Readiness is charged to the same startup budget.
                         ready(process, log_path, b'Passive AWG smoke peer ready', deadline)
@@ -1170,6 +1283,8 @@ def smoke_protocols(binary, env, *, source=None):
                         check_processes()
                         try:
                             exchange(proxy_port)
+                            if composite:
+                                exchange_datagram(proxy_port)
                             check_processes()
                             return
                         except (OSError, http.client.HTTPException):
@@ -1198,6 +1313,10 @@ def smoke_protocols(binary, env, *, source=None):
                         ready(cover_process, path, b'Native HTTP2 smoke cover ready', deadline)
                     for role, configuration in zip(('server', 'client'), configurations):
                         launch(role, configuration)
+                    if composite:
+                        datagram_process = launch('server-udp', datagram_configuration)
+                        if plugin_configuration is not None:
+                            launch('plugin-server', plugin_configuration)
                     phase = 'positive'
                     await_payload(deadline)
                     if pq_case:
@@ -1206,9 +1325,10 @@ def smoke_protocols(binary, env, *, source=None):
                         # and REALITY trust valid, ruling out a silent PQ bypass.
                         for credential in ('uuid', 'mlkem'):
                             phase = 'wrong_'+credential
-                            stop(processes[-1]); processes.pop()
+                            stop(processes[1]); processes.pop(1)
                             wrong = json.loads(json.dumps(configurations[1]))
-                            config = json.loads(wrong['outbounds'][0]['config_json'])
+                            wrong_xray = next(out for out in wrong['outbounds'] if out['type'] == 'routervpn-xray')
+                            config = json.loads(wrong_xray['config_json'])
                             user = config['outbounds'][0]['settings']['vnext'][0]['users'][0]
                             if credential == 'uuid':
                                 user['id'] = str(uuid.uuid4())
@@ -1217,7 +1337,7 @@ def smoke_protocols(binary, env, *, source=None):
                                 if encryption == user['encryption']:
                                     raise ValueError('Independent ML-KEM key generation repeated its credential')
                                 user['encryption'] = encryption
-                            wrong['outbounds'][0]['config_json'] = json.dumps(config)
+                            wrong_xray['config_json'] = json.dumps(config)
                             invalid = launch('client-invalid-'+credential, wrong)
                             deadline = time.monotonic()+15
                             while True:
@@ -1236,7 +1356,7 @@ def smoke_protocols(binary, env, *, source=None):
                             refused('with the wrong generated '+credential+' credential')
                             if any(process.poll() is not None for process in processes):
                                 raise RuntimeError('Native PQ peer exited instead of refusing its wrong credential')
-                        stop(processes[-1]); processes.pop()
+                        stop(processes[1]); processes.pop(1)
                         phase = 'restored_credential'
                         launch('client-restored', configurations[1])
                         await_payload(time.monotonic()+15)
@@ -1253,9 +1373,29 @@ def smoke_protocols(binary, env, *, source=None):
                     refused('after its selected upstream stopped')
                     if processes[1].poll() is not None:
                         raise RuntimeError('Native client exited during upstream failure')
+                    if composite:
+                        # Fresh UDP remains owned by the original HY2 lane while
+                        # a stopped TCP peer cannot fall through to that lane.
+                        exchange_datagram(proxy_port)
+                        if datagram_process.poll() is not None or processes[1].poll() is not None:
+                            raise RuntimeError('Native composite lost its live UDP or client owner')
+                        phase = 'stopped_udp_lane'
+                        stop(datagram_process)
+                        try:
+                            exchange_datagram(proxy_port)
+                        except OSError:
+                            pass
+                        else:
+                            raise RuntimeError('Native composite accepted UDP after its HY2 peer stopped')
+                        if processes[1].poll() is not None:
+                            raise RuntimeError('Native composite client exited during UDP failure')
                     phase = 'direct_control'
                     exchange()
+                    if composite:
+                        exchange_datagram()
                     detail = '; wrong UUID and independent ML-KEM credential refused; stopped destination refused' if pq_case else ''
+                    if composite:
+                        detail += '; authenticated UDP passed; TCP loss preserved UDP; both stopped lanes refused with direct targets alive'
                     print('Native protocol traffic: '+protocol+' HTTPS payload passed; stopped upstream refused; direct control alive'+detail, flush=True)
                     completed = True
                 except Exception:
@@ -1264,7 +1404,7 @@ def smoke_protocols(binary, env, *, source=None):
                                   'positive_failures_by_stage': failures,
                                   'recent_target_events_ms': [(round((when-started)*1000), event)
                                                               for when, event in target_events.copy() if when >= started],
-                                  'peer_kind': 'passive-awg' if protocol == 'amneziawg' else 'pinned-xray' if pq_case else 'project-native'}
+                                  'peer_kind': 'passive-awg' if protocol == 'amneziawg' else 'pinned-xray+project-native' if protocol == 'ss-v2ray' else 'pinned-xray' if pq_case else 'project-native'}
                     print('Native protocol traffic diagnostic: '+json.dumps(diagnostic, sort_keys=True), file=sys.stderr)
                     for path in log_paths:
                         if path.exists():
@@ -1280,8 +1420,12 @@ def smoke_protocols(binary, env, *, source=None):
                         for log in logs:
                             log.close()
         finally:
-            if target is not None:
-                close_target(target, worker)
+            try:
+                if target is not None:
+                    close_target(target, worker)
+            finally:
+                if datagram_target is not None:
+                    close_target(datagram_target, datagram_worker)
 
 
 def build(target, destination, *, source=None, xray=None, pq=None, cache=None, tor_compiled=None, dnssec_compiled=None):
@@ -1803,7 +1947,19 @@ rv_android_check_ready() {
         positive=self.find(resource='android:id/button1',root=root)
         if positive is not None:
             words=' '.join(n.get('text','') for n in root.iter('node'))
-            if 'Block connections without VPN' not in words and 'Always-on VPN' not in words:
+            recognized='Block connections without VPN' in words or 'Always-on VPN' in words
+            if not recognized and label=='Block connections without VPN' and wanted is True:
+                title=self.find(resource='com.android.settings:id/alertTitle',root=root)
+                message=self.find(resource='android:id/message',root=root)
+                cancel=self.find(resource='android:id/button2',root=root)
+                recognized=(all(n is not None and n.get('package')=='com.android.settings'
+                                for n in (label_node,matches[0],title,message,positive,cancel)) and
+                            title.get('text')=='Require VPN connection?' and
+                            message.get('text')=="When this setting is on, you won't have an internet connection until the VPN successfully connects" and
+                            positive.get('text')=='Turn on' and cancel.get('text')=='Cancel' and
+                            all(n.get('class')=='android.widget.Button' and n.get('clickable')=='true'
+                                for n in (positive,cancel)))
+            if not recognized:
                 raise ValueError('Unexpected Android VPN policy confirmation')
             self.tap_node(positive)
 

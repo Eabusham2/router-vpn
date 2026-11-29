@@ -58,11 +58,11 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/inputs.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_inputs_test.go",
-    "sha256": "59bc05c237383b032e6cd5cff028c1e3b5472cbbcfa076178a618c93805c91f4"
+    "sha256": "44ed458f6dd7a17f7e070db0e80625fc023838cf137656b6d1c7991d3f2a4dba"
   },
   "mobile/qualification/compact/driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_test.go",
-    "sha256": "e146d9980a1d453334913504756f476ea90b5365be33892e89efc4cceeac4311"
+    "sha256": "264971ac3a9466953fa24359d952cfcc5112a0d8c194c77b3a7bb49444366775"
   },
   "mobile/qualification/compact/capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_append.go",
@@ -70,7 +70,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/observer.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_observer.go",
-    "sha256": "c6187f188dc4e4740bcac5b8f405661d3dadc6d8c0b7e9b7cff7b31be082340d"
+    "sha256": "fa03c9067702723041c2b221d0368c481fb81e111fb78408c1fe3d6fa855d096"
   },
   "mobile/qualification/compact/packet_peer.go.tmpl": {
     "target": "protocol/routervpnamnezia/qualification_peer_linux.go",

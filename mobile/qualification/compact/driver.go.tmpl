@@ -744,11 +744,12 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			finish()
 			return nil, err
 		}
-		request, err := compactNonce()
-		if err != nil {
+		nonce, err := compactNonce()
+		if err != nil || len(nonce) != 64 {
 			finish()
-			return nil, err
+			return nil, errors.Join(err, compactNativeError)
 		}
+		request := nonce[:32]
 		if err = service.StartContext(operation, request, candidate.id); err != nil {
 			finish()
 			return nil, err

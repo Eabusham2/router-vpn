@@ -349,7 +349,7 @@ func exchangeDesktopNodeChainOperation(parent context.Context, launch *desktopNo
 			return nil, err
 		}
 		var result desktopNodeChainMeasurementResult
-		if decodePrivateControlJSONBounded(raw, &result, resultLimit) != nil || target == nil && responseSamples == 0 && !desktopNodeChainOrdinaryResultShape(raw) || responseSamples != 0 && !desktopNodeChainResponseResultShape(raw) {
+		if decodePrivateControlJSONBounded(raw, &result, resultLimit) != nil {
 			return nil, errors.New("ordered measurement malformed result")
 		}
 		if result.Request != request.Request {
@@ -357,6 +357,11 @@ func exchangeDesktopNodeChainOperation(parent context.Context, launch *desktopNo
 				return nil, nil
 			}
 			return nil, errors.New("ordered measurement foreign result")
+		}
+		// The native mailbox retains the last completed operation until this
+		// request publishes. Its valid result may use a different operation shape.
+		if target == nil && responseSamples == 0 && !desktopNodeChainOrdinaryResultShape(raw) || responseSamples != 0 && !desktopNodeChainResponseResultShape(raw) {
+			return nil, errors.New("ordered measurement malformed result")
 		}
 		if result.desktopNodeChainMeasurementRequest != request || result.CompletedAt < started-1 || result.CompletedAt > time.Now().Add(time.Second).UnixMilli() || result.Status.Request != request.Request || !result.Status.Complete || !result.Status.Drained {
 			return nil, errors.New("ordered measurement result changed its captured owner")

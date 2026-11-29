@@ -313,8 +313,8 @@ func newContextWithPublicPositions(ctx context.Context, engine Engine, hops []Ho
 }
 
 // NewExtendedPairedLocalContext admits every original private prefix only for
-// the caller's separately qualified Local WG chain. All roles and position
-// tags, captured proof IDs and private API destinations remain mandatory.
+// the caller's separately captured complete paired Local chain. All roles and
+// position tags, captured proof IDs and private API destinations stay mandatory.
 func NewExtendedPairedLocalContext(ctx context.Context, engine Engine, hops []Hop, depth int) (*Service, error) {
 	if depth != len(hops) || depth <= 8 || depth > PhysicalTraversalDepth {
 		return nil, errors.New("extended paired measurement lost its original depth")

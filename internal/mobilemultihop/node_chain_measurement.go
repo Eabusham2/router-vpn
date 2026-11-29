@@ -90,7 +90,13 @@ func (c *NodeChain) NewHopMeasurementContext(ctx context.Context, owner NodeChai
 	if c.hasImportedMiddle() {
 		return hopmeasure.NewOrderedImportedSSPrefixContext(ctx, engine, hops)
 	}
-	if depth := c.ExtendedPairedLocalNodeCount(); depth != 0 {
+	depth := c.ExtendedPairedLocalNodeCount()
+	if c.pairedHysteria != nil {
+		depth = c.PairedHysteriaLocalNodeCount()
+	} else if c.pairedProxyEntry != nil {
+		depth = c.PairedProxyEntryLocalNodeCount()
+	}
+	if depth > NodeChainMaximumNodes {
 		return hopmeasure.NewExtendedPairedLocalContext(ctx, engine, hops, depth)
 	}
 	return hopmeasure.NewOrderedContext(ctx, engine, hops)

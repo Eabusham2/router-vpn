@@ -177,9 +177,13 @@ func qualificationPacketObserveStream(e *nativePacketCandidate, lane, address st
 	defer o.Unlock()
 	r := o.byPacket[e]
 	if r != nil {
+		laneOK := lane == "append-private" || lane == "append-public"
+		if r.role == "connected-local" {
+			request, ok := e.request.(*NodeChainCandidatePacketRequest)
+			laneOK = ok && lane == "ordinary-private" && compactConnectedCandidateObservation(request)
+		}
 		r.bad = r.bad || r.packet != e || r.request != e.request || r.dialer != e.dialer || !r.factory ||
-			reflect.TypeOf(e.device) == nil || !reflect.TypeOf(e.device).Comparable() || r.device != e.device ||
-			lane != "append-private" && lane != "append-public"
+			reflect.TypeOf(e.device) == nil || !reflect.TypeOf(e.device).Comparable() || r.device != e.device || !laneOK
 	}
 	compactObserveStream(r, address, conn, err)
 }

@@ -93,14 +93,14 @@ func qCompactAssetMap(name string, body []byte) map[string]string {
 	return map[string]string{name: base64.StdEncoding.EncodeToString(body)}
 }
 
-func qCompactPacketAsset(private [32]byte, public, address, host string, port uint16, mtu int, awg map[string]string) (string, error) {
+func qCompactPacketAsset(private [32]byte, public, address, host, dns string, port uint16, mtu int, awg map[string]string) (string, error) {
 	if private == [32]byte{} || public == "" || !qCompactIPv4(address, true) ||
-		!qCompactIPv4(host, false) || port == 0 || mtu < 1280 || mtu > 9000 {
+		!qCompactIPv4(host, false) || !qCompactIPv4(dns, true) || port == 0 || mtu < 1280 || mtu > 9000 {
 		return "", errors.New("compact packet asset lost its actual peer inputs")
 	}
 	var body strings.Builder
-	fmt.Fprintf(&body, "[Interface]\nPrivateKey = %s\nAddress = %s/32\nMTU = %d\n",
-		base64.StdEncoding.EncodeToString(private[:]), address, mtu)
+	fmt.Fprintf(&body, "[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = %s\nMTU = %d\n",
+		base64.StdEncoding.EncodeToString(private[:]), address, dns, mtu)
 	if awg != nil {
 		order := []string{"jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4"}
 		if len(awg) != len(order) {
@@ -267,7 +267,7 @@ func qCompactBuildNodePair(s qCompactNodeSpec) (*qCompactNodePair, error) {
 		if lane == 1 {
 			private, identityPrivate = s.PacketKeys.Server, identityTriple.Server
 		}
-		wg, err := qCompactPacketAsset(identityPrivate, identityKeys.peer, address, s.PhysicalHost, identityPort, identityMTU, nil)
+		wg, err := qCompactPacketAsset(identityPrivate, identityKeys.peer, address, s.PhysicalHost, s.DNSHost, identityPort, identityMTU, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +276,7 @@ func qCompactBuildNodePair(s qCompactNodeSpec) (*qCompactNodePair, error) {
 		if s.Mode == "wg" {
 			selected = identity
 		} else if packet {
-			awg, err := qCompactPacketAsset(private, keys.peer, address, s.PhysicalHost, s.ListenPort, s.PacketMTU, s.AWG)
+			awg, err := qCompactPacketAsset(private, keys.peer, address, s.PhysicalHost, s.DNSHost, s.ListenPort, s.PacketMTU, s.AWG)
 			if err != nil {
 				return nil, err
 			}
