@@ -579,7 +579,7 @@ func routerVPNNodeFailure(phase string, cause error) error {
 	switch phase {
 	case "command", "configuration", "native-registry", "physical-admission",
 		"native-construction", "physical-preparation", "native-start", "physical-activation",
-		"retained-tun", "mtu-owner", "live-input", "readiness",
+		"retained-tun", "mtu-owner", "live-input", "readiness", "post-ready", "runtime-heartbeat",
 		"ready-admission", "ready-policy", "ready-binding", "ready-transfer",
 		"ready-dns", "ready-tun", "ready-cover", "ready-record", "ready-publish", "ready-currentness",
 		"native-retirement", "admission-retirement", "protection-retirement", "stopped-receipt":
@@ -1285,7 +1285,7 @@ func routerVPNRunNodeMTULoopWithCONNECT(parent, ctx context.Context, files *rout
 
 func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *routerVPNExternalFiles, instance *box.Box,
 	session, config string, physical *box.RouterVPNDesktopNodePhysical, current func(context.Context) error, ready func() error,
-	chain *routerVPNNodeChainRuntime, complete routerVPNNodeMTUComplete, prefix *routerVPNNodeCandidatePrefixRuntime) error {
+	chain *routerVPNNodeChainRuntime, complete routerVPNNodeMTUComplete, prefix *routerVPNNodeCandidatePrefixRuntime) (failure error) {
 	if parent == nil || ctx == nil || files == nil || instance == nil || current == nil || ready == nil {
 		return routerVPNExternalFailure
 	}
@@ -1394,6 +1394,13 @@ func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *rou
 	}
 	if err := ready(); err != nil {
 		return routerVPNNodeFailure("readiness", err)
+	}
+	if runtime.GOOS == "windows" {
+		defer func() {
+			if failure != nil {
+				failure = routerVPNNodeFailure("post-ready", failure)
+			}
+		}()
 	}
 	if err := openVPN.healthy(observe); err != nil {
 		return err
@@ -1530,7 +1537,7 @@ func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *rou
 				if parent.Err() != nil || ctx.Err() != nil && files.stopRequested(session, config) {
 					return nil
 				}
-				return routerVPNExternalFailure
+				return routerVPNNodeFailure("runtime-heartbeat", err)
 			}
 			owner.record = next
 			if err = files.publish("node-mtu-status.json", owner.record); err != nil {

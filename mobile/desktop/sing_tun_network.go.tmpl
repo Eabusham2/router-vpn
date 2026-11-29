@@ -211,6 +211,13 @@ func routervpnNetworkAddressRoute(receipt DesktopNetworkReceipt, object DesktopN
 		if err != nil || prefix.Addr().BitLen() != address.Addr().BitLen() {
 			continue
 		}
+		// Windows derives these two on-link IPv4 routes from this adapter's
+		// configured address. They are not explicit route-list additions.
+		if receipt.TargetOS == "windows" && receipt.Index != 0 && receipt.LUID != 0 &&
+			object.Family == 4 && address.Addr().Is4() &&
+			(prefix.String() == "224.0.0.0/4" || prefix.String() == "255.255.255.255/32") {
+			return true
+		}
 		if prefix == address.Masked() || prefix.Bits() == prefix.Addr().BitLen() && prefix.Addr() == address.Addr() {
 			return true
 		}

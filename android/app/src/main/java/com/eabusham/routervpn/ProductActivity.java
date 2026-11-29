@@ -333,17 +333,27 @@ public final class ProductActivity extends Activity {
                 stage="physical-control";if(!noOwnedVPN())throw new IllegalStateException("A VPN existed before the original App attempt.");
                 beforeNetwork=physicalSnapshot();requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
                 publish("armed",new JSONObject().put("physical_control",true).put("physical_network_sha256",sha(beforeNetwork.getBytes(StandardCharsets.UTF_8))));
-                stage="strict-refusal";
-                await(()->{JSONObject value=attempt(0);return failures>0&&value!=null&&value.getBoolean("joined")&&service.allJoined();});
-                requireSource();JSONObject refused=attempt(0);
+                stage="strict-service-join";
+                await(()->{
+                    stage="strict-service-join";JSONObject value=attempt(0);
+                    if(!(failures>0&&value!=null&&value.getBoolean("joined")&&service.allJoined()))return false;
+                    // Service joins precede Android's asynchronous Network retirement.
+                    stage="strict-vpn-retirement";return noOwnedVPN();
+                });
+                stage="strict-source";requireSource();JSONObject refused=attempt(0);
+                stage="strict-admission";
                 if(connectClicks!=1||disconnectClicks!=0||!refused.getBoolean("strict_marker")||!refused.getBoolean("strict_refused")
                         ||refused.getBoolean("native_created")||refused.getBoolean("tun_created")||refused.getBoolean("ready")
                         ||!refused.getBoolean("admission_created")||!refused.getBoolean("admission_policy_read")
                         ||!refused.getBoolean("admission_closed")
-                        ||refused.getBoolean("admission_always_on")&&refused.getBoolean("admission_lockdown")
-                        ||VpnService.prepare(activity)!=null||!noOwnedVPN())throw new IllegalStateException("Strict mode did not retire its unread admission before native startup.");
-                requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
-                publish("strict-refused",new JSONObject().put("service",service.snapshot()).put("physical_control",true));
+                        ||refused.getBoolean("admission_always_on")&&refused.getBoolean("admission_lockdown"))
+                    throw new IllegalStateException("Strict mode did not retire its unread admission before native startup.");
+                stage="strict-consent";
+                if(VpnService.prepare(activity)!=null)throw new IllegalStateException("The original VPN consent was not retained.");
+                stage="strict-vpn-retirement";
+                if(!noOwnedVPN())throw new IllegalStateException("The original VPN Network has not retired.");
+                stage="strict-control";requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
+                stage="strict-publication";publish("strict-refused",new JSONObject().put("service",service.snapshot()).put("physical_control",true));
                 stage="connected";
                 await(()->{AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(activity);JSONObject value=attempt(1);
                     return successes>0&&home.connected&&"passed".equals(home.pathProof)&&value!=null&&value.getBoolean("ready")&&value.getBoolean("start_returned");});
@@ -392,7 +402,7 @@ public final class ProductActivity extends Activity {
             workerJoined=!worker.isAlive()&&workerComplete;
             try {
                 long end=android.os.SystemClock.elapsedRealtime()+20_000;
-                while(!service.allJoined()&&android.os.SystemClock.elapsedRealtime()<end)Thread.sleep(50);
+                while((!service.allJoined()||!noOwnedVPN())&&android.os.SystemClock.elapsedRealtime()<end)Thread.sleep(50);
                 synchronized(socketLock){cleanup=!retirementError&&workerJoined&&activeSocket==null&&service.allJoined()&&noOwnedVPN();}
             }catch(Throwable failed){if(failureStage.isEmpty())failureStage="original-owner-cleanup";}
             try {
