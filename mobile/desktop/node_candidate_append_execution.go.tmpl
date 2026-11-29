@@ -113,6 +113,22 @@ func (m *routerVPNNodeCandidatePrefixOwner) AppendExecutionEngineContext(ctx con
 	}
 	return engine, nil
 }
+
+func (m *routerVPNNodeCandidatePrefixOwner) ObserveAppendExecutionContext(ctx context.Context, prep *mobilemultihop.NodeChainCandidatePreparation) (mobilemultihop.NodeChainCandidateAppendExecutionEngine, mobilemultihop.NodeChainIdentity, error) {
+	engine, err := m.AppendExecutionEngineContext(ctx, prep)
+	if err != nil {
+		return nil, mobilemultihop.NodeChainIdentity{}, err
+	}
+	state := m.state
+	if m.owner.nativeCurrent(ctx, state) != nil || any(state.engine) != any(engine) {
+		return nil, mobilemultihop.NodeChainIdentity{}, routerVPNExternalFailure
+	}
+	identity, err := engine.ObservePreparationContext(ctx)
+	if err != nil || m.state != state || m.owner.nativeCurrent(ctx, state) != nil || any(state.engine) != any(engine) {
+		return nil, mobilemultihop.NodeChainIdentity{}, errors.Join(err, routerVPNExternalFailure)
+	}
+	return engine, identity, ctx.Err()
+}
 func (owner *routerVPNNodeCandidatePrefixRuntime) publishAppendExecutionReady(ctx context.Context, state *routerVPNNodeCandidatePrefixState, local mobilemultihop.DesktopNodeCandidatePreparationReadyRecord) error {
 	if state == nil || state.execution == nil || owner.executionPolicy == nil || owner.state.Load() != state {
 		return routerVPNExternalFailure

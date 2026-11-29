@@ -521,7 +521,30 @@ func (s *CandidateService) StatusJSON() string {
 }
 func (s *CandidateService) StatusContextJSON(ctx context.Context) string {
 	status := CandidateStatus{Schema: 1, Measurement: s.measurement(), PrefixPosition: s.prefix.Position, PrefixID: s.prefix.ID, CaptureSHA256: s.prefix.CaptureSHA256}
-	_ = json.Unmarshal([]byte(s.service.StatusContextJSON(ctx)), &status.Status)
+	// A candidate publishes no partial score. Its original worker already
+	// observes the source and native owner around every sample; progress reads
+	// must not queue extra remote checks ahead of that bounded worker. This
+	// snapshot grants only progress, never a result, completion or joined drain.
+	// Once the worker can publish anything, use the normal fresh observation.
+	progress := false
+	s.service.mu.Lock()
+	if !s.service.closed && s.service.pending == nil && s.service.done != nil &&
+		!s.service.state.Complete && s.service.state.Failure == "" && len(s.service.state.Results) == 0 {
+		select {
+		case <-s.service.done:
+		default:
+			status.Status = s.service.state
+			status.Complete, status.Drained, status.Results = false, false, []Result{}
+			if ctx == nil || ctx.Err() != nil {
+				status.Stage = "observing"
+			}
+			progress = true
+		}
+	}
+	s.service.mu.Unlock()
+	if !progress {
+		_ = json.Unmarshal([]byte(s.service.StatusContextJSON(ctx)), &status.Status)
+	}
 	s.service.mu.Lock()
 	completion := s.completion
 	current := status.Request == s.service.state.Request

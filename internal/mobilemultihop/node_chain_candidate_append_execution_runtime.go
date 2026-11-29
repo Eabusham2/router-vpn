@@ -23,6 +23,14 @@ type NodeChainCandidateAppendExecutionEngine interface {
 	ObservePreparationContext(context.Context) (NodeChainIdentity, error)
 	DialAppendExecutionContext(context.Context, *NodeChainCandidateAppendExecutionDialRequest) (net.Conn, error)
 }
+
+// An original owner can return its retained engine and that engine's fresh
+// identity together. It must check its same native state and engine before and
+// after the complete observation, including closed application/DNS ingress.
+// This result is consumed by this call only; it carries no prior observation.
+type NodeChainCandidateAppendExecutionObserver interface {
+	ObserveAppendExecutionContext(context.Context, *NodeChainCandidatePreparation) (NodeChainCandidateAppendExecutionEngine, NodeChainIdentity, error)
+}
 type NodeChainCandidateAppendExecutionDialRequest struct {
 	self         *NodeChainCandidateAppendExecutionDialRequest
 	runtime      *NodeChainCandidateAppendExecutionRuntime
@@ -146,21 +154,36 @@ func (r *NodeChainCandidateAppendExecutionRuntime) nativeCurrent(ctx context.Con
 	if !alive || engine == nil || !reflect.TypeOf(engine).Comparable() {
 		return errNodeChainAppendExecution
 	}
-	actual, err := r.owner.AppendExecutionEngineContext(ctx, r.preparation.original)
-	if err != nil || actual != engine {
-		return errors.Join(err, errNodeChainAppendExecution)
-	}
-	observed, err := engine.ObservePreparationContext(ctx)
-	if err != nil || observed != identity {
-		return errors.Join(err, errNodeChainAppendExecution)
-	}
-	if !retirement {
-		observed, err = r.owner.ObservePreparationContext(ctx)
+	if observer, ok := r.owner.(NodeChainCandidateAppendExecutionObserver); ok && !retirement {
+		actual, observed, err := observer.ObserveAppendExecutionContext(ctx, r.preparation.original)
+		if err != nil || actual != engine || observed != identity {
+			return errors.Join(err, errNodeChainAppendExecution)
+		}
+	} else {
+		actual, err := r.owner.AppendExecutionEngineContext(ctx, r.preparation.original)
+		if err != nil || actual != engine {
+			return errors.Join(err, errNodeChainAppendExecution)
+		}
+		observed, err := engine.ObservePreparationContext(ctx)
 		if err != nil || observed != identity {
 			return errors.Join(err, errNodeChainAppendExecution)
 		}
+		if !retirement {
+			observed, err = r.owner.ObservePreparationContext(ctx)
+			if err != nil || observed != identity {
+				return errors.Join(err, errNodeChainAppendExecution)
+			}
+		}
 	}
 	if identity.SourceSHA256 != r.preparation.original.sourceSHA || identity.ConfigSHA256 != r.preparation.original.configSHA {
+		return errNodeChainAppendExecution
+	}
+	if err := externalObservationLock(ctx, &r.mu); err != nil {
+		return err
+	}
+	alive = r.engine == engine && r.identity == identity && r.started && !r.closed && (retirement || !r.retired && r.lifetime != nil && r.lifetime.Err() == nil)
+	r.mu.Unlock()
+	if !alive {
 		return errNodeChainAppendExecution
 	}
 	return ctx.Err()
@@ -342,6 +365,22 @@ func (r *NodeChainCandidateAppendExecutionRuntime) HealthyContext(ctx context.Co
 	return ctx.Err()
 }
 func (r *NodeChainCandidateAppendExecutionRuntime) VerifyMeasurement(ctx context.Context) error {
+	if r == nil || ctx == nil {
+		return errNodeChainAppendExecution
+	}
+	if err := externalObservationLock(ctx, &r.mu); err != nil {
+		return err
+	}
+	active := r.active
+	r.mu.Unlock()
+	if active != nil {
+		if active.runtime != r {
+			return errNodeChainAppendExecution
+		}
+		// The original run freshly checks this runtime, Local inventory and
+		// remote owner under its gate. Do that complete traversal once.
+		return active.verify(ctx)
+	}
 	if err := r.HealthyContext(ctx); err != nil {
 		return err
 	}
@@ -349,7 +388,7 @@ func (r *NodeChainCandidateAppendExecutionRuntime) VerifyMeasurement(ctx context
 		return err
 	}
 	r.mu.Lock()
-	active := r.active
+	active = r.active
 	r.mu.Unlock()
 	if active != nil {
 		return active.verify(ctx)

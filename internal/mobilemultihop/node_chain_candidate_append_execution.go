@@ -407,43 +407,43 @@ func (p *NodeChainCandidateAppendExecutionPreparation) Source() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.Source()
+	return p.policy.source
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) SourceSHA256() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.SourceSHA256()
+	return p.policy.sourceSHA
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) LocalSource() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.LocalSource()
+	return p.policy.record.LocalSource
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) OriginalSourceSHA256() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.OriginalSourceSHA256()
+	return p.original.appendSource.sourceSHA
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) Config() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.Config()
+	return p.original.config
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) ConfigSHA256() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.ConfigSHA256()
+	return p.original.configSHA
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) Metadata() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.Metadata()
+	return p.policy.metadata
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) MetadataPage(offset int32) string {
 	if offset != 0 {
@@ -455,37 +455,37 @@ func (p *NodeChainCandidateAppendExecutionPreparation) AppendSourceMetadata() st
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.AppendSourceMetadata()
+	return p.original.AppendSourceMetadata()
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) CandidateMode() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.CandidateMode()
+	return p.original.candidates.responseMode
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) CandidateKind() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.CandidateKind()
+	return "router-vpn"
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) CandidateMeasurement() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.CandidateMeasurement()
+	return hopmeasure.CandidatePrivateResponseMeasurement
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) AppendPosition() int {
 	if p.validate() != nil {
 		return -1
 	}
-	return p.policy.AppendPosition()
+	return len(p.policy.localMembers)
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) Execution() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return p.policy.Execution()
+	return p.policy.record.Execution
 }
 
 func (p *NodeChainCandidateAppendExecutionPreparation) CandidateInputFitsSource(input string) bool {

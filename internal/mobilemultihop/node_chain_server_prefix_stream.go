@@ -29,17 +29,8 @@ func nodeChainPrefixLocalSchema(nodes []*NodeProfile) (int, error) {
 }
 
 func nodeChainPrefixCapturedMember(node *NodeProfile, identity string, position, schema int) (multihoprelay.NodeChainPrefixMember, error) {
-	if schema == 7 {
-		if position == 0 {
-			return nodeChainPrefixProxyEntryMember(node, identity)
-		}
-		if node == nil || !nodeChainAppendProxyMode(node.mode) {
-			return multihoprelay.NodeChainPrefixMember{}, errNodeChainAppendExecution
-		}
-		if node.mode == "hysteria2" {
-			return nodeChainPrefixHysteriaMember(node, identity, position)
-		}
-		return nodeChainPrefixCapturedMember(node, identity, position, 2)
+	if schema == 7 && position == 0 {
+		return nodeChainPrefixProxyEntryMember(node, identity)
 	}
 	if node == nil || validateNodeChainIdentity(identity, node) != nil {
 		return multihoprelay.NodeChainPrefixMember{}, errNodeChainAppendExecution
@@ -47,11 +38,11 @@ func nodeChainPrefixCapturedMember(node *NodeProfile, identity string, position,
 	if NodeChainPrefixMode(node.mode) {
 		return nodeChainPrefixPacketMember(node, position)
 	}
-	if (schema == 5 || schema == 6) && node.mode == "hysteria2" {
+	if (schema == 5 || schema == 6 || schema == 7) && node.mode == "hysteria2" {
 		return nodeChainPrefixHysteriaMember(node, identity, position)
 	}
 	closure, err := nodeMultihopPredecessor(node)
-	if schema != 2 && schema != 4 && schema != 5 && schema != 6 || position < 1 || node.mode != "shadowsocks" || err != nil || !packetPairLayerOff(node) ||
+	if schema != 2 && schema != 4 && schema != 5 && schema != 6 && schema != 7 || position < 1 || node.mode != "shadowsocks" || err != nil || !packetPairLayerOff(node) ||
 		node.validateNodeDesktopCapture() != nil || !nodeChainCapturedSSClosure(closure) {
 		return multihoprelay.NodeChainPrefixMember{}, errNodeChainAppendExecution
 	}

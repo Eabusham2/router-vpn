@@ -157,9 +157,18 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         boolean strictMarker, strictRefused, ready, finished, closeFailed;
         boolean serverServiceClosed, serverClosed, descriptorClosed, alwaysOn, lockdown;
         String tunConfiguration;
+        String startupPhase="queued", startupFailurePhase="", startupFailureClass="";
+        boolean startupCancelled;
         long stopCommand, acknowledged;
         QualificationAttempt(LayeredVpnService host, long generation, String session, String mode) {
             this.host=host; this.generation=generation; this.session=session; this.mode=mode;
+        }
+        synchronized void phase(String value) { startupPhase=value; }
+        synchronized void failed(Throwable error, boolean cancelled) {
+            startupFailurePhase=startupPhase;
+            String name=error.getClass().getSimpleName();
+            startupFailureClass=name.matches("[A-Za-z0-9_$]{1,80}")?name:"Exception";
+            startupCancelled=cancelled;
         }
         synchronized void server(CommandServer value) {
             if (server != null && server != value) closeFailed=true;
@@ -205,6 +214,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                     && nativeClosed && fdClosed && admissionRetired && host.lockdownAdmissionDescriptor==null && !closeFailed
                     && !new File(new File(host.getFilesDir(), "layered-sessions"), session).exists();
                 return new org.json.JSONObject().put("generation", generation).put("mode", mode)
+                    .put("startup_phase",startupPhase).put("startup_failure_phase",startupFailurePhase)
+                    .put("startup_failure_class",startupFailureClass).put("startup_cancelled",startupCancelled)
                     .put("strict_marker", strictMarker).put("strict_refused", strictRefused)
                     .put("ready", ready).put("always_on", alwaysOn).put("lockdown", lockdown)
                     .put("start_returned", finished).put("native_created", server!=null)
@@ -1337,6 +1348,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     private String activeMode = "";
     private String activeConfig = "";
     private volatile String state = "DOWN";
+    private volatile NativeSingBoxController.SessionInfo stateOwner;
     private volatile boolean explicitStop;
 
     private ConnectivityManager connectivity;
@@ -1436,7 +1448,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         final QualificationAttempt attempt=observed==null?null:observed.start(this,generation,sessionId,modeId);
         qualificationAttempt=attempt;
         executor.execute(() -> {
-            try { startLayered(sessionId, modeId, generation, maxOwner, homeSession, deviceMTU); }
+            try { startLayered(sessionId, modeId, generation, maxOwner, homeSession, deviceMTU, attempt); }
             finally { if(attempt!=null)synchronized(attempt){attempt.finished=true;} }
         });
         return Service.START_NOT_STICKY;
@@ -1453,7 +1465,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         }
     }
 
-    private void startLayered(String sessionId, String modeId, long generation, String maxOwner, String homeSession, String deviceMTUSource) {
+    private void startLayered(String sessionId, String modeId, long generation, String maxOwner, String homeSession, String deviceMTUSource, QualificationAttempt observedStart) {
         TorCompareTrial comparison=torCompareTrial;
         if(comparison!=null&&!comparison.prepared.sessionId.equals(sessionId))comparison=null;
         final TorCompareTrial capturedComparison=comparison;
@@ -1461,9 +1473,13 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         synchronized (lock) {
             rejected=generation != lifecycle.get() || explicitStop || capturedComparison!=null&&(capturedComparison.cancelled||!capturedComparison.owner.current())
                     || "STARTING".equals(state) || "UP".equals(state) || torOwner || externalOwner || nodeChainSession != null;
-            if(!rejected)publish("STARTING", modeId, "");
+            if(!rejected){
+                stateOwner=new NativeSingBoxController.SessionInfo(sessionId,modeId);
+                publish("STARTING", modeId, "");
+            }
         }
         if(rejected){
+            if(observedStart!=null)observedStart.phase("rejected-before-start");
             AndroidMAXProfilePreparation.discardPrepared(sessionId,maxOwner);
             AndroidNodeChainSession chain = AndroidNodeChainSession.pending(sessionId);
             if (chain != null && nodeChainSession != chain) {
@@ -1478,6 +1494,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         AndroidNodeChainSession preparedChain = null;
         boolean executionAdopted=false;
         try {
+            if(observedStart!=null)observedStart.phase("launch-admission");
             AndroidDeviceMTU deviceMTU=AndroidDeviceMTU.fromLaunch(this,deviceMTUSource);
             if (VpnService.prepare(this) != null) throw new RevokedException("Android VPN permission is missing or was revoked.");
             if (!safeToken(sessionId) || !safeToken(modeId)) throw new IllegalArgumentException("Invalid layered session metadata.");
@@ -1541,6 +1558,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             setup.setFixAndroidStack(true);
             setup.setLogMaxLines(2000);
             setup.setDebug(false);
+            if(observedStart!=null)observedStart.phase("native-setup");
             Libbox.setup(setup);
             if (torMetadata != null) {
                 File noBackup = getNoBackupFilesDir().getCanonicalFile();
@@ -1655,24 +1673,29 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 else if(preparedChain!=null)executionNetwork=chainNetwork;
                 else if(preparedMAX!=null)executionNetwork=executionNetworkIdentity();
                 torOwner = torMetadata != null;
+                if(observedStart!=null)observedStart.phase("physical-network");
                 initialPhysicalNetwork=connectivity.getActiveNetwork();
                 NetworkCapabilities initialCapabilities=initialPhysicalNetwork==null?null:connectivity.getNetworkCapabilities(initialPhysicalNetwork);
                 if(initialCapabilities==null||initialCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
                     throw new IllegalStateException("The native transport requires its original physical default before VPN admission.");
+                if(observedStart!=null)observedStart.phase("lockdown-admission");
                 openLockdownAdmission(generation);
                 startLayerRelay = AndroidStartLayerRelay.prepareIfConfigured(this, session, message -> executor.execute(() -> {
                     if (!explicitStop && activeSession == session) shutdownRetainingOwner("FAILED", message);
                 }));
                 if(startLayerRelay!=null)startLayerRelay.start();
+                if(observedStart!=null)observedStart.phase("native-create");
                 commandServer = preparedChain==null?new CommandServer(this, this):preparedChain.newCommandServer(this,this);
                 if(qualificationAttempt!=null)qualificationAttempt.server(commandServer);
                 if (preparedChain != null) preparedChain.bindNative(commandServer);
                 commandServer.start();
+                if(observedStart!=null)observedStart.phase("native-start");
                 commandServer.startOrReloadService(config, new OverrideOptions());
                 if (tunDescriptor == null || tunDescriptor.getFileDescriptor() == null || !tunDescriptor.getFileDescriptor().valid()) {
                     throw new IllegalStateException("sing-box started without establishing an Android VPN TUN.");
                 }
             }
+            if(observedStart!=null)observedStart.phase("native-post-start");
             io.nekohasekai.libbox.RouterMultihop ownedExecution=executionController;
             CommandServer ownedServer=commandServer;
             if (preparedChain != null) {
@@ -1766,15 +1789,18 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                         ||torSession!=null&&!torSession.healthy()||externalSession!=null&&!externalSession.healthy()||maxSession!=null&&!maxSession.current(true))throw new IllegalStateException("VPN ownership changed during path proof.");
                 performanceActive = performanceServices > 0 && (nodeChainSession==null||nodeChainSession.candidatePrefix==null);
                 executionProved=true;publish("UP",modeId,"");qualificationReady();
+                if(observedStart!=null)observedStart.phase("native-up");
             }
             if(capturedComparison!=null)capturedComparison.finished(true,"");
             if (performanceActive) executionHandler.post(performanceWatch);
             updateForeground(preparedChain!=null&&preparedChain.candidatePrefix!=null?"Testing candidates through the saved packet prefix; application and DNS traffic remain closed.":"Layered VPN active: " + modeId);
         } catch (RevokedException revoked) {
+            if(observedStart!=null)observedStart.failed(revoked,generation!=lifecycle.get()||explicitStop);
             Log.w(TAG, revoked.getMessage());
             if(capturedComparison!=null)capturedComparison.finished(false,revoked.getMessage());
             shutdownRetainingOwner("REVOKED", revoked.getMessage());
         } catch (Throwable error) {
+            if(observedStart!=null)observedStart.failed(error,generation!=lifecycle.get()||explicitStop);
             Log.e(TAG, "Layered VPN start failed", error);
             if(capturedComparison!=null)capturedComparison.finished(false,safeMessage(error));
             shutdownRetainingOwner("FAILED", safeMessage(error));
@@ -2253,9 +2279,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         // with service replacement. No native work or Home callbacks run here.
         synchronized (PUBLICATION_LOCK) {
             if (currentService.get() != this) return;
+            NativeSingBoxController.SessionInfo owner=stateOwner;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                     .putString(STATE_KEY, newState)
                     .putString(MODE_KEY, mode == null ? "" : mode)
+                    .putString(NativeSingBoxController.SESSION_KEY, owner==null?"":owner.sessionId)
+                    .putString(NativeSingBoxController.SESSION_MODE_KEY, owner==null?"":owner.modeId)
                     .putString(ERROR_KEY, error == null ? "" : error)
                     .apply();
         }

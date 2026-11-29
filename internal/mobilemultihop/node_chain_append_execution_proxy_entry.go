@@ -6,22 +6,23 @@ import (
 	"router-vpn/internal/multihoprelay"
 )
 
-// Family 7 is a co-located paired SS or HY2 entry followed by paired SS/HY2.
-// Its next candidate is SS or independently paired HY2; packet members and
-// candidates remain outside this packetless source family.
+// Family 7 is a co-located paired SS or HY2 entry followed by captured paired
+// packet or proxy members. A packet NEXT retains its independent Local/Server
+// pair and may become a genuine retained packet member in the next round.
 // The original Local schema-3 capture owns the real TCP/UDP or QUIC entry.
 // Its companion identifies the node but is never an active packet pin.
 func nodeChainPrefixProxyEntrySchemas(nodes []*NodeProfile, nextMode string) (int, int, error) {
-	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || nextMode != "shadowsocks" && nextMode != "hysteria2" {
+	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || !NodeChainCandidateAppendNextMode(nextMode) {
 		return 0, 0, errNodeChainAppendExecution
 	}
-	for _, node := range nodes {
-		if node == nil || !nodeChainAppendProxyMode(node.mode) ||
+	for position, node := range nodes {
+		if node == nil || !nodeChainAppendProxyMode(node.mode) && (position == 0 || !NodeChainPrefixMode(node.mode)) ||
 			!packetPairLayerOff(node) || node.validateNodeDesktopCapture() != nil {
 			return 0, 0, errNodeChainAppendExecution
 		}
 		closure, err := nodeMultihopPredecessor(node)
-		if err != nil || node.mode == "shadowsocks" && !nodeChainCapturedSSClosure(closure) ||
+		if err != nil || NodeChainPrefixMode(node.mode) && !nodeChainFinalClosure(node, closure) ||
+			node.mode == "shadowsocks" && !nodeChainCapturedSSClosure(closure) ||
 			node.mode == "hysteria2" && !nodeChainCapturedHysteriaClosure(node, closure) {
 			return 0, 0, errNodeChainAppendExecution
 		}

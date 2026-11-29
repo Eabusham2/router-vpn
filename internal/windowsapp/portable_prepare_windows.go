@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 	"unsafe"
 
@@ -200,6 +201,33 @@ func portablePrivateDirectory(api *portableNativeAPI, path, desktop string) (_ *
 		return nil, fmt.Errorf("create captured Portable directory: %w", callErr)
 	}
 	file, err := portableOpenExisting(path, true, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+	if errors.Is(err, syscall.Errno(32) /* ERROR_SHARING_VIOLATION */) {
+		// Windows retains its current directory without delete sharing. The
+		// original launcher may start inside Data, so MAXIMUM_ALLOWED would
+		// conflict with its own working-directory handle. Retain an already
+		// prepared object using only read/control rights, still denying rename.
+		// No ACL repair is permitted through this read-only admission path.
+		file, err = portableOpenExistingAccess(path, true, 0x00020000|0x80|syscall.FILE_LIST_DIRECTORY,
+			syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+		if err != nil {
+			return nil, err
+		}
+		current, err := portableInspectSecurity(api, file)
+		if err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+		owner, _, grants, inspectErr := current.inspect()
+		_, _, expected, expectedErr := security.inspect()
+		if inspectErr != nil || expectedErr != nil || current.control&0x1000 == 0 ||
+			!portableTrustedPrincipal(owner, desktop) || !slices.Equal(grants, expected) {
+			return nil, errors.Join(inspectErr, expectedErr, current.close(), file.Close(),
+				errors.New("locked Portable directory is not its already prepared original private object"))
+		}
+		if err := current.close(); err != nil {
+			return nil, errors.Join(err, file.Close())
+		}
+		return file, nil
+	}
 	if err != nil {
 		return nil, err
 	}

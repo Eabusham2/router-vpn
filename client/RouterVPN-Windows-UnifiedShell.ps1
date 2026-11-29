@@ -665,12 +665,14 @@ function UnifiedConnect{
                     $Path='/api/connect-logical';$Body=@{mode=$ID;base=(BaseChoice)};$Timeout=180;$Label='Connecting…'
                 }
         }
+        # This callback uses only its response and the original script's Log.
+        # A dynamic-module closure would detach it from that function scope.
         $Success={param($R)
             if($null-ne$R.runtime_mode){Log ('Connected winner: '+[string]$R.runtime_mode)}
             elseif($null-ne$R.profile){Log ('External connected: '+[string]$R.profile.name)}
             elseif($null-ne$R.entry_id){Log ("Multihop connected entry=$($R.entry_id) exit=$($R.exit_id)")}
             else{Log 'Connection proved.'}
-        }.GetNewClosure()
+        }
         Write-RouterVPNDesktopConnectStage 'action-dispatch'
         [void](StartUnifiedApiAsync $Label $Path 'POST' $Body $Timeout $Success {param($E)Log ('Connect failed: '+$E)} $null)
     }catch{Log ('Connect failed: '+$_.Exception.Message);RefreshProduct}
@@ -1342,7 +1344,7 @@ $DnsButton.Add_Click({if(UnifiedAsyncBusy){Log 'DNS Retest refused: another Rout
  Log ("External connect passed exact exit proof: "+($Result|ConvertTo-Json -Depth 6 -Compress))
 '@
     $legacyExternalNew = @'
- $Success={param($R)Log ("External connect passed exact exit proof: "+($R|ConvertTo-Json -Depth 6 -Compress))}.GetNewClosure()
+ $Success={param($R)Log ("External connect passed exact exit proof: "+($R|ConvertTo-Json -Depth 6 -Compress))}
  [void](StartUnifiedApiAsync 'Connecting external exit…' '/api/external-profile/connect' 'POST' $Body 180 $Success {param($E)Log ("External connect failed: $E")} $null)
 '@
     foreach($Pair in @(

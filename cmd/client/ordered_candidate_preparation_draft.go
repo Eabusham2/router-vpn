@@ -397,11 +397,8 @@ func (q *orderedCandidateAppendRequest) validate() error {
 		// This checks only public row order. The original captured source
 		// still proves every member is paired, literal, Off and current.
 		if q.Nodes[0].Mode == "shadowsocks" || q.Nodes[0].Mode == "hysteria2" {
-			if q.NextMode != "shadowsocks" && q.NextMode != "hysteria2" {
-				return bad
-			}
 			for _, node := range q.Nodes {
-				if node.Mode != "shadowsocks" && node.Mode != "hysteria2" {
+				if node.Mode != "shadowsocks" && node.Mode != "hysteria2" && !mobilemultihop.NodeChainPrefixMode(node.Mode) {
 					return bad
 				}
 			}

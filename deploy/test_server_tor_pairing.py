@@ -452,8 +452,9 @@ class PrefixCompilerReadback(unittest.TestCase):
             reference = dict(schema=1, entry_node_id=NODE, source_sha256=digest)
             return source, reference, json.dumps(dict(source_json=canonical, reference=reference)).encode()
 
+        modes = ('shadowsocks', 'hysteria2', 'wg', 'awg2-fast', 'awg2-strong')
         for entry in ('shadowsocks', 'hysteria2'):
-            for candidate in ('shadowsocks', 'hysteria2'):
+            for candidate in modes:
                 with self.subTest(entry=entry, candidate=candidate):
                     source, reference, raw = compiled(entry, candidate)
                     actual, body = PAIR.compiled_node_chain_prefix_catalog(raw, NODE, source)
@@ -467,13 +468,13 @@ class PrefixCompilerReadback(unittest.TestCase):
                     stale['reference']['source_sha256'] = '0' * 64
                     with self.assertRaises(ValueError):
                         PAIR.compiled_node_chain_prefix_catalog(json.dumps(stale).encode(), NODE)
-        for entry, candidate in (('wg', 'shadowsocks'), ('shadowsocks', 'wg'),
+        for entry, candidate in (('wg', 'shadowsocks'), ('shadowsocks', 'socks5'),
                                  ('socks5', 'hysteria2'), ('hysteria2', 'naive-h3')):
             _, _, raw = compiled(entry, candidate)
             with self.assertRaises(ValueError):
                 PAIR.compiled_node_chain_prefix_catalog(raw, NODE)
 
-        def prefix(entry_mode, retained_mode):
+        def prefix(entry_mode, retained_mode, candidate_mode='shadowsocks'):
             def member(position, mode, server=False):
                 key = lambda n: base64.b64encode(bytes([n]) * 32).decode()
                 digest = lambda label: hashlib.sha256(label.encode()).hexdigest()
@@ -484,38 +485,69 @@ class PrefixCompilerReadback(unittest.TestCase):
                              client_public_key='', server_public_key='',
                              transport_sha256=digest('transport-' + str(position)), companion_sha256=digest('companion-' + owner),
                              companion_client_public_key=key(position * 3 + (3 if server else 2)), companion_server_public_key=key(position * 3 + 1))
-                if mode == 'wg':
+                if mode in ('wg', 'awg2-fast', 'awg2-strong'):
                     for field in ('transport_sha256', 'companion_sha256', 'companion_client_public_key', 'companion_server_public_key'):
                         value.pop(field)
                     value['client_public_key'], value['server_public_key'] = key(position * 3 + (3 if server else 2)), key(position * 3 + 1)
                 return value
 
-            local = [member(0, entry_mode), member(1, retained_mode)]
+            local = [member(0, entry_mode)]
+            retained = []
+            if retained_mode is not None:
+                local.append(member(1, retained_mode))
+                retained.append(member(1, retained_mode, True))
             source = dict(kind='routervpn-server-node-chain-prefix-source', schema=7,
-                          local_prefix=local, entry_peer_addresses=['10.0.0.1'], nodes=['native-source'],
-                          identity_sources=['native-identity'], candidates=['native-candidate'],
+                          local_prefix=local, entry_peer_addresses=['10.0.0.1'], nodes=['native-source'] * len(retained),
+                          identity_sources=['native-identity'] * len(retained), candidates=['native-candidate'],
                           candidate_identity_sources=['native-candidate-identity'])
+            candidate = dict(profile_id='candidate', node_id='8' * 64, mode=candidate_mode,
+                             start_layer='off', source_sha256='9' * 64)
+            pair_name = None
+            if candidate_mode != 'shadowsocks':
+                pair = dict(position=len(local), profile_id=candidate['profile_id'], node_id=candidate['node_id'], mode=candidate_mode,
+                            local_source_sha256=candidate['source_sha256'], server_source_sha256='7' * 64, transport_sha256='5' * 64)
+                key = lambda n: base64.b64encode(bytes([n]) * 32).decode()
+                if candidate_mode == 'hysteria2':
+                    pair_name = 'hysteria_candidate_pairs'
+                    pair.update(local_companion_sha256='3' * 64, server_companion_sha256='4' * 64,
+                                local_companion_client_public_key=key(30), server_companion_client_public_key=key(31),
+                                companion_server_public_key=key(32))
+                else:
+                    pair_name = 'packet_candidate_pairs'
+                    pair.update(local_client_public_key=key(30), server_client_public_key=key(31), peer_public_key=key(32))
+                source[pair_name] = [pair]
             canonical = json.dumps(source, separators=(',', ':'))
             reference = dict(schema=7, purpose=PAIR.PREFIX_PURPOSE,
                              source_sha256=hashlib.sha256(b'routervpn-server-node-chain-prefix-source-v7\x00' + canonical.encode()).hexdigest(),
                              entry_node_id=NODE, local_prefix=local, entry_peer_addresses=source['entry_peer_addresses'],
-                             members=[member(1, retained_mode, True)],
-                             candidates=[dict(profile_id='candidate', node_id='8' * 64, mode='shadowsocks',
-                                              start_layer='off', source_sha256='9' * 64)])
+                             members=retained, candidates=[candidate])
+            if pair_name:
+                reference[pair_name] = source[pair_name]
             return source, reference, json.dumps(dict(source_json=canonical, reference=reference)).encode()
 
         for entry in ('shadowsocks', 'hysteria2'):
-            for retained in ('shadowsocks', 'hysteria2'):
-                source, reference, raw = prefix(entry, retained)
-                actual, body = PAIR.compiled_node_chain_prefix_source(raw, NODE, source)
-                self.assertEqual(actual, reference)
-                self.assertEqual(json.loads(body), source)
-                for field in ('transport_sha256', 'companion_client_public_key'):
-                    changed = json.loads(raw)
-                    changed['reference']['members'][0][field] = source['local_prefix'][1][field] if field.startswith('companion') else '0' * 64
-                    with self.assertRaises(ValueError):
-                        PAIR.compiled_node_chain_prefix_source(json.dumps(changed).encode(), NODE)
-        for entry, retained in (('wg', 'shadowsocks'), ('shadowsocks', 'wg'), ('hysteria2', 'socks5')):
+            for retained in (None, *modes):
+                for candidate in modes:
+                    with self.subTest(entry=entry, retained=retained, candidate=candidate):
+                        source, reference, raw = prefix(entry, retained, candidate)
+                        actual, body = PAIR.compiled_node_chain_prefix_source(raw, NODE, source)
+                        self.assertEqual(actual, reference)
+                        self.assertEqual(json.loads(body), source)
+                        fields = (() if retained is None else ('transport_sha256', 'companion_client_public_key')
+                                  if retained in ('shadowsocks', 'hysteria2') else ('client_public_key', 'source_sha256'))
+                        for field in fields:
+                            changed = json.loads(raw)
+                            changed['reference']['members'][0][field] = ('0' * 64 if field == 'transport_sha256'
+                                                                        else source['local_prefix'][1][field])
+                            with self.assertRaises(ValueError):
+                                PAIR.compiled_node_chain_prefix_source(json.dumps(changed).encode(), NODE)
+                        if candidate != 'shadowsocks':
+                            changed = json.loads(raw)
+                            pair_name = 'hysteria_candidate_pairs' if candidate == 'hysteria2' else 'packet_candidate_pairs'
+                            changed['reference'][pair_name][0]['server_source_sha256'] = '6' * 64
+                            with self.assertRaises(ValueError):
+                                PAIR.compiled_node_chain_prefix_source(json.dumps(changed).encode(), NODE)
+        for entry, retained in (('wg', 'shadowsocks'), ('shadowsocks', 'socks5'), ('hysteria2', 'socks5')):
             _, _, raw = prefix(entry, retained)
             with self.assertRaises(ValueError):
                 PAIR.compiled_node_chain_prefix_source(raw, NODE)

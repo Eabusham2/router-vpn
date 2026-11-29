@@ -133,7 +133,7 @@ def run(command, *, cwd=None, env=None, timeout=1800):
 
 def inputs():
     # Complete source fingerprints, excluding standalone regression suites.
-    files = [Path(__file__).resolve(), ROOT/'deploy/build-desktop-pq.py',
+    files = [Path(__file__).resolve(), ROOT/'deploy/windows-network-snapshot.py', ROOT/'deploy/build-desktop-pq.py',
              ROOT/'deploy/build-desktop-tor.py', ROOT/'deploy/build-mobile-tor.py',
              ROOT/'deploy/prepare-desktop-rosenpass.py', ROOT/'deploy/prepare-mobile-buffers.py',
              ROOT/'deploy/mobile_udp_socket_policy.py', ROOT/'deploy/seal-native-runtime.py',
@@ -2889,6 +2889,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
     counts, lock = Counter(), threading.Lock()
     error = None
     stage = 'preflight'
+    windows_snapshot_source = windows_snapshot_sha256 = None
 
     def publish(path, value):
         data = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
@@ -3002,7 +3003,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
                     try:
                         captured = {'schema': 1, 'phase': inspection, 'pid': child.pid,
                                     'exit_code': child.returncode, 'joined': child.returncode is not None,
-                                    'timeout_seconds': timeout, 'streams': {}}
+                                    'timeout_seconds': timeout, 'observer_sha256': windows_snapshot_sha256, 'streams': {}}
                         for name, stream in (('stdout', output), ('stderr', diagnostics)):
                             size = stream.seek(0, os.SEEK_END)
                             stream.seek(0)
@@ -3050,31 +3051,15 @@ def desktop_connect(package, family, evidence, android_apk=None):
             raise ValueError('A fixed desktop inspection or installation command failed')
         return data.decode('utf-8-sig').strip()
 
-    powershell = (Path(os.environ.get('SystemRoot', r'C:\Windows')) /
-                  'System32/WindowsPowerShell/v1.0/powershell.exe')
-    def ps(script, inspection, timeout):
-        script = ("$ProgressPreference='SilentlyContinue'\n"
-                  "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n"+script)
-        encoded = base64.b64encode(script.encode('utf-16le')).decode()
-        return json.loads(command([powershell, '-NoLogo', '-NoProfile', '-NonInteractive',
-                                   '-OutputFormat', 'Text', '-EncodedCommand', encoded],
-                                  timeout=timeout, inspection=inspection))
-
     def snapshot(inspection):
         if windows:
-            # The first four-query CIM snapshot may initialize native modules.
-            # command() caps it before the unchanged full App cleanup reserve.
+            # Every phase executes the same captured source in its original
+            # child. Native IP Helper avoids CIM startup during a live tunnel.
+            if windows_snapshot_source is None:
+                raise ValueError('The original Windows observer was not captured')
             timeout = 60 if inspection == 'before' else 20
-            return ps(r"""
-$ErrorActionPreference='Stop'
-$v=@{
- interfaces=@(Get-NetAdapter -IncludeHidden | ForEach-Object {@{index=[int]$_.ifIndex;id=$_.InterfaceGuid.ToString();name=$_.Name;status=$_.Status.ToString()}})
- addresses=@(Get-NetIPAddress | ForEach-Object {@{index=[int]$_.InterfaceIndex;address=$_.IPAddress;prefix=[int]$_.PrefixLength}})
- routes=@(Get-NetRoute | ForEach-Object {@{index=[int]$_.InterfaceIndex;prefix=$_.DestinationPrefix;gateway=$_.NextHop;metric=[int]$_.RouteMetric;interface_metric=[int]$_.InterfaceMetric}})
- dns=@(Get-DnsClientServerAddress | ForEach-Object {@{index=[int]$_.InterfaceIndex;family=$_.AddressFamily.ToString();servers=@($_.ServerAddresses)}})
-}
-$v | ConvertTo-Json -Depth 6 -Compress
-""", inspection, timeout)
+            return json.loads(command([sys.executable, '-I', '-c', windows_snapshot_source],
+                                      timeout=timeout, inspection=inspection), object_pairs_hook=unique_object)
         interfaces, addresses, routes = [], [], []
         current = None
         for line in command(['/sbin/ifconfig', '-a']).splitlines():
@@ -3181,6 +3166,14 @@ $v | ConvertTo-Json -Depth 6 -Compress
         result.update(source_sha=provenance['source_sha'], target=target,
                       native_sha256=hashlib.sha256(regular(binary, MAX_BINARY)).hexdigest(),
                       native_policy_sha256=native_receipt['policy_sha256'])
+        if windows:
+            observer = regular(ROOT/'deploy/windows-network-snapshot.py', 24 << 10)
+            windows_snapshot_source = observer.decode('utf-8')
+            observer_argv = [sys.executable, '-I', '-c', windows_snapshot_source]
+            if len(subprocess.list2cmdline(observer_argv).encode('utf-16le')) // 2 >= 30000:
+                raise ValueError('The captured Windows observer exceeds its command bound')
+            windows_snapshot_sha256 = hashlib.sha256(observer).hexdigest()
+            result['network_observer_sha256'] = windows_snapshot_sha256
         if android:
             phase_root=Path(tempfile.mkdtemp(prefix='routervpn-android-connect-')).resolve(strict=True)
             os.chmod(phase_root,0o700)

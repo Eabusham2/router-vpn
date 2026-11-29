@@ -229,7 +229,7 @@ func NewNodeChainServerPrefixPolicy(input string) (*NodeChainServerPrefixPolicy,
 				suffixSchema = 3
 			}
 		}
-		if source.Schema == 5 || source.Schema == 6 {
+		if source.Schema == 5 || source.Schema == 6 || source.Schema == 7 {
 			for _, node := range p.nodes {
 				if !NodeChainPrefixMode(node.mode) {
 					suffixSchema = 2
@@ -239,9 +239,6 @@ func NewNodeChainServerPrefixPolicy(input string) (*NodeChainServerPrefixPolicy,
 			if p.nodes[0].mode == "shadowsocks" || p.nodes[0].mode == "hysteria2" {
 				suffixSchema = 3
 			}
-		}
-		if source.Schema == 7 {
-			suffixSchema = 3
 		}
 		nextMode := "shadowsocks"
 		if hysteriaCandidates {
@@ -595,14 +592,14 @@ func NewNodeChainServerPrefixPlan(input string) (*NodeChainServerPrefixPolicy, e
 		packetCandidates = nodeChainPlanKeys(first, []string{"paired", "server_peer"}, nil)
 	}
 	hysteriaCandidates := false
-	if schema == 5 || schema == 7 {
+	if schema == 5 {
 		first, ok := candidates[0].(map[string]any)
 		if !ok {
 			return nil, errNodeChainAppendExecution
 		}
 		hysteriaCandidates = nodeChainPlanKeys(first, []string{"paired", "server_peer"}, nil)
 	}
-	if schema == 6 {
+	if schema == 6 || schema == 7 {
 		first, ok := candidates[0].(map[string]any)
 		if !ok {
 			return nil, errNodeChainAppendExecution

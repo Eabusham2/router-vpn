@@ -14,13 +14,15 @@ import (
 func QualificationHysteriaPacketMTUBound(prep *NodeChainCandidateAppendExecutionPreparation, server *NodeChainServerPrefixPolicy, localInput, serverInput string) (string, error) {
 	bad := errors.New("qualification HY2 packet bound did not reach its original captured boundary")
 	if prep == nil || prep.validate() != nil || server == nil || server.validate() != nil ||
-		server.record.Schema != 6 || !prep.policy.matchesDescriptor(server.descriptor) ||
+		(server.record.Schema != 6 && server.record.Schema != 7) || !prep.policy.matchesDescriptor(server.descriptor) ||
 		prep.original.appendSource == nil || server.prefix == nil || server.prefix != server.capturedPrefix {
 		return "", bad
 	}
 	localPrefix, serverPrefix := prep.original.appendSource, server.prefix
-	// This case is specifically the real WG -> HY2 -> WG NEXT topology.
-	if len(localPrefix.nodes) != 2 || localPrefix.nodes[0].mode != "wg" ||
+	// These cases retain the real WG or SS entry and the original HY2 suffix.
+	// The entry is never promoted to an invented packet root.
+	if len(localPrefix.nodes) != 2 ||
+		!(server.record.Schema == 6 && localPrefix.nodes[0].mode == "wg" || server.record.Schema == 7 && localPrefix.nodes[0].mode == "shadowsocks") ||
 		localPrefix.nodes[1].mode != "hysteria2" || len(serverPrefix.nodes) != 1 ||
 		serverPrefix.nodes[0].mode != "hysteria2" || localPrefix.record.NextMode != "wg" ||
 		serverPrefix.record.NextMode != "wg" || localPrefix.mtu.Original != 1280 ||

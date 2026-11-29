@@ -260,16 +260,21 @@ func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) 
 		t.Fatal("candidate did not start its original response")
 	}
 	engine.blockObservation.Store(true)
-	read, stop := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	read, stop := context.WithTimeout(context.Background(), time.Second)
 	var unavailable CandidateStatus
 	readErr := json.Unmarshal([]byte(service.StatusContextJSON(read)), &unavailable)
 	deadline := read.Err()
 	stop()
+	var expired CandidateStatus
+	expiredErr := json.Unmarshal([]byte(service.StatusContextJSON(read)), &expired)
 	engine.blockObservation.Store(false)
 	close(run.proceed)
-	if readErr != nil || !errors.Is(deadline, context.DeadlineExceeded) || unavailable.Request != id ||
-		unavailable.Stage != "observing" || unavailable.Complete || unavailable.Drained || len(unavailable.Results) != 0 || !engine.held.Load() {
-		t.Fatal("short status observation retired or published the original response worker", unavailable, readErr, deadline)
+	if readErr != nil || deadline != nil || unavailable.Request != id ||
+		!strings.HasPrefix(unavailable.Stage, "candidate:") || unavailable.Complete || unavailable.Drained || len(unavailable.Results) != 0 || !engine.held.Load() {
+		t.Fatal("progress read blocked on native observation or published the original response worker", unavailable, readErr, deadline)
+	}
+	if expiredErr != nil || expired.Request != id || expired.Stage != "observing" || expired.Complete || expired.Drained || len(expired.Results) != 0 {
+		t.Fatal("expired progress reader published an unobserved result", expired, expiredErr)
 	}
 	select {
 	case <-run.entered:
@@ -295,5 +300,28 @@ func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) 
 	}
 	if !done.Drained || len(done.Results) != 0 || engine.held.Load() || run.attempts != LatencyBenchmarkSamples {
 		t.Fatal("cancellation lost its exact response count or joined cleanup", done)
+	}
+	// A later completed candidate still requires a fresh owner observation.
+	// Progress snapshots cannot turn the original worker's result into a cache.
+	run = &heldCandidateResponse{entered: make(chan struct{}), release: make(chan struct{})}
+	close(run.release)
+	id = strings.Repeat("4", 32)
+	if err := service.Start(id, target.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Drain(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(service.StatusJSON()), &done); err != nil || !done.Complete || !done.Drained ||
+		done.Stage != "complete" || done.CandidateID != target.ID || len(done.Results) != 1 || !done.Results[0].Ready ||
+		run.attempts != LatencyBenchmarkSamples || engine.held.Load() {
+		t.Fatal("original completed candidate lost its fresh observation or fifty responses", done, err)
+	}
+	engine.mu.Lock()
+	engine.generation = "replacement-owner"
+	engine.mu.Unlock()
+	done = CandidateStatus{}
+	if err := json.Unmarshal([]byte(service.StatusJSON()), &done); err != nil || done.Stage != "invalidated" || len(done.Results) != 0 || done.CandidateID != "" {
+		t.Fatal("completed candidate survived a changed original owner", done, err)
 	}
 }

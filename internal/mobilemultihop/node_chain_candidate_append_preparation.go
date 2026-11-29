@@ -287,7 +287,9 @@ func (p *NodeChainCandidatePreparation) appendDigest() string {
 }
 
 func (p *NodeChainCandidatePreparation) validateAppend() error {
-	if p == nil || p.appendSource == nil || p.appendSource.validate() != nil ||
+	// The candidate plan validates this exact append source during this read.
+	// Bind the original pointer before that walk, as for complete preparations.
+	if p == nil || p.appendSource == nil ||
 		p.original != nil || p.typedOriginal != nil || p.multipleOriginal != nil || p.candidates == nil ||
 		p.candidates.appendSource != p.appendSource || p.candidates.validateAppend() != nil ||
 		p.position != len(p.appendSource.nodes)-1 || !reflect.DeepEqual(p.proofs, p.appendSource.proofs) ||

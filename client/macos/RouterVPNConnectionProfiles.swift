@@ -576,8 +576,9 @@ struct RouterVPNOrderedNodeDraft {
     var executionAppendEligible: Bool {
         let nodes=prefixNodes
         guard validAppendPrefix(nodes,maximum:95) else { return false }
-        if ["shadowsocks","hysteria2"].contains(nodes.first?["mode"] ?? "") {
-            guard nodes.dropFirst().allSatisfy({["shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return false }
+        let proxyEntry=pairedProxyEntryPrefix
+        if proxyEntry {
+            guard nodes.dropFirst().allSatisfy({RouterVPNOrderedNodes.prefixModes.contains($0["mode"] ?? "") || ["shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return false }
         } else {
             guard RouterVPNOrderedNodes.prefixModes.contains(nodes.first?["mode"] ?? ""),
                   nodes.allSatisfy({RouterVPNOrderedNodes.prefixModes.contains($0["mode"] ?? "") || ["shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return false }
@@ -586,12 +587,11 @@ struct RouterVPNOrderedNodeDraft {
             guard let id=row["id"], let mode=row["mode"],
                   let profile=capturedCatalog.first(where:{$0["id"] as? String == id}) else { return false }
             return profile["node_kind"] as? String == "router-vpn" && profile["external"] == nil && RouterVPNOrderedNodes.startLayerOff(profile) &&
-                (!["shadowsocks","hysteria2"].contains(mode) || RouterVPNOrderedNodes.pairedLiteralOff(profile))
+                (!proxyEntry && !["shadowsocks","hysteria2"].contains(mode) || RouterVPNOrderedNodes.pairedLiteralOff(profile))
         }
     }
     func acceptsExecutionAppend(mode: String) -> Bool {
         guard executionAppendEligible else { return false }
-        if ["shadowsocks","hysteria2"].contains(prefixNodes.first?["mode"] ?? "") { return ["shadowsocks","hysteria2"].contains(mode) }
         return ["shadowsocks","hysteria2"].contains(mode) || RouterVPNOrderedNodes.prefixModes.contains(mode)
     }
     func appendBody(mode: String, kind: String = "router-vpn", requestedExecution: String = "local", revision: UUID, current: [String:Any]) throws -> [String:Any] {
@@ -1948,7 +1948,7 @@ final class RouterVPNOrderedNodeEditor: NSWindowController, NSMenuDelegate {
             let mode=remoteModes.first(where:{choice == "server-"+$0 || choice == "auto-"+$0}) ?? (choice == "external-shadowsocks" ? "shadowsocks":choice)
             let kind=choice == "external-shadowsocks" ? "external":"router-vpn"
             let requested=remoteModes.contains(where:{choice == "server-"+$0}) ? "server":remoteModes.contains(where:{choice == "auto-"+$0}) ? "auto":"local"
-            guard requested == "local" || draft.acceptsExecutionAppend(mode: mode) else { throw RouterVPNOrderedNodes.issue("Server and Compare require a paired WireGuard or AmneziaWG first hop, or a paired Shadowsocks or Hysteria2 entry with only Shadowsocks or Hysteria2 nodes and NEXT, with literal addresses and Start Layer Off. Proxy entries also require matching authenticated private API discovery.") }
+            guard requested == "local" || draft.acceptsExecutionAppend(mode: mode) else { throw RouterVPNOrderedNodes.issue("Server and Compare require paired WireGuard, AmneziaWG, Shadowsocks or Hysteria2 nodes and NEXT, with literal addresses and Start Layer Off. Proxy entries also require matching authenticated private API discovery.") }
             let current=try owner.api.json("/api/profiles",timeout:5) as? [String:Any] ?? [:]
             let original=revision, position=draft.prefixes.count-1
             let body=try draft.appendBody(mode:mode,kind:kind,requestedExecution:requested,revision:original,current:current)

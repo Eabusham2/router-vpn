@@ -52,6 +52,12 @@ var compactCases = []compactCase{
 	{"ss_entry_compare", "auto", []string{"shadowsocks"}, [2]string{"shadowsocks", "hysteria2"}},
 	{"hy2_entry_server", "server", []string{"hysteria2"}, [2]string{"shadowsocks", "hysteria2"}},
 	{"hy2_entry_compare", "auto", []string{"hysteria2"}, [2]string{"hysteria2", "hysteria2"}},
+	{"ss_entry_packet_server", "server", []string{"shadowsocks", "shadowsocks"}, [2]string{"wg", "shadowsocks"}},
+	{"ss_entry_packet_compare", "auto", []string{"shadowsocks"}, [2]string{"wg", "hysteria2"}},
+	{"hy2_entry_packet_server", "server", []string{"hysteria2"}, [2]string{"awg2-fast", "shadowsocks"}},
+	{"hy2_entry_packet_compare", "auto", []string{"hysteria2", "shadowsocks"}, [2]string{"awg2-strong", "wg"}},
+	{"proxy_retained_hy2_packet_server", "server", []string{"shadowsocks", "hysteria2"}, [2]string{"wg", "awg2-fast"}},
+	{"proxy_retained_hy2_packet_compare", "auto", []string{"hysteria2", "hysteria2"}, [2]string{"awg2-strong", "hysteria2"}},
 }
 
 func compactKey() ([32]byte, error) {
@@ -330,9 +336,10 @@ func compactPeerEvidence(ctx context.Context, peers []*compactPeer) ([]map[strin
 	}
 	return out, nil
 }
+
 // Retain only observations from this original case before failure cleanup can
 // clear the worker ledger. This adds no request, owner, retry or success claim.
-func compactCaseFailure(ctx context.Context, spec compactCase, record map[string]any, status string, native *compactNativeOwner, peers []*compactPeer, agent *compactAgent) {
+func compactCaseFailure(ctx context.Context, spec compactCase, record map[string]any, status string, native *compactNativeOwner, peers []*compactPeer, apis []*compactHTTP, agent *compactAgent) {
 	record["schema"], record["purpose"], record["case"] = 1, "compact-original-case-failure", spec.Name
 	record["before_case_unwind"] = true
 	if len(status) > 0 {
@@ -343,13 +350,17 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 	}
 	completePeers := true
 	for _, peer := range peers {
-		if peer == nil || peer.tracker == nil { completePeers = false }
+		if peer == nil || peer.tracker == nil {
+			completePeers = false
+		}
 	}
 	record["peer_readback_failed"] = true
 	if completePeers {
 		actual, err := compactPeerEvidence(ctx, peers)
 		record["peer_readback_failed"] = err != nil
-		if err == nil { record["peers"] = actual }
+		if err == nil {
+			record["peers"] = actual
+		}
 	}
 	rejected := make([]int64, len(peers))
 	for i, peer := range peers {
@@ -358,6 +369,13 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 		}
 	}
 	record["packet_handler_rejections"] = rejected
+	privateAPIs := make([]any, len(apis))
+	for i, api := range apis {
+		if api != nil {
+			privateAPIs[i] = api.snapshot()
+		}
+	}
+	record["private_apis"] = privateAPIs
 	if agent != nil {
 		if agent.http != nil {
 			record["entry_api"] = agent.http.snapshot()
@@ -370,19 +388,32 @@ func compactCaseFailure(ctx context.Context, spec compactCase, record map[string
 		compactProcesses.Unlock()
 		workers, frames := []any{}, 0
 		for i, row := range rows {
-			if i >= 16 { record["worker_limit_reached"] = true; break }
+			if i >= 16 {
+				record["worker_limit_reached"] = true
+				break
+			}
 			row.mu.Lock()
 			raw, overflow := append([]byte(nil), row.body...), row.overflow
 			row.mu.Unlock()
 			worker := map[string]any{"stderr_bytes": len(raw), "stderr_sha256": compactDigest(raw), "stderr_overflow": overflow}
-			if row.process != nil { worker["capture_sha256"] = row.process.digest }
+			if row.process != nil {
+				worker["capture_sha256"] = row.process.digest
+			}
 			diagnostics := []json.RawMessage{}
 			for _, line := range strings.Split(string(raw), "\n") {
 				const prefix = "ROUTERVPN_SERVER_FAILURE "
-				if !strings.HasPrefix(line, prefix) { continue }
+				if !strings.HasPrefix(line, prefix) {
+					continue
+				}
 				frame := strings.TrimPrefix(line, prefix)
-				if len(frame) > 4096 || !json.Valid([]byte(frame)) { worker["invalid_failure_frame"] = true; continue }
-				if frames >= 8 { record["failure_frame_limit_reached"] = true; break }
+				if len(frame) > 4096 || !json.Valid([]byte(frame)) {
+					worker["invalid_failure_frame"] = true
+					continue
+				}
+				if frames >= 8 {
+					record["failure_frame_limit_reached"] = true
+					break
+				}
 				// The original worker's fixed-vocabulary formatter omits the
 				// native error text, credentials, source and private paths.
 				diagnostics = append(diagnostics, json.RawMessage(frame))
@@ -536,7 +567,7 @@ func compactValidateNative(local map[string]any, workers []any, mode, execution 
 				compactNumber(s["successful_read_bytes"]) <= 0 || compactNumber(s["successful_write_bytes"]) <= 0 {
 				return compactNativeError
 			}
-			if compactNumber(s["remote_schema"]) == 6 {
+			if compactNumber(s["remote_schema"]) == 6 || compactNumber(s["remote_schema"]) == 7 {
 				sources, ok := s["retained_hysteria_sources"].([]any)
 				if ok && len(sources) > 0 {
 					if compactNumber(s["maximum_read"]) > 4096 || compactNumber(s["maximum_write"]) > 4096 {
@@ -565,6 +596,7 @@ func compactValidateNative(local map[string]any, workers []any, mode, execution 
 	return nil
 }
 func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
+	caseStarted := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	var cleanup []func(context.Context) error
@@ -574,7 +606,11 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 	var failureStatus string
 	var observedNative *compactNativeOwner
 	var observedPeers []*compactPeer
+	var observedAPIs []*compactHTTP
 	var observedAgent *compactAgent
+	var measurementStarted time.Time
+	var statusReads, observationDeadlines int
+	var statusReadTime time.Duration
 	ports := &compactPorts{}
 	cleanup = append(cleanup, func(c context.Context) error {
 		if ports.active {
@@ -586,11 +622,18 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 		closeContext, finish := context.WithTimeout(context.Background(), 30*time.Second)
 		defer finish()
 		if failure != nil {
+			failureObservation["case_elapsed_ms"] = time.Since(caseStarted).Milliseconds()
+			if !measurementStarted.IsZero() {
+				failureObservation["measurement_elapsed_ms"] = time.Since(measurementStarted).Milliseconds()
+			}
+			failureObservation["status_reads"] = statusReads
+			failureObservation["status_observation_deadlines"] = observationDeadlines
+			failureObservation["status_observation_elapsed_ms"] = statusReadTime.Milliseconds()
 			failureObservation["primary_deadline"] = errors.Is(failure, context.DeadlineExceeded)
 			failureObservation["primary_cancelled"] = errors.Is(failure, context.Canceled)
 			failureObservation["primary_native_owner_error"] = errors.Is(failure, compactNativeError)
 			read, stop := context.WithTimeout(closeContext, HM.ObservationTimeout)
-			compactCaseFailure(read, spec, failureObservation, failureStatus, observedNative, observedPeers, observedAgent)
+			compactCaseFailure(read, spec, failureObservation, failureStatus, observedNative, observedPeers, observedAPIs, observedAgent)
 			stop()
 		}
 		for i := len(cleanup) - 1; i >= 0; i-- {
@@ -645,6 +688,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 	observedPeers = peers
 	pairs := make([]*qCompactNodePair, len(modes))
 	apis := make([]*compactHTTP, len(modes))
+	observedAPIs = apis
 	listeners := make([]net.Listener, len(modes))
 	for i, mode := range modes {
 		host := "10.79.0.1"
@@ -778,8 +822,11 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 	for round := 0; round < 2; round++ {
 		failureObservation = map[string]any{"round": round, "phase": "agent-open"}
 		failureStatus, observedNative, observedAgent = "", nil, nil
+		measurementStarted = time.Time{}
+		statusReads, observationDeadlines, statusReadTime = 0, 0, 0
 		operation, finish := context.WithTimeout(ctx, 120*time.Second)
 		candidateIndex := len(spec.Prefix) + round
+		failureObservation["candidate_index"] = candidateIndex
 		candidate := pairs[candidateIndex]
 		if round > 0 {
 			listeners[0], err = net.Listen("tcp", strings.TrimPrefix(pairs[0].api, "http://"))
@@ -836,6 +883,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			return nil, err
 		}
 		beforeAPI := apis[candidateIndex].snapshot()
+		failureObservation["candidate_api_before"] = beforeAPI
 		publicBefore := map[string]map[string]any{"1.1.1.1": publics[0].snapshot(), "1.0.0.1": publics[1].snapshot()}
 		beforePublic := publicBefore["1.1.1.1"]["tls"].(int) + publicBefore["1.0.0.1"]["tls"].(int)
 		failureObservation["phase"] = "measurement-open"
@@ -851,6 +899,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 		}
 		request := nonce[:32]
 		failureObservation["phase"] = "measurement-start"
+		measurementStarted = time.Now()
 		if err = service.StartContext(operation, request, candidate.id); err != nil {
 			finish()
 			return nil, err
@@ -859,8 +908,14 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 		var measured map[string]any
 		for {
 			read, stop := context.WithTimeout(operation, HM.ObservationTimeout)
+			readStarted := time.Now()
 			raw := native.runtime.StatusContextJSON(read)
+			statusReadTime += time.Since(readStarted)
+			statusReads++
 			readErr := read.Err()
+			if errors.Is(readErr, context.DeadlineExceeded) {
+				observationDeadlines++
+			}
 			stop()
 			failureObservation["status_return_bytes"] = len(raw)
 			failureObservation["status_return_sha256"] = compactDigest([]byte(raw))
@@ -937,7 +992,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			return nil, compactNativeError
 		}
 		var finite any
-		if strings.HasPrefix(spec.Name, "retained_hy2_packet") && round == 0 {
+		if round == 0 && (strings.HasPrefix(spec.Name, "retained_hy2_packet") || spec.Name == "proxy_retained_hy2_packet_server") {
 			selected, err := compactSelectionSHA(capture)
 			if err != nil {
 				finish()
@@ -970,13 +1025,30 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 		if err != nil {
 			return nil, err
 		}
+		failureObservation["phase"] = "retired-runtime-refusal"
+		retired, retiredCancel := context.WithTimeout(ctx, HM.ObservationTimeout)
+		borrowed, retryErr := native.runtime.NewMeasurementContext(retired)
+		retiredErr := retired.Err()
+		if borrowed != nil {
+			// A failed refusal still owns any returned service until it joins.
+			retryErr = errors.Join(retryErr, borrowed.CloseContext(retired))
+		}
+		retiredCancel()
+		if retiredErr != nil || borrowed != nil || retryErr == nil {
+			return nil, errors.Join(compactNativeError, retiredErr, retryErr)
+		}
 		failureObservation["phase"] = "native-join-observation"
 		observed, err := MM.QualificationCompactNativeJoined()
 		if err != nil {
 			return nil, err
 		}
 		failureObservation["phase"] = "native-receipt"
-		if err = compactValidateNative(observed, workerEvidence, candidate.mode, spec.Execution, strings.HasPrefix(spec.Name, "retained_hy2_packet") && round == 0 && spec.Execution == "auto"); err != nil {
+		retainedHysteria := false
+		for _, member := range pairs[:candidateIndex] {
+			retainedHysteria = retainedHysteria || member.mode == "hysteria2"
+		}
+		packet := candidate.mode == "wg" || candidate.mode == "awg2-fast" || candidate.mode == "awg2-strong"
+		if err = compactValidateNative(observed, workerEvidence, candidate.mode, spec.Execution, retainedHysteria && packet && spec.Execution == "auto"); err != nil {
 			return nil, err
 		}
 		totalHMAC += hmacCount
@@ -986,7 +1058,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			"capture": capture, "measurement": measured, "peer_before": before, "peer_after": after, "native": observed, "workers": workerEvidence,
 			"private_before": beforeAPI, "private_after": afterAPI, "public_before": publicBefore, "public_after": publicAfter,
 			"actual_fresh_hmac_responses": hmacCount, "actual_compare_private_probes": privateCount, "actual_compare_tls_probes": tlsCount,
-			"native_engine_tun_joined": native.nativeJoined, "agent_joined": agent.closed, "finite_hy2_bound": finite})
+			"native_engine_tun_joined": native.nativeJoined, "agent_joined": agent.closed, "retired_runtime_rejected": true, "finite_hy2_bound": finite})
 		failureObservation["phase"] = "canonical-replay"
 		if round == 0 {
 			nextInventory, err := compactInventory(pairs[candidateIndex+1])

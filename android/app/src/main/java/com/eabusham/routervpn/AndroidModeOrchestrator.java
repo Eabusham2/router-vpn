@@ -45,6 +45,8 @@ final class AndroidModeOrchestrator {
     private boolean revalidationStopping;
     private volatile Thread selectionWorker;
     private volatile AndroidViaEntryProbeIO selectionProof;
+    // A submitted service intent is owned before it publishes STARTING.
+    private volatile NativeSingBoxController.SessionInfo pendingLibboxStart;
     private volatile String activeSource;
     private volatile Candidate current;
     private AndroidDeviceMTU selectionDeviceMTU;
@@ -57,8 +59,8 @@ final class AndroidModeOrchestrator {
     }
 
     AndroidModeOrchestrator(Context context,NativeWireGuardController wg,NativeAmneziaWGController awg,NativeSingBoxController sing,NativeXrayController xray){this.context=context.getApplicationContext();this.wg=wg;this.awg=awg;this.sing=sing;this.xray=xray;}
-    boolean isRunning(){return running||stopping||selectionProof!=null;}
-    boolean isActive(){return selectionProof!=null||current!=null||wg.getState()==Tunnel.State.UP||awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP||runtimeBusy(sing.getState())||runtimeBusy(xray.getState());}
+    boolean isRunning(){return running||stopping||selectionProof!=null||pendingLibboxStart!=null;}
+    boolean isActive(){return selectionProof!=null||pendingLibboxStart!=null||current!=null||wg.getState()==Tunnel.State.UP||awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP||runtimeBusy(sing.getState())||runtimeBusy(xray.getState());}
     void close(){AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();executor.shutdownNow();}
 
     void auto(File bundle,boolean smart,Callback cb){run(bundle,smart,null,cb);}
@@ -73,7 +75,7 @@ final class AndroidModeOrchestrator {
     void logical(File bundle,String logicalId,Callback cb){runLogical(bundle,logicalId,cb);}
     synchronized void disconnect(Callback cb){
         if(stopping){
-            if(!revalidationStopping&&selectionProof!=null&&selectionWorker==null){disconnectCaptured(selectionSessionId,cb);return;}
+            if(!revalidationStopping&&(selectionProof!=null||pendingLibboxStart!=null)&&selectionWorker==null){disconnectCaptured(selectionSessionId,cb);return;}
             cb.finished(false,"","The captured Router VPN transition is still draining.");return;
         }
         if(running){
@@ -203,7 +205,7 @@ final class AndroidModeOrchestrator {
     }
 
     private synchronized void run(File bundle,boolean smart,List<String>custom,Callback cb,String capturedSource,String lastRaw){
-        if(running||stopping||selectionProof!=null){cb.finished(false,"","Another Android mode selection or retained proof cleanup is already running.");return;}
+        if(running||stopping||selectionProof!=null||pendingLibboxStart!=null){cb.finished(false,"","Another Android mode selection or retained startup/proof cleanup is already running.");return;}
         if(capturedSource!=null)try{if(!capturedSource.equals(load(bundle).toString()))throw new IllegalStateException("The captured startup node changed before strategy dispatch.");}
         catch(Exception changed){cb.finished(false,"",safe(changed));return;}
         running=true;
@@ -261,7 +263,7 @@ final class AndroidModeOrchestrator {
 
     private synchronized void runLogical(File bundle,String logicalId,Callback cb){
         if("all".equals(logicalId)){runAll(bundle,cb);return;}
-        if(running||stopping||selectionProof!=null){cb.finished(false,"","Another Android mode selection or retained proof cleanup is already running.");return;}
+        if(running||stopping||selectionProof!=null||pendingLibboxStart!=null){cb.finished(false,"","Another Android mode selection or retained startup/proof cleanup is already running.");return;}
         final String activeNodeId=nodeId(bundle);
         running=true;selectionNodeId=activeNodeId;selectionSource=null;
         beginSelection(logicalId,activeNodeId);
@@ -306,7 +308,7 @@ final class AndroidModeOrchestrator {
     }
 
     private synchronized void runAll(File bundle,Callback cb){
-        if(running||stopping||selectionProof!=null){cb.finished(false,"","Another Android mode selection or retained proof cleanup is already running.");return;}
+        if(running||stopping||selectionProof!=null||pendingLibboxStart!=null){cb.finished(false,"","Another Android mode selection or retained startup/proof cleanup is already running.");return;}
         final String activeNodeId=nodeId(bundle);
         running=true;selectionNodeId=activeNodeId;selectionSource=null;
         beginSelection("ALL",activeNodeId);
@@ -422,12 +424,13 @@ final class AndroidModeOrchestrator {
         checkedBundle(bundle);
         final long timeout=TimeUnit.MILLISECONDS.toNanos(libboxStartupTimeoutMillis(id));
         final long started=System.nanoTime();
+        pendingLibboxStart=session;
         sing.start(session);
         LayeredVpnService.StartupProof captured=null;
         while(System.nanoTime()-started<timeout){
             checkSelection();
             if(captured!=null)captured.check();
-            String state=sing.getState();
+            String state=sing.getStartupState(session);
             if("UP".equals(state)){
                 if(captured==null)captured=LayeredVpnService.captureStartupProof(session.sessionId,id);
                 AndroidTelemetryNetwork network=captured==null?null:captured.network();
@@ -435,6 +438,7 @@ final class AndroidModeOrchestrator {
                 if(network!=null){
                     network.check();
                     if(System.nanoTime()-started>=timeout)break;
+                    if(pendingLibboxStart==session)pendingLibboxStart=null;
                     return network;
                 }
             }
@@ -506,7 +510,7 @@ final class AndroidModeOrchestrator {
         if(c==null){
             if(wg.getState()==Tunnel.State.UP)stopWg();
             if(awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP)stopAwg();
-            if(runtimeBusy(sing.getState()))stopLibbox();
+            if(pendingLibboxStart!=null||runtimeBusy(sing.getState()))stopLibbox();
             if(runtimeBusy(xray.getState()))stopXray();
             if(clearHomeState)AndroidHomeStateStore.disconnected(context);
             return;
@@ -517,7 +521,21 @@ final class AndroidModeOrchestrator {
     }
     private void stopWg()throws Exception{CountDownLatch l=new CountDownLatch(1);wg.disconnectManaged((s,m,e)->l.countDown());if(!l.await(8,TimeUnit.SECONDS)||wg.getState()!=Tunnel.State.DOWN)throw new IllegalStateException("WireGuard teardown did not prove DOWN before timeout.");}
     private void stopAwg()throws Exception{CountDownLatch l=new CountDownLatch(1);awg.disconnectManaged((s,m,e)->l.countDown());if(!l.await(8,TimeUnit.SECONDS)||awg.getState()!=org.amnezia.awg.backend.Tunnel.State.DOWN)throw new IllegalStateException("AmneziaWG teardown did not prove DOWN before timeout.");}
-    private void stopLibbox()throws Exception{sing.stop();long end=System.currentTimeMillis()+8000;while(System.currentTimeMillis()<end){String s=sing.getState();if(terminal(s))return;Thread.sleep(150);}throw new IllegalStateException("Libbox teardown did not reach DOWN/FAILED/REVOKED before timeout.");}
+    private void stopLibbox()throws Exception{
+        NativeSingBoxController.SessionInfo pending=pendingLibboxStart;
+        sing.stop();
+        long end=System.currentTimeMillis()+8000;
+        while(System.currentTimeMillis()<end){
+            // getState remains STOPPING until this newly reserved stop command
+            // is acknowledged after the service's queued work and teardown.
+            if(terminal(sing.getState())){
+                if(pendingLibboxStart==pending)pendingLibboxStart=null;
+                return;
+            }
+            Thread.sleep(150);
+        }
+        throw new IllegalStateException("Libbox teardown did not reach DOWN/FAILED/REVOKED before timeout.");
+    }
     private void stopXray()throws Exception{xray.stop();long end=System.currentTimeMillis()+8000;while(System.currentTimeMillis()<end){String s=xray.getState();if(terminal(s))return;Thread.sleep(150);}throw new IllegalStateException("Xray teardown did not reach DOWN/FAILED/REVOKED before timeout.");}
     private static boolean terminal(String state){if(state==null)return false;String s=state.trim().toUpperCase();return"DOWN".equals(s)||"FAILED".equals(s)||"REVOKED".equals(s);}
     private static boolean runtimeBusy(String state){return!terminal(state);}

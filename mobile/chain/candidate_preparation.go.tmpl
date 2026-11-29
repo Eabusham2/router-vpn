@@ -439,6 +439,22 @@ func (m *RouterNodeChainCandidatePreparation) ObservePreparationContext(ctx cont
 	}
 	return engine.ObservePreparationContext(ctx)
 }
+
+func (m *RouterNodeChainCandidatePreparation) ObserveAppendExecutionContext(ctx context.Context, prep *mobilemultihop.NodeChainCandidatePreparation) (mobilemultihop.NodeChainCandidateAppendExecutionEngine, mobilemultihop.NodeChainIdentity, error) {
+	engine, err := m.AppendExecutionEngineContext(ctx, prep)
+	if err != nil {
+		return nil, mobilemultihop.NodeChainIdentity{}, err
+	}
+	state := m.state.Load()
+	if m.nativeCurrent(ctx, state) != nil || state.engine.Load() != engine {
+		return nil, mobilemultihop.NodeChainIdentity{}, errRouterCandidatePreparation()
+	}
+	identity, err := engine.ObservePreparationContext(ctx)
+	if err != nil || m.nativeCurrent(ctx, state) != nil || state.engine.Load() != engine {
+		return nil, mobilemultihop.NodeChainIdentity{}, errors.Join(err, errRouterCandidatePreparation())
+	}
+	return engine, identity, ctx.Err()
+}
 func (m *RouterNodeChainCandidatePreparation) PrepareAppendHostnameContext(ctx context.Context, prep *mobilemultihop.NodeChainCandidatePreparation) error {
 	if m == nil || prep == nil || m.prep != prep {
 		return errRouterCandidatePreparation()

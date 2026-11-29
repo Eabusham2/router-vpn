@@ -1071,11 +1071,11 @@ static gboolean linux_ordered_execution_append_v1(const LinuxOrderedEditorV1 *ed
     if (!editor->append_only || editor->external_exit || editor->ids->len < 1 || editor->ids->len > 95 || editor->ids->len != editor->modes->len) return FALSE;
     JsonObject *catalog=json_node_get_object(editor->catalog);
     if (linux_ordered_proxy_mode_v1(g_ptr_array_index(editor->modes,0))) {
-        if (!linux_ordered_proxy_mode_v1(next_mode)) return FALSE;
         for (guint i=0;i<editor->ids->len;i++) {
             JsonObject *profile=external_source_profile_v24(catalog,g_ptr_array_index(editor->ids,i));
             const char *mode=g_ptr_array_index(editor->modes,i);
-            if (!linux_ordered_proxy_mode_v1(mode) || !linux_ordered_router_v1(profile) || !linux_ordered_paired_proxy_member_v1(profile,mode)) return FALSE;
+            if (!linux_ordered_router_v1(profile) || !linux_ordered_paired_proxy_member_v1(profile,mode) ||
+                !g_hostname_is_ip_address(linux_ordered_string_v1(profile,"endpoint"))) return FALSE;
         }
         return TRUE;
     }

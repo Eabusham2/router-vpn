@@ -47,7 +47,7 @@ NATIVE_ENV = {"GOMAXPROCS": "1", "GOGC": "40", "GOMEMLIMIT": "256MiB", "CGO_ENAB
 TEMPLATES = {
   "mobile/qualification/compact/owner.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_native_owner_test.go",
-    "sha256": "1b20238a788080717d32d580b5aa3f86052e9e02068bd6de99e1d68c18e4b4ee"
+    "sha256": "d91e51afedb31122e6a368cfb3ee8740587dce45f04104005f45f7f1c9429fbc"
   },
   "mobile/qualification/compact/agent.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_agent_test.go",
@@ -63,7 +63,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_test.go",
-    "sha256": "8f60d92b2a373e69466a7dbd4f50c63df3db06b13d2fe5362be21a44feddacbe"
+    "sha256": "59db797a35f7896001eb729edba4e5528e76ac5c82c77922daa1aaf1aa3338b7"
   },
   "mobile/qualification/compact/capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_append.go",
@@ -79,7 +79,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/mtu_bound.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_hysteria_packet_mtu.go",
-    "sha256": "728085ff7abe1dbfcebe071ad55793a0a1095ece1817f0bf8d1032d22b6c9272"
+    "sha256": "86ace00f5f41a4aa733d72a71c2285332d104f6162f878933f3af4b19f71463d"
   },
   "mobile/qualification/compact/original_tun.go.tmpl": {
     "target": "protocol/tun/qualification_original_tun_linux.go",
@@ -253,8 +253,8 @@ HOOKS = [
   {
     "source": "cmd/router-agent/multihop_node_chain_prefix_process.go",
     "target": "experimental/libbox/routervpn/qualificationagent/multihop_node_chain_prefix_process.go",
-    "before_sha256": "5a91ad89d772abba5206f6c90b7e2386a940abad3596cd9950d918dc8250852c",
-    "after_sha256": "9c5fad85c66c92afe5ad6ebaa8d43e3cca244b1b2948c156f2e56c51737f0042",
+    "before_sha256": "d11d74561e2f070bbdfed9e9f9a6a4e4b50da99f61ad42a01179824c68a1adeb",
+    "after_sha256": "59f26e1a9dddf69e3a485e6781cf538a282d97eff26c9c29cc58e2522725261d",
     "edits": [
       {
         "before": "\tp := newRelayNodeChainPrefixProcess(capture, dir)\n",
@@ -740,13 +740,83 @@ CASE_CONTRACT = {
         "hysteria2",
         "hysteria2"
       ]
+    },
+    {
+      "name": "ss_entry_packet_server",
+      "execution": "server",
+      "prefix": [
+        "shadowsocks",
+        "shadowsocks"
+      ],
+      "next": [
+        "wg",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "ss_entry_packet_compare",
+      "execution": "auto",
+      "prefix": [
+        "shadowsocks"
+      ],
+      "next": [
+        "wg",
+        "hysteria2"
+      ]
+    },
+    {
+      "name": "hy2_entry_packet_server",
+      "execution": "server",
+      "prefix": [
+        "hysteria2"
+      ],
+      "next": [
+        "awg2-fast",
+        "shadowsocks"
+      ]
+    },
+    {
+      "name": "hy2_entry_packet_compare",
+      "execution": "auto",
+      "prefix": [
+        "hysteria2",
+        "shadowsocks"
+      ],
+      "next": [
+        "awg2-strong",
+        "wg"
+      ]
+    },
+    {
+      "name": "proxy_retained_hy2_packet_server",
+      "execution": "server",
+      "prefix": [
+        "shadowsocks",
+        "hysteria2"
+      ],
+      "next": [
+        "wg",
+        "awg2-fast"
+      ]
+    },
+    {
+      "name": "proxy_retained_hy2_packet_compare",
+      "execution": "auto",
+      "prefix": [
+        "hysteria2",
+        "hysteria2"
+      ],
+      "next": [
+        "awg2-strong",
+        "hysteria2"
+      ]
     }
   ],
-  "case_count": 18,
-  "operations": 36,
-  "hmac": 1800,
-  "private_probes": 54,
-  "tls_probes": 54,
+  "case_count": 24,
+  "operations": 48,
+  "hmac": 2400,
+  "private_probes": 72,
+  "tls_probes": 72,
   "group_seconds": 600,
   "outer_group_seconds": 610,
   "grace_seconds": 15,

@@ -8,20 +8,20 @@ import (
 	"router-vpn/internal/multihoprelay"
 )
 
-// Families4/5/6 and family7 with retained or candidate HY2 retain separate real
-// UDP ownership for an actual SS-root suffix. SS-only sources stay TCP-only.
+// An actual SS-root suffix needs separate real UDP ownership when a retained
+// or candidate packet/HY2 transport uses datagrams. SS-only sources stay TCP-only.
 func (s *NodeChainServerPrefixSession) mixedStreamRoot() bool {
 	return s != nil && s.policy != nil && (s.policy.record.Schema == 4 || s.policy.record.Schema == 5 || s.policy.record.Schema == 6 ||
-		s.policy.record.Schema == 7 && (nodeChainPrefixHasHysteriaCandidates(s.policy.record) || s.policy.proxyEntryHysteriaSuffix())) &&
+		s.policy.record.Schema == 7 && (nodeChainPrefixHasPacketCandidates(s.policy.record) || nodeChainPrefixHasHysteriaCandidates(s.policy.record) || s.policy.proxyEntryDatagramSuffix())) &&
 		len(s.policy.nodes) > 0 && s.policy.nodes[0] != nil && s.policy.nodes[0].mode == "shadowsocks"
 }
 
-func (p *NodeChainServerPrefixPolicy) proxyEntryHysteriaSuffix() bool {
+func (p *NodeChainServerPrefixPolicy) proxyEntryDatagramSuffix() bool {
 	if p == nil || p.record.Schema != 7 {
 		return false
 	}
 	for _, node := range p.nodes {
-		if node != nil && node.mode == "hysteria2" {
+		if node != nil && (NodeChainPrefixMode(node.mode) || node.mode == "hysteria2") {
 			return true
 		}
 	}
@@ -91,7 +91,7 @@ func (s *NodeChainServerPrefixSession) validateMixedStreamPacketBounds() error {
 	}
 	physicalPackets := 0
 	for _, packet := range packets {
-		if s.policy.record.Schema == 6 {
+		if s.policy.record.Schema == 6 || s.policy.record.Schema == 7 {
 			message, bounded, err := s.originalHysteriaPacketBoundary(packet, all)
 			if err != nil {
 				return err
@@ -119,7 +119,7 @@ func (s *NodeChainServerPrefixSession) validateMixedStreamPacketBounds() error {
 		}
 	}
 	if physicalPackets == 0 && !nodeChainPrefixHasPacketCandidates(s.policy.record) && s.policy.record.Schema != 5 && s.policy.record.Schema != 6 &&
-		!nodeChainPrefixHasHysteriaCandidates(s.policy.record) && !s.policy.proxyEntryHysteriaSuffix() {
+		!nodeChainPrefixHasHysteriaCandidates(s.policy.record) && !s.policy.proxyEntryDatagramSuffix() {
 		return nodeChainServerCarrierError
 	}
 	return nil
@@ -206,7 +206,7 @@ func (s *NodeChainServerPrefixSession) mixedStreamPacketOptions(capture multihop
 			packet["detour"] != s.policy.prefix.proofs[len(s.policy.prefix.proofs)-1].Tag {
 			return "", errNodeChainAppendExecution
 		}
-		if s.policy.record.Schema == 6 {
+		if s.policy.record.Schema == 6 || s.policy.record.Schema == 7 {
 			message, bounded, err := s.originalHysteriaPacketBoundary(packet, all)
 			if err != nil {
 				return "", err

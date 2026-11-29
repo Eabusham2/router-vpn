@@ -35,6 +35,8 @@ type compactNativeBox struct {
 	startDone, closeDone chan struct{}
 	startErr, closeErr   error
 	closeOnce            sync.Once
+	closeGate            chan struct{}
+	boxCloseStarted      bool
 }
 
 func compactWait(ctx context.Context, done <-chan struct{}) error {
@@ -81,7 +83,7 @@ func compactOpenCapturedBox(ctx, lifetime context.Context, config string, tracke
 		return nil, compactNativeError
 	}
 	owned, cancel := context.WithCancel(include.Context(lifetime))
-	o := &compactNativeBox{lifetime: owned, cancel: cancel, startDone: make(chan struct{}), closeDone: make(chan struct{})}
+	o := &compactNativeBox{lifetime: owned, cancel: cancel, startDone: make(chan struct{}), closeDone: make(chan struct{}), closeGate: make(chan struct{}, 1)}
 	// Publish every nonnil original Box before Start/error handling. A deadline
 	// returns this owner; it never starts a replacement or races Close with Start.
 	go func() {
@@ -148,9 +150,45 @@ func (o *compactNativeBox) CloseContext(ctx context.Context) error {
 	if o == nil {
 		return nil
 	}
+	if ctx == nil || o.closeGate == nil {
+		return compactNativeError
+	}
+	select {
+	case o.closeGate <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-o.closeGate }()
 	if err := compactWait(ctx, o.startDone); err != nil {
 		o.cancel()
 		return err
+	}
+	if !o.boxCloseStarted {
+		o.mu.Lock()
+		original := o.instance
+		o.mu.Unlock()
+		if original != nil {
+			inbounds, err := adapter.RouterVPNInboundsContext(ctx, original.Inbound())
+			if err != nil {
+				return err
+			}
+			for _, inbound := range inbounds {
+				if inbound.Type() != "tun" {
+					continue
+				}
+				closer, ok := inbound.(interface{ RouterVPNDesktopTunCloseContext(context.Context) error })
+				if !ok {
+					return compactNativeError
+				}
+				// Retire the original native ledger with this bounded cleanup
+				// caller before ending the Box lifetime used by its default Close.
+				// A failed join retains the same TUN and Box for a later retry.
+				if err := closer.RouterVPNDesktopTunCloseContext(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		o.boxCloseStarted = true
 	}
 	o.closeOnce.Do(func() {
 		o.cancel()
@@ -306,8 +344,8 @@ func (o *compactNativeOwner) current(ctx context.Context) error {
 	if o == nil || ctx == nil || ctx.Err() != nil || o.deny.Load() || o.native == nil || o.native.current(ctx) != nil || o.tun == nil {
 		return compactNativeError
 	}
-	source, config, err := o.preparation.ReadIdentityValidated()
-	if err != nil || source != o.source || config != o.config || o.preparation.CaptureSHA256() != o.capture {
+	source, config, capture, err := o.preparation.ReadIdentityCaptureValidated()
+	if err != nil || source != o.source || config != o.config || capture != o.capture {
 		return compactNativeError
 	}
 	namespace, err := os.Stat("/proc/self/ns/net")
@@ -329,6 +367,17 @@ func (o *compactNativeOwner) ObservePreparationContext(ctx context.Context) (mm.
 		return mm.NodeChainIdentity{}, compactNativeError
 	}
 	return o.engine.ObservePreparationContext(ctx)
+}
+func (o *compactNativeOwner) ObserveAppendExecutionContext(ctx context.Context, p *mm.NodeChainCandidatePreparation) (mm.NodeChainCandidateAppendExecutionEngine, mm.NodeChainIdentity, error) {
+	if o == nil || p == nil || p != o.preparation || o.current(ctx) != nil || o.engine == nil {
+		return nil, mm.NodeChainIdentity{}, compactNativeError
+	}
+	original := o.engine
+	identity, err := original.ObservePreparationContext(ctx)
+	if err != nil || o.current(ctx) != nil || o.engine != original || o.preparation != p {
+		return nil, mm.NodeChainIdentity{}, errors.Join(err, compactNativeError)
+	}
+	return original, identity, ctx.Err()
 }
 func (o *compactNativeOwner) Dial(ctx context.Context, tag, address string) (net.Conn, error) {
 	if o.current(ctx) != nil || o.engine == nil {

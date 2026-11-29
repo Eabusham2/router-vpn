@@ -28,6 +28,8 @@ final class NativeSingBoxController {
     static final String STATE_KEY = "layered_state_v1";
     static final String MODE_KEY = "layered_mode_v1";
     static final String ERROR_KEY = "layered_error_v1";
+    static final String SESSION_KEY = "layered_state_session_v1";
+    static final String SESSION_MODE_KEY = "layered_state_session_mode_v1";
 
     private static final long MAX_BUNDLE = 64L * 1024L * 1024L;
     private static final int MAX_CONFIG = 4 * 1024 * 1024;
@@ -552,6 +554,18 @@ final class NativeSingBoxController {
         if (AndroidMAXProfilePreparation.busy()) return "PREPARING";
         return AndroidServiceStopConfirmation.state(STATE_KEY,
                 () -> context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(STATE_KEY, "DOWN"));
+    }
+    String getStartupState(SessionInfo requested) {
+        if (requested == null) throw new IllegalArgumentException("Native startup has no captured session.");
+        return AndroidServiceStopConfirmation.state(STATE_KEY, () -> {
+            // The service publishes these keys in one transaction. One snapshot
+            // cannot combine a previous failure with the new private session.
+            java.util.Map<String, ?> observed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getAll();
+            if (!requested.sessionId.equals(observed.get(SESSION_KEY))
+                    || !requested.modeId.equals(observed.get(SESSION_MODE_KEY))) return "PENDING";
+            Object state = observed.get(STATE_KEY);
+            return state instanceof String ? (String) state : "PENDING";
+        });
     }
     String getMode() { return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(MODE_KEY, ""); }
     String getError() { return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ERROR_KEY, ""); }

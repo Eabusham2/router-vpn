@@ -34,6 +34,9 @@ CASES = (
     "mixed_hy2_hy2_server", "mixed_hy2_hy2_compare",
     "retained_hy2_packet_server", "retained_hy2_packet_compare",
     "ss_entry_server", "ss_entry_compare", "hy2_entry_server", "hy2_entry_compare",
+    "ss_entry_packet_server", "ss_entry_packet_compare",
+    "hy2_entry_packet_server", "hy2_entry_packet_compare",
+    "proxy_retained_hy2_packet_server", "proxy_retained_hy2_packet_compare",
 )
 COMPLETE_CASE_CONTRACT = {
     "schema": 1, "case": "wg_hysteria_wg_complete_local", "receipt": "compact-complete.json",
@@ -815,6 +818,8 @@ def case_receipts(raw, head, projection):
                 "A current native case or actual joined measurement is incomplete")
         computed = [0, 0, 0]
         for round_ in row["rounds"]:
+            require(round_.get("retired_runtime_rejected") is True,
+                    "The retired original runtime accepted another measurement")
             private_before, private_after = snapshot(round_.get("private_before")), snapshot(round_.get("private_after"))
             public_before, public_after = round_.get("public_before"), round_.get("public_after")
             require(isinstance(public_before, dict) and isinstance(public_after, dict)
@@ -841,8 +846,8 @@ def case_receipts(raw, head, projection):
               "fresh_hmac_responses": sum(row["actual_fresh_hmac_responses"] for row in rows),
               "private_probes": sum(row["actual_compare_private_probes"] for row in rows),
               "tls_probes": sum(row["actual_compare_tls_probes"] for row in rows)}
-    require(totals == {"cases": 18, "operations": 36, "fresh_hmac_responses": 1800,
-                       "private_probes": 54, "tls_probes": 54}, "Actual native totals differ")
+    require(totals == {"cases": 24, "operations": 48, "fresh_hmac_responses": 2400,
+                       "private_probes": 72, "tls_probes": 72}, "Actual native totals differ")
     return rows, totals
 
 def complete_receipt(raw, head, projection, contract=COMPLETE_CASE_CONTRACT):

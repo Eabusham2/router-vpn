@@ -232,9 +232,11 @@ func (s *NodeChainCandidateAppendSource) digest() string {
 }
 
 func (s *NodeChainCandidateAppendSource) validate() error {
+	// digest freshly checks the original device/member captures before reading
+	// their seals. No result from a previous validation is reused here.
 	if s == nil || s.self != s || s.device == nil || s.device != s.originalDevice ||
-		s.device.validateNodeDesktopCapture() != nil || len(s.nodes) < 1 || len(s.nodes) >= NodeChainExtendedLocalMaximumNodes ||
-		s.memberCapturesCurrent() != nil || len(s.proofs) != len(s.nodes) ||
+		len(s.nodes) < 1 || len(s.nodes) >= NodeChainExtendedLocalMaximumNodes ||
+		len(s.proofs) != len(s.nodes) ||
 		s.record.AppendPosition != len(s.nodes) || !NodeChainCandidateAppendNextMode(s.record.NextMode) ||
 		s.record.NextKind != "" && (s.record.NextKind != "external" || s.record.NextMode != "shadowsocks") ||
 		s.seal == "" || s.seal != s.digest() {

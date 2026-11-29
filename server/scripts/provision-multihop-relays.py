@@ -845,7 +845,7 @@ def node_chain_prefix_source_fields(source):
             source['schema'] not in (1, 2, 3, 4, 5, 6, 7)):
         raise ValueError('private prefix source failed shared policy compilation')
     fields = set(PREFIX_SOURCE_FIELDS)
-    if source['schema'] == 3 or source['schema'] in (4, 6) and 'packet_candidate_pairs' in source:
+    if source['schema'] == 3 or source['schema'] in (4, 6, 7) and 'packet_candidate_pairs' in source:
         fields.add('packet_candidate_pairs')
     if source['schema'] in (5, 6, 7) and 'hysteria_candidate_pairs' in source:
         fields.add('hysteria_candidate_pairs')
@@ -881,7 +881,7 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
         raise bad
     packet_modes = ('wg', 'awg2-fast', 'awg2-strong')
     mode = candidates[0].get('mode')
-    pair_name = ('packet_candidate_pairs' if schema in (3, 4, 6) and mode in packet_modes else
+    pair_name = ('packet_candidate_pairs' if schema in (3, 4, 6, 7) and mode in packet_modes else
                  'hysteria_candidate_pairs' if schema in (5, 6, 7) and mode == 'hysteria2' else None)
     extra = {pair_name} if pair_name else set()
     descriptor_fields = {'schema', 'purpose', 'source_sha256', 'entry_node_id', 'entry_peer_addresses', 'local_prefix', 'members', 'candidates'}
@@ -953,8 +953,8 @@ def compiled_extended_node_chain_prefix_source(canonical, reference, node, origi
         if mode not in packet_modes and not any(value in packet_modes for value in modes[modes.index('hysteria2') + 1:]):
             raise bad
     else:
-        if (schema != 7 or mode not in ('shadowsocks', 'hysteria2') or modes[0] not in ('shadowsocks', 'hysteria2') or
-                any(value not in ('shadowsocks', 'hysteria2') for value in modes[1:]) or
+        if (schema != 7 or mode not in (*packet_modes, 'shadowsocks', 'hysteria2') or modes[0] not in ('shadowsocks', 'hysteria2') or
+                any(value not in (*packet_modes, 'shadowsocks', 'hysteria2') for value in modes[1:]) or
                 len(source['entry_peer_addresses']) != 1):
             raise bad
     for position, member in enumerate(members, 1):
@@ -1456,7 +1456,7 @@ def compiled_node_chain_prefix_catalog(raw, node, original=None):
                 set(pair['server_peer']) != {'bundle', 'profile_id'}):
             raise bad
     if source['schema'] == 2 and (source['entry'].get('mode') not in ('shadowsocks', 'hysteria2') or
-            any(pair['paired'].get('mode') not in ('shadowsocks', 'hysteria2') for pair in source['pairs'])):
+            any(pair['paired'].get('mode') not in ('wg', 'awg2-fast', 'awg2-strong', 'shadowsocks', 'hysteria2') for pair in source['pairs'])):
         raise bad
     domain = ('routervpn-node-chain-prefix-selection-catalog-v' + str(source['schema']) + '\x00').encode('ascii')
     digest = hashlib.sha256(domain + body).hexdigest()

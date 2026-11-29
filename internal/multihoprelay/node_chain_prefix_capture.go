@@ -405,7 +405,7 @@ func (q NodeChainPrefixRequest) validateShape() error {
 	if (q.Schema == 1 || q.Schema == 3) && q.PrefixCount != 0 || (q.Schema == 2 || q.Schema == 4 || q.Schema == 6) && (q.PrefixCount < 2 || q.PrefixCount > NodeChainPrefixMaximumMembers || q.PrefixCount <= len(q.LocalPacketPublicKeys)) {
 		return errNodeChainPrefix
 	}
-	if q.Schema == 7 && (q.LocalPacketPublicKeys == nil || len(q.LocalPacketPublicKeys) != 0 || q.PrefixCount < 1 || q.PrefixCount > NodeChainPrefixMaximumMembers) {
+	if q.Schema == 7 && (q.LocalPacketPublicKeys == nil || q.PrefixCount <= len(q.LocalPacketPublicKeys) || q.PrefixCount < 1 || q.PrefixCount > NodeChainPrefixMaximumMembers) {
 		return errNodeChainPrefix
 	}
 	if q.Schema == 5 && (q.PrefixCount < 1 || q.PrefixCount > NodeChainPrefixMaximumMembers || q.PrefixCount < len(q.LocalPacketPublicKeys)) {

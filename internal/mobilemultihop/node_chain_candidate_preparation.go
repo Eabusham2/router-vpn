@@ -333,6 +333,16 @@ func (p *NodeChainCandidatePreparation) ReadIdentityValidated() (string, string,
 	return p.sourceSHA, p.configSHA, nil
 }
 
+// ReadIdentityCaptureValidated reads all three identities from one fresh
+// complete source/graph validation. They identify the original preparation;
+// they do not replace native observations or validate a later operation.
+func (p *NodeChainCandidatePreparation) ReadIdentityCaptureValidated() (string, string, string, error) {
+	if err := p.validate(); err != nil {
+		return "", "", "", err
+	}
+	return p.sourceSHA, p.configSHA, p.capture, nil
+}
+
 func (p *NodeChainCandidatePreparation) Source() string {
 	if p.validate() != nil {
 		return ""

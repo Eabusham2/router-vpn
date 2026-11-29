@@ -6,13 +6,13 @@ import (
 	"router-vpn/internal/awgpolicy"
 )
 
-// This is arithmetic readback of the original family-6 graph, not a new UDP
+// This is arithmetic readback of an original family-6/7 graph, not a new UDP
 // grant. Its callers already retain the exact prefix or prospective candidate
 // graph. Only that graph's captured HY2 owner may terminate the SS envelope;
 // its native QUIC session fragments only complete messages within its finite
 // payload limit. The separately typed envelope retains that exact limit.
 func (s *NodeChainServerPrefixSession) originalHysteriaPacketBoundary(packet map[string]any, all map[string]map[string]any) (awgpolicy.HysteriaPacketEnvelope, bool, error) {
-	if s == nil || s.policy == nil || s.policy.record.Schema != 6 || s.policy.validate() != nil ||
+	if s == nil || s.policy == nil || s.policy.record.Schema != 6 && s.policy.record.Schema != 7 || s.policy.validate() != nil ||
 		s.policy.prefix == nil || s.policy.prefix != s.policy.capturedPrefix || s.policy.prefix.validate() != nil ||
 		s.policy.plan == nil || s.policy.plan.appendSource != s.policy.prefix ||
 		len(s.policy.nodes) != len(s.policy.prefix.proofs) || packet == nil ||

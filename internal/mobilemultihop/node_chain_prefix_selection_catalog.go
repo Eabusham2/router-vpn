@@ -76,7 +76,7 @@ func NewNodeChainServerPrefixCatalog(input string) (*NodeChainServerPrefixCatalo
 			return nil, errNodeChainAppendExecution
 		}
 		paired, err := nodeChainPlanCapture(pairedRaw)
-		if err != nil || paired.node == nil || !packetPairLayerOff(paired.node) || proxyEntry && !nodeChainAppendProxyMode(paired.mode) ||
+		if err != nil || paired.node == nil || !packetPairLayerOff(paired.node) ||
 			!NodeChainPrefixMode(paired.mode) && paired.mode != "shadowsocks" && paired.mode != "hysteria2" {
 			return nil, errNodeChainAppendExecution
 		}

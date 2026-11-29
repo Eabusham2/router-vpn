@@ -659,7 +659,7 @@ final class AndroidNodeStore {
             originals.add(original);refs.put(new JSONObject().put("id",original.profileId).put("mode",mode));
         }
         if(!AndroidNodeCandidateAppendSource.permitsExecution(originals,modes,nextKind,nextMode,requestedExecution))
-            throw new IllegalStateException("Server and Compare require paired literal nodes with Start Layer Off, starting with WireGuard or AmneziaWG, or a Shadowsocks or Hysteria2 entry with only Shadowsocks or Hysteria2 nodes and NEXT. A proxy entry also requires matching authenticated private API discovery and a registered prefix. Choose Local explicitly for other prefixes.");
+            throw new IllegalStateException("Server and Compare require paired WireGuard, AmneziaWG, Shadowsocks or Hysteria2 nodes and NEXT, with literal addresses and Start Layer Off. A proxy entry also requires matching authenticated private API discovery and a registered prefix. Choose Local explicitly for other prefixes.");
         ChainCapture captured=new ChainCapture(this,device,originals,modes,"local",catalog,sources.size()-1,current,refs.toString(),nextKind,nextMode,revision,requestedExecution);
         captured.requireCurrent();return captured;
     } }

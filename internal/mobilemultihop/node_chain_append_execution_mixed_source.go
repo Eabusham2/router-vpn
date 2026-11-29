@@ -58,5 +58,5 @@ func nodeChainPrefixExecutionSchemas(nodes []*NodeProfile, nextMode string) (int
 // The original full descriptor validation remains mandatory. This helper only
 // selects the already captured packet candidate representation for schemas3/4/6.
 func nodeChainPrefixHasPacketCandidates(source NodeChainServerPrefixSource) bool {
-	return source.Schema == 3 || (source.Schema == 4 || source.Schema == 6) && source.PacketCandidatePairs != nil
+	return source.Schema == 3 || (source.Schema == 4 || source.Schema == 6 || source.Schema == 7) && source.PacketCandidatePairs != nil
 }

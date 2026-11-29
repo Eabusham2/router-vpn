@@ -262,11 +262,15 @@ func portableHardenCaptured(api *portableNativeAPI, file *os.File, desktop strin
 }
 
 func portableOpenExisting(path string, directory bool, share uint32) (*os.File, error) {
+	return portableOpenExistingAccess(path, directory, 0x02000000 /* MAXIMUM_ALLOWED */, share)
+}
+
+func portableOpenExistingAccess(path string, directory bool, access, share uint32) (*os.File, error) {
 	name, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
 	}
-	handle, err := syscall.CreateFile(name, 0x02000000 /* MAXIMUM_ALLOWED */, share, nil, syscall.OPEN_EXISTING,
+	handle, err := syscall.CreateFile(name, access, share, nil, syscall.OPEN_EXISTING,
 		syscall.FILE_FLAG_OPEN_REPARSE_POINT|syscall.FILE_FLAG_BACKUP_SEMANTICS, 0)
 	if err != nil {
 		return nil, err

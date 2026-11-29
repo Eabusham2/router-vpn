@@ -1732,8 +1732,8 @@ private enum RouterVPNOrderedCandidateDisplay {
         guard !proxyEntry || !external else { return nil }
         if executionAppend {
             if proxyEntry {
-                guard ["shadowsocks","hysteria2"].contains(mode), nodes.allSatisfy({$0["kind"] == "router-vpn"}),
-                      nodes.dropFirst().allSatisfy({["shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
+                guard nodes.allSatisfy({$0["kind"] == "router-vpn"}),
+                      nodes.dropFirst().allSatisfy({["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
             } else {
                 guard nodes[0]["kind"] == "router-vpn", ["wg","awg2-fast","awg2-strong"].contains(nodes[0]["mode"] ?? ""),
                       nodes.allSatisfy({$0["kind"] == "router-vpn" && ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
