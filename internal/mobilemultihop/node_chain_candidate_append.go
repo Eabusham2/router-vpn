@@ -39,8 +39,11 @@ type nodeChainCandidateAppendSourceRecord struct {
 // Its configuration has closed application/DNS ingress before it is returned.
 type NodeChainCandidateAppendSource struct {
 	self                     *NodeChainCandidateAppendSource
+	originalInputSeal        *nodeChainCandidateAppendSourceSeal
 	record                   nodeChainCandidateAppendSourceRecord
 	device, originalDevice   *NodeProfile
+	deviceCapture            *nodeChainMultipleImportedPacketSeal
+	nodeCaptures             []*nodeChainMultipleImportedPacketSeal
 	nodes, originalNodes     []*NodeProfile
 	imports, originalImports []*nodeChainImportedMember
 	importOwners             []*nodeChainAppendImportedSeal
@@ -75,7 +78,10 @@ func NewNodeChainCandidateAppendSource(input string) (*NodeChainCandidateAppendS
 	if err != nil || device == nil {
 		return nil, nodeChainCandidateAppendError
 	}
-	source := &NodeChainCandidateAppendSource{record: record, device: device, originalDevice: device}
+	source := &NodeChainCandidateAppendSource{record: record, device: device, originalDevice: device, deviceCapture: newNodeChainMultipleImportedPacketSeal(device)}
+	if source.deviceCapture == nil {
+		return nil, nodeChainCandidateAppendError
+	}
 	source.self = source
 	if err := source.captureMembers(); err != nil {
 		return nil, err
@@ -99,6 +105,7 @@ func NewNodeChainCandidateAppendSource(input string) (*NodeChainCandidateAppendS
 	}
 	source.configSHA = externalDigest([]byte(source.config))
 	source.seal = source.digest()
+	source.rememberAppendSourceSeal()
 	return source, source.validate()
 }
 
@@ -211,10 +218,13 @@ func (s *NodeChainCandidateAppendSource) digest() string {
 	if s == nil || s.self != s || s.device == nil {
 		return ""
 	}
-	nodes := make([]string, len(s.nodes))
 	if s.memberCapturesCurrent() != nil {
 		return ""
 	}
+	if s.originalInputSeal.matches(s) {
+		return s.originalInputSeal.seal
+	}
+	nodes := make([]string, len(s.nodes))
 	for i, node := range s.nodes {
 		if member := s.imports[i]; member != nil {
 			nodes[i] = member.seal

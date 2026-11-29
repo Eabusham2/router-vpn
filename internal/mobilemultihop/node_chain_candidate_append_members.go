@@ -12,6 +12,7 @@ import (
 // complete NodeChain. Empty identity companions select only this exact parser.
 func (s *NodeChainCandidateAppendSource) captureMembers() error {
 	s.nodes = make([]*NodeProfile, len(s.record.Nodes))
+	s.nodeCaptures = make([]*nodeChainMultipleImportedPacketSeal, len(s.record.Nodes))
 	s.imports = make([]*nodeChainImportedMember, len(s.record.Nodes))
 	s.importOwners = make([]*nodeChainAppendImportedSeal, len(s.record.Nodes))
 	for position, input := range s.record.Nodes {
@@ -36,6 +37,10 @@ func (s *NodeChainCandidateAppendSource) captureMembers() error {
 			validateNodeChainIdentity(s.record.IdentitySources[position], node) != nil {
 			return nodeChainCandidateAppendError
 		}
+		s.nodeCaptures[position] = newNodeChainMultipleImportedPacketSeal(node)
+		if s.nodeCaptures[position] == nil {
+			return nodeChainCandidateAppendError
+		}
 		s.nodes[position] = node
 	}
 	s.originalNodes = append([]*NodeProfile(nil), s.nodes...)
@@ -48,8 +53,8 @@ func (s *NodeChainCandidateAppendSource) captureMembers() error {
 
 func (s *NodeChainCandidateAppendSource) memberCapturesCurrent() error {
 	if s == nil || s.self != s || s.device == nil || s.device != s.originalDevice ||
-		s.device.validateNodeDesktopCapture() != nil || s.record.Schema != 1 && s.record.Schema != 2 && s.record.Schema != 3 ||
-		len(s.nodes) < 1 || len(s.nodes) != len(s.originalNodes) || len(s.nodes) != len(s.imports) ||
+		!s.deviceCapture.matches(s.device) || s.record.Schema != 1 && s.record.Schema != 2 && s.record.Schema != 3 ||
+		len(s.nodes) < 1 || len(s.nodes) != len(s.originalNodes) || len(s.nodes) != len(s.nodeCaptures) || len(s.nodes) != len(s.imports) ||
 		len(s.nodes) != len(s.originalImports) || len(s.nodes) != len(s.importOwners) || len(s.nodes) != len(s.record.Nodes) ||
 		len(s.nodes) != len(s.record.IdentitySources) || s.nodes[0] == nil ||
 		s.record.Schema != 3 && !NodeChainPrefixMode(s.nodes[0].mode) ||
@@ -63,7 +68,7 @@ func (s *NodeChainCandidateAppendSource) memberCapturesCurrent() error {
 			return nodeChainCandidateAppendError
 		}
 		if member != nil {
-			if s.record.Schema != 2 || position == 0 || node != nil ||
+			if s.record.Schema != 2 || position == 0 || node != nil || s.nodeCaptures[position] != nil ||
 				member.input != s.record.Nodes[position] || member.validate() != nil || !s.importOwners[position].matches(member) ||
 				s.record.IdentitySources[position] != "" {
 				return nodeChainCandidateAppendError
@@ -71,7 +76,7 @@ func (s *NodeChainCandidateAppendSource) memberCapturesCurrent() error {
 			streams++
 			continue
 		}
-		if node == nil || s.importOwners[position] != nil || node.validateNodeDesktopCapture() != nil || s.record.IdentitySources[position] == "" {
+		if node == nil || s.importOwners[position] != nil || !s.nodeCaptures[position].matches(node) || s.record.IdentitySources[position] == "" {
 			return nodeChainCandidateAppendError
 		}
 		if !NodeChainPrefixMode(node.mode) {

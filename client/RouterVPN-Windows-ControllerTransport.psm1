@@ -117,6 +117,39 @@ function Set-RouterVPNControllerRequestTimeout {
     }
 }
 
+function New-RouterVPNControllerFailure {
+    param([int]$StatusCode,[string]$Text)
+    $Message='Controller request failed (HTTP '+$StatusCode+').'
+    # The authenticated controller can return paths or private source details.
+    # Expose only fixed rejection reasons; diagnostics retain a bounded body
+    # fingerprint, never arbitrary response text or a retry permission.
+    if($Text.Length-le4096){
+        $Lines=@($Text -split '\r?\n')
+        foreach($Reason in @(
+            'journal header differs from retained original-user, directory or file identities',
+            'Windows journal recovery still has a live recorded controller or engine',
+            'Windows retained protection still has a native session owner',
+            'recorded protection recovery must finish before another operation',
+            'another Router VPN connection or settings transaction is already in progress',
+            'disconnect and wait for Router VPN to become fully idle before changing session or profile state',
+            'finish the pending Kill Switch Off change before starting a connection or changing node settings'
+        )){
+            if($Lines-ccontains$Reason){$Message+=' '+$Reason+'.';break}
+        }
+    }
+    $Failure=[Net.Http.HttpRequestException]::new($Message)
+    $Failure.Data['StatusCode']=$StatusCode
+    $Failure.Data['ResponseCharacters']=$Text.Length
+    if($Text.Length-le4096){
+        $Digest=$null
+        try{
+            $Digest=[Security.Cryptography.SHA256]::Create()
+            $Failure.Data['ResponseSHA256']=[BitConverter]::ToString($Digest.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).Replace('-','').ToLowerInvariant()
+        }catch{}finally{if($null-ne$Digest){$Digest.Dispose()}}
+    }
+    return $Failure
+}
+
 function Invoke-RouterVPNControllerRequest {
     param([Parameter(Mandatory=$true)][string]$Uri,[ValidateSet('GET','POST','PUT','DELETE')][string]$Method='GET',
           [string]$ContentType='application/json',$Body=$null,[ValidateRange(1,960)][int]$TimeoutSec=45,
@@ -148,8 +181,7 @@ function Invoke-RouterVPNControllerRequest {
         $Response=$Client.SendAsync($Request,[Threading.CancellationToken]::None).GetAwaiter().GetResult()
         $Text=$Response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
         if(-not$Response.IsSuccessStatusCode){
-            $Failure=[Net.Http.HttpRequestException]::new(('Controller request failed (HTTP '+[int]$Response.StatusCode+').'))
-            $Failure.Data['StatusCode']=[int]$Response.StatusCode
+            $Failure=New-RouterVPNControllerFailure -StatusCode ([int]$Response.StatusCode) -Text $Text
             throw $Failure
         }
         if([string]::IsNullOrWhiteSpace($Text)){return $null}

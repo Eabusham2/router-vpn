@@ -15,6 +15,7 @@ import (
 // Native prefix proof and owned measurement still have to bind this capture.
 type NodeChainCandidatePreparation struct {
 	appendSource                                        *NodeChainCandidateAppendSource
+	originalAppendSeal                                  *nodeChainCandidateAppendPreparationSeal
 	original                                            *NodeChain
 	typedOriginal                                       *nodeChainCandidateTypedOriginal
 	multipleOriginal                                    *nodeChainCandidateMultipleOriginal

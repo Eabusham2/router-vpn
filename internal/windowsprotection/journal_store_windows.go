@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	journalDirectoryName = "RouterVPN-Owned-WFP-Journal-v1"
-	journalHeaderName    = "files.json"
-	journalLockName      = "journal.lock"
+	journalHeaderName = "files.json"
+	journalLockName   = "journal.lock"
 )
 
 var journalSlotNames = [2]string{"slot-0.json", "slot-1.json"}
@@ -47,6 +46,7 @@ type ProtectionJournal struct {
 	data            *protectionObject
 	dataPins        []*protectionObject
 	pins            []*protectionObject
+	namespace       string
 	root            *protectionObject
 	file            *protectionObject
 	lock            *protectionObject
@@ -216,6 +216,14 @@ func newProtectionJournal(ctx context.Context, machineDirectory string, desktop 
 	if err := store.verifyController(ctx); err != nil {
 		return store, err
 	}
+	dataVolume, err := journalVolume(api, store.data)
+	if err != nil {
+		return store, err
+	}
+	store.namespace, err = journalDataDirectoryName(store.desktopCapture.SID, dataVolume, journalIdentity(store.data))
+	if err != nil {
+		return store, err
+	}
 	return store, nil
 }
 
@@ -228,11 +236,17 @@ func createProtectionJournal(ctx context.Context, machineDirectory string, deskt
 	if read == nil {
 		return store, errors.New("journal creation has no independent initial protection read")
 	}
+	if err := store.verifyInitialNamespaceAbsent(); err != nil {
+		return store, err
+	}
 	if err := read(ctx, nil); err != nil {
 		return store, err
 	}
+	if err := store.verifyInitialNamespaceAbsent(); err != nil {
+		return store, err
+	}
 	machine := store.pins[len(store.pins)-1].path
-	store.root, err = createProtectionDirectory(store.api, filepath.Join(machine, journalDirectoryName))
+	store.root, err = createProtectionDirectory(store.api, filepath.Join(machine, store.namespace))
 	if err != nil {
 		return store, err
 	}
@@ -314,8 +328,18 @@ func openProtectionJournalWithStartup(ctx context.Context, machineDirectory stri
 		return store, err
 	}
 	machine := store.pins[len(store.pins)-1].path
-	store.root, err = openProtectionObject(filepath.Join(machine, journalDirectoryName), true,
+	store.root, err = openProtectionObject(filepath.Join(machine, store.namespace), true,
 		syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+	if store.root == nil && journalNamespaceNotFound(err) {
+		// Legacy records remain usable only by their exact original Data owner.
+		// A corrupt, inaccessible, locked or foreign legacy store must not turn
+		// into permission to create a replacement scoped journal.
+		store.root, err = openProtectionObject(filepath.Join(machine, journalDirectoryName), true,
+			syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+		if err == nil {
+			store.namespace = journalDirectoryName
+		}
+	}
 	if err != nil {
 		// Only absence of the root itself can begin an absence proof. Missing
 		// peers in an existing root remain incomplete recovery state below.
@@ -440,7 +464,7 @@ func (store *ProtectionJournal) verifyInventory(complete bool) error {
 }
 
 func (store *ProtectionJournal) verifyObjects() error {
-	if !store.initialized || store.closed || store.data == nil || store.root == nil || store.file == nil || store.lock == nil || store.slots[0] == nil || store.slots[1] == nil {
+	if !store.initialized || store.closed || store.data == nil || len(store.pins) == 0 || store.root == nil || store.file == nil || store.lock == nil || store.slots[0] == nil || store.slots[1] == nil {
 		return errors.New("journal has no complete retained file owner")
 	}
 	for _, file := range append(append([]*protectionObject(nil), store.pins...), store.dataPins...) {
@@ -466,6 +490,11 @@ func (store *ProtectionJournal) verifyObjects() error {
 	dataVolume, err := journalVolume(store.api, store.data)
 	if err != nil {
 		return err
+	}
+	namespace, err := journalDataDirectoryName(store.desktopCapture.SID, dataVolume, journalIdentity(store.data))
+	if err != nil || store.namespace != namespace && store.namespace != journalDirectoryName ||
+		store.root.path != filepath.Join(store.pins[len(store.pins)-1].path, store.namespace) {
+		return errors.Join(err, errors.New("journal directory differs from its captured Data namespace"))
 	}
 	expected := journalHeader{Schema: 1, Kind: "routervpn-owned-wfp-journal-files", JournalID: store.header.JournalID,
 		DesktopSID: store.desktopCapture.SID, MachineVolume: machineVolume, DataVolume: dataVolume, Data: journalIdentity(store.data),

@@ -47,6 +47,7 @@ func NewDesktopNodeCandidateAppendExecutionPolicy(original *NodeChainCandidateAp
 	policy.seal = policy.digest()
 	policy.metadata = policy.buildMetadata()
 	policy.seal = policy.digest()
+	policy.rememberAppendExecutionSeal()
 	if policy.metadata == "" || policy.validate() != nil {
 		return nil, errNodeChainAppendExecution
 	}

@@ -105,20 +105,22 @@ func (store *ProtectionJournal) verifyInitialAbsenceCapture(ctx context.Context)
 }
 
 func (store *ProtectionJournal) verifyInitialNamespaceAbsent() error {
-	if len(store.pins) == 0 || store.root != nil {
+	if len(store.pins) == 0 || store.root != nil || store.namespace == "" || store.namespace == journalDirectoryName {
 		return errors.New("startup absence has an existing or unowned journal namespace")
 	}
 	machine := store.pins[len(store.pins)-1]
 	if err := machine.verify(); err != nil {
 		return err
 	}
-	root, err := openProtectionObject(filepath.Join(machine.path, journalDirectoryName), true,
-		syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
-	if root != nil {
-		store.root = root // even an invalid/partial opened object remains owned
-	}
-	if root != nil || !journalNamespaceNotFound(err) {
-		return errors.Join(err, errors.New("startup absence found an existing or inaccessible journal namespace"))
+	for _, name := range []string{store.namespace, journalDirectoryName} {
+		root, err := openProtectionObject(filepath.Join(machine.path, name), true,
+			syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+		if root != nil {
+			store.root = root // even an invalid/partial opened object remains owned
+		}
+		if root != nil || !journalNamespaceNotFound(err) {
+			return errors.Join(err, errors.New("startup absence found an existing or inaccessible journal namespace"))
+		}
 	}
 	return machine.verify()
 }

@@ -3,11 +3,31 @@ package shadowsocks
 import (
 	"context"
 	"net"
+	"sync"
 
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/startwhitening"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
+
+// The pinned decoder closes its connection and the same connection exposed by
+// both cipher halves. Give all three references one owner before decoding:
+// later closes return the original result, including a failed first close.
+// Do not expose Upstream; routing/copy helpers must not bypass this owner.
+type routerVPNInboundStream struct {
+	net.Conn
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func routerVPNOwnInboundStream(raw net.Conn) net.Conn {
+	return &routerVPNInboundStream{Conn: raw}
+}
+
+func (c *routerVPNInboundStream) Close() error {
+	c.closeOnce.Do(func() { c.closeErr = c.Conn.Close() })
+	return c.closeErr
+}
 
 func routerVPNDialStream(ctx context.Context, raw net.Conn, method interface {
 	DialConn(net.Conn, M.Socksaddr) (net.Conn, error)

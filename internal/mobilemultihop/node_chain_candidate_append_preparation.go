@@ -256,6 +256,7 @@ func NewNodeChainCandidateAppendPreparation(prefixSource, inventory string) (*No
 	p.capture = externalDigest(capture)
 	clear(capture)
 	p.seal = p.digest()
+	p.rememberAppendPreparationSeal()
 	return p, p.validate()
 }
 
@@ -276,6 +277,9 @@ func ParseNodeChainCandidateAppendPreparation(input string) (*NodeChainCandidate
 func (p *NodeChainCandidatePreparation) appendDigest() string {
 	if p == nil || p.appendSource == nil || p.candidates == nil {
 		return ""
+	}
+	if p.originalAppendSeal.matches(p) {
+		return p.originalAppendSeal.seal
 	}
 	raw, err := json.Marshal([]any{nodeChainCandidateAppendPreparationKind, p.appendSource.seal, p.candidates.seal,
 		p.source, p.sourceSHA, p.config, p.configSHA, p.capture, p.position, p.proofs, p.physical, p.mtu})

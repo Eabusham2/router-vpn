@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-shadowsocks/shadowaead_2022"
 	shadowsocks "github.com/sagernet/sing-shadowsocks2"
 	"github.com/sagernet/sing/common/buf"
@@ -195,6 +198,45 @@ func (c *routerVPNSSConnectedPacket) ReadFrom(p []byte) (int, net.Addr, error) {
 }
 func (c *routerVPNSSConnectedPacket) WriteTo(p []byte, _ net.Addr) (int, error) { return c.Write(p) }
 
+type routerVPNSSStreamRaw struct {
+	net.Conn
+	closes  atomic.Int32
+	failure error
+}
+
+func (s *routerVPNSSStreamRaw) Close() error {
+	s.closes.Add(1)
+	if s.failure != nil {
+		return s.failure
+	}
+	return s.Conn.Close()
+}
+
+type routerVPNSSStreamResult struct {
+	connection net.Conn
+	ioError    error
+	closeError error
+}
+
+type routerVPNSSStreamPeer struct{ result chan routerVPNSSStreamResult }
+
+func (p *routerVPNSSStreamPeer) NewConnection(_ context.Context, conn net.Conn, metadata M.Metadata) error {
+	var body [3]byte
+	_, err := io.ReadFull(conn, body[:])
+	if err == nil && (string(body[:]) != "abc" || metadata.Destination.String() != "192.0.2.99:443") {
+		err = errors.New("stream reference rejected another authenticated payload or destination")
+	}
+	if err == nil {
+		_, err = conn.Write(body[:])
+	}
+	p.result <- routerVPNSSStreamResult{conn, err, conn.Close()}
+	return nil
+}
+func (*routerVPNSSStreamPeer) NewPacketConnection(context.Context, N.PacketConn, M.Metadata) error {
+	return errors.New("stream reference denies unrequested UDP")
+}
+func (*routerVPNSSStreamPeer) NewError(context.Context, error) {}
+
 func TestRouterVPNShadowsocksCompleteCiphertextPacket(t *testing.T) {
 	for _, connected := range []bool{true, false} {
 		name := "ListenPacket"
@@ -241,6 +283,111 @@ func TestRouterVPNShadowsocksCompleteCiphertextPacket(t *testing.T) {
 			}
 			if _, err := client.WriteTo([]byte("late"), address); err == nil {
 				t.Fatal("retired SS packet delivered another payload")
+			}
+		})
+	}
+	for _, failure := range []error{nil, errors.New("original accepted socket close failed"), net.ErrClosed} {
+		name := "AcceptedStreamClose"
+		if failure != nil {
+			name += "/" + failure.Error()
+		}
+		t.Run(name, func(t *testing.T) {
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			peer := &routerVPNSSStreamPeer{make(chan routerVPNSSStreamResult, 1)}
+			password := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{19}, 32))
+			service, err := shadowaead_2022.NewServiceWithPassword("2022-blake3-aes-256-gcm", password, 10, peer, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inbound := &Inbound{service: service, logger: log.NewNOPFactory().Logger()}
+			accepted := make(chan *routerVPNSSStreamRaw, 1)
+			joined := make(chan error, 1)
+			go func() {
+				connection, err := listener.Accept()
+				if err != nil {
+					joined <- err
+					return
+				}
+				_ = connection.SetDeadline(time.Now().Add(3 * time.Second))
+				raw := &routerVPNSSStreamRaw{Conn: connection, failure: failure}
+				accepted <- raw
+				var result error
+				inbound.NewConnection(context.Background(), raw, adapter.InboundContext{}, func(err error) { result = err })
+				joined <- result
+			}()
+			clientRaw, err := net.DialTimeout("tcp4", listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = clientRaw.Close() })
+			var raw *routerVPNSSStreamRaw
+			select {
+			case raw = <-accepted:
+			case <-time.After(3 * time.Second):
+				t.Fatal("original SS listener did not accept")
+			}
+			// A failed first Close deliberately leaves the native handle live.
+			// The test alone releases it after checking the retained failure.
+			t.Cleanup(func() { _ = raw.Conn.Close() })
+			_ = clientRaw.SetDeadline(time.Now().Add(3 * time.Second))
+			method, err := shadowsocks.CreateMethod(context.Background(), "2022-blake3-aes-256-gcm", shadowsocks.MethodOptions{Password: password})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := method.DialConn(clientRaw, M.ParseSocksaddr("192.0.2.99:443"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Write([]byte("abc")); err != nil {
+				t.Fatal(err)
+			}
+			var answer [3]byte
+			if _, err := io.ReadFull(client, answer[:]); err != nil || string(answer[:]) != "abc" {
+				t.Fatal("actual SS stream did not return its authenticated payload", err)
+			}
+			var result routerVPNSSStreamResult
+			select {
+			case result = <-peer.result:
+			case <-time.After(3 * time.Second):
+				t.Fatal("original SS decoder did not return its close result")
+			}
+			select {
+			case err := <-joined:
+				if err != nil {
+					t.Fatal("actual SS inbound did not join", err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("actual SS inbound did not join")
+			}
+			if result.ioError != nil || result.closeError != failure || raw.closes.Load() != 1 {
+				t.Fatal("SS decoder lost the original socket close result", result.ioError, result.closeError, raw.closes.Load())
+			}
+			upstream, ok := result.connection.(interface{ Upstream() any })
+			if !ok {
+				t.Fatal("original SS decoder socket was not retained")
+			}
+			owner, ok := upstream.Upstream().(*routerVPNInboundStream)
+			if !ok || owner.Conn != raw {
+				t.Fatal("SS decoder did not retain its original accepted socket owner")
+			}
+			if _, bypass := any(owner).(interface{ Upstream() any }); bypass {
+				t.Fatal("original socket owner exposed an upstream bypass")
+			}
+			var workers sync.WaitGroup
+			for range 16 {
+				workers.Go(func() {
+					if err := result.connection.Close(); err != failure {
+						t.Error("repeat decoder close changed the original result", err)
+					}
+				})
+			}
+			workers.Wait()
+			if raw.closes.Load() != 1 || owner.Close() != failure {
+				t.Fatal("repeat close bypassed the original socket result", raw.closes.Load())
 			}
 		})
 	}

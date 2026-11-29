@@ -181,6 +181,7 @@ func NewDesktopNodeCandidatePreparationPolicy(original *NodeChainCandidatePrepar
 	}
 	derived.source = string(raw)
 	derived.seal = derived.digest()
+	derived.rememberAppendPreparationSeal()
 	p := &DesktopNodeCandidatePreparationPolicy{original: original, preparation: derived, metadata: meta, capture: capture,
 		inputs: desktopNodePolicyInputs{sessionID: sessionID, targetOS: targetOS, restoredMTU: restoredMTU}}
 	p.seal = p.currentSeal()

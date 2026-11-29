@@ -1,8 +1,11 @@
-"""Guard authenticated streams and whole datagrams in the pinned outbound."""
+"""Own accepted streams and guard authenticated streams and whole datagrams."""
 from pathlib import Path
 import hashlib
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE_SHA='10dd204d5f2516e5e7501c610484ed7103c8884f'
+INBOUND_SOURCE_SHA='3fc9dc747ade863f92831b199183a38ecedb82f9'
+INBOUND_OLD='\terr := h.service.NewConnection(ctx, conn, adapter.UpstreamMetadata(metadata))'
+INBOUND_NEW='\tconn = routerVPNOwnInboundStream(conn)\n'+INBOUND_OLD
 OLD='return h.method.DialEarlyConn(outConn, destination), nil'
 LEGACY='return routerVPNGuardStream(outConn, h.method.DialEarlyConn(outConn, destination)), nil'
 NEW='return routerVPNDialStream(ctx, outConn, h.method, destination)'
@@ -54,11 +57,25 @@ def patch(text):
     if text not in (original,output,previous,original.replace(OLD,LEGACY,1)):raise ValueError('Partial Shadowsocks lifecycle patch')
     return bind_original_peer(output) if bound else output
 
+def patch_inbound(text):
+    original=text
+    if text.count(INBOUND_NEW)==1:
+        original=text.replace(INBOUND_NEW,INBOUND_OLD,1)
+    if original.count(INBOUND_OLD)!=1 or blobsha(original.encode())!=INBOUND_SOURCE_SHA:
+        raise ValueError('Pinned Shadowsocks inbound differs; original stream ownership patch refused')
+    output=original.replace(INBOUND_OLD,INBOUND_NEW,1)
+    if text not in (original,output):
+        raise ValueError('Partial Shadowsocks inbound ownership patch')
+    return output
+
 def prepare(vendor):
     source=Path(vendor)/'protocol/shadowsocks/outbound.go'
+    inbound=source.with_name('inbound.go')
     helpers={source.with_name(target):(ROOT/'mobile/startwhitening'/name).read_bytes() for name,target in TEMPLATES.items()}
-    if source.is_symlink() or any(helper.is_symlink() for helper in helpers):raise ValueError('Unsafe native lifecycle target')
+    if source.is_symlink() or inbound.is_symlink() or any(helper.is_symlink() for helper in helpers):raise ValueError('Unsafe native lifecycle target')
     output=patch(source.read_text())
+    inbound_output=patch_inbound(inbound.read_text())
     source.write_bytes(output.encode())
+    inbound.write_bytes(inbound_output.encode())
     for helper,data in helpers.items():helper.write_bytes(data)
-    print('Verified authenticated Shadowsocks stream/packet teardown and complete ciphertext reads')
+    print('Verified original Shadowsocks stream ownership, authenticated teardown and complete ciphertext reads')

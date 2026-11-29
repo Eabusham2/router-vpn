@@ -28,6 +28,7 @@ type nodeChainAppendExecutionSource struct {
 // binds the independent remote source and its proposed listener separately.
 type NodeChainCandidateAppendExecutionPolicy struct {
 	self                                  *NodeChainCandidateAppendExecutionPolicy
+	originalInputSeal                     *nodeChainCandidateAppendExecutionSeal
 	record                                nodeChainAppendExecutionSource
 	original, capturedOriginal            *NodeChainCandidatePreparation
 	localMembers                          []multihoprelay.NodeChainPrefixMember
@@ -144,11 +145,15 @@ func NewNodeChainCandidateAppendExecutionPolicy(input string) (*NodeChainCandida
 		return nil, errNodeChainAppendExecution
 	}
 	p.seal = p.digest()
+	p.rememberAppendExecutionSeal()
 	return p, p.validate()
 }
 func (p *NodeChainCandidateAppendExecutionPolicy) digest() string {
 	if p == nil || p.original == nil {
 		return ""
+	}
+	if p.originalInputSeal.matches(p) {
+		return p.originalInputSeal.seal
 	}
 	projection, original := "", ""
 	if p.projection != nil {

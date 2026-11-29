@@ -1980,16 +1980,31 @@ def validate_android_native_tun(connected, before, during, uid, client_address, 
             or any(row['index'] == index or row['name'] == name for row in before['interfaces'])
             or len([row for row in during['interfaces'] if row['index'] == index and row['name'] == name and row['mtu'] == 1280]) != 1):
         raise ValueError('Independent Android kernel TUN identity differs from the original native service')
-    actual_addresses = set()
+    actual_addresses, automatic_link_local = set(), set()
+    link_local_prefix = ipaddress.ip_network('fe80::/64')
     for row in during['address_rows']:
         if re.match(r'^[0-9]+: '+re.escape(name)+r'\s', row):
-            match = re.search(r'\binet6?\s+(\S+)', row)
-            if match is None:
+            match = re.match(r'^([0-9]+): '+re.escape(name)+r'\s+(inet6?)\s+(\S+)\s+(.+)$', row)
+            if match is None or int(match[1]) != index:
                 raise ValueError('The original kernel TUN address row is unreadable')
-            actual_addresses.add(ipaddress.ip_interface(match[1]))
-    if actual_addresses != addresses:
+            address = ipaddress.ip_interface(match[3])
+            if address.version != (6 if match[2] == 'inet6' else 4):
+                raise ValueError('The original kernel TUN address changed family')
+            actual_addresses.add(address)
+            flags = match[4].split()
+            # The kernel generates one stable-privacy link-local address for
+            # ARPHRD_NONE TUNs. It is absent from Android's Builder/LinkProperties.
+            if (address not in addresses and address.version == 6
+                    and address.network == link_local_prefix and address.ip != link_local_prefix.network_address
+                    and flags.count('scope') == 1 and re.search(r'\bscope link\b', match[4])
+                    and flags.count('stable-privacy') == 1
+                    and not {'tentative', 'dadfailed', 'deprecated', 'temporary', 'dynamic'} & set(flags)
+                    and re.search(r'\bvalid_lft forever preferred_lft forever$', match[4])):
+                automatic_link_local.add(address)
+    if len(automatic_link_local) > 1 or actual_addresses != addresses | automatic_link_local:
         raise ValueError('Independent Android kernel addresses differ from the native Builder')
-    actual_routes = set()
+    actual_routes, automatic_route_rows = set(), 0
+    automatic_routes = {value.network for value in automatic_link_local}
     for family in (4, 6):
         for row in during['route'+str(family)+'_rows']:
             if not re.search(r'\bdev '+re.escape(name)+r'(?:\s|$)', row):
@@ -2006,9 +2021,15 @@ def validate_android_native_tun(connected, before, during, uid, client_address, 
             route = ipaddress.ip_network(prefix)
             if route.version != family:
                 raise ValueError('The original kernel TUN route changed address family')
+            if route in automatic_routes:
+                if (fields.count('proto') != 1 or fields.index('proto') == len(fields)-1
+                        or fields[fields.index('proto')+1] != 'kernel'):
+                    raise ValueError('The original kernel TUN link-local route is not kernel-owned')
+                automatic_route_rows += 1
             actual_routes.add(route)
     # Android derives these on-link subnet routes from the exact TUN addresses.
-    if actual_routes != routes | {value.network for value in addresses}:
+    if (automatic_route_rows != len(automatic_link_local)
+            or actual_routes != routes | {value.network for value in addresses} | automatic_routes):
         raise ValueError('Independent Android kernel routes differ from the native Builder')
 
 
