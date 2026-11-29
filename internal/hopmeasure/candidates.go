@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/netip"
@@ -103,6 +104,59 @@ type candidateCompletion struct {
 	measured            time.Time
 }
 
+// CandidateFailureCause retains only fixed classifications of an original
+// worker error. Error text, endpoints and source contents are never retained.
+type CandidateFailureCause struct {
+	Present       bool `json:"present"`
+	Deadline      bool `json:"deadline,omitempty"`
+	Cancelled     bool `json:"cancelled,omitempty"`
+	EOF           bool `json:"eof,omitempty"`
+	UnexpectedEOF bool `json:"unexpected_eof,omitempty"`
+	ClosedNetwork bool `json:"closed_network,omitempty"`
+	Stale         bool `json:"stale,omitempty"`
+	NotRegistered bool `json:"not_registered,omitempty"`
+	Timeout       bool `json:"timeout,omitempty"`
+}
+
+type CandidateSampleFailure struct {
+	ClockError           bool `json:"clock_error,omitempty"`
+	ResponseError        bool `json:"response_error,omitempty"`
+	ElapsedError         bool `json:"elapsed_error,omitempty"`
+	ConnectionCloseError bool `json:"connection_close_error,omitempty"`
+	ProbeError           bool `json:"probe_error,omitempty"`
+	MissingConnection    bool `json:"missing_connection,omitempty"`
+	InvalidElapsed       bool `json:"invalid_elapsed,omitempty"`
+}
+
+// CandidateFailureObservation describes the first failed worker boundary and
+// any later transport retirement failure. It is diagnostic evidence only: it
+// contains no timing sample, score, source authority or successful receipt.
+// It is deliberately absent from the public CandidateStatus JSON.
+type CandidateFailureObservation struct {
+	Stage            string                 `json:"stage"`
+	CompletedSamples int                    `json:"completed_samples"`
+	Cause            CandidateFailureCause  `json:"cause"`
+	Sample           CandidateSampleFailure `json:"sample"`
+	Retirement       CandidateFailureCause  `json:"retirement"`
+}
+
+type candidateFailureRecord struct {
+	request     string
+	done        chan struct{}
+	observation CandidateFailureObservation
+}
+
+func candidateFailureCause(err error) CandidateFailureCause {
+	var timeout net.Error
+	return CandidateFailureCause{
+		Present: err != nil, Deadline: errors.Is(err, context.DeadlineExceeded),
+		Cancelled: errors.Is(err, context.Canceled), EOF: errors.Is(err, io.EOF),
+		UnexpectedEOF: errors.Is(err, io.ErrUnexpectedEOF), ClosedNetwork: errors.Is(err, net.ErrClosed),
+		Stale: errors.Is(err, ErrStale), NotRegistered: errors.Is(err, ErrCandidateNotRegistered),
+		Timeout: errors.As(err, &timeout) && timeout.Timeout(),
+	}
+}
+
 type CandidateService struct {
 	service                  *Service
 	prefix                   CandidatePrefix
@@ -111,7 +165,8 @@ type CandidateService struct {
 	responseRun              func(context.Context, CandidateTarget) (CandidateResponseRun, error)
 	publicResponse           func(context.Context, CandidateTarget, func() error, func() error) error
 	registeredPublicResponse func(context.Context, CandidateTarget) (time.Duration, error)
-	completion               candidateCompletion // protected by service.mu
+	completion               candidateCompletion    // protected by service.mu
+	failure                  candidateFailureRecord // protected by service.mu
 }
 
 func candidateText(value string) bool {
@@ -362,6 +417,17 @@ const RegisteredPublicCandidateIntervalLimit = 2500 * time.Millisecond
 
 func (s *CandidateService) run(ctx context.Context, request string, target CandidateTarget) {
 	service := s.service
+	service.mu.Lock()
+	done := service.done
+	service.mu.Unlock()
+	var observation CandidateFailureObservation
+	samples := make([]float64, 0, LatencyBenchmarkSamples)
+	record := func(stage string, err error) {
+		if observation.Stage == "" {
+			observation.Stage, observation.CompletedSamples = stage, len(samples)
+			observation.Cause = candidateFailureCause(err)
+		}
+	}
 	verify := func() error {
 		if engine, ok := service.engine.(BoundaryIdentityCandidateEngine); ok {
 			return service.validWithIdentity(ctx, engine.VerifyMeasurementIdentityContext)
@@ -384,19 +450,25 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 		result.Kind = "private-agent-response"
 		result.Label = fmt.Sprintf("Authenticated candidate response through node %d", s.prefix.Position+1)
 	}
-	samples := make([]float64, 0, LatencyBenchmarkSamples)
 	boundaryFailure := verify()
 	failure := boundaryFailure
+	if boundaryFailure != nil {
+		record("initial-boundary", boundaryFailure)
+	}
 	var run CandidateResponseRun
 	if failure == nil && s.responseRun != nil {
 		run, failure = s.responseRun(ctx, target)
 		if run == nil && failure == nil {
 			failure = ErrStale
 		}
+		if failure != nil {
+			record("response-open", failure)
+		}
 	}
 	if failure == nil {
 		for len(samples) < LatencyBenchmarkSamples {
 			if failure = service.phase(ctx, request, fmt.Sprintf("candidate: %s %d/%d", phase, len(samples)+1, LatencyBenchmarkSamples)); failure != nil {
+				record("sample-phase", failure)
 				break
 			}
 			probe, cancel := context.WithTimeout(ctx, RegisteredPublicCandidateIntervalLimit)
@@ -443,6 +515,13 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 			cancel()
 			failure = errors.Join(clockErr, dialErr, elapsedErr, closeErr, probeErr)
 			if failure != nil || connection == nil && !private && !public || elapsed <= 0 || math.IsNaN(elapsed) || math.IsInf(elapsed, 0) {
+				record("sample-response", failure)
+				observation.Sample = CandidateSampleFailure{
+					ClockError: clockErr != nil, ResponseError: dialErr != nil, ElapsedError: elapsedErr != nil,
+					ConnectionCloseError: closeErr != nil, ProbeError: probeErr != nil,
+					MissingConnection: connection == nil && !private && !public,
+					InvalidElapsed:    elapsed <= 0 || math.IsNaN(elapsed) || math.IsInf(elapsed, 0),
+				}
 				if (s.response != nil || s.registeredPublicResponse != nil) && len(samples) == 0 && errors.Is(dialErr, ErrCandidateNotRegistered) && ctx.Err() == nil && probeErr == nil && clockErr == nil && closeErr == nil {
 					result.CandidateDisposition = CandidateNotRegistered
 					failure = ErrCandidateNotRegistered
@@ -452,6 +531,7 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 				break
 			}
 			if boundaryFailure = verify(); boundaryFailure != nil {
+				record("sample-boundary", boundaryFailure)
 				break
 			}
 			samples = append(samples, elapsed)
@@ -465,10 +545,18 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 			service.state.Stage = "draining"
 		}
 		service.mu.Unlock()
-		failure = errors.Join(failure, run.Close())
+		closeErr := run.Close()
+		if closeErr != nil {
+			record("response-retirement", closeErr)
+			observation.Retirement = candidateFailureCause(closeErr)
+		}
+		failure = errors.Join(failure, closeErr)
 	}
 	if boundaryFailure == nil {
 		boundaryFailure = verify()
+		if boundaryFailure != nil {
+			record("final-boundary", boundaryFailure)
+		}
 	}
 	if failure == nil && boundaryFailure == nil && len(samples) == LatencyBenchmarkSamples {
 		sorted := append([]float64(nil), samples...)
@@ -492,8 +580,19 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 		}
 	}
 	finalError := service.valid(ctx)
+	if finalError != nil {
+		record("final-source", finalError)
+	}
+	if requestError := ctx.Err(); requestError != nil {
+		record("request", requestError)
+	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
+	if service.state.Request == request && service.done == done {
+		// Keep the original worker's record even if Cancel already marked its
+		// public status complete. The reader still requires its joined done.
+		s.failure = candidateFailureRecord{request, done, observation}
+	}
 	if service.state.Request != request || service.state.Complete {
 		return
 	}
@@ -505,6 +604,28 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 	}
 	s.completion = candidateCompletion{request, target.ID, target.SourceSHA256, time.Now()}
 	service.state.Results = []Result{result}
+}
+
+// FailureObservation reads fixed evidence from the named original worker only
+// after that worker and its measurement scope have joined. It performs no
+// native observation or wait, and cannot authorize a score or a replacement
+// request. Contention and incomplete retirement return unavailable.
+func (s *CandidateService) FailureObservation(request string) (CandidateFailureObservation, bool) {
+	if s == nil || s.service == nil || !s.service.mu.TryLock() {
+		return CandidateFailureObservation{}, false
+	}
+	defer s.service.mu.Unlock()
+	service := s.service
+	if service.closed || service.pending != nil || service.state.Request != request ||
+		s.failure.request != request || service.done == nil || service.done != s.failure.done || s.failure.observation.Stage == "" {
+		return CandidateFailureObservation{}, false
+	}
+	select {
+	case <-service.done:
+		return s.failure.observation, true
+	default:
+		return CandidateFailureObservation{}, false
+	}
 }
 
 func (s *CandidateService) Cancel(request string)      { s.service.Cancel(request) }

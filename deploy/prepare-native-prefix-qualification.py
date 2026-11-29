@@ -63,7 +63,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_test.go",
-    "sha256": "cc9269e1e9705cd5bdfdd5e1afdecb7775905b8bbd6bae31f43f610c66ae5dab"
+    "sha256": "d0f8dbb3e5037b2c549aea1e5d5cb9c3936460d4893df19dd742e24540793300"
   },
   "mobile/qualification/compact/capture.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_append.go",

@@ -353,7 +353,7 @@ func compactNativeFailureObservation(raw string, capture string) (map[string]any
 		return nil, compactNativeError
 	}
 	out := map[string]any{"schema": 1, "joined": joined,
-		"capture_matches": capture != "" && value["worker_capture_sha256"] == capture,
+		"capture_matches":   capture != "" && value["worker_capture_sha256"] == capture,
 		"observation_error": value["observation_error"] != nil}
 	for _, collection := range []struct {
 		name, booleans, integers string
@@ -692,6 +692,8 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 	var observedPeers []*compactPeer
 	var observedAPIs []*compactHTTP
 	var observedAgent *compactAgent
+	var observedMeasurement *HM.CandidateService
+	var observedMeasurementRequest string
 	var measurementStarted time.Time
 	var statusReads, observationDeadlines int
 	var statusReadTime time.Duration
@@ -718,6 +720,11 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			failureObservation["primary_deadline"] = errors.Is(failure, context.DeadlineExceeded)
 			failureObservation["primary_cancelled"] = errors.Is(failure, context.Canceled)
 			failureObservation["primary_native_owner_error"] = errors.Is(failure, compactNativeError)
+			originalFailure, available := observedMeasurement.FailureObservation(observedMeasurementRequest)
+			failureObservation["measurement_failure_available"] = available
+			if available {
+				failureObservation["measurement_failure"] = originalFailure
+			}
 			read, stop := context.WithTimeout(closeContext, HM.ObservationTimeout)
 			compactCaseFailure(read, spec, failureObservation, failureStatus, observedNative, observedPeers, observedAPIs, observedAgent)
 			stop()
@@ -997,6 +1004,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 		publicBefore := map[string]map[string]any{"1.1.1.1": publics[0].snapshot(), "1.0.0.1": publics[1].snapshot()}
 		beforePublic := publicBefore["1.1.1.1"]["tls"].(int) + publicBefore["1.0.0.1"]["tls"].(int)
 		failureObservation["phase"] = "measurement-open"
+		observedMeasurement, observedMeasurementRequest = nil, ""
 		service, err := native.runtime.NewMeasurementContext(operation)
 		if err != nil {
 			finish()
@@ -1008,6 +1016,7 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			return nil, errors.Join(err, compactNativeError)
 		}
 		request := nonce[:32]
+		observedMeasurement, observedMeasurementRequest = service, request
 		failureObservation["phase"] = "measurement-start"
 		measurementStarted = time.Now()
 		if err = service.StartContext(operation, request, candidate.id); err != nil {

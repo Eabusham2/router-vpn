@@ -186,12 +186,18 @@ func TestFailedPrivateTransferNeverBecomesZeroSpeed(t *testing.T) {
 type heldCandidateTestEngine struct {
 	*testEngine
 	held, blockObservation atomic.Bool
+	observationFailure     atomic.Pointer[heldCandidateObservationFailure]
 }
+
+type heldCandidateObservationFailure struct{ err error }
 
 func (e *heldCandidateTestEngine) IdentityContext(ctx context.Context) (string, error) {
 	if e.blockObservation.Load() {
 		<-ctx.Done()
 		return "", ctx.Err()
+	}
+	if failure := e.observationFailure.Swap(nil); failure != nil {
+		return "", failure.err
 	}
 	return e.Identity(), ctx.Err()
 }
@@ -207,6 +213,9 @@ type heldCandidateResponse struct {
 	attempts            int
 	entered, release    chan struct{}
 	responding, proceed chan struct{}
+	failAt              int
+	responseError       error
+	closeError          error
 }
 
 func (r *heldCandidateResponse) Respond(ctx context.Context, complete func() error) error {
@@ -219,12 +228,15 @@ func (r *heldCandidateResponse) Respond(ctx context.Context, complete func() err
 			return ctx.Err()
 		}
 	}
+	if r.responseError != nil && r.attempts == r.failAt {
+		return r.responseError
+	}
 	return errors.Join(ctx.Err(), complete())
 }
 func (r *heldCandidateResponse) Close() error {
 	close(r.entered)
 	<-r.release
-	return nil
+	return r.closeError
 }
 
 func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) {
@@ -289,6 +301,9 @@ func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) 
 	if blocked.Request != id || blocked.Stage == "cancelled" || !engine.held.Load() || blocked.Drained || len(blocked.Results) != 0 {
 		t.Fatal("original scope or result escaped blocked retirement")
 	}
+	if _, ok := service.FailureObservation(id); ok {
+		t.Fatal("failure observation escaped the original transport retirement")
+	}
 	service.Cancel(id)
 	release()
 	if err := service.Drain(id); err != nil {
@@ -301,6 +316,11 @@ func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) 
 	if !done.Drained || len(done.Results) != 0 || engine.held.Load() || run.attempts != LatencyBenchmarkSamples {
 		t.Fatal("cancellation lost its exact response count or joined cleanup", done)
 	}
+	if observed, ok := service.FailureObservation(id); !ok || observed.Stage != "final-boundary" ||
+		observed.CompletedSamples != LatencyBenchmarkSamples || !observed.Cause.Cancelled {
+		t.Fatal("joined cancellation lost its original failed boundary", observed, ok)
+	}
+	cancelledRequest := id
 	// A later completed candidate still requires a fresh owner observation.
 	// Progress snapshots cannot turn the original worker's result into a cache.
 	run = &heldCandidateResponse{entered: make(chan struct{}), release: make(chan struct{})}
@@ -317,11 +337,129 @@ func TestCandidateCancellationWaitsForOriginalTransportRetirement(t *testing.T) 
 		run.attempts != LatencyBenchmarkSamples || engine.held.Load() {
 		t.Fatal("original completed candidate lost its fresh observation or fifty responses", done, err)
 	}
+	if _, ok := service.FailureObservation(cancelledRequest); ok {
+		t.Fatal("later successful request exposed a prior worker failure")
+	}
+	if _, ok := service.FailureObservation(id); ok {
+		t.Fatal("successful candidate manufactured a failure observation")
+	}
 	engine.mu.Lock()
 	engine.generation = "replacement-owner"
 	engine.mu.Unlock()
 	done = CandidateStatus{}
 	if err := json.Unmarshal([]byte(service.StatusJSON()), &done); err != nil || done.Stage != "invalidated" || len(done.Results) != 0 || done.CandidateID != "" {
 		t.Fatal("completed candidate survived a changed original owner", done, err)
+	}
+
+	const privateFailure = "original-private-token at 10.97.3.1:8787 source-owner"
+	closed := errors.Join(errors.New(privateFailure), net.ErrClosed)
+	for _, test := range []struct {
+		name, stage                 string
+		phaseError, responseError   error
+		failAt, attempts, completed int
+		cause                       CandidateFailureCause
+		sample                      CandidateSampleFailure
+	}{
+		{"phase", "sample-phase", errors.Join(errors.New(privateFailure), context.DeadlineExceeded), nil, 0, 0, 0,
+			CandidateFailureCause{Present: true, Deadline: true, Timeout: true}, CandidateSampleFailure{}},
+		{"response", "sample-response", nil, errors.Join(errors.New(privateFailure), io.ErrUnexpectedEOF), 3, 3, 2,
+			CandidateFailureCause{Present: true, UnexpectedEOF: true}, CandidateSampleFailure{ResponseError: true, InvalidElapsed: true}},
+		{"retirement", "response-retirement", nil, nil, 0, LatencyBenchmarkSamples, LatencyBenchmarkSamples,
+			CandidateFailureCause{Present: true, ClosedNetwork: true}, CandidateSampleFailure{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine := &heldCandidateTestEngine{testEngine: &testEngine{generation: "original-failure-owner"}}
+			run := &heldCandidateResponse{entered: make(chan struct{}), release: make(chan struct{}),
+				failAt: test.failAt, responseError: test.responseError, closeError: closed}
+			originalRun := run
+			armPhase := test.phaseError != nil
+			service, err := NewCapturedResponseRunContext(context.Background(), engine, prefix, []CandidateTarget{target}, CandidateInventoryBytes,
+				func(_ context.Context, selected CandidateTarget) (CandidateResponseRun, error) {
+					if selected != target {
+						return nil, ErrStale
+					}
+					if armPhase {
+						engine.observationFailure.Store(&heldCandidateObservationFailure{test.phaseError})
+						armPhase = false
+					}
+					return run, nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(originalRun.release) }) }
+			t.Cleanup(func() {
+				release()
+				if err := service.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			id := strings.Repeat("5", 32)
+			if err := service.Start(id, target.ID); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-originalRun.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("failed response did not enter original transport retirement")
+			}
+			if _, ok := service.FailureObservation(id); ok || !engine.held.Load() {
+				t.Fatal("failed response published before original transport and scope joined")
+			}
+			release()
+			if err := service.Drain(id); err != nil {
+				t.Fatal(err)
+			}
+			observed, ok := service.FailureObservation(id)
+			if !ok || observed.Stage != test.stage || observed.CompletedSamples != test.completed ||
+				observed.Cause != test.cause || observed.Sample != test.sample ||
+				observed.Retirement != (CandidateFailureCause{Present: true, ClosedNetwork: true}) ||
+				originalRun.attempts != test.attempts || engine.held.Load() {
+				t.Fatal("first failure or later original retirement cause was replaced", observed, ok, originalRun.attempts)
+			}
+			if _, ok := service.FailureObservation(strings.Repeat("6", 32)); ok {
+				t.Fatal("unrelated request obtained the original worker failure")
+			}
+			service.service.mu.Lock()
+			_, availableWhileLocked := service.FailureObservation(id)
+			service.service.mu.Unlock()
+			if availableWhileLocked {
+				t.Fatal("failure observer crossed a contended original owner")
+			}
+			encoded, err := json.Marshal(observed)
+			public := service.StatusJSON()
+			if err != nil || strings.Contains(string(encoded), privateFailure) || strings.Contains(public, privateFailure) ||
+				strings.Contains(public, "completed_samples") || strings.Contains(public, "closed_network") {
+				t.Fatal("failure diagnostics exposed private error text or entered public status", err)
+			}
+			var failed CandidateStatus
+			if err := json.Unmarshal([]byte(public), &failed); err != nil || !failed.Complete || !failed.Drained ||
+				len(failed.Results) != 1 || failed.Results[0].Ready || failed.Results[0].Benchmark != nil {
+				t.Fatal("diagnostic observation changed the original no-score result", failed, err)
+			}
+			// A later original worker must neither inherit the diagnostic nor
+			// recover a score without its own fifty joined responses.
+			run = &heldCandidateResponse{entered: make(chan struct{}), release: make(chan struct{})}
+			close(run.release)
+			next := strings.Repeat("7", 32)
+			if err := service.Start(next, target.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := service.FailureObservation(id); ok {
+				t.Fatal("replacement request exposed a stale worker diagnostic")
+			}
+			if err := service.Drain(next); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := service.FailureObservation(next); ok {
+				t.Fatal("successful replacement retained the original failure")
+			}
+			var succeeded CandidateStatus
+			if err := json.Unmarshal([]byte(service.StatusJSON()), &succeeded); err != nil || !succeeded.Complete || !succeeded.Drained ||
+				len(succeeded.Results) != 1 || !succeeded.Results[0].Ready || run.attempts != LatencyBenchmarkSamples || engine.held.Load() {
+				t.Fatal("failure observer changed later original successful measurement", succeeded, err)
+			}
+		})
 	}
 }

@@ -2202,9 +2202,9 @@ class AndroidConnectionQualification:
         self.original_settings = self.settings()
         if self.original_settings != {'package': '', 'lockdown': False, 'allowlist': ''}:
             raise ValueError('The fresh original emulator already has a VPN policy owner')
-        # Boot completion can precede the other present emulator underlay.
-        # Admit the one baseline only after all present underlays initialize
-        # and the complete observed topology is stable within setup's deadline.
+        # Boot completion can precede an active emulator underlay. A fully
+        # empty, administratively DOWN adapter is not an unfinished connection;
+        # retain it in the complete stable baseline without requiring DHCP.
         underlay_deadline = min(end, time.monotonic()+60)
         underlay = previous = accepted = None
         stable = observations = 0
@@ -2234,24 +2234,45 @@ class AndroidConnectionQualification:
                 break
             observations += 1
             names = sorted(row['name'] for row in observed['interfaces'] if row['name'] in ('eth0', 'wlan0'))
-            ready = []
+            ready, inactive = [], []
             for interface in names:
+                identity = [row for row in observed['interfaces'] if row['name']==interface]
+                links = [row for row in observed['link_rows'] if re.match(
+                    r'^[0-9]+: '+re.escape(interface)+r'(?:@[^: ]+)?:', row)]
+                if len(identity)!=1 or len(links)!=1:
+                    continue
+                link = re.fullmatch(r'([0-9]+): '+re.escape(interface)+
+                                    r'(?:@[^: ]+)?: <([^>]+)> mtu ([0-9]+) .*', links[0])
+                states = re.findall(r'\bstate ([A-Z]+)\b', links[0])
+                if (not link or len(states)!=1 or identity[0]['link_type']!='ether'
+                        or re.findall(r'\blink/(\S+)', links[0])!=['ether']
+                        or (int(link[1]),int(link[3]))!=(identity[0]['index'],identity[0]['mtu'])):
+                    continue
+                flags = set(link[2].split(','))
+                if len(flags)!=len(link[2].split(',')) or not flags<={'BROADCAST','MULTICAST','UP','LOWER_UP'}:
+                    continue
                 rows = [row for row in observed['address_rows']
-                        if re.match(r'^[0-9]+: '+re.escape(interface)+r'\s', row)]
+                        if re.match(r'^[0-9]+: '+re.escape(interface)+r'(?:@[^: ]+)?\s', row)]
+                all_routes = [row for row in observed['route4_rows']+observed['route6_rows']
+                              if re.search(r'\bdev\s+'+re.escape(interface)+r'(?:\s|@|$)', row)]
+                if states[0]=='DOWN' and flags=={'BROADCAST','MULTICAST'} and not rows and not all_routes:
+                    inactive.append(interface)
+                    continue
                 addresses = [match[1] for row in rows for match in re.finditer(
                     r'\binet (10\.0\.2\.[0-9]{1,3})/[0-9]+\b', row)
                     if 2 < int(match[1].rsplit('.',1)[1]) < 255]
                 routes = [row for row in observed['route4_rows'] if re.match(
                     r'^default(?:\s+via\s+10\.0\.2\.2)?\s+dev\s+'+re.escape(interface)+r'\b', row)]
-                if (len(addresses)==1 and routes and not any(
+                if (states[0]=='UP' and {'UP','LOWER_UP'}<=flags and len(addresses)==1 and routes and not any(
                         re.search(r'\b(?:tentative|optimistic|dadfailed)\b', row) for row in rows)):
                     ready.append({'interface':interface,'address':addresses[0],'route':routes[0]})
             current = json.dumps(self.network_identity(observed),sort_keys=True,separators=(',',':'))
             observation.update(evaluated=True,observations=observations,interfaces=sorted(set(names)),
                                ready_interfaces=sorted({row['interface'] for row in ready}),
+                               inactive_interfaces=inactive,
                                settings_equal=observed['settings']==self.original_settings,
                                topology_equal_previous=current==previous)
-            if names and len(ready)==len(names) and observed['settings']==self.original_settings:
+            if ready and len(ready)+len(inactive)==len(names) and observed['settings']==self.original_settings:
                 if current == previous:
                     stable += 1
                 else:
@@ -2262,7 +2283,8 @@ class AndroidConnectionQualification:
                     underlay, accepted = ready[0], observed
                     observation['accepted']=True
                     self.result['android_underlay_readiness']={
-                        'interfaces':names,'observations':observations,'stable_observations':stable,
+                        'interfaces':names,'inactive_interfaces':inactive,
+                        'observations':observations,'stable_observations':stable,
                         'stable_seconds':time.monotonic()-stable_since,
                         'topology_sha256':hashlib.sha256(current.encode()).hexdigest()}
                     break
