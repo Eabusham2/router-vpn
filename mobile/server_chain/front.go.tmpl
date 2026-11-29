@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/common"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/multihoprelay"
 	"github.com/sagernet/sing/common/auth"
@@ -149,7 +150,7 @@ func (f *routerVPNServerChainFront) releaseContext(ctx context.Context, original
 	} else {
 		err = original.Close()
 	}
-	if err == nil || errors.Is(err, net.ErrClosed) {
+	if err == nil || common.SocketClosedOnly(err, false) {
 		f.mu.Lock()
 		delete(f.originals, original)
 		f.mu.Unlock()
@@ -378,7 +379,7 @@ func (f *routerVPNServerChainFront) joinContext(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	if err := f.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+	if err := f.listener.Close(); err != nil && !common.SocketClosedOnly(err, false) {
 		return errServerChainFront
 	}
 	for _, original := range originals {

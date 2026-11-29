@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"router-vpn/internal/common"
 	"router-vpn/internal/multihoprelay"
 	"router-vpn/internal/nativeopenvpn"
 	"strings"
@@ -477,7 +478,7 @@ func externalProofHTTPMeasured(parent context.Context, dial func(context.Context
 			<-closed
 		}
 		closeOwned()
-		if ctx.Err() != nil || closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && !errors.Is(closeErr, io.ErrClosedPipe) {
+		if ctx.Err() != nil || closeErr != nil && !common.SocketClosedOnly(closeErr, true) {
 			data = nil
 			failure = errors.New("external proof was canceled or did not close cleanly")
 		}

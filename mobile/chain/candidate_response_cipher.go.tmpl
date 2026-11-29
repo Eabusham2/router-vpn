@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/common"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/multihoprelay"
 
 	boxtls "github.com/sagernet/sing-box/common/tls"
@@ -149,7 +150,7 @@ func (c *candidateHysteria2Connection) Close() error {
 	c.once.Do(func() {
 		c.stop()
 		streamErr := c.Conn.Close()
-		if errors.Is(streamErr, net.ErrClosed) {
+		if common.SocketClosedOnly(streamErr, false) {
 			streamErr = nil
 		}
 		c.err = errors.Join(streamErr, c.closeAll())
@@ -512,7 +513,7 @@ func (s *candidatePacketSocket) Close() error {
 		s.mu.Unlock()
 		s.err = s.Conn.Close()
 		s.io.Wait()
-		if errors.Is(s.err, net.ErrClosed) {
+		if common.SocketClosedOnly(s.err, false) {
 			s.err = nil
 		}
 	})

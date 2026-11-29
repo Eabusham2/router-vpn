@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -105,4 +107,58 @@ func TestDNSUDPProbeCancellationClosesTheOwnedSocket(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("pre-cancelled probe issued traffic")
 	}
+
+	// Cancellation may close a socket before its original owner drains it.
+	// Only an entirely already-closed result may acknowledge that retirement.
+	failure := errors.New("original socket close failed")
+	var atLimit error = net.ErrClosed
+	for i := 0; i < 31; i++ {
+		atLimit = fmt.Errorf("owned close: %w", atLimit)
+	}
+	for _, tc := range []struct {
+		name         string
+		err          error
+		pipe, closed bool
+	}{
+		{"nil", nil, false, false},
+		{"closed", net.ErrClosed, false, true},
+		{"wrapped", fmt.Errorf("owned close: %w", net.ErrClosed), false, true},
+		{"joined-closed", errors.Join(net.ErrClosed, fmt.Errorf("owned close: %w", net.ErrClosed)), false, true},
+		{"pipe-not-admitted", io.ErrClosedPipe, false, false},
+		{"pipe-admitted", io.ErrClosedPipe, true, true},
+		{"closed-and-pipe", errors.Join(net.ErrClosed, io.ErrClosedPipe), true, true},
+		{"closed-and-refused-pipe", errors.Join(net.ErrClosed, io.ErrClosedPipe), false, false},
+		{"failure", failure, true, false},
+		{"mixed", errors.Join(net.ErrClosed, failure), false, false},
+		{"reverse-mixed", errors.Join(failure, net.ErrClosed), false, false},
+		{"nested-mixed", fmt.Errorf("owned close: %w", errors.Join(io.ErrClosedPipe, errors.Join(net.ErrClosed, failure))), true, false},
+		{"context-mixed", errors.Join(net.ErrClosed, context.Canceled), true, false},
+		{"is-masquerade", socketCloseTestIs{}, true, false},
+		{"empty-join", socketCloseTestJoin{}, true, false},
+		{"nil-leaf", socketCloseTestJoin{net.ErrClosed, nil}, true, false},
+		{"cycle", &socketCloseTestCycle{}, true, false},
+		{"at-bound", atLimit, false, true},
+		{"over-bound", fmt.Errorf("owned close: %w", atLimit), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if actual := SocketClosedOnly(tc.err, tc.pipe); actual != tc.closed {
+				t.Fatalf("closed-only=%t; want %t", actual, tc.closed)
+			}
+		})
+	}
 }
+
+type socketCloseTestIs struct{}
+
+func (socketCloseTestIs) Error() string { return "not an original closed sentinel" }
+func (socketCloseTestIs) Is(error) bool { return true }
+
+type socketCloseTestJoin []error
+
+func (socketCloseTestJoin) Error() string     { return "malformed joined close" }
+func (e socketCloseTestJoin) Unwrap() []error { return e }
+
+type socketCloseTestCycle struct{}
+
+func (*socketCloseTestCycle) Error() string   { return "cyclic close error" }
+func (e *socketCloseTestCycle) Unwrap() error { return e }

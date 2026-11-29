@@ -9,6 +9,8 @@ import (
 	"net"
 	"reflect"
 	"sync"
+
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/common"
 )
 
 type compactObservedOwner struct {
@@ -309,7 +311,7 @@ func qualificationObserveSSHTTPJoined(cipher net.Conn, closeErr, failure error) 
 		return
 	}
 	r.bad = r.bad || !compactSSOwnerSame(r.owner) || r.owner.active != r || !r.wrapped || r.joined ||
-		failure != nil || closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && !errors.Is(closeErr, io.ErrClosedPipe)
+		failure != nil || closeErr != nil && !common.SocketClosedOnly(closeErr, true)
 	r.joined = true
 }
 func qualificationObserveSSEnd(r *compactObservedSSStream, failure error) {

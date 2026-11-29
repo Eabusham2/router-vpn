@@ -1468,12 +1468,12 @@ this bounded single-remote unit. The later `81626bce` change implements the
 captured imported native Auto/Retest/Cancel adapter, authenticated measurements
 and rollback; the earlier blanket statement that these public dispatch paths
 always reject imported owners is superseded. The
-[MTU evidence guide](testing/imported-native-mtu.md) records its bounded host
+[MTU evidence guide](https://github.com/Eabusham2/router-vpn/blob/81626bceae3ef9dce0ae6a6dfb9567459700e096/docs/testing/imported-native-mtu.md) records its bounded host
 result and the separate protected Windows integration still requiring repair
 and verification. A fixed/captured TUN value, parser pass or that host result
 does not prove a live private path measurement.
 
-The `e5875af0` [PQ REALITY extension](testing/imported-pq-reality.md) adds the
+The `e5875af0` [PQ REALITY extension](https://github.com/Eabusham2/router-vpn/blob/e5875af0520c992b2fa58dd75a1422d246fa12eb/docs/testing/imported-pq-reality.md) adds the
 seventh paired final to the imported host producers and actual native registry/
 protocol gates. Protected public-child startup, source replay and negotiated
 SOCKS UDP ownership still need their own complete integration evidence. Other

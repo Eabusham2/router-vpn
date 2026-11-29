@@ -4,6 +4,7 @@ import (
  "context"
  "errors"
  "net"
+ "router-vpn/internal/common"
  "sync"
  "sync/atomic"
 )
@@ -126,7 +127,7 @@ func (s *leaseStopIO) wait(ctx context.Context) error {
 		for _,attempt := range attempts {
 			select {
 			case <-attempt.done:
-				if attempt.err != nil && !errors.Is(attempt.err,net.ErrClosed) { return attempt.err }
+				if attempt.err != nil && !common.SocketClosedOnly(attempt.err, false) { return attempt.err }
 			default:
 			}
 		}
@@ -183,7 +184,7 @@ func (c *leaseStopConn) startClose() *leaseStopClose {
 	c.mu.Unlock()
 	go func() {
 		attempt.err = c.Conn.Close()
-		closed := attempt.err == nil || errors.Is(attempt.err,net.ErrClosed)
+		closed := attempt.err == nil || common.SocketClosedOnly(attempt.err, false)
 		c.mu.Lock()
 		c.closed = closed
 		c.mu.Unlock()

@@ -71,7 +71,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/observer.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilemultihop/qualification_compact_observer.go",
-    "sha256": "d9f53a65fe7c5d81650e58f999bab085774b3d7f39aff0d59dd7540c5db8a563"
+    "sha256": "3510747157b5782b9070d55b15f5d5880c0fe83ec4597ec0260d9845f85441e5"
   },
   "mobile/qualification/compact/packet_peer.go.tmpl": {
     "target": "protocol/routervpnamnezia/qualification_peer_linux.go",
@@ -159,7 +159,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/pq_owner_observation.go.tmpl": {
     "target": "experimental/libbox/routervpn/mobilepq/qualification_owner_observation.go",
-    "sha256": "9a5acef7966d62eb98029547b178d304fe536c48f2a5d8481797f00de361e292"
+    "sha256": "b64cf229e1dbdfabd568c9af2651002c1f5c788a96859e2b6a712b94651e8f5c"
   },
   "mobile/qualification/compact/pq_wg_peer.go.tmpl": {
     "target": "protocol/routervpnamnezia/qualification_pq_wireguard_peer_linux.go",
@@ -285,8 +285,8 @@ HOOKS = [
   {
     "source": "mobile/chain/candidate_response_cipher.go.tmpl",
     "target": "experimental/libbox/routervpn/mobilemultihop/routervpn_candidate_response_cipher.go",
-    "before_sha256": "4434fa9efb276edb1e8c928a54cc68f35dd30dbf2e39626fced4dd07d7259802",
-    "after_sha256": "12199e3d0521cf415ec6117fdb9d4f8a80d8086a0e0ae2ff093417b059d38d61",
+    "before_sha256": "bb41492456ee8fca66118cb9e625699b51831da19b72eaabc9ad71d669b4ba48",
+    "after_sha256": "08bdd55e2ff47222dbee9b45ec4e3034f4242173504d12a38e4694023c0a8b46",
     "edits": [
       {
         "before": "\tdialer := &candidatePacketDialer{request: request, endpoint: endpoint, ctx: owned}\n",
@@ -361,8 +361,8 @@ HOOKS = [
         "after": "\tn, err := s.Conn.Write(p)\n\tqualificationObserveNativeMessageReturn(s, true, len(p), n, err)\n\treturn n, err\n"
       },
       {
-        "before": "\t\ts.io.Wait()\n\t\tif errors.Is(s.err, net.ErrClosed) {\n\t\t\ts.err = nil\n\t\t}\n\t})\n\treturn s.err\n",
-        "after": "\t\ts.io.Wait()\n\t\tif errors.Is(s.err, net.ErrClosed) {\n\t\t\ts.err = nil\n\t\t}\n\t})\n\tqualificationObserveNativeMessageClosed(s, s.err)\n\treturn s.err\n"
+        "before": "\t\ts.io.Wait()\n\t\tif common.SocketClosedOnly(s.err, false) {\n\t\t\ts.err = nil\n\t\t}\n\t})\n\treturn s.err\n",
+        "after": "\t\ts.io.Wait()\n\t\tif common.SocketClosedOnly(s.err, false) {\n\t\t\ts.err = nil\n\t\t}\n\t})\n\tqualificationObserveNativeMessageClosed(s, s.err)\n\treturn s.err\n"
       },
       {
         "before": "\t\tfailure = errors.Join(failure, socket.Close())\n\t}\n\treturn failure\n}\n\n// The private client sees",
@@ -401,12 +401,12 @@ HOOKS = [
   {
     "source": "internal/mobilemultihop/external_proof.go",
     "target": "experimental/libbox/routervpn/mobilemultihop/external_proof.go",
-    "before_sha256": "8e435bfc57fdc14d064ad13a57b4a1433fd921aa47b48d1cd2fa090e7b2cb873",
-    "after_sha256": "08a16c3eba891cae3fefaf093e0b92f34dbf17f8906bc48f52de2c7f7ff6b551",
+    "before_sha256": "0aadd1680aa88199dd77526ffa83c410d42c948034f8f852a366b0b9fd5bf28b",
+    "after_sha256": "7aa63a2b956c1d2015acba510c1815a3156c2c7b54a10300c2755ba7fb2b55fa",
     "edits": [
       {
-        "before": "\t\tif ctx.Err() != nil || closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && !errors.Is(closeErr, io.ErrClosedPipe) {\n\t\t\tdata = nil\n\t\t\tfailure = errors.New(\"external proof was canceled or did not close cleanly\")\n\t\t}\n\t}()\n",
-        "after": "\t\tif ctx.Err() != nil || closeErr != nil && !errors.Is(closeErr, net.ErrClosed) && !errors.Is(closeErr, io.ErrClosedPipe) {\n\t\t\tdata = nil\n\t\t\tfailure = errors.New(\"external proof was canceled or did not close cleanly\")\n\t\t}\n\t\tqualificationObserveSSHTTPJoined(connection, closeErr, failure)\n\t}()\n"
+        "before": "\t\tif ctx.Err() != nil || closeErr != nil && !common.SocketClosedOnly(closeErr, true) {\n\t\t\tdata = nil\n\t\t\tfailure = errors.New(\"external proof was canceled or did not close cleanly\")\n\t\t}\n\t}()\n",
+        "after": "\t\tif ctx.Err() != nil || closeErr != nil && !common.SocketClosedOnly(closeErr, true) {\n\t\t\tdata = nil\n\t\t\tfailure = errors.New(\"external proof was canceled or did not close cleanly\")\n\t\t}\n\t\tqualificationObserveSSHTTPJoined(connection, closeErr, failure)\n\t}()\n"
       }
     ]
   },
@@ -988,7 +988,12 @@ def _replace(path, before, after):
         raise ValueError("qualification hook output changed")
 
 
-def _rewrite(raw):
+def _rewrite(raw, source=""):
+    # Native policy uses the small canonical observation package; the copied
+    # agent retains its distinct full common package from SERVER_TOR.
+    if source.startswith("internal/"):
+        raw = raw.replace(b'"router-vpn/internal/common"',
+                          b'"github.com/sagernet/sing-box/experimental/libbox/routervpn/common"')
     for original, native in IMPORTS.items():
         raw = raw.replace(('"' + original + '"').encode(), ('"' + native + '"').encode())
     if b'"router-vpn/' in raw:
@@ -1214,7 +1219,7 @@ def validate_projection(record, source_head, repo=None):
             original = _read(_path(Path(repo), row["source"]))
             if row["source"] in hook_by_source:
                 original = _hook(original, hook_by_source[row["source"]])
-            projected = _rewrite(original)
+            projected = _rewrite(original, row["source"])
             if _digest(projected) != row["sha256"] or len(projected) != row["bytes"]:
                 raise ValueError("qualification output differs from the exact current source projection")
     hooks = record.get("passive_hooks")
@@ -1378,7 +1383,7 @@ def prepare(repo, core, work, native_pq_link):
         after = _hook(before, spec)
         if not spec["source"].startswith("cmd/router-agent/"):
             target = _path(core, spec["target"])
-            projected_before, projected_after = _rewrite(before), _rewrite(after)
+            projected_before, projected_after = _rewrite(before, spec["source"]), _rewrite(after, spec["source"])
             _replace(target, projected_before, projected_after)
             outputs[spec["target"]] = {"source": spec["source"], "source_sha256": _digest(before),
                                       "sha256": _digest(projected_after), "bytes": len(projected_after)}

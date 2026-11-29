@@ -9,11 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io"
 	"net"
 	"reflect"
 	"sync"
 	"time"
+
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/common"
 )
 
 var qualificationPQOwnerError = errors.New("original qualification PQ controller changed")
@@ -164,7 +165,7 @@ func (c *Controller) qualificationPQCloseReturned(connection net.Conn, failure e
 		return
 	}
 	if r.connection == nil { r.connection = connection }
-	r.connectionClosed = failure == nil || errors.Is(failure, net.ErrClosed) || errors.Is(failure, io.ErrClosedPipe)
+	r.connectionClosed = failure == nil || common.SocketClosedOnly(failure, true)
 	if !r.connectionClosed { r.bad = true }
 }
 func (r *QualificationPQOwner) Retired(ctx context.Context, token string, observe func() (map[string]any, error)) (map[string]any, error) {

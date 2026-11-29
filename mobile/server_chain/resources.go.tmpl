@@ -6,6 +6,8 @@ import (
 	"io"
 	"net"
 	"sync"
+
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/common"
 )
 
 // Every returned native socket gets an original close record before any late
@@ -41,7 +43,7 @@ func (c *routerVPNServerChainClose) CloseContext(ctx context.Context) error {
 		c.current = attempt
 		go func() {
 			err := c.original.Close()
-			if errors.Is(err, net.ErrClosed) {
+			if common.SocketClosedOnly(err, false) {
 				err = nil
 			}
 			if err != nil && c.failed != nil {
