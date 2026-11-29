@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"router-vpn/internal/common"
 	"router-vpn/internal/hopmeasure"
 	"router-vpn/internal/multihoprelay"
 	"router-vpn/internal/routechoice"
@@ -345,7 +346,16 @@ func (s *nodeChainAppendExecutionRun) remoteResponse(ctx context.Context, remote
 	expected := hopmeasure.CandidateChallengeMAC(s.source.Token, s.source.NodeID, nonce, true)
 	conn, err := remote.dial(ctx, ordinal)
 	if conn != nil {
-		defer func() { failure = errors.Join(failure, conn.Close()) }()
+		defer func() {
+			closeErr := conn.Close()
+			// Only a complete authenticated response with exact EOF may accept
+			// its original peer's already-closed stream. Retain every failure
+			// and the original close result in the owning transport ledger.
+			if failure == nil && common.SocketClosedOnly(closeErr, false) && ctx.Err() == nil {
+				closeErr = nil
+			}
+			failure = errors.Join(failure, closeErr)
+		}()
 	}
 	if err != nil || conn == nil {
 		return errors.Join(err, errNodeChainAppendExecution)

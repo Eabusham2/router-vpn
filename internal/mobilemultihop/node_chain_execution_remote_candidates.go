@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"router-vpn/internal/common"
 	"router-vpn/internal/hopmeasure"
 )
 
@@ -465,7 +466,16 @@ func (e *nodeChainExecutionRemoteCandidateEngine) response(ctx context.Context, 
 			}
 			return errors.Join(err, nodeChainExecutionError)
 		}
-		defer func() { result = errors.Join(result, conn.Close()) }()
+		defer func() {
+			closeErr := conn.Close()
+			// Read, authentication, callback and EOF failures retain both errors.
+			// A live completed response may acknowledge only closed leaves;
+			// the original transport still owns its unchanged first close result.
+			if result == nil && common.SocketClosedOnly(closeErr, false) && ctx.Err() == nil {
+				closeErr = nil
+			}
+			result = errors.Join(result, closeErr)
+		}()
 		deadline, ok := ctx.Deadline()
 		if !ok {
 			return nodeChainExecutionError
