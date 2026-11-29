@@ -30,6 +30,84 @@ func journalNamespaceNotFound(err error) bool {
 	return errors.Is(err, syscall.ERROR_FILE_NOT_FOUND) || errors.Is(err, syscall.ERROR_PATH_NOT_FOUND)
 }
 
+func (store *ProtectionJournal) capturedJournalNamespace() (string, error) {
+	if store == nil || store.data == nil || len(store.pins) == 0 {
+		return "", errors.New("journal namespace has no retained original Data or machine directory")
+	}
+	if err := store.data.verify(); err != nil {
+		return "", err
+	}
+	volume, err := journalVolume(store.api, store.data)
+	if err != nil {
+		return "", err
+	}
+	return journalDataDirectoryName(store.desktopCapture.SID, volume, journalIdentity(store.data))
+}
+
+// Keep the existing global v1 recovery path when present. Its immutable
+// header must still match this exact Data/user capture; another owner's
+// ledger is neither ignored nor adopted, even when its record looks empty.
+func (store *ProtectionJournal) selectJournalNamespace() error {
+	name, err := store.capturedJournalNamespace()
+	if err != nil {
+		return err
+	}
+	if store.namespace != "" || store.root != nil || store.namespaceConflict != nil {
+		return errors.New("journal namespace already has a captured selection")
+	}
+	store.namespace = name
+	machine := store.pins[len(store.pins)-1]
+	if err := machine.verify(); err != nil {
+		return err
+	}
+	legacy, err := openProtectionObject(filepath.Join(machine.path, journalDirectoryName), true,
+		syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+	if legacy != nil {
+		store.root, store.namespace = legacy, journalDirectoryName
+		if err != nil {
+			return err
+		}
+		return store.verifyJournalNamespace()
+	}
+	if !journalNamespaceNotFound(err) {
+		return errors.Join(err, errors.New("journal could not prove the legacy recovery namespace absent"))
+	}
+	return machine.verify()
+}
+
+// A newer owner-specific name cannot hide a legacy ledger which appears
+// during capture, and legacy recovery cannot hide this owner's newer ledger.
+// Retain any conflicting opened object until checked Close. These checks
+// change no global BFE lock, baseline expectation or native CAS operation.
+func (store *ProtectionJournal) verifyJournalNamespace() error {
+	name, err := store.capturedJournalNamespace()
+	if err != nil {
+		return err
+	}
+	other := journalDirectoryName
+	if store.namespace == journalDirectoryName {
+		other = name
+	} else if store.namespace != name {
+		return errors.New("journal namespace changed its original Data/user capture")
+	}
+	if store.namespaceConflict != nil {
+		return errors.New("journal retains conflicting legacy and owner-specific recovery namespaces")
+	}
+	machine := store.pins[len(store.pins)-1]
+	if err := machine.verify(); err != nil {
+		return err
+	}
+	conflict, err := openProtectionObject(filepath.Join(machine.path, other), true,
+		syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
+	if conflict != nil {
+		store.namespaceConflict = conflict
+	}
+	if conflict != nil || !journalNamespaceNotFound(err) {
+		return errors.Join(err, errors.New("journal found an existing or inaccessible alternate recovery namespace"))
+	}
+	return machine.verify()
+}
+
 // InitialAbsence is a fresh native observation, not a saved record or a
 // lifetime permission to create a later tunnel. The retained owner must close
 // successfully before the app acknowledges empty startup. A later connection
@@ -83,6 +161,9 @@ func (store *ProtectionJournal) verifyInitialAbsenceCapture(ctx context.Context)
 	}
 	if store.data == nil || len(store.pins) == 0 || len(store.dataPins) == 0 {
 		return errors.New("startup absence lost its original Data or machine ancestry")
+	}
+	if err := store.verifyJournalNamespace(); err != nil {
+		return err
 	}
 	desktop, identity, err := journalProcessCapture(store.desktop)
 	if err != nil || desktop != store.desktopCapture || identity != store.desktopIdentity {

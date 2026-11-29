@@ -621,6 +621,8 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 	defer func() {
 		closeContext, finish := context.WithTimeout(context.Background(), 30*time.Second)
 		defer finish()
+		bodyCompleted := failure == nil && receipt != nil
+		var cleanupFailures []map[string]any
 		if failure != nil {
 			failureObservation["case_elapsed_ms"] = time.Since(caseStarted).Milliseconds()
 			if !measurementStarted.IsZero() {
@@ -637,7 +639,15 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			stop()
 		}
 		for i := len(cleanup) - 1; i >= 0; i-- {
-			failure = errors.Join(failure, cleanup[i](closeContext))
+			cleanupErr := cleanup[i](closeContext)
+			if cleanupErr != nil {
+				cleanupFailures = append(cleanupFailures, map[string]any{"index": i,
+					"closed_network":     errors.Is(cleanupErr, net.ErrClosed),
+					"deadline":           errors.Is(cleanupErr, context.DeadlineExceeded),
+					"cancelled":          errors.Is(cleanupErr, context.Canceled),
+					"native_owner_error": errors.Is(cleanupErr, compactNativeError)})
+			}
+			failure = errors.Join(failure, cleanupErr)
 		}
 		if failure == nil {
 			finalNS, nsErr := os.Stat("/proc/self/ns/net")
@@ -650,6 +660,22 @@ func compactRunCase(spec compactCase) (receipt map[string]any, failure error) {
 			receipt["owners_joined"] = true
 			receipt["namespace_ports_retired"] = !ports.active
 			receipt["namespace_identity_unchanged"] = true
+		} else if bodyCompleted {
+			// Preserve scalar observations when cleanup is the first failure.
+			// This performs no fresh probe and grants no qualification authority.
+			rounds, _ := receipt["rounds"].([]any)
+			diagnostic := map[string]any{"schema": 1, "purpose": "compact-original-cleanup-failure", "case": spec.Name,
+				"source_head": os.Getenv("ROUTERVPN_COMPACT_SOURCE_HEAD"), "runtime_qualified": false,
+				"body_completed": true, "last_body_phase": failureObservation["phase"], "rounds_completed": len(rounds),
+				"case_elapsed_ms": time.Since(caseStarted).Milliseconds(), "cleanup_failures": cleanupFailures,
+				"actual_fresh_hmac_responses":   receipt["actual_fresh_hmac_responses"],
+				"actual_compare_private_probes": receipt["actual_compare_private_probes"],
+				"actual_compare_tls_probes":     receipt["actual_compare_tls_probes"]}
+			if raw, err := json.Marshal(diagnostic); err == nil && len(raw) <= 64<<10 {
+				fmt.Fprintln(os.Stderr, "compact-original-cleanup-failure "+string(raw))
+			} else {
+				fmt.Fprintln(os.Stderr, "compact-original-cleanup-failure: original scalar readback unavailable")
+			}
 		}
 	}()
 	var err error

@@ -62,6 +62,8 @@ type ProtectionJournal struct {
 	initialAbsent   bool
 	closed          bool
 	closeErr        error
+
+	namespaceConflict *protectionObject
 }
 
 type journalPendingAppend struct {
@@ -216,15 +218,10 @@ func newProtectionJournal(ctx context.Context, machineDirectory string, desktop 
 	if err := store.verifyController(ctx); err != nil {
 		return store, err
 	}
-	dataVolume, err := journalVolume(api, store.data)
-	if err != nil {
+	if err := store.selectJournalNamespace(); err != nil {
 		return store, err
 	}
-	store.namespace, err = journalDataDirectoryName(store.desktopCapture.SID, dataVolume, journalIdentity(store.data))
-	if err != nil {
-		return store, err
-	}
-	return store, nil
+	return store, store.verifyController(ctx)
 }
 
 func createProtectionJournal(ctx context.Context, machineDirectory string, desktop *windowscontroller.Process, data *os.File,
@@ -328,17 +325,9 @@ func openProtectionJournalWithStartup(ctx context.Context, machineDirectory stri
 		return store, err
 	}
 	machine := store.pins[len(store.pins)-1].path
-	store.root, err = openProtectionObject(filepath.Join(machine, store.namespace), true,
-		syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
-	if store.root == nil && journalNamespaceNotFound(err) {
-		// Legacy records remain usable only by their exact original Data owner.
-		// A corrupt, inaccessible, locked or foreign legacy store must not turn
-		// into permission to create a replacement scoped journal.
-		store.root, err = openProtectionObject(filepath.Join(machine, journalDirectoryName), true,
+	if store.root == nil {
+		store.root, err = openProtectionObject(filepath.Join(machine, store.namespace), true,
 			syscall.FILE_LIST_DIRECTORY|protectionReadAttributes|protectionReadControl, syscall.FILE_SHARE_READ|syscall.FILE_SHARE_WRITE)
-		if err == nil {
-			store.namespace = journalDirectoryName
-		}
 	}
 	if err != nil {
 		// Only absence of the root itself can begin an absence proof. Missing
@@ -466,6 +455,9 @@ func (store *ProtectionJournal) verifyInventory(complete bool) error {
 func (store *ProtectionJournal) verifyObjects() error {
 	if !store.initialized || store.closed || store.data == nil || len(store.pins) == 0 || store.root == nil || store.file == nil || store.lock == nil || store.slots[0] == nil || store.slots[1] == nil {
 		return errors.New("journal has no complete retained file owner")
+	}
+	if err := store.verifyJournalNamespace(); err != nil {
+		return err
 	}
 	for _, file := range append(append([]*protectionObject(nil), store.pins...), store.dataPins...) {
 		if err := file.verify(); err != nil {
@@ -729,7 +721,7 @@ func (store *ProtectionJournal) Close() error {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	failure := recoveryErr
-	for _, file := range []*protectionObject{store.slots[0], store.slots[1], store.file, store.lock, store.root} {
+	for _, file := range []*protectionObject{store.slots[0], store.slots[1], store.file, store.lock, store.root, store.namespaceConflict} {
 		failure = errors.Join(failure, file.close())
 	}
 	for _, pins := range [][]*protectionObject{store.pins, store.dataPins} {

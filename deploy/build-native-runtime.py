@@ -1980,31 +1980,41 @@ def validate_android_native_tun(connected, before, during, uid, client_address, 
             or any(row['index'] == index or row['name'] == name for row in before['interfaces'])
             or len([row for row in during['interfaces'] if row['index'] == index and row['name'] == name and row['mtu'] == 1280]) != 1):
         raise ValueError('Independent Android kernel TUN identity differs from the original native service')
-    actual_addresses, automatic_link_local = set(), set()
-    link_local_prefix = ipaddress.ip_network('fe80::/64')
+    actual_addresses, kernel_link_local = set(), set()
     for row in during['address_rows']:
         if re.match(r'^[0-9]+: '+re.escape(name)+r'\s', row):
-            match = re.match(r'^([0-9]+): '+re.escape(name)+r'\s+(inet6?)\s+(\S+)\s+(.+)$', row)
+            match = re.fullmatch(r'([0-9]+): '+re.escape(name)+r'\s+(inet6?)\s+(\S+)\s+(.+)', row)
             if match is None or int(match[1]) != index:
-                raise ValueError('The original kernel TUN address row is unreadable')
+                raise ValueError('The original kernel TUN address row lost its captured interface owner')
             address = ipaddress.ip_interface(match[3])
-            if address.version != (6 if match[2] == 'inet6' else 4):
-                raise ValueError('The original kernel TUN address changed family')
+            if (address.version != (6 if match[2] == 'inet6' else 4)
+                    or '%' in match[3] or address in actual_addresses):
+                raise ValueError('The original kernel TUN address has a different family, scope, or repeated identity')
             actual_addresses.add(address)
-            flags = match[4].split()
-            # The kernel generates one stable-privacy link-local address for
-            # ARPHRD_NONE TUNs. It is absent from Android's Builder/LinkProperties.
-            if (address not in addresses and address.version == 6
-                    and address.network == link_local_prefix and address.ip != link_local_prefix.network_address
-                    and flags.count('scope') == 1 and re.search(r'\bscope link\b', match[4])
-                    and flags.count('stable-privacy') == 1
-                    and not {'tentative', 'dadfailed', 'deprecated', 'temporary', 'dynamic'} & set(flags)
-                    and re.search(r'\bvalid_lft forever preferred_lft forever$', match[4])):
-                automatic_link_local.add(address)
-    if len(automatic_link_local) > 1 or actual_addresses != addresses | automatic_link_local:
-        raise ValueError('Independent Android kernel addresses differ from the native Builder')
-    actual_routes, automatic_route_rows = set(), 0
-    automatic_routes = {value.network for value in automatic_link_local}
+            if address in addresses:
+                continue
+            # Linux addr_gen_mode 2/3 creates a stable-privacy link-local in
+            # addition to Builder addresses. Keep its exact observed identity;
+            # it is admitted only with its own kernel on-link route below.
+            # https://docs.kernel.org/networking/ip-sysctl.html
+            detail = match[4]
+            detail_fields = detail.split()
+            if (address.version != 6 or address.network != ipaddress.ip_network('fe80::/64')
+                    or address.ip == address.network.network_address
+                    or detail_fields[:2] != ['scope', 'link'] or detail_fields.count('scope') != 1
+                    or detail_fields.count('stable-privacy') != 1
+                    or re.search(r'\b(?:tentative|optimistic|dadfailed|deprecated|temporary|dynamic)\b', detail)
+                    or re.search(r'\bvalid_lft forever preferred_lft forever\s*$', detail) is None):
+                raise ValueError('Independent Android kernel address is neither configured nor a ready generated link-local')
+            kernel_link_local.add(address)
+    if len(kernel_link_local) > 1 or actual_addresses != addresses | kernel_link_local:
+        raise ValueError('Independent Android kernel addresses differ from the native Builder and original generated link-local')
+    generated_prefixes = {value.network for value in kernel_link_local}
+    configured_v6_prefixes = {value.network for value in addresses if value.version == 6}
+    configured_ips = {value.ip for value in addresses}
+    generated_ips, generated_hosts = {value.ip for value in kernel_link_local}, set()
+    actual_routes, generated_routes, configured_kernel_tables = set(), set(), set()
+    configured_kernel_prefixes = set()
     for family in (4, 6):
         for row in during['route'+str(family)+'_rows']:
             if not re.search(r'\bdev '+re.escape(name)+r'(?:\s|$)', row):
@@ -2013,7 +2023,18 @@ def validate_android_native_tun(connected, before, during, uid, client_address, 
             if (fields.count('dev') != 1 or fields[fields.index('dev')+1] != name
                     or {'via', 'nexthop', 'nhid', 'encap'} & set(fields)):
                 raise ValueError('The original kernel TUN route acquired a gateway or different forwarding path')
+            attributes = {}
+            for key, default in (('proto', None), ('table', 'main')):
+                attributes[key] = default if key not in fields else (fields[fields.index(key)+1]
+                        if fields.count(key) == 1 and fields.index(key)+1 < len(fields) else None)
             prefix = fields[0]
+            if prefix == 'local' and family == 6:
+                local = ipaddress.ip_network(fields[1])
+                if local.network_address.is_link_local and local.network_address not in configured_ips:
+                    if (local.prefixlen != 128 or local.network_address not in generated_ips
+                            or attributes['proto'] != 'kernel' or attributes['table'] not in ('local', '255')):
+                        raise ValueError('The generated Android link-local host route lost its exact address owner')
+                    generated_hosts.add(local.network_address)
             if prefix in ('local', 'broadcast', 'multicast'):
                 continue
             if prefix == 'default':
@@ -2021,16 +2042,27 @@ def validate_android_native_tun(connected, before, during, uid, client_address, 
             route = ipaddress.ip_network(prefix)
             if route.version != family:
                 raise ValueError('The original kernel TUN route changed address family')
-            if route in automatic_routes:
-                if (fields.count('proto') != 1 or fields.index('proto') == len(fields)-1
-                        or fields[fields.index('proto')+1] != 'kernel'):
-                    raise ValueError('The original kernel TUN link-local route is not kernel-owned')
-                automatic_route_rows += 1
             actual_routes.add(route)
-    # Android derives these on-link subnet routes from the exact TUN addresses.
-    if (automatic_route_rows != len(automatic_link_local)
-            or actual_routes != routes | {value.network for value in addresses} | automatic_routes):
-        raise ValueError('Independent Android kernel routes differ from the native Builder')
+            if route in generated_prefixes or route in configured_v6_prefixes:
+                protocol, table = attributes['proto'], attributes['table']
+                if route in generated_prefixes:
+                    if protocol != 'kernel' or table is None:
+                        raise ValueError('The generated Android link-local lost its original direct kernel route')
+                    generated_routes.add((route, table))
+                elif protocol == 'kernel' and table is not None:
+                    configured_kernel_tables.add(table)
+                    configured_kernel_prefixes.add(route)
+    # Require every configured route/address-derived subnet plus the one
+    # independently observed generated link-local subnet. Its route must share
+    # the one unambiguous original kernel table containing every configured
+    # IPv6 on-link subnet; paired insertions into another table remain invalid.
+    if (actual_routes != routes | {value.network for value in addresses} | generated_prefixes
+            or generated_hosts != generated_ips
+            or {route for route, _ in generated_routes} != generated_prefixes
+            or (generated_prefixes and (len(configured_kernel_tables) != 1
+                or configured_kernel_prefixes != configured_v6_prefixes))
+            or any(table not in configured_kernel_tables for _, table in generated_routes)):
+        raise ValueError('Independent Android kernel routes differ from the native Builder and original generated link-local')
 
 
 class AndroidConnectionQualification:
