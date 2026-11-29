@@ -111,10 +111,38 @@ public final class ProductActivity extends Activity {
         volatile int connectClicks, disconnectClicks, failures, successes;
         volatile String importedID="", stage="initial", failureStage="", failureMessage="", lastFailureCallback="", lastProgress="";
         volatile JSONObject completed;
-        volatile JSONObject restorationObservation;
+        volatile RestorationObservation restorationObservation;
+        volatile PhysicalObservation beforePhysical;
         int restorationChecks;
         android.net.Network originalNetwork;
         String beforeNetwork;
+        static final class PhysicalCapture {
+            boolean started, networkRead;
+            android.net.Network network;
+            String rows;
+        }
+        static final class PhysicalObservation {
+            final boolean started, networkRead;
+            final android.net.Network network;
+            final String rows;
+            PhysicalObservation(PhysicalCapture capture) {
+                started=capture.started;networkRead=capture.networkRead;
+                network=capture.network;rows=capture.rows;
+            }
+        }
+        static final class RestorationObservation {
+            final int checks;
+            final String stage;
+            final Boolean ownedVPNAbsent, physicalEqual, allHostsJoined;
+            final Integer capturedHosts;
+            final PhysicalObservation physical;
+            RestorationObservation(int checks,String stage,Boolean absent,Boolean equal,
+                                   Boolean joined,Integer hosts,PhysicalCapture capture) {
+                this.checks=checks;this.stage=stage;ownedVPNAbsent=absent;
+                physicalEqual=equal;allHostsJoined=joined;capturedHosts=hosts;
+                physical=capture==null?null:new PhysicalObservation(capture);
+            }
+        }
 
         static ConnectionQualification arm(ProductActivity activity) throws Exception {
             java.io.File directory=new java.io.File(activity.getFilesDir().getCanonicalFile(),"android-connect");
@@ -285,8 +313,10 @@ public final class ProductActivity extends Activity {
         boolean noOwnedVPN() {
             for(android.net.Network value:connectivity.getAllNetworks())if(ownsVPN(value))return false;return true;
         }
-        String physicalSnapshot()throws Exception {
+        String physicalSnapshot(PhysicalCapture capture)throws Exception {
+            capture.started=true;
             android.net.Network value=connectivity.getActiveNetwork();
+            capture.network=value;capture.networkRead=true;
             android.net.LinkProperties properties=value==null?null:connectivity.getLinkProperties(value);
             if(properties==null||ownsVPN(value))throw new IllegalStateException("Original physical network is unavailable.");
             java.util.List<String> rows=new java.util.ArrayList<>();
@@ -294,32 +324,76 @@ public final class ProductActivity extends Activity {
             for(android.net.LinkAddress address:properties.getLinkAddresses())rows.add("address="+address.toString());
             for(java.net.InetAddress address:properties.getDnsServers())rows.add("dns="+address.getHostAddress());
             for(android.net.RouteInfo route:properties.getRoutes())rows.add("route="+route.toString());
-            java.util.Collections.sort(rows);return rows.toString();
+            java.util.Collections.sort(rows);
+            String snapshot=rows.toString();capture.rows=snapshot;return snapshot;
+        }
+        String captureBeforePhysicalSnapshot()throws Exception {
+            PhysicalCapture capture=new PhysicalCapture();
+            try{return physicalSnapshot(capture);}
+            finally{beforePhysical=new PhysicalObservation(capture);}
         }
         boolean restorationReady()throws Exception {
-            JSONObject observed=new JSONObject().put("checks",++restorationChecks).put("stage","source");
+            int checks=++restorationChecks;
+            String observedStage="source";
+            Boolean absent=null,equal=null,joined=null;
+            Integer hosts=null;
+            PhysicalCapture physical=null;
             try {
                 requireSource();
-                observed.put("stage","owned-vpn");
-                boolean absent=noOwnedVPN();observed.put("owned_vpn_absent",absent);
+                observedStage="owned-vpn";absent=noOwnedVPN();
                 if(!absent)return false;
-                observed.put("stage","physical");
-                String physical=physicalSnapshot();boolean equal=beforeNetwork.equals(physical);
-                observed.put("physical_equal",equal)
-                    .put("original_physical_sha256",sha(beforeNetwork.getBytes(StandardCharsets.UTF_8)))
-                    .put("observed_physical_sha256",sha(physical.getBytes(StandardCharsets.UTF_8)));
+                observedStage="physical";physical=new PhysicalCapture();
+                equal=beforeNetwork.equals(physicalSnapshot(physical));
                 if(!equal)return false;
-                observed.put("stage","service");
-                boolean joined=service.allJoined();
-                observed.put("all_hosts_joined",joined).put("captured_hosts",service.capturedHosts().size());
+                observedStage="service";joined=service.allJoined();hosts=service.capturedHosts().size();
                 if(!joined)return false;
-                observed.put("stage","source-final");requireSource();
-                observed.put("stage","complete");return true;
+                observedStage="source-final";requireSource();
+                observedStage="deadline";check();
+                observedStage="complete";return true;
             } finally {
-                // Publish only this immutable, bounded observation. Exceptions
-                // retain their original failure and are never treated as ready.
-                restorationObservation=observed;
+                // A new immutable record binds this check to only its own reads.
+                // A short circuit or partial read cannot inherit earlier rows.
+                restorationObservation=new RestorationObservation(checks,observedStage,absent,equal,joined,hosts,physical);
             }
+        }
+        JSONObject physicalObservation(PhysicalObservation observation)throws Exception {
+            JSONObject value=new JSONObject().put("started",observation!=null&&observation.started)
+                .put("network_read",observation!=null&&observation.networkRead)
+                .put("snapshot_complete",observation!=null&&observation.rows!=null);
+            if(observation==null)return value;
+            if(observation.networkRead)value.put("network_handle",observation.network==null?JSONObject.NULL:observation.network.getNetworkHandle());
+            if(observation.rows!=null){
+                byte[] bytes=observation.rows.getBytes(StandardCharsets.UTF_8);
+                // At most 1,024 UTF-16 units (at most 3,072 UTF-8 bytes).
+                value.put("sha256",sha(bytes)).put("utf8_bytes",bytes.length)
+                    .put("rows",observation.rows.substring(0,Math.min(observation.rows.length(),1024)))
+                    .put("rows_truncated",observation.rows.length()>1024);
+            }
+            return value;
+        }
+        void addRestorationDiagnostic(JSONObject result) {
+            try {
+                RestorationObservation observed=restorationObservation;
+                PhysicalObservation original=beforePhysical,restored=observed==null?null:observed.physical;
+                JSONObject before=physicalObservation(original),after=restored==null?null:physicalObservation(restored);
+                JSONObject diagnostic=new JSONObject().put("checks",observed==null?0:observed.checks)
+                    .put("stage",observed==null?"not-started":observed.stage)
+                    .put("before",before).put("after",after==null?JSONObject.NULL:after);
+                if(observed!=null){
+                    if(observed.ownedVPNAbsent!=null)diagnostic.put("owned_vpn_absent",observed.ownedVPNAbsent);
+                    if(observed.physicalEqual!=null)diagnostic.put("physical_equal",observed.physicalEqual);
+                    if(observed.allHostsJoined!=null)diagnostic.put("all_hosts_joined",observed.allHostsJoined);
+                    if(observed.capturedHosts!=null)diagnostic.put("captured_hosts",observed.capturedHosts);
+                }
+                if(original!=null&&original.rows!=null)diagnostic.put("original_physical_sha256",before.getString("sha256"));
+                if(restored!=null&&restored.rows!=null)diagnostic.put("observed_physical_sha256",after.getString("sha256"));
+                result.put("restoration",diagnostic);
+                // Diagnostics cannot prevent the unchanged 32 KiB publication.
+                if(result.toString().getBytes(StandardCharsets.UTF_8).length>31744){
+                    before.remove("rows");if(after!=null)after.remove("rows");diagnostic.put("rows_omitted",true);
+                }
+                if(result.toString().getBytes(StandardCharsets.UTF_8).length>31744)result.remove("restoration");
+            }catch(Exception unavailable){result.remove("restoration");}
         }
         JSONObject actualVPN()throws Exception {
             android.net.Network network=connectivity.getActiveNetwork();
@@ -401,7 +475,7 @@ public final class ProductActivity extends Activity {
         void observe() {
             try {
                 stage="physical-control";if(!noOwnedVPN())throw new IllegalStateException("A VPN existed before the original App attempt.");
-                beforeNetwork=physicalSnapshot();requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
+                beforeNetwork=captureBeforePhysicalSnapshot();requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
                 publish("armed",new JSONObject().put("physical_control",true).put("physical_network_sha256",sha(beforeNetwork.getBytes(StandardCharsets.UTF_8))));
                 stage="strict-service-join";
                 await(()->{
@@ -485,7 +559,6 @@ public final class ProductActivity extends Activity {
                     .put("failure_progress",passed?"":lastProgress)
                     .put("connect",passed).put("traffic",passed).put("loss",passed).put("disconnect",passed)
                     .put("worker_joined",workerJoined).put("cleanup_proved",cleanup).put("service",service.snapshot())
-                    .put("restoration",restorationObservation==null?JSONObject.NULL:restorationObservation)
                     .put("connect_clicks",connectClicks).put("disconnect_clicks",disconnectClicks).put("successful_callbacks",successes).put("failed_callbacks",failures);
                 activity.runOnUiThread(this::publishAfterSupervisor);
             }catch(Exception failed){android.util.Log.e("RouterVPN-Connect","Original connection receipt unavailable.");}
@@ -500,6 +573,7 @@ public final class ProductActivity extends Activity {
             try {
                 completed.put("supervisor_joined",supervisorJoined).put("supervisor_join_failure",joinFailure);
                 if(!supervisorJoined){completed.put("status","failed").put("cleanup_proved",false);if(completed.optString("failure_stage","").isEmpty())completed.put("failure_stage","supervisor-join");}
+                addRestorationDiagnostic(completed);
                 publish("result",completed);
             }catch(Exception failed){android.util.Log.e("RouterVPN-Connect","Original connection receipt publication failed.");}
         }
