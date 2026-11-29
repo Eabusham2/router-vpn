@@ -112,6 +112,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             org.json.JSONArray services=new org.json.JSONArray();
             for(LayeredVpnService host:capturedHosts()) synchronized(host.lock) {
                 services.put(new org.json.JSONObject().put("host_destroyed",host.hostDestroyed)
+                    .put("framework_start_retirement",host.retiringUnownedFrameworkStart)
                     .put("executor_terminated",host.executor.isTerminated())
                     .put("observation_executor_terminated",host.nodeChainObservations.isTerminated())
                     .put("current",currentService.get()==host).put("native_absent",host.commandServer==null)
@@ -1350,6 +1351,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     private volatile String state = "DOWN";
     private volatile NativeSingBoxController.SessionInfo stateOwner;
     private volatile boolean explicitStop;
+    private volatile boolean appCommandReceived, retiringUnownedFrameworkStart;
 
     private ConnectivityManager connectivity;
     private Network initialPhysicalNetwork;
@@ -1368,6 +1370,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? "" : intent.getAction();
+        if(ACTION_START.equals(action)||ACTION_STOP.equals(action)||ACTION_STOP_NODE_CHAIN.equals(action))
+            appCommandReceived=true;
+        if(SERVICE_INTERFACE.equals(action)) {
+            retireUnownedFrameworkStart(startId);
+            return Service.START_NOT_STICKY;
+        }
         if (ACTION_STOP_NODE_CHAIN.equals(action)) {
             final String id = intent.getStringExtra(EXTRA_SESSION_ID);
             final long command = intent.getLongExtra(AndroidServiceStopConfirmation.EXTRA_COMMAND, 0L);
@@ -1452,6 +1460,28 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             finally { if(attempt!=null)synchronized(attempt){attempt.finished=true;} }
         });
         return Service.START_NOT_STICKY;
+    }
+
+    private void retireUnownedFrameworkStart(int startId) {
+        synchronized(lock) {
+            // Settings can start an empty Always-on host while changing only
+            // lockdown. START_NOT_STICKY does not retire that started instance.
+            // Any accepted app command, including a queued stop acknowledgment,
+            // keeps its original host even before native resources are assigned.
+            if(currentService.get()!=this||hostDestroyed||appCommandReceived||lifecycle.get()!=0
+                    ||executor.isShutdown()||nodeChainObservations.isShutdown()||!"DOWN".equals(state)
+                    ||stateOwner!=null||activeSession!=null||commandServer!=null
+                    ||tunDescriptor!=null||lockdownAdmissionDescriptor!=null||strictPolicySession!=null
+                    ||mtuSession!=null||nodeChainSession!=null||nodeChainCleanup!=null||executionController!=null
+                    ||hopMeasurement!=null||dnsMeasurement!=null||startLayerRelay!=null||interfaceMonitor!=null
+                    ||torSession!=null||torCompareTrial!=null||torCleanup!=null||externalSession!=null||maxSession!=null
+                    ||torOwner||externalOwner||executionProved||performanceActive
+                    ||torHomeOwner!=null||externalHomeOwner!=null||multihopHomeOwner!=null)return;
+            retiringUnownedFrameworkStart=true;
+            // The framework uses startService here; no VPN or foreground owner
+            // is created. A later start ID cannot be stopped by this request.
+            stopSelf(startId);
+        }
     }
 
     private void rejectTorComparisonStart(int startId){
@@ -1903,8 +1933,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     @Override public void onDestroy() {
         hostDestroyed = true;
         nodeChainObservations.shutdownNow();
-        lifecycle.incrementAndGet();
-        AndroidMAXProfilePreparation.cancelActive();
+        long previousLifecycle=lifecycle.getAndIncrement();
+        // A never-owned framework host must not cancel a MAX preparation that
+        // appeared globally after its original stop request. App-owned teardown
+        // retains the existing cancellation, including queued stop commands.
+        if(!retiringUnownedFrameworkStart||previousLifecycle!=0||appCommandReceived)
+            AndroidMAXProfilePreparation.cancelActive();
         cancelMultihopComparison();
         String terminal = state;
         String mode = activeMode;

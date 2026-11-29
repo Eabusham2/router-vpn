@@ -111,6 +111,8 @@ public final class ProductActivity extends Activity {
         volatile int connectClicks, disconnectClicks, failures, successes;
         volatile String importedID="", stage="initial", failureStage="", failureMessage="", lastFailureCallback="", lastProgress="";
         volatile JSONObject completed;
+        volatile JSONObject restorationObservation;
+        int restorationChecks;
         android.net.Network originalNetwork;
         String beforeNetwork;
 
@@ -294,6 +296,31 @@ public final class ProductActivity extends Activity {
             for(android.net.RouteInfo route:properties.getRoutes())rows.add("route="+route.toString());
             java.util.Collections.sort(rows);return rows.toString();
         }
+        boolean restorationReady()throws Exception {
+            JSONObject observed=new JSONObject().put("checks",++restorationChecks).put("stage","source");
+            try {
+                requireSource();
+                observed.put("stage","owned-vpn");
+                boolean absent=noOwnedVPN();observed.put("owned_vpn_absent",absent);
+                if(!absent)return false;
+                observed.put("stage","physical");
+                String physical=physicalSnapshot();boolean equal=beforeNetwork.equals(physical);
+                observed.put("physical_equal",equal)
+                    .put("original_physical_sha256",sha(beforeNetwork.getBytes(StandardCharsets.UTF_8)))
+                    .put("observed_physical_sha256",sha(physical.getBytes(StandardCharsets.UTF_8)));
+                if(!equal)return false;
+                observed.put("stage","service");
+                boolean joined=service.allJoined();
+                observed.put("all_hosts_joined",joined).put("captured_hosts",service.capturedHosts().size());
+                if(!joined)return false;
+                observed.put("stage","source-final");requireSource();
+                observed.put("stage","complete");return true;
+            } finally {
+                // Publish only this immutable, bounded observation. Exceptions
+                // retain their original failure and are never treated as ready.
+                restorationObservation=observed;
+            }
+        }
         JSONObject actualVPN()throws Exception {
             android.net.Network network=connectivity.getActiveNetwork();
             android.net.LinkProperties properties=network==null?null:connectivity.getLinkProperties(network);
@@ -430,7 +457,7 @@ public final class ProductActivity extends Activity {
                 publish("disconnected",new JSONObject().put("service",service.snapshot()).put("owned_vpn_absent",true));
                 stage="restoration";await(()->marker("settings-restored"));requireSource();
                 requireResponse("10.0.2.2",controlPort,"/control/"+run,true);
-                if(!noOwnedVPN()||!beforeNetwork.equals(physicalSnapshot())||!service.allJoined())throw new IllegalStateException("Original service or physical network restoration is incomplete.");
+                await(this::restorationReady);
                 passed=true;
             }catch(Throwable failed){failureStage=stage;failureMessage=boundedMessage(failed.getMessage());}
             finally{workerComplete=true;}
@@ -458,6 +485,7 @@ public final class ProductActivity extends Activity {
                     .put("failure_progress",passed?"":lastProgress)
                     .put("connect",passed).put("traffic",passed).put("loss",passed).put("disconnect",passed)
                     .put("worker_joined",workerJoined).put("cleanup_proved",cleanup).put("service",service.snapshot())
+                    .put("restoration",restorationObservation==null?JSONObject.NULL:restorationObservation)
                     .put("connect_clicks",connectClicks).put("disconnect_clicks",disconnectClicks).put("successful_callbacks",successes).put("failed_callbacks",failures);
                 activity.runOnUiThread(this::publishAfterSupervisor);
             }catch(Exception failed){android.util.Log.e("RouterVPN-Connect","Original connection receipt unavailable.");}
