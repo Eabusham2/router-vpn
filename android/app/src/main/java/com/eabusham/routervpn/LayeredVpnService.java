@@ -1463,6 +1463,10 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     }
 
     private void retireUnownedFrameworkStart(int startId) {
+        // This main-thread callback must not wait behind native startup or
+        // teardown once this host's monotonic state already forbids retirement.
+        // Keep the complete locked recheck for any change after this fast read.
+        if(appCommandReceived||hostDestroyed||lifecycle.get()!=0)return;
         synchronized(lock) {
             // Settings can start an empty Always-on host while changing only
             // lockdown. START_NOT_STICKY does not retire that started instance.
