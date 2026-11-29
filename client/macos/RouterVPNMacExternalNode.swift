@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Darwin
 import CoreFoundation
 
 // Keep the provider's numeric strings and header ranges intact. The controller
@@ -631,4 +632,170 @@ private final class ExternalPathEntrySelection: NSObject {
     private let update: () -> Void
     init(_ update: @escaping () -> Void) { self.update = update }
     @objc func changed() { update() }
+}
+
+// This is a user-selected, create-only private file, not a profile-store writer.
+// Retain the chosen directory before asking the original controller to compile.
+private final class MacPrivateCaptureDestination {
+    private var directory: Int32 = -1
+    private let parent: String
+    private let leaf: String
+    private var original = stat()
+
+    static func issue(_ incomplete: Bool = false) -> NSError {
+        NSError(domain: "RouterVPN.PrivateCapture", code: incomplete ? 2 : 1,
+                userInfo: [NSLocalizedDescriptionKey: incomplete
+                    ? "Export did not complete. An incomplete private file may remain at the selected name."
+                    : "Private capture was not saved. Use a new filename in a private local folder and refresh the original node before retrying."])
+    }
+
+    init(_ url: URL) throws {
+        guard url.isFileURL, url.host == nil || url.host == "", url.path.hasPrefix("/"), !url.path.contains("\0") else { throw Self.issue() }
+        parent = url.deletingLastPathComponent().path
+        leaf = url.lastPathComponent
+        guard !leaf.isEmpty, leaf != ".", leaf != "..", !leaf.contains("/"), leaf.utf8.count <= 255 else { throw Self.issue() }
+        directory = Darwin.open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else { throw Self.issue() }
+        guard fstat(directory, &original) == 0, original.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
+              original.st_uid == getuid(), original.st_mode & 0o022 == 0, current() else {
+            let captured = directory; directory = -1; _ = Darwin.close(captured); throw Self.issue()
+        }
+        var existing = stat()
+        guard fstatat(directory, leaf, &existing, AT_SYMLINK_NOFOLLOW) != 0, errno == ENOENT else {
+            try close(); throw Self.issue()
+        }
+    }
+
+    deinit { if directory >= 0 { _ = Darwin.close(directory) } }
+
+    private func noExtendedACL(_ fd: Int32) -> Bool {
+        // macOS inherited ACL grants can exceed mode 0600. Do not write a
+        // credential byte into such a file, or create it under an ACL-bearing
+        // folder where another principal could open it before validation.
+        guard let acl = acl_get_fd(fd) else { return errno == ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        guard acl_valid(acl) == 0 else { return false }
+        var entry: acl_entry_t?
+        return acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == -1 && errno == EINVAL
+    }
+
+    private func current() -> Bool {
+        var held = stat(), named = stat()
+        return directory >= 0 && fstat(directory, &held) == 0 && lstat(parent, &named) == 0 &&
+            held.st_dev == original.st_dev && held.st_ino == original.st_ino &&
+            named.st_dev == original.st_dev && named.st_ino == original.st_ino &&
+            held.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) && named.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) &&
+            held.st_uid == getuid() && held.st_mode & 0o022 == 0 && noExtendedACL(directory)
+    }
+
+    func close() throws {
+        guard directory >= 0 else { return }
+        let captured = directory; directory = -1
+        guard Darwin.close(captured) == 0 else { throw Self.issue() }
+    }
+
+    func save(_ data: Data) throws {
+        guard !data.isEmpty, data.count <= 2 << 20,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys) == Set(["config", "capture"]),
+              let config = object["config"] as? String, !config.isEmpty,
+              let capture = object["capture"] as? String, !capture.isEmpty, current() else { throw Self.issue() }
+        let temporary = ".routervpn-private-capture-" + UUID().uuidString.lowercased() + ".tmp"
+        let file = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard file >= 0 else { throw Self.issue() }
+        var originalFile = stat()
+        var success = fstat(file, &originalFile) == 0 && originalFile.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) &&
+            originalFile.st_uid == getuid() && originalFile.st_nlink == 1 && originalFile.st_mode & 0o777 == 0o600 && noExtendedACL(file) && current()
+        if success {
+            success = data.withUnsafeBytes { bytes in
+                guard let base = bytes.baseAddress else { return false }
+                var offset = 0
+                while offset < bytes.count {
+                    let count = Darwin.write(file, base.advanced(by: offset), bytes.count - offset)
+                    if count < 0 && errno == EINTR { continue }
+                    if count <= 0 { return false }
+                    offset += count
+                }
+                return fsync(file) == 0
+            }
+        }
+        var held = stat(), named = stat()
+        let same = fstat(file, &held) == 0 && fstatat(directory, temporary, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
+            held.st_dev == originalFile.st_dev && held.st_ino == originalFile.st_ino &&
+            named.st_dev == originalFile.st_dev && named.st_ino == originalFile.st_ino &&
+            held.st_nlink == 1 && held.st_uid == getuid() && held.st_mode & 0o777 == 0o600 && noExtendedACL(file)
+        success = success && same && held.st_size == data.count && current()
+        if Darwin.close(file) != 0 { success = false }
+        if success { success = renameatx_np(directory, temporary, directory, leaf, UInt32(RENAME_EXCL)) == 0 }
+        if !success {
+            // Never remove a replacement, even when the original write failed.
+            var remaining = stat()
+            let own = originalFile.st_ino != 0 && fstatat(directory, temporary, &remaining, AT_SYMLINK_NOFOLLOW) == 0 &&
+                remaining.st_dev == originalFile.st_dev && remaining.st_ino == originalFile.st_ino
+            let removed = own && unlinkat(directory, temporary, 0) == 0
+            throw Self.issue(!removed)
+        }
+        // Atomic create-only rename is the publication point. A later durability
+        // or folder-close error must not claim that the saved file is absent.
+        let durable = fsync(directory) == 0
+        do { try close(); guard durable else { throw Self.issue() } } catch {
+            throw NSError(domain: "RouterVPN.PrivateCapture", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "The private capture was saved, but its folder durability or close could not be confirmed."])
+        }
+    }
+}
+
+extension ProductWindowController {
+    private func privateCaptureLiteral(_ profile: [String: Any]) -> Bool {
+        guard let external = profile["external"] as? [String: Any], external["ordered_middle_supported"] as? Bool == true,
+              let endpoint = profile["endpoint"] as? String, !endpoint.isEmpty else { return false }
+        var ipv4 = in_addr(), ipv6 = in6_addr()
+        return inet_pton(AF_INET, endpoint, &ipv4) == 1 || inet_pton(AF_INET6, endpoint, &ipv6) == 1
+    }
+    @objc func exportPrivateImportedCapture() {
+        guard !privateCaptureSaving, let id = selectedNodeID(),
+              let original = profiles.first(where: { $0["id"] as? String == id }),
+              profiles.filter({ $0["id"] as? String == id }).count == 1,
+              original["node_kind"] as? String == "external",
+              (original["external"] as? [String: Any])?["protocol"] as? String == "shadowsocks",
+              privateCaptureLiteral(original),
+              let token = original["profile_token"] as? String,
+              token.range(of: "\\A[a-f0-9]{64}\\z", options: .regularExpression) != nil,
+              privateCaptureCatalogRevision.range(of: "\\A[1-9][0-9]{0,19}:[a-f0-9]{64}\\z", options: .regularExpression) != nil else {
+            appendHelp("Select a saved literal, unlayered SS2022 node and refresh its catalog before exporting a private capture."); return
+        }
+        let body = ["profile_id": id, "expected_profile_token": token, "expected_catalog_revision": privateCaptureCatalogRevision]
+        privateCaptureSaving = true
+        let panel = NSSavePanel()
+        panel.title = "Export private capture"
+        panel.message = "This file contains credentials. Save a new private file for your own provisioning plan. Existing files are never replaced."
+        panel.nameFieldStringValue = "router-vpn-private-capture.json"
+        panel.canCreateDirectories = false; panel.allowedFileTypes = ["json"]
+        guard panel.runModal() == .OK, let url = panel.url, window?.isVisible == true else { privateCaptureSaving = false; return }
+        let destination: MacPrivateCaptureDestination
+        do { destination = try MacPrivateCaptureDestination(url) }
+        catch { privateCaptureSaving = false; appendHelp(MacPrivateCaptureDestination.issue().localizedDescription); return }
+        let originalWindow = window
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { try? destination.close(); return }
+            do {
+                // Raw private Data never passes through asyncAction's String / Help path.
+                let response = try self.api.request("/api/external-profile/export-private-capture", method: "POST", body: body, timeout: 15)
+                DispatchQueue.main.async {
+                    defer { self.privateCaptureSaving = false; try? destination.close() }
+                    guard self.window === originalWindow, originalWindow?.isVisible == true else { return }
+                    var privateBytes = response
+                    defer { privateBytes.resetBytes(in: 0..<privateBytes.count) }
+                    do { try destination.save(privateBytes); self.appendHelp("Private capture saved. Keep it private; it contains the original node credentials.") }
+                    catch let error as NSError where error.domain == "RouterVPN.PrivateCapture" { self.appendHelp(error.localizedDescription) }
+                    catch { self.appendHelp(MacPrivateCaptureDestination.issue().localizedDescription) }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.privateCaptureSaving = false; try? destination.close()
+                    if self.window === originalWindow, originalWindow?.isVisible == true { self.appendHelp("Private capture was not saved. Disconnect, finish pending operations, and refresh the original node before reopening Save.") }
+                }
+            }
+        }
+    }
 }

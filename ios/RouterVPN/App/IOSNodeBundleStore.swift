@@ -628,6 +628,20 @@ final class IOSNodeBundleStore {
         return (records, try IOSCandidateCatalogPublication.shared.current(records: records))
     }
 
+    /// The exact store instance and monotonic revision are retained across the
+    /// native folder picker; the complete durable records are read again before
+    /// creation/write/Close under the original publication lock.
+    func withPrivateCaptureSource<T>(records original: [String: Data], revision originalRevision: UInt64,
+                                     stamp: IOSCandidateCatalogPublication.Stamp,
+                                     _ operation: () throws -> T) throws -> T {
+        try ensureStorageReady()
+        guard revision == originalRevision, records == original else { throw profileRestoreError() }
+        return try IOSCandidateCatalogPublication.shared.withPrivateCapturePublication(records: original, expected: stamp) {
+            guard try readEncryptedRecords() == original else { throw profileRestoreError() }
+            return try operation()
+        }
+    }
+
     private func persist() throws {
         try commitRecords(records)
     }

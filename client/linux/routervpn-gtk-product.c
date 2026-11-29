@@ -1114,6 +1114,7 @@ static JsonObject *external_path_object_v4(JsonObject *object,const char *key) {
 }
 
 #include "routervpn-external-source-v24.inc"
+#include "routervpn-private-capture-v1.inc"
 
 static char *external_path_current_body_v4(JsonObject *captured,JsonNode *current,const char *entry_id,const char *execution,gboolean direct,char **error) {
     const char *message=NULL;JsonObject *found=NULL,*entry=NULL;guint matches=0,entries=0;
@@ -1347,6 +1348,7 @@ static GtkWidget *build_nodes_page_v4(App *app) {
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_box_pack_start(GTK_BOX(row), make_button("Pair home node", G_CALLBACK(on_pair_node), app), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), make_button("Import node JSON", G_CALLBACK(on_import_any_node), app), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), make_button("Export private capture…", G_CALLBACK(on_export_private_capture), app), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), make_button("Connect external direct", G_CALLBACK(on_connect_external_node), app), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), make_button("External via entry", G_CALLBACK(on_connect_external_via_entry), app), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), make_button("Remove selected node", G_CALLBACK(on_remove_node), app), FALSE, FALSE, 0);

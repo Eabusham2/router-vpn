@@ -105,9 +105,10 @@ type publicProfile struct {
 }
 
 type publicProfileStore struct {
-	SchemaVersion int             `json:"schema_version"`
-	SelectedID    string          `json:"selected_id"`
-	Profiles      []publicProfile `json:"profiles"`
+	SchemaVersion   int             `json:"schema_version"`
+	SelectedID      string          `json:"selected_id"`
+	CatalogRevision string          `json:"catalog_revision,omitempty"`
+	Profiles        []publicProfile `json:"profiles"`
 }
 
 func publicCapabilityForProtocol(caps []standardExitCapability, protocol string) (standardExitCapability, bool) {
@@ -239,9 +240,16 @@ func (a *app) listPublicNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.mu.Lock()
+	revision, err := a.candidateCatalogRevisionLocked()
 	store := cloneRouterProfileStore(a.profiles)
 	a.mu.Unlock()
+	if err != nil {
+		http.Error(w, "the original node catalog is unavailable", http.StatusConflict)
+		return
+	}
+	public := publicProfileStoreForOrder(store, r.URL.Query().Get("sort"))
+	public.CatalogRevision = revision
 	w.Header().Set("content-type", "application/json")
 	w.Header().Set("cache-control", "no-store")
-	_ = json.NewEncoder(w).Encode(publicProfileStoreForOrder(store, r.URL.Query().Get("sort")))
+	_ = json.NewEncoder(w).Encode(public)
 }

@@ -1442,6 +1442,7 @@ extension ProductWindowController {
         let oldTokens = (try? connectionProfileCatalogTokens(profiles)) ?? [:]
         for id in [previousNode, previousEntry] where secondary.profileTokens[id] == nil { secondary.profileTokens[id] = oldTokens[id] }
         profiles = nodes; routerIDs = ids; connectionProfileCatalogSelectedID = selected
+        privateCaptureCatalogRevision = payload["catalog_revision"] as? String ?? ""
         connectionProfileSelection = selection
         for popup in [routerPopup, nodePopup, externalEntryPopup] {
             popup.removeAllItems(); populateIdentityPopup(popup, names: names, ids: ids); popup.selectItem(at: -1)

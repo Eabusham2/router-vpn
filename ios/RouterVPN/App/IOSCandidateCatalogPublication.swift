@@ -162,6 +162,17 @@ final class IOSCandidateCatalogPublication: @unchecked Sendable {
         guard value.ready, value.sources_sha256 == (try Self.sourcesDigest(records)) else { throw Self.issue() }
         return value
     }
+    /// A private export may publish only while its original durable catalog
+    /// generation remains locked. No replacement publication is adopted here.
+    @MainActor
+    func withPrivateCapturePublication<T>(records: [String: Data], expected: Stamp,
+                                          _ operation: () throws -> T) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+        let fd = try directory(); defer { _ = close(fd) }
+        guard expected.ready, try stamp(fd).0 == expected,
+              expected.sources_sha256 == (try Self.sourcesDigest(records)) else { throw Self.issue() }
+        return try operation()
+    }
     func capture(request: String, inventory: Data, expected: Stamp) throws -> Capture {
         guard Self.validRequest(request), !inventory.isEmpty, inventory.count <= Self.maximumInventoryBytes,
               let object = try JSONSerialization.jsonObject(with: inventory) as? [String: Any],

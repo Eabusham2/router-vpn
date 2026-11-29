@@ -390,14 +390,45 @@ the final node is paired Shadowsocks. Replace the middle member with:
 {"imported": {"capture_file": "original-imported-capture.json"}}
 ```
 
-The private capture file must contain exactly two strings, `config` and
-`capture`, from the original imported-node capture compiler. Keep their exact
-contents; an ordinary provider configuration alone lacks the captured policy
-and proof identity. A guided client export for that private capture remains
-separate unfinished work. Hostname imports and SOCKS middle nodes do not gain
-Server execution through this bounded plan format. Existing complete
-server sources can alternatively be paired with `--node-chain-source FILE`;
-they use the same descriptor validation and publication transaction.
+The private capture file contains exactly two strings, `config` and `capture`,
+from the original imported-node capture compiler. Keep their exact contents;
+an ordinary provider configuration alone lacks the captured policy and source
+identity. The native clients provide **Export private capture** for a saved
+Shadowsocks 2022 import with a literal endpoint and Start Layer Off.
+
+To create the file:
+
+1. Disconnect and finish pending client operations, then open the original saved
+   imported node. On desktop, select that external node and choose **Export
+   private capture**. On Android, open its custom-exit actions. On iOS, use the
+   export action in its node row.
+2. Choose a new private destination. Desktop uses its native Save dialog;
+   Android requests a new local document. On iOS, choose a folder and filename,
+   then press **Save private capture**. Existing files are not replaced. If the
+   original saved node or catalog changes while choosing a destination, reopen
+   the current node and start a new export. On macOS, choose a private local
+   folder without extended access-control rules; a folder with an extended ACL
+   is refused before any credentials are written.
+3. Transfer the file privately to the operator host and reference its exact name
+   in `capture_file`. The operator's input must be a regular file owned by that
+   account, with one link and mode `0600`; after a transfer, set owner-only
+   permissions on that operator-owned copy before running the plan command.
+   The file includes the original transport credentials and must stay private.
+
+Every exporter admits the original source with the shared native imported-member
+compiler and writes those original two strings. It does not export the compiled
+member envelope or synthesize a Router identity, API token, paired Server source,
+or a measured response. Desktop publishes an immutable snapshot through its
+original authenticated controller before writing those retained bytes to the
+chosen file. Mobile keeps the original saved-source publication guard through
+its controlled file write. Recreating a picker cannot silently capture a
+replacement profile. Native build and Save-flow qualification remain separate
+from the source checks recorded in `CURRENT-STATUS.md`.
+
+Hostname imports and SOCKS middle nodes do not gain Server execution through
+this bounded plan format. Existing complete server sources can alternatively
+be paired with `--node-chain-source FILE`; they use the same descriptor
+validation and publication transaction.
 
 An HTTP CONNECT or HTTPS CONNECT middle uses a **distinct schema-4 plan**.
 Set the outer `schema` to `4`, select the original paired WG/AWG entry, and

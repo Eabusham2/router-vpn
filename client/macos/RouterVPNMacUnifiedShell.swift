@@ -596,6 +596,7 @@ extension ProductWindowController {
         row.addArrangedSubview(button("Pair Router node", #selector(pairNode))); row.addArrangedSubview(button("Import / add custom", #selector(importNode))); row.addArrangedSubview(button("Select", #selector(selectNode))); row.addArrangedSubview(button("Add external node…", #selector(addExternalNode))); content.addArrangedSubview(row)
         let pathRow = NSStackView(); pathRow.orientation = .horizontal; pathRow.spacing = 6
         pathRow.addArrangedSubview(button("External direct", #selector(connectExternalDirect))); pathRow.addArrangedSubview(button("External via entry…", #selector(connectExternalViaEntry))); pathRow.addArrangedSubview(button("Remove", #selector(removeNode))); pathRow.addArrangedSubview(button("50-sample latency", #selector(latencySelected))); content.addArrangedSubview(pathRow)
+        content.addArrangedSubview(button("Export private capture…", #selector(exportPrivateImportedCapture)))
         presentUnifiedDetail(title: "Nodes", view: content, width: 820, height: 560)
     }
 

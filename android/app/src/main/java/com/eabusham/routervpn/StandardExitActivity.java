@@ -28,6 +28,8 @@ public final class StandardExitActivity extends Activity {
     static final String EXTRA_EXIT_ID = "routervpn.standard_exit_id";
     static final String EXTRA_SELECT_PATH = "routervpn.select_external_path";
     private static final int PREPARE_STANDARD_EXIT = 2101;
+    private static final int EXPORT_PRIVATE_CAPTURE = 2102;
+    private AndroidPrivateCaptureExport.Prepared pendingPrivateCapture;
     private static final String STATE_PENDING_ENTRY="pending_entry",STATE_PENDING_EXIT="pending_exit",STATE_PENDING_DIRECT="pending_direct",STATE_REQUESTED_HANDLED="requested_handled";
     private AndroidNodeStore nodeStore;
     private AndroidStandardExitStore exitStore;
@@ -68,7 +70,7 @@ public final class StandardExitActivity extends Activity {
     }
 
     @Override protected void onResume() { super.onResume(); refresh(); openRequestedExitOnce(); }
-    @Override protected void onDestroy() { destroyed=true;releaseUsage(pendingUsageSaved&&!isFinishing());clearPending();if(dnsComparison!=null)dnsComparison.close();super.onDestroy(); }
+    @Override protected void onDestroy() { destroyed=true;discardPrivateCapture();releaseUsage(pendingUsageSaved&&!isFinishing());clearPending();if(dnsComparison!=null)dnsComparison.close();super.onDestroy(); }
     @Override protected void onSaveInstanceState(Bundle out){
         super.onSaveInstanceState(out);
         if(pendingEntry!=null)out.putString(STATE_PENDING_ENTRY,pendingEntry.id);
@@ -373,8 +375,51 @@ public final class StandardExitActivity extends Activity {
         boolean tor=AndroidTorProfile.isTor(e.protocol);
         boolean ordinary=AndroidExternalPolicy.supports(e.protocol);
         String[] actions=tor?new String[]{"Connect direct","Connect through Router VPN entry","Edit saved Tor settings","Compare DNS on this connected path","Location on map","Delete"}:ordinary?new String[]{"Connect direct","Connect through Router VPN entry","Edit DNS, network and MTU settings","Compare DNS on this connected path","Location on map","Delete"}:new String[]{"Connect direct","Connect through Router VPN entry","Location on map","Delete"};
-        new AlertDialog.Builder(this).setCustomTitle(choiceHeader(e.name+" — "+e.protocol,exitSummary(e)+"\nCredentials and bridge blocks remain private."))
-                .setItems(actions,(d,w)->{if(w==0)requestDirect(e);else if(w==1)chooseEntry(e);else if(tor&&w==2)showTorForm(e.protocol,e);else if(ordinary&&w==2)showExternalPolicyForm(e);else if((tor||ordinary)&&w==3)showDNSComparison(e.id);else if(w==actions.length-2)showLocationForm(e);else new AlertDialog.Builder(this).setTitle("Delete "+e.name+"?").setMessage("Only this app-private custom exit will be removed.").setPositiveButton("Delete",(x,y)->{if(activeOrTransitioning()){toast("VPN state changed; disconnect/finish before deleting a custom exit.");return;}try{exitStore.remove(e.id);refresh();toast("Deleted "+e.name);}catch(Exception err){toast(safe(err));}}).setNegativeButton("Cancel",null).show();}).setNegativeButton("Close",null).show();
+        List<String> menu=new ArrayList<>(java.util.Arrays.asList(actions));
+        final int exportIndex=AndroidPrivateCaptureExport.eligible(e)?menu.size()-2:-1;
+        if(exportIndex>=0)menu.add(exportIndex,"Export private capture…");
+        final String[] choices=menu.toArray(new String[0]);
+        String privacy=exportIndex>=0?"A private capture includes connection credentials. Save it to a private location.":"Credentials and bridge blocks remain private.";
+        new AlertDialog.Builder(this).setCustomTitle(choiceHeader(e.name+" — "+e.protocol,exitSummary(e)+"\n"+privacy))
+                .setItems(choices,(d,w)->{if(w==0)requestDirect(e);else if(w==1)chooseEntry(e);else if(tor&&w==2)showTorForm(e.protocol,e);else if(ordinary&&w==2)showExternalPolicyForm(e);else if((tor||ordinary)&&w==3)showDNSComparison(e.id);else if(w==exportIndex)exportPrivateCapture(e);else if(w==choices.length-2)showLocationForm(e);else if(w==choices.length-1)new AlertDialog.Builder(this).setTitle("Delete "+e.name+"?").setMessage("Only this app-private custom exit will be removed.").setPositiveButton("Delete",(x,y)->{if(activeOrTransitioning()){toast("VPN state changed; disconnect/finish before deleting a custom exit.");return;}try{exitStore.remove(e.id);refresh();toast("Deleted "+e.name);}catch(Exception err){toast(safe(err));}}).setNegativeButton("Cancel",null).show();}).setNegativeButton("Close",null).show();
+    }
+
+    private void discardPrivateCapture(){
+        AndroidPrivateCaptureExport.Prepared original=pendingPrivateCapture;pendingPrivateCapture=null;
+        if(original!=null)original.close();
+    }
+
+    private void exportPrivateCapture(AndroidStandardExitStore.Entry selected){
+        if(destroyed||isFinishing()||pendingPrivateCapture!=null)return;
+        try{
+            pendingPrivateCapture=AndroidPrivateCaptureExport.prepare(this,exitStore,nodeStore,selected);
+            Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/json").putExtra(Intent.EXTRA_LOCAL_ONLY,true)
+                    .putExtra(Intent.EXTRA_TITLE,"RouterVPN-private-capture.json");
+            startActivityForResult(save,EXPORT_PRIVATE_CAPTURE);
+        }catch(Exception unavailable){discardPrivateCapture();toast("The private capture could not be prepared. Disconnect and reopen the saved Shadowsocks 2022 node.");}
+    }
+
+    private void receivePrivateCapture(int result,Intent data){
+        final AndroidPrivateCaptureExport.Prepared original=pendingPrivateCapture;pendingPrivateCapture=null;
+        if(result!=RESULT_OK){if(original!=null)original.close();return;}
+        final android.net.Uri uri=data==null?null:data.getData();
+        if(original==null||uri==null||destroyed||isFinishing()){
+            if(original!=null)original.close();
+            toast("Reopen the original node and choose Export private capture again.");return;
+        }
+        final android.content.Context context=getApplicationContext();
+        final AndroidStandardExitStore originalStore=exitStore;
+        final java.lang.ref.WeakReference<StandardExitActivity> screen=new java.lang.ref.WeakReference<>(this);
+        statusView.setText("Saving private capture…");
+        new Thread(()->{
+            String message;
+            try{AndroidPrivateCaptureExport.save(context,originalStore,original,uri);message="Private capture saved.";}
+            catch(Exception failure){original.close();message="The private capture could not be saved. Reopen the original node and choose a new local file. Check the selected location for an unfinished document.";}
+            final String resultMessage=message;
+            StandardExitActivity owner=screen.get();
+            if(owner!=null)owner.runOnUiThread(()->{StandardExitActivity current=screen.get();if(current!=null&&!current.destroyed&&!current.isFinishing()){current.refresh();current.statusView.setText(resultMessage);}});
+        },"routervpn-private-capture-export").start();
     }
 
     private void showLocationForm(AndroidStandardExitStore.Entry selected){
@@ -747,7 +792,7 @@ public final class StandardExitActivity extends Activity {
 
     private boolean activeOrTransitioning(){return busy||AndroidVpnMutationGuard.isBusy(this);}
 
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request!=PREPARE_STANDARD_EXIT)return;if(result==RESULT_OK)startPending();else{clearPending();busy=false;statusView.setText("VPN permission denied; custom exit stayed disconnected.");}}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==EXPORT_PRIVATE_CAPTURE){receivePrivateCapture(result,data);return;}if(request!=PREPARE_STANDARD_EXIT)return;if(result==RESULT_OK)startPending();else{clearPending();busy=false;statusView.setText("VPN permission denied; custom exit stayed disconnected.");}}
 
     private EditText field(String hint,boolean secret){EditText e=new EditText(this);e.setHint(hint);e.setSingleLine(true);if(secret)e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);return e;}
     private View choiceHeader(String title,String message){LinearLayout header=new LinearLayout(this);header.setOrientation(LinearLayout.VERTICAL);int pad=dp(16);header.setPadding(pad,pad,pad,dp(8));header.addView(text(title,18,true));header.addView(text(message,14,false));return header;}

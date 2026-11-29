@@ -6,6 +6,8 @@ struct RouterVPNNodeManagerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: RouterProfile?
     @State private var importing = false
+    @State private var exportingPrivateCapture = false
+    @State private var privateCapture: IOSPrivateCaptureExport.Prepared?
     @State private var pairHost = "192.168.50.133"
     @State private var pairCode = ""
     @State private var nodeSort: IOSNodeSort = .current
@@ -120,6 +122,14 @@ struct RouterVPNNodeManagerSheet: View {
                 RouterVPNNodeMetadataEditor(profile: profile)
                     .environmentObject(model)
             }
+            .sheet(isPresented: $exportingPrivateCapture, onDismiss: {
+                privateCapture?.cancel()
+                privateCapture = nil
+            }) {
+                if let privateCapture {
+                    IOSPrivateCaptureExportSheet(original: privateCapture).environmentObject(model)
+                }
+            }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
                 guard !model.profileMutationBlocked else { model.message = "Disconnect or let the active VPN transition finish before importing node data."; return }
                 guard case .success(let url) = result, url.startAccessingSecurityScopedResource() else {
@@ -140,6 +150,9 @@ struct RouterVPNNodeManagerSheet: View {
 
     @ViewBuilder
     private func nodeRow(_ profile: RouterProfile) -> some View {
+        // Usage display may overlay counters. Retain the exact original row
+        // separately so an old action cannot adopt a same-ID replacement.
+        let exportSource = model.allNodeProfiles.first(where: { $0.id == profile.id })
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -183,6 +196,20 @@ struct RouterVPNNodeManagerSheet: View {
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+            }
+
+            if let exportSource, IOSImportedShadowsocksSource.eligibleLiteral(exportSource) {
+                Button("Export private capture…") {
+                    guard !model.profileMutationBlocked, privateCapture == nil else { return }
+                    do {
+                        privateCapture = try IOSPrivateCaptureExport.prepare(profile: exportSource)
+                        exportingPrivateCapture = true
+                    } catch {
+                        model.message = "A private capture requires one saved literal Shadowsocks 2022 node with Start Layer Off. Reopen the saved node and try again."
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.profileMutationBlocked || privateCapture != nil)
             }
 
             HStack {

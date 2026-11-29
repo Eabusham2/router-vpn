@@ -388,6 +388,8 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
     var connectionProfileNodesRequest = UUID()
     var connectionProfileHopsRequest = UUID()
     var connectionProfileCatalogSelectedID = ""
+    var privateCaptureCatalogRevision = ""
+    var privateCaptureSaving = false
     let dnsModeIDs = ["home", "fastest", "custom", "dot", "doh", "doh3", "rescue"]
     let dnsProtocolIDs = ["udp", "tcp", "tls", "https", "h3"]
 

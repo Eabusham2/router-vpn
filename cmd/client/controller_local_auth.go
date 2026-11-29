@@ -194,7 +194,7 @@ func (c *ownedDesktopController) handler(next http.Handler) http.Handler {
 			http.Error(w, "the captured native controller owner is required", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), privateCaptureOwnerKey{}, c)))
 	})
 }
 

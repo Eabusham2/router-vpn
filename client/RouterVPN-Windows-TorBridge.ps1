@@ -14,6 +14,200 @@ function Add-RouterVPNExternalNodeWindowsShell {
     $stateMarker='$script:EventSeq=[uint64]0;$script:Busy=$false;$script:NodeSort=''current'';$script:DnsPolicySummary=''Saved DNS policy not loaded yet.'''
     if(-not $ProductSource.Contains($stateMarker)){throw 'Windows external-node UI: product state marker drifted.'}
     $functions=@'
+# Private payloads have dedicated callbacks. They never become ordinary action text.
+$script:PrivateCaptureExport=$null
+$script:PrivateCaptureWindowHooked=$false
+function InitializeUnifiedPrivateCaptureWriter {
+    if('RouterVPN.PrivateCaptureDestination' -as [type]){return}
+    $code=@"
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+namespace RouterVPN {
+ public sealed class PrivateCaptureDestination : IDisposable {
+  [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes { public uint Length; public IntPtr Descriptor; public int Inherit; }
+  [StructLayout(LayoutKind.Sequential)] struct FileInfo {
+   public uint Attributes, CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+   public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+  }
+  sealed class DirectoryOwner { public IntPtr Handle; public string Path; public FileInfo Identity; }
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateFileW(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, EntryPoint="CreateFileW")] static extern IntPtr CreatePrivateFile(string path,uint access,uint share,ref SecurityAttributes security,uint creation,uint flags,IntPtr template);
+  [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool GetFileInformationByHandle(IntPtr file,out FileInfo info);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern uint GetFinalPathNameByHandleW(IntPtr file,StringBuilder path,uint size,uint flags);
+  [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool WriteFile(IntPtr file,IntPtr bytes,uint length,out uint written,IntPtr overlapped);
+  [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool FlushFileBuffers(IntPtr file);
+  [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool SetFileInformationByHandle(IntPtr file,int kind,IntPtr info,uint size);
+  [DllImport("kernel32.dll", SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr value);
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text,uint revision,out IntPtr descriptor,out uint size);
+  [DllImport("advapi32.dll")] static extern uint GetSecurityInfo(IntPtr handle,int kind,uint security,out IntPtr owner,out IntPtr group,out IntPtr dacl,out IntPtr sacl,out IntPtr descriptor);
+  [DllImport("advapi32.dll")] static extern uint GetSecurityDescriptorLength(IntPtr descriptor);
+  static readonly IntPtr Invalid=new IntPtr(-1);
+  readonly List<DirectoryOwner> directories=new List<DirectoryOwner>();
+  readonly string sid, leaf, parent;
+  bool consumed, released, closeFailed;
+  static Exception Refused(){return new IOException("The original private export destination is unavailable or unsafe.");}
+  static bool Same(FileInfo a,FileInfo b){return a.Volume==b.Volume&&a.IndexHigh==b.IndexHigh&&a.IndexLow==b.IndexLow;}
+  static FileInfo Info(IntPtr h,bool directory){
+   FileInfo i;if(!GetFileInformationByHandle(h,out i)||(i.Attributes&0x400)!=0||((i.Attributes&0x10)!=0)!=directory||(!directory&&i.Links!=1))throw Refused();return i;
+  }
+  static string FinalPath(IntPtr h){
+   var b=new StringBuilder(1024);uint n=GetFinalPathNameByHandleW(h,b,(uint)b.Capacity,1);
+   if(n>=b.Capacity&&n<32760){b=new StringBuilder((int)n+1);n=GetFinalPathNameByHandleW(h,b,(uint)b.Capacity,1);}
+   if(n==0||n>=b.Capacity)throw Refused();string p=b.ToString();
+   if(!p.StartsWith(@"\\?\Volume{",StringComparison.OrdinalIgnoreCase))throw Refused();return p.TrimEnd('\\');
+  }
+  static string CurrentSID(){using(var identity=WindowsIdentity.GetCurrent()){if(identity.User==null)throw Refused();return identity.User.Value;}}
+  public PrivateCaptureDestination(string selected){
+   try {
+    sid=CurrentSID();string path=Path.GetFullPath(selected);string root=Path.GetPathRoot(path);
+    if(root==null||root.Length!=3||root[1]!=':'||root[2]!='\\'||path.Length>32000)throw Refused();
+    leaf=Path.GetFileName(path);
+    if(String.IsNullOrEmpty(leaf)||leaf.Length>240||leaf=="."||leaf==".."||leaf.IndexOfAny(Path.GetInvalidFileNameChars())>=0||leaf.EndsWith(".")||leaf.EndsWith(" "))throw Refused();
+    string stem=leaf.Split('.')[0].ToUpperInvariant();
+    if(stem=="CON"||stem=="PRN"||stem=="AUX"||stem=="NUL"||(stem.Length==4&&(stem.StartsWith("COM")||stem.StartsWith("LPT"))&&stem[3]>='1'&&stem[3]<='9'))throw Refused();
+    string folder=Path.GetDirectoryName(path);string cursor=root;
+    string remainder=folder.Substring(root.Length);
+    var parts=new List<string>();parts.Add("");if(remainder.Length!=0)parts.AddRange(remainder.Split('\\'));
+    foreach(string part in parts){
+     if(part.Length!=0)cursor=Path.Combine(cursor,part);
+     IntPtr h=CreateFileW(cursor,0x80,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+     if(h==Invalid)throw Refused();var entry=new DirectoryOwner{Handle=h};directories.Add(entry);
+     entry.Identity=Info(h,true);entry.Path=FinalPath(h);
+    }
+    parent=directories[directories.Count-1].Path;Current();
+    IntPtr existing=CreateFileW(parent+"\\"+leaf,0x80,7,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+    if(existing!=Invalid){bool closed=CloseHandle(existing);if(!closed)closeFailed=true;throw Refused();}
+    if(Marshal.GetLastWin32Error()!=2)throw Refused();
+   } catch {Release();throw Refused();}
+  }
+  void Current(){
+   if(released||directories.Count==0||CurrentSID()!=sid)throw Refused();
+   foreach(var d in directories)if(!Same(Info(d.Handle,true),d.Identity)||!String.Equals(FinalPath(d.Handle),d.Path,StringComparison.OrdinalIgnoreCase))throw Refused();
+  }
+  void PrivateACL(IntPtr file){
+   IntPtr owner,group,dacl,sacl,descriptor;
+   if(GetSecurityInfo(file,1,5,out owner,out group,out dacl,out sacl,out descriptor)!=0||descriptor==IntPtr.Zero)throw Refused();
+   try {
+    uint size=GetSecurityDescriptorLength(descriptor);if(size<20||size>65536)throw Refused();
+    byte[] raw=new byte[size];Marshal.Copy(descriptor,raw,0,raw.Length);var sd=new RawSecurityDescriptor(raw,0);
+    if(sd.Owner==null||sd.Owner.Value!=sid||(sd.ControlFlags&ControlFlags.DiscretionaryAclProtected)==0||sd.DiscretionaryAcl==null||sd.DiscretionaryAcl.Count!=1)throw Refused();
+    var ace=sd.DiscretionaryAcl[0] as CommonAce;
+    if(ace==null||ace.IsCallback||ace.AceFlags!=AceFlags.None||ace.AceQualifier!=AceQualifier.AccessAllowed||ace.SecurityIdentifier.Value!=sid||ace.AccessMask!=0x1f01ff)throw Refused();
+   } finally {LocalFree(descriptor);}
+  }
+  static bool DeleteOriginal(IntPtr h){IntPtr p=Marshal.AllocHGlobal(1);try{Marshal.WriteByte(p,1);return SetFileInformationByHandle(h,4,p,1);}finally{Marshal.FreeHGlobal(p);}}
+  void RenameOriginal(IntPtr h){
+   // FILE_RENAME_INFO, ReplaceIfExists=false. Absolute captured volume path;
+   // every original ancestor handle still excludes delete sharing.
+   byte[] name=Encoding.Unicode.GetBytes(parent+"\\"+leaf);int start=IntPtr.Size==8?20:12;int size=start+name.Length+2;
+   IntPtr p=Marshal.AllocHGlobal(size);
+   try {for(int i=0;i<size;i++)Marshal.WriteByte(p,i,0);Marshal.WriteInt32(p,IntPtr.Size==8?16:8,name.Length);Marshal.Copy(name,0,IntPtr.Add(p,start),name.Length);
+    if(!SetFileInformationByHandle(h,3,p,(uint)size))throw Refused();
+   } finally {Marshal.FreeHGlobal(p);}
+  }
+  // 0 saved; 1 refused/cleaned; 2 incomplete private temporary may remain;
+  // 3 saved, but final original identity or handle close was unconfirmed.
+  public int Save(byte[] data){
+   if(consumed||data==null||data.Length==0||data.Length>2097152)throw Refused();consumed=true;
+   IntPtr file=Invalid,descriptor=IntPtr.Zero;bool saved=false,cleaned=true,closed=true,verified=false;
+   try {
+    Current();uint size;if(!ConvertStringSecurityDescriptorToSecurityDescriptorW("O:"+sid+"D:P(A;;FA;;;"+sid+")",1,out descriptor,out size))throw Refused();
+    var security=new SecurityAttributes{Length=(uint)Marshal.SizeOf(typeof(SecurityAttributes)),Descriptor=descriptor,Inherit=0};
+    string temporary=parent+"\\.routervpn-private-capture-"+Guid.NewGuid().ToString("N")+".tmp";
+    file=CreatePrivateFile(temporary,0x40030080,0,ref security,1,0x08200080,IntPtr.Zero);if(file==Invalid)throw Refused();
+    FileInfo original=Info(file,false);if(original.Volume!=directories[directories.Count-1].Identity.Volume)throw Refused();PrivateACL(file);Current();
+    var pinned=GCHandle.Alloc(data,GCHandleType.Pinned);
+    try {int offset=0;while(offset<data.Length){uint written;if(!WriteFile(file,IntPtr.Add(pinned.AddrOfPinnedObject(),offset),(uint)(data.Length-offset),out written,IntPtr.Zero)||written==0||written>(uint)(data.Length-offset))throw Refused();offset+=(int)written;}}
+    finally{pinned.Free();}
+    if(!FlushFileBuffers(file))throw Refused();FileInfo after=Info(file,false);
+    if(!Same(after,original)||after.SizeHigh!=0||after.SizeLow!=data.Length)throw Refused();PrivateACL(file);Current();
+    RenameOriginal(file);saved=true;
+    if(!Same(Info(file,false),original)||!String.Equals(FinalPath(file),parent+"\\"+leaf,StringComparison.OrdinalIgnoreCase))throw Refused();PrivateACL(file);Current();verified=true;
+   } catch {verified=false;}
+   finally {
+    if(file!=Invalid){if(!saved)cleaned=DeleteOriginal(file);closed=CloseHandle(file);}
+    if(descriptor!=IntPtr.Zero)LocalFree(descriptor);
+   }
+   bool directoriesClosed=Release();
+   if(saved)return verified&&closed&&directoriesClosed?0:3;
+   return cleaned&&closed&&directoriesClosed?1:2;
+  }
+  public bool Release(){
+   if(!released){released=true;for(int i=directories.Count-1;i>=0;i--){if(!CloseHandle(directories[i].Handle))closeFailed=true;directories[i].Handle=IntPtr.Zero;}directories.Clear();}
+   return !closeFailed;
+  }
+  public void Dispose(){Release();}
+ }
+}
+"@
+    Add-Type -TypeDefinition $code -ErrorAction Stop | Out-Null
+}
+function CloseUnifiedPrivateCapture {
+    $State=$script:PrivateCaptureExport;$script:PrivateCaptureExport=$null
+    if($null-ne$State-and-not$State.Target.Release()){
+        if(-not$script:UnifiedAsyncClosed){Log 'Private export ended with an unconfirmed folder close.'}
+    }
+}
+function CompleteUnifiedPrivateCapture($Value) {
+    $State=$script:PrivateCaptureExport
+    if($null-eq$State){return}
+    $Bytes=$null
+    try {
+        $Keys=@($Value.PSObject.Properties.Name)
+        if($Keys.Count-ne2-or$Keys-cnotcontains'config'-or$Keys-cnotcontains'capture'-or
+           $Value.config-isnot[string]-or$Value.capture-isnot[string]-or-not$Value.config-or-not$Value.capture){throw 'Invalid private capture.'}
+        # Only the outer JSON is encoded. The original two strings are unchanged.
+        $Text=@{config=$Value.config;capture=$Value.capture}|ConvertTo-Json -Depth 3 -Compress
+        $Bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes($Text)
+        $Result=$State.Target.Save($Bytes)
+        switch($Result){
+            0 {Log 'Private capture saved. Keep it private; it contains the original node credentials.'}
+            2 {Log 'Export did not complete. An incomplete private temporary file may remain in the selected folder.'}
+            3 {Log 'The private capture was saved, but its final original identity or handle close could not be confirmed.'}
+            default {Log 'Private capture was not saved. Choose a new filename in a private local folder.'}
+        }
+    } catch {Log 'Private capture was not saved. Refresh the original node and choose a new private filename.'}
+    finally {if($null-ne$Bytes){[Array]::Clear($Bytes,0,$Bytes.Length)}}
+}
+function ShowUnifiedPrivateCaptureExport {
+    if(UnifiedAsyncBusy){return}
+    if(-not(TestUnifiedExternalMutationIdle)){Log 'Disconnect and finish pending operations before exporting a private capture.';return}
+    $Target=$null
+    try {
+        $Profile=$NodesGrid.SelectedItem;$Opened=$NodesGrid.Tag
+        $ID=ExternalPublicValue $Profile 'id' $null;$Token=ExternalPublicValue $Profile 'profile_token' $null
+        $Revision=ExternalPublicValue $Opened 'catalog_revision' $null
+        $External=ExternalPublicValue $Profile 'external' $null;$Address=$null
+        $Matches=@((ExternalPublicValue $Opened 'profiles' @())|Where-Object{(ExternalPublicValue $_ 'id')-ceq$ID})
+        if($ID-isnot[string]-or$ID-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or$Token-isnot[string]-or$Token-cnotmatch'\A[a-f0-9]{64}\z'-or
+           $Revision-isnot[string]-or$Revision-cnotmatch'\A[1-9][0-9]{0,19}:[a-f0-9]{64}\z'-or$Matches.Count-ne1-or
+           (ExternalPublicValue $Matches[0] 'profile_token')-cne$Token-or(ExternalPublicValue $Profile 'node_kind')-cne'external'-or
+           (ExternalPublicValue $External 'protocol')-cne'shadowsocks'-or(ExternalPublicValue $External 'ordered_middle_supported' $false)-cne$true-or
+           -not[Net.IPAddress]::TryParse([string](ExternalPublicValue $Profile 'endpoint'),[ref]$Address)){
+            Log 'Select a saved literal, unlayered SS2022 node and refresh its catalog before exporting a private capture.';return
+        }
+        $Body=@{profile_id=$ID;expected_profile_token=$Token;expected_catalog_revision=$Revision}
+        $Dialog=[Microsoft.Win32.SaveFileDialog]::new();$Dialog.Title='Export private capture — contains credentials; use a new filename'
+        $Dialog.Filter='Private capture JSON|*.json';$Dialog.DefaultExt='.json';$Dialog.AddExtension=$true
+        $Dialog.FileName='router-vpn-private-capture.json';$Dialog.CheckPathExists=$true;$Dialog.OverwritePrompt=$false
+        if($Dialog.ShowDialog($Window)-ne$true){return}
+        InitializeUnifiedPrivateCaptureWriter
+        $Target=[RouterVPN.PrivateCaptureDestination]::new($Dialog.FileName)
+        if(-not$script:PrivateCaptureWindowHooked){$Window.Add_Closed({CloseUnifiedPrivateCapture});$script:PrivateCaptureWindowHooked=$true}
+        $script:PrivateCaptureExport=[pscustomobject]@{Target=$Target};$Target=$null
+        if(-not(StartUnifiedApiAsync 'Exporting private capture…' '/api/external-profile/export-private-capture' 'POST' $Body 15 `
+            {param($Value)CompleteUnifiedPrivateCapture $Value} `
+            {param($Ignored)Log 'Private capture was not saved. Disconnect, finish pending operations and refresh the original node before reopening Save.'} `
+            {CloseUnifiedPrivateCapture})){CloseUnifiedPrivateCapture}
+    } catch {CloseUnifiedPrivateCapture;Log 'Private capture was not saved. Choose a new filename in a private local folder.'}
+    finally {if($null-ne$Target){[void]$Target.Release()}}
+}
 function TestUnifiedExternalMutationIdle{
     try{
         $S=Api '/api/status' -Timeout 4
@@ -402,9 +596,14 @@ function ShowUnifiedExternalNodeBuilder{
 }
 '@
     $ProductSource=$ProductSource.Replace($stateMarker,$functions+"`r`n"+$stateMarker)
+    $importButton='<Button Name="ImportNodeButton" Content="Import node JSON" Margin="4"/>'
+    if(-not$ProductSource.Contains($importButton)){throw 'Windows private-export node action seam drifted.'}
+    $ProductSource=$ProductSource.Replace($importButton,$importButton+'<Button Name="ExportPrivateCaptureButton" Content="Export private capture…" Margin="4"/>')
+
     $eventMarker="(Control 'UnifiedNodesButton').Add_Click({OpenUnifiedDetail 1})"
     if(-not $ProductSource.Contains($eventMarker)){throw 'Windows external-node UI: unified node event seam drifted.'}
     $ProductSource=$ProductSource.Replace($eventMarker,$eventMarker+"`r`n(Control 'UnifiedExternalNodeButton').Add_Click({ShowUnifiedExternalNodeBuilder})`r`n(Control 'UnifiedExternalPathButton').Add_Click({ShowUnifiedExternalPath})")
+    $ProductSource=$ProductSource.Replace($eventMarker,$eventMarker+"`r`n(Control 'ExportPrivateCaptureButton').Add_Click({ShowUnifiedPrivateCaptureExport})")
     $pathMarker='<TextBlock Name="UnifiedComparisonText"'
     if(-not $ProductSource.Contains($pathMarker)){throw 'Windows external path: comparison row seam drifted.'}
     $ProductSource=$ProductSource.Replace($pathMarker,'<StackPanel Orientation="Horizontal" Margin="76,2,0,6"><Button Name="UnifiedExternalPathButton" Content="External path…" Padding="10,5"/><TextBlock Text="Direct / entry • Local / Server / Compare" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="#A8B6D5"/></StackPanel>'+$pathMarker)

@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"router-vpn/internal/common"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +33,130 @@ func envValueForTest(env []string, key string) (string, int) {
 }
 
 func TestProtectedStopAndCapturedRestore(t *testing.T) {
+	t.Run("private-capture-retains-original-owner-and-source", func(t *testing.T) {
+		profile := common.RouterProfile{ID: "saved-ss", NodeKind: "external", Name: "Private import", Endpoint: "192.0.2.41", DNSMode: "rescue",
+			External: &common.ExternalNodeConfig{Protocol: "shadowsocks", ExpectedPublicIP: "192.0.2.41",
+				Shadowsocks: &common.ExternalShadowsocksConfig{Server: "192.0.2.41", Port: 443, Method: "2022-blake3-aes-128-gcm", Password: base64.StdEncoding.EncodeToString(make([]byte, 16))}}}
+		if err := common.NormalizeRouterProfile(&profile); err != nil {
+			t.Fatal(err)
+		}
+		ownerDone := make(chan struct{})
+		owner := &ownedDesktopController{processID: 1, callerUID: 1, accessToken: strings.Repeat("a", 64), ownerToken: strings.Repeat("b", 32), ownerDone: ownerDone}
+		a := &app{localController: owner, profiles: common.RouterProfileStore{SelectedID: profile.ID, Profiles: []common.RouterProfile{cloneRouterProfile(profile)}}, state: state{Phase: "off"}}
+		revision, err := a.candidateCatalogRevisionLocked()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := func(rev, token string) string {
+			b, _ := json.Marshal(map[string]string{"profile_id": profile.ID, "expected_catalog_revision": rev, "expected_profile_token": token})
+			return string(b)
+		}
+		originalBody := body(revision, publicProfileToken(profile))
+		call := func(text string, authenticate bool, ctx context.Context) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8788/api/external-profile/export-private-capture", strings.NewReader(text)).WithContext(ctx)
+			r.RemoteAddr = "127.0.0.1:12345"
+			r.URL.Scheme = ""
+			r.URL.Host = ""
+			r.Header.Set("Authorization", "Bearer "+owner.accessToken)
+			w := httptest.NewRecorder()
+			if authenticate {
+				owner.handler(http.HandlerFunc(a.exportPrivateImportedCapture)).ServeHTTP(w, r)
+			} else {
+				a.exportPrivateImportedCapture(w, r)
+			}
+			return w
+		}
+		check := func(text string, want int) *httptest.ResponseRecorder {
+			t.Helper()
+			w := call(text, true, context.Background())
+			if w.Code != want {
+				t.Fatalf("private capture HTTP %d, want %d", w.Code, want)
+			}
+			return w
+		}
+		if w := call(originalBody, false, context.Background()); w.Code != http.StatusForbidden {
+			t.Fatal("unowned route exported credentials")
+		}
+		raw, err := compilePrivateImportedCapture(context.Background(), profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear(raw)
+		var exported map[string]string
+		if json.Unmarshal(raw, &exported) != nil || len(exported) != 2 || exported["config"] == "" || exported["capture"] == "" {
+			t.Fatal("private two-string contract changed")
+		}
+		config, capture, _, err := desktopImportedEntrySource(context.Background(), profile, nil)
+		if err != nil || exported["config"] != config || exported["capture"] != capture {
+			t.Fatal("export replaced the original compiler strings")
+		}
+		for _, bad := range []string{
+			`{}`, `null`, originalBody + `{}`, strings.Replace(originalBody, `"profile_id"`, `"PROFILE_ID"`, 1),
+			strings.Replace(originalBody, `"profile_id":"saved-ss"`, `"profile_id":null`, 1),
+			strings.TrimSuffix(originalBody, "}") + `,"path":"/tmp/private"}`,
+			strings.TrimSuffix(originalBody, "}") + `,"profile_id":"saved-ss"}`,
+		} {
+			check(bad, http.StatusBadRequest)
+		}
+		a.state.Connected = true
+		check(originalBody, http.StatusConflict)
+		a.state.Connected = false
+		a.state.Phase = "starting"
+		check(originalBody, http.StatusConflict)
+		a.state.Phase = "off"
+		a.operationMu.Lock()
+		check(originalBody, http.StatusConflict)
+		a.operationMu.Unlock()
+		a.profileLoad = &connectionProfileLoadTransaction{}
+		check(originalBody, http.StatusConflict)
+		a.profileLoad = nil
+		a.profiles.Profiles[0].External.Shadowsocks.Password = base64.StdEncoding.EncodeToString([]byte("changed-fixture!"))
+		_, _ = a.candidateCatalogRevisionLocked()
+		a.profiles.Profiles[0] = cloneRouterProfile(profile)
+		_, _ = a.candidateCatalogRevisionLocked()
+		q, err := decodePrivateImportedCaptureRequest(strings.NewReader(originalBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.privateImportedCaptureProfileLocked(q); err == nil {
+			t.Fatal("A -> B -> A restored an old catalog epoch")
+		}
+		fresh, _ := a.candidateCatalogRevisionLocked()
+		q.CatalogRevision = fresh
+		q.ProfileToken = strings.Repeat("f", 64)
+		if _, err := a.privateImportedCaptureProfileLocked(q); err == nil {
+			t.Fatal("wrong source token was accepted")
+		}
+		q.ProfileToken = publicProfileToken(profile)
+		if _, err := a.privateImportedCaptureProfileLocked(q); err != nil {
+			t.Fatal("unchanged original capture was rejected")
+		}
+		for _, mutate := range []func(*common.RouterProfile){
+			func(p *common.RouterProfile) {
+				p.Endpoint = "proxy.example"
+				p.External.Shadowsocks.Server = p.Endpoint
+			},
+			func(p *common.RouterProfile) { p.External.Shadowsocks.Method = "aes-128-gcm" },
+			func(p *common.RouterProfile) { p.External.Shadowsocks.Password = "secret-must-not-leak" },
+			func(p *common.RouterProfile) { p.StartLayer = "aes" },
+			func(p *common.RouterProfile) { p.NodeProofID = strings.Repeat("1", 64) },
+		} {
+			changed := cloneRouterProfile(profile)
+			mutate(&changed)
+			if _, err := compilePrivateImportedCapture(context.Background(), changed); err == nil {
+				t.Fatal("unsupported source exported")
+			}
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if w := call(body(fresh, publicProfileToken(profile)), true, ctx); w.Code == http.StatusOK {
+			t.Fatal("cancelled export produced private output")
+		}
+		close(ownerDone)
+		if w := call(body(fresh, publicProfileToken(profile)), true, context.Background()); w.Code == http.StatusOK {
+			t.Fatal("retired owner exported private output")
+		}
+	})
 	t.Setenv(killSwitchHoldEnv, "stale")
 	a := &app{}
 	if value, count := envValueForTest(a.stopCommandEnv(false), killSwitchHoldEnv); value != "0" || count != 1 {
