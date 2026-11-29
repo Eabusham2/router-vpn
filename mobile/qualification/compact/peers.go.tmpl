@@ -329,6 +329,12 @@ type compactUDPFlow struct {
 	flow *compactFlow
 }
 
+// CopyPacket must retain the original cipher's buffer requirements. Expose
+// only scalar metadata, so every packet and Close still passes through this
+// original tracked owner instead of an Upstream unwrapping path.
+func (c *compactUDPFlow) FrontHeadroom() int { return N.CalculateFrontHeadroom(c.PacketConn) }
+func (c *compactUDPFlow) RearHeadroom() int  { return N.CalculateRearHeadroom(c.PacketConn) }
+
 func (c *compactUDPFlow) ReadPacket(b *buf.Buffer) (M.Socksaddr, error) {
 	if !c.flow.begin() {
 		return M.Socksaddr{}, net.ErrClosed

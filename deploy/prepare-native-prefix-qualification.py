@@ -55,7 +55,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/peers.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_peers_test.go",
-    "sha256": "f6ab4388d40dfa627847be04e1174a7c09a54b4542a37bff3696cbb2375804f8"
+    "sha256": "0aab64267775f5597d248bb8693bbb63aaa381fafdaa383ce3bddd18345ec297"
   },
   "mobile/qualification/compact/inputs.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_compact_inputs_test.go",
