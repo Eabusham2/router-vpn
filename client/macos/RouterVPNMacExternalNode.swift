@@ -676,7 +676,7 @@ private final class MacPrivateCaptureDestination {
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
         guard acl_valid(acl) == 0 else { return false }
         var entry: acl_entry_t?
-        return acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == -1 && errno == EINVAL
+        return acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == -1 && errno == EINVAL
     }
 
     private func current() -> Bool {
