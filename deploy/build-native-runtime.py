@@ -2317,6 +2317,7 @@ class AndroidConnectionQualification:
             'permissions':['android.permission.INTERNET','android.permission.ACCESS_NETWORK_STATE']}
 
     def traffic_failure_snapshot(self, phase, kind, network):
+        import ipaddress
         # Passive, failure-only readback. Keep the original failed probe pending;
         # these observations cannot acknowledge its process/socket retirement.
         captured={'phase':phase,'kind':kind,'network':network,'net_id':network>>32,
@@ -2346,7 +2347,7 @@ class AndroidConnectionQualification:
                         tokens=[]
                         for token in line.split()[:48]:
                             allowed=token in words or re.fullmatch(r'(?:[0-9]+:|[0-9]+(?:[-/][0-9]+)?|0x[0-9a-f]+(?:/0x[0-9a-f]+)?|(?:tun|eth|wlan|dummy)[0-9]{1,4})',token)
-                            if not allowed:
+                            if not allowed and re.fullmatch(r'[0-9a-fA-F:./]+',token):
                                 try:ipaddress.ip_network(token,strict=False);allowed=True
                                 except ValueError:pass
                             tokens.append(token if allowed else '<redacted>')
@@ -2400,39 +2401,59 @@ class AndroidConnectionQualification:
         value=json.loads(base64.b64decode(rows[0],validate=True),object_pairs_hook=unique_object)
         if not isinstance(value,dict):
             raise ValueError('The ordinary application probe returned an unknown receipt')
-        if (type(value.get('schema')) is not int or value['schema']!=1 or value.get('run_id')!=self.run or value.get('phase')!=phase or value.get('kind')!=kind
-                or value.get('uid')!=self.traffic_uid or value.get('network')!=network or value.get('status')!='passed'
-                or value.get('socket_closed') is not True or value.get('received') is not expected
-                or type(value.get('socket_connected')) is not bool or expected and value['socket_connected'] is not True
-                or phase=='disconnected' and value['socket_connected'] is not False
-                or (value.get('response_sha256')!=self.traffic_payload if expected else 'response_sha256' in value)
-                or type(value.get('pid')) is not int or value['pid']<=0
-                or value.get('dns_nonce') is not (phase=='connected' and kind=='private')):
+        # A failed traffic result still owns its original instrumentation
+        # process. Admit that identity separately before observing retirement;
+        # malformed or foreign receipts cannot discharge the pending owner.
+        if (type(value.get('schema')) is not int or value['schema']!=1 or value.get('run_id')!=self.run
+                or value.get('phase')!=phase or value.get('kind')!=kind
+                or type(value.get('uid')) is not int or value['uid']!=fixture['uid']
+                or type(value.get('network')) is not int or value['network']!=network
+                or type(value.get('pid')) is not int or value['pid']<=0):
             self.result['android_traffic_probe_failure']=value
             self.traffic_failure_snapshot(phase,kind,network)
-            raise ValueError('The original ordinary application did not prove its traffic and socket retirement')
-        # Instrumentation.finish retires its own app process. Observe that exact
-        # PID and UID disappear before any subsequent phase can start.
+            raise ValueError('The ordinary application probe lost its original receipt identity')
+        original_pid, original_uid = value['pid'], fixture['uid']
         end=min(self.deadline,time.monotonic()+10)
-        while True:
-            processes=self.adb('shell','ps','-A','-o','PID,UID,NAME',timeout=min(5,max(0.1,end-time.monotonic())))
-            lines=processes.splitlines()
-            if len(lines)<2 or lines[0].split()!=['PID','UID','NAME']:
-                raise ValueError('The ordinary application process inventory is unavailable')
-            present=False
-            for row in lines[1:]:
-                fields=row.split()
-                if len(fields)!=3 or not fields[0].isdecimal() or not fields[1].isdecimal():
-                    raise ValueError('The ordinary application process inventory is unrecognized')
-                if int(fields[0])==value['pid'] or int(fields[1])==self.traffic_uid:
-                    present=True
-            if not present:
-                break
-            if time.monotonic()>=end:
-                raise ValueError('The original ordinary application has not retired')
-            time.sleep(0.05)
-        value['process_retired']=True
-        self.traffic_pending=False
+        try:
+            if (value.get('status')!='passed' or value.get('socket_closed') is not True or value.get('received') is not expected
+                    or type(value.get('socket_connected')) is not bool or expected and value['socket_connected'] is not True
+                    or phase=='disconnected' and value['socket_connected'] is not False
+                    or (value.get('response_sha256')!=self.traffic_payload if expected else 'response_sha256' in value)
+                    or value.get('dns_nonce') is not (phase=='connected' and kind=='private')):
+                self.result['android_traffic_probe_failure']=value
+                self.traffic_failure_snapshot(phase,kind,network)
+                raise ValueError('The original ordinary application did not prove its traffic and socket retirement')
+        finally:
+            # Instrumentation.finish retires its own process even on failed
+            # DNS/traffic. Observe the captured PID and the entire original
+            # UID set, without adopting or killing a replacement process.
+            retirement_stage='process-inventory'
+            try:
+                while True:
+                    processes=self.adb('shell','ps','-A','-o','PID,UID,NAME',timeout=min(5,max(0.1,end-time.monotonic())))
+                    lines=processes.splitlines()
+                    if len(lines)<2 or lines[0].split()!=['PID','UID','NAME']:
+                        raise ValueError('The ordinary application process inventory is unavailable')
+                    present=False
+                    for row in lines[1:]:
+                        fields=row.split()
+                        if len(fields)!=3 or not fields[0].isdecimal() or not fields[1].isdecimal():
+                            raise ValueError('The ordinary application process inventory is unrecognized')
+                        if int(fields[0])==original_pid or int(fields[1])==original_uid:
+                            present=True
+                    if not present:
+                        break
+                    if time.monotonic()>=end:
+                        retirement_stage='original-owner-present'
+                        raise ValueError('The original ordinary application has not retired')
+                    time.sleep(0.05)
+                value['process_retired']=True
+                self.traffic_pending=False
+            except BaseException:
+                value['process_retired']=False
+                value['process_retirement_failure']=retirement_stage
+                self.result['android_traffic_probe_failure']=value
+                raise
         self.result['android_traffic_probes'].append(value)
         self.publish(self.evidence/('android-traffic-'+phase+'-'+kind+'.json'),value)
         return value

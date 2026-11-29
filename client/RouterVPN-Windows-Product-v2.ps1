@@ -265,21 +265,21 @@ function Invoke-DesktopConnectSelfTest{
   $ConnectTask=$script:UnifiedAsyncTask
   if(-not(UnifiedAsyncBusy)-or$null-eq$ConnectTask){throw 'The normal Connect action did not admit its original request.'}
   Wait-DesktopConnect {
-   # Raw connected status can precede connect-logical's final mode/base publication.
-   # Only a fresh read begun after the original UI action joins can prove that result.
-   $ConnectJoined=(-not(UnifiedAsyncBusy)-and$ConnectTask.IsCompleted)
+   # The runtime can prove its native connection before the logical action
+   # publishes logical_mode/base and returns. Observe original action completion
+   # before reading the final status; it may finish while that read is in flight.
+   $ActionCompleted=(-not(UnifiedAsyncBusy)-and$ConnectTask.IsCompleted)
    $Current=Api '/api/status' -Timeout 3
    $script:RouterVPNDesktopConnectLastStatus=$Current
    if([string]$Current.phase-ceq'failed'){throw 'The normal Connect action failed.'}
-   if([bool]$Current.connected){
-    if(-not$ConnectJoined){return $false}
-    if([string]$Current.router_id-cne$ID-or[string]$Current.runtime_mode-cne'wg'-or[string]$Current.logical_mode-cne'base-raw'-or[string]$Current.base-cne'wg'-or[bool]$Current.socks){throw 'Desktop connection returned a different runtime or profile.'}
-    return (-not(UnifiedAsyncBusy)-and$ConnectTask.IsCompleted)
-   }
    # Let the original UI callback consume its task and record the real error.
+   if(-not$ActionCompleted){return $false}
+   if([bool]$Current.connected){
+    if([string]$Current.router_id-cne$ID-or[string]$Current.runtime_mode-cne'wg'-or[string]$Current.logical_mode-cne'base-raw'-or[string]$Current.base-cne'wg'-or[bool]$Current.socks){throw 'Desktop connection returned a different runtime or profile.'}
+    return $true
+   }
    # A finished action that stayed disconnected cannot become a later success.
-   if($ConnectTask.IsCompleted-and-not(UnifiedAsyncBusy)){throw 'The original Connect action completed without its connected state.'}
-   return $false
+   throw 'The original Connect action completed without its connected state.'
   } $Clock $Run
   $Result.connect=$true;$Stage='traffic';Write-RouterVPNDesktopConnectStage 'traffic'
   $Addresses=@([Net.Dns]::GetHostAddresses([string]$Fixture.dns_host)|ForEach-Object{$_.ToString()})

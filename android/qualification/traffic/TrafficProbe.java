@@ -4,13 +4,15 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.LinkProperties;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.SystemClock;
+import android.system.ErrnoException;
 import android.util.Base64;
-import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -39,80 +41,76 @@ public final class TrafficProbe extends Instrumentation {
         return result.toString();
     }
 
-    private void requireNetwork(long expected) {
-        if (expected == 0) return;
+    private Network requireNetwork(long expected) {
+        if (expected == 0) return null;
         ConnectivityManager manager = (ConnectivityManager)getTargetContext().getSystemService(Context.CONNECTIVITY_SERVICE);
         Network network = manager.getActiveNetwork();
         NetworkCapabilities capabilities = network == null ? null : manager.getNetworkCapabilities(network);
         if (network == null || network.getNetworkHandle() != expected || capabilities == null
                 || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
             throw new IllegalStateException("The ordinary application lost the original VPN network.");
+        return network;
     }
 
     private static String failureClass(Throwable failure) {
         switch (failure.getClass().getName()) {
             case "java.net.UnknownHostException": return "UnknownHostException";
-            case "android.system.GaiException": case "libcore.io.GaiException": return "GaiException";
-            case "android.system.ErrnoException": return "ErrnoException";
             case "java.net.SocketException": return "SocketException";
             case "java.net.SocketTimeoutException": return "SocketTimeoutException";
-            case "java.lang.SecurityException": return "SecurityException";
-            case "java.lang.IllegalArgumentException": return "IllegalArgumentException";
-            case "java.lang.IllegalStateException": return "IllegalStateException";
             case "java.io.IOException": return "IOException";
-            default: return "other";
+            case "java.lang.IllegalStateException": return "IllegalStateException";
+            case "java.lang.IllegalArgumentException": return "IllegalArgumentException";
+            case "java.lang.SecurityException": return "SecurityException";
+            case "android.system.GaiException": case "libcore.io.GaiException": return "GaiException";
+            case "android.system.ErrnoException": return "ErrnoException";
+            default: return "Other";
         }
     }
 
-    private JSONObject failureDiagnostic(Throwable failure) throws Exception {
-        JSONObject detail = new JSONObject();
-        JSONArray causes = new JSONArray();
-        for (Throwable cause = failure; cause != null && causes.length() < 6; cause = cause.getCause()) {
-            JSONObject item = new JSONObject().put("class", failureClass(cause));
-            // GaiException is hidden from the public Android SDK. Read only its
-            // fixed EAI token; do not reflect on it or retain exception messages.
-            if ("GaiException".equals(failureClass(cause))) {
-                String message = cause.getMessage();
-                if (message != null && message.length() <= 1024) {
-                    java.util.regex.Matcher token = java.util.regex.Pattern.compile(
-                            "\\bEAI_(?:ADDRFAMILY|AGAIN|BADFLAGS|FAIL|FAMILY|MEMORY|NODATA|NONAME|SERVICE|SOCKTYPE|SYSTEM|BADHINTS|PROTOCOL|OVERFLOW)\\b").matcher(message);
-                    if (token.find()) item.put("eai", token.group());
-                }
+    private static JSONArray failureChain(Throwable failure) throws Exception {
+        JSONArray chain = new JSONArray();
+        for (int depth = 0; failure != null && depth < 4; depth++, failure = failure.getCause()) {
+            String category = failureClass(failure);
+            JSONObject item = new JSONObject().put("class", category);
+            if (failure instanceof ErrnoException) item.put("errno", ((ErrnoException)failure).errno);
+            if ("GaiException".equals(category)) {
+                // GaiException is hidden in the public SDK. Read no hidden
+                // field and publish only an allowlisted standard error token.
+                String message = failure.getMessage();
+                if (message != null && message.length() <= 512)
+                    for (String name : new String[] { "EAI_ADDRFAMILY", "EAI_AGAIN", "EAI_BADFLAGS", "EAI_FAIL", "EAI_FAMILY",
+                            "EAI_MEMORY", "EAI_NODATA", "EAI_NONAME", "EAI_SERVICE", "EAI_SOCKTYPE",
+                            "EAI_SYSTEM", "EAI_BADHINTS", "EAI_PROTOCOL", "EAI_OVERFLOW" })
+                        if (message.startsWith("android_getaddrinfo failed: " + name + " (")) item.put("gai_name", name);
             }
-            if (cause instanceof android.system.ErrnoException)
-                item.put("errno", ((android.system.ErrnoException)cause).errno);
-            causes.put(item);
-            if (cause.getCause() == cause) break;
+            chain.put(item);
         }
-        detail.put("causes", causes);
-        try {
-            ConnectivityManager manager = (ConnectivityManager)getTargetContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-            Network active = manager.getActiveNetwork(), bound = manager.getBoundNetworkForProcess();
-            detail.put("active_network", active == null ? 0 : active.getNetworkHandle())
-                    .put("bound_network", bound == null ? 0 : bound.getNetworkHandle());
-            NetworkCapabilities capabilities = active == null ? null : manager.getNetworkCapabilities(active);
-            detail.put("vpn", capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN));
-            LinkProperties links = active == null ? null : manager.getLinkProperties(active);
-            if (links != null) {
-                String name = links.getInterfaceName();
-                detail.put("interface", name != null && name.matches("[A-Za-z0-9_.-]{1,32}") ? name : "unavailable")
-                        .put("mtu", links.getMtu()).put("private_dns_active", links.isPrivateDnsActive())
-                        .put("private_dns_named", links.getPrivateDnsServerName() != null);
-                JSONArray dns = new JSONArray(), addresses = new JSONArray();
-                for (InetAddress address : links.getDnsServers()) {
-                    if (dns.length() == 16) break;
-                    dns.put(address.getHostAddress());
-                }
-                for (android.net.LinkAddress address : links.getLinkAddresses()) {
-                    if (addresses.length() == 16) break;
-                    addresses.put(address.getAddress().getHostAddress()+"/"+address.getPrefixLength());
-                }
-                detail.put("dns", dns).put("addresses", addresses);
+        return chain;
+    }
+
+    private JSONObject dnsObservation(Network original, LinkProperties links, LinkProperties baseline) throws Exception {
+        ConnectivityManager manager = (ConnectivityManager)getTargetContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+        Network active = manager.getActiveNetwork();
+        Network bound = manager.getBoundNetworkForProcess();
+        NetworkCapabilities capabilities = manager.getNetworkCapabilities(original);
+        JSONObject value = new JSONObject().put("active_original", original.equals(active))
+                .put("process_bound", bound != null).put("bound_original", original.equals(bound))
+                .put("capabilities_present", capabilities != null).put("links_present", links != null);
+        if (capabilities != null) value.put("vpn", capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                .put("internet", capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                .put("validated", capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                .put("not_restricted", capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED));
+        if (links != null) {
+            int ipv4 = 0, ipv6 = 0;
+            for (InetAddress server : links.getDnsServers()) {
+                if (server.getAddress().length == 4) ipv4++;
+                if (server.getAddress().length == 16) ipv6++;
             }
-        } catch (Throwable unavailable) {
-            detail.put("network_readback_failure", failureClass(unavailable));
+            value.put("dns_ipv4", ipv4).put("dns_ipv6", ipv6).put("private_dns", links.isPrivateDnsActive())
+                    .put("private_dns_name_present", links.getPrivateDnsServerName() != null);
+            if (baseline != null) value.put("dns_equal_original", links.getDnsServers().equals(baseline.getDnsServers()));
         }
-        return detail;
+        return value;
     }
 
     @Override public void onStart() {
@@ -120,8 +118,11 @@ public final class TrafficProbe extends Instrumentation {
         Socket socket = null;
         boolean passed = false;
         boolean socketConnected = false;
-        String stage = "fixture";
-        long started = android.os.SystemClock.elapsedRealtime();
+        String operation = "fixture";
+        Network originalNetwork = null;
+        LinkProperties originalDnsLinks = null;
+        JSONObject dnsBefore = null;
+        long resolutionStarted = 0;
         try {
             JSONObject fixture = new JSONObject(new String(Base64.decode(arguments.getString("fixture"), Base64.NO_WRAP), StandardCharsets.UTF_8));
             String run = fixture.getString("run_id"), phase = fixture.getString("phase"), kind = fixture.getString("kind");
@@ -138,25 +139,33 @@ public final class TrafficProbe extends Instrumentation {
                 throw new IllegalArgumentException("Invalid ordinary application probe.");
             result.put("schema", 1).put("run_id", run).put("phase", phase).put("kind", kind)
                     .put("uid", Process.myUid()).put("pid", Process.myPid()).put("network", network);
-            stage = "network";
-            requireNetwork(network);
+            operation = "network";
+            originalNetwork = requireNetwork(network);
             String target = "control".equals(kind) ? "10.0.2.2" : privateAddress;
             boolean dns = "private".equals(kind) && "connected".equals(phase);
             String hostname = dns ? run + ".app.desktop-smoke.invalid" : target;
-            stage = "dns";
+            if (dns) {
+                try {
+                    ConnectivityManager manager = (ConnectivityManager)getTargetContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                    originalDnsLinks = manager.getLinkProperties(originalNetwork);
+                    dnsBefore = dnsObservation(originalNetwork, originalDnsLinks, null);
+                } catch (Throwable ignored) { /* Passive diagnostics never replace the original probe. */ }
+            }
+            operation = "inet-address";
+            resolutionStarted = SystemClock.elapsedRealtime();
             InetAddress[] addresses = InetAddress.getAllByName(hostname);
+            operation = "dns-result";
             if (addresses.length == 0) throw new IllegalStateException("The original probe has no destination.");
             for (InetAddress address : addresses)
                 if (!target.equals(address.getHostAddress())) throw new IllegalStateException("The ordinary application's selected DNS changed the peer.");
             result.put("dns_nonce", dns);
+            operation = "socket";
             socket = new Socket();
             boolean received = false;
             try {
-                stage = "connect";
                 socket.connect(new InetSocketAddress(addresses[0], port), 4000);
                 socketConnected = true;
                 socket.setSoTimeout(4000);
-                stage = "response";
                 String path = ("control".equals(kind) ? "/control/" : "/desktop-connect/") + run;
                 byte[] request = ("GET " + path + " HTTP/1.1\r\nHost: " + hostname + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
                 socket.getOutputStream().write(request);
@@ -181,8 +190,9 @@ public final class TrafficProbe extends Instrumentation {
             } catch (IOException denied) {
                 result.put("network_error", denied.getClass().getSimpleName());
             }
-            stage = "verification";
+            operation = "final-network";
             requireNetwork(network);
+            operation = "outcome";
             result.put("received", received);
             if (received != expected) throw new IllegalStateException("The ordinary application traffic did not match the original phase.");
             // With the VPN absent there is no virtual TCP acceptor. A native
@@ -191,9 +201,20 @@ public final class TrafficProbe extends Instrumentation {
                 throw new IllegalStateException("The ordinary application connected outside OS lockdown.");
             passed = true;
         } catch (Throwable failure) {
-            try { result.put("failure", failureClass(failure)).put("failure_stage", stage)
-                    .put("elapsed_ms", android.os.SystemClock.elapsedRealtime()-started)
-                    .put("failure_diagnostic", failureDiagnostic(failure)); } catch (Exception ignored) { }
+            try {
+                result.put("failure", failureClass(failure)).put("failure_phase", operation)
+                        .put("failure_chain", failureChain(failure));
+                if ("inet-address".equals(operation)) {
+                    result.put("resolve_elapsed_ms", SystemClock.elapsedRealtime() - resolutionStarted);
+                    if (dnsBefore != null) result.put("dns_before", dnsBefore);
+                    if (originalNetwork != null) {
+                        try {
+                            ConnectivityManager manager = (ConnectivityManager)getTargetContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+                            result.put("dns_after", dnsObservation(originalNetwork, manager.getLinkProperties(originalNetwork), originalDnsLinks));
+                        } catch (Throwable unavailable) { result.put("dns_observation_failure", failureClass(unavailable)); }
+                    }
+                }
+            } catch (Throwable ignored) { }
         } finally {
             try {
                 if (socket != null) socket.close();
