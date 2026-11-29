@@ -110,12 +110,16 @@ func desktopLinuxBaselineReply(data []byte, source syscall.Sockaddr, flags int, 
 	return nil, errors.New("Linux baseline reply belongs to another native sequence")
 }
 
-// Only the read-only generation query uses this single-reply exchange. Drain
-// its original response even if an observation is canceled after the send;
-// abandoning that response would poison the endpoint needed for retirement.
-// The caller still receives its cancellation and cannot admit that observation.
+// Single-reply point reads and mutations retain their original cancellation
+// behavior. Only generation opts in to draining its read-only receipt.
 func (n *desktopLinuxBaselineNetlink) exchange(ctx context.Context, request []byte, expected ...uint32) (reply *syscall.NetlinkMessage, sent bool, failure error) {
-	sent, failure = n.exchangeUntilReceipt(ctx, request, true, func(data []byte, source syscall.Sockaddr, flags int) (bool, error) {
+	return n.exchangeReply(ctx, request, false, expected...)
+}
+
+// Draining retains the same endpoint, sequence and absolute deadline. The
+// original caller still receives its cancellation and cannot admit a proof.
+func (n *desktopLinuxBaselineNetlink) exchangeReply(ctx context.Context, request []byte, drainGeneration bool, expected ...uint32) (reply *syscall.NetlinkMessage, sent bool, failure error) {
+	sent, failure = n.exchangeUntilReceipt(ctx, request, drainGeneration, func(data []byte, source syscall.Sockaddr, flags int) (bool, error) {
 		var err error
 		reply, err = desktopLinuxBaselineReply(data, source, flags, n.port, expected...)
 		return reply != nil, err
@@ -282,7 +286,7 @@ func (n *desktopLinuxBaselineNetlink) generation(ctx context.Context) (uint32, e
 		return 0, err
 	}
 	request := desktopLinuxBaselineMessage(desktopLinuxNFTGetGeneration, syscall.NLM_F_REQUEST, seq, n.port, 0, 0, nil)
-	reply, _, err := n.exchange(ctx, request, seq)
+	reply, _, err := n.exchangeReply(ctx, request, true, seq)
 	if reply == nil {
 		return 0, err
 	}
