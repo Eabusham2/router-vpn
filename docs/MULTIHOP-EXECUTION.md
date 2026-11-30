@@ -102,6 +102,10 @@ The [ba72cad7 native run][ba72-native] again completed 22 recursive cases, 44 or
 
 That run also retained the original passive CPU profile from its first two recursive cases. The profile writer joined, synced and closed before case 3 without a recorded write or close failure. The 32.58-second profile contains 20.12 sampled CPU seconds; 3.36 seconds (16.7%) occur under the private candidate plan's canonical append digest. This is a measured cost in the original test process, not a unique explanation of the entire timeout or a promised wall-time improvement. The candidate-plan path now compares every current canonical input with independent original values before reusing its digest. Changed inputs take the unchanged canonical fallback; external candidate plans retain their existing path. Native owner, namespace, TUN, remote-response and per-sample observations remain fresh, and all sample counts, joins and the 600-second deadline are unchanged. Mutation and aliasing controls belong to the existing disposable qualification group; exact-source native acceptance remains required.
 
+The recursive qualification in the [7fa3ae2d native run][7fa-native] stopped in the original compiler's canonical preparation preflight: the pinned predecessor for `internal/mobilemultihop/node_chain_candidates.go` still described the file before the private plan snapshot field was added. The original compiler exited with status 1 and joined its process, pidfd and log without TERM or KILL. It did not compile or execute the recursive qualification, the private seal controls, the passive CPU profile, or any complete-route, MAX or PQ case. No performance improvement or new recursive acceptance is inferred from that run.
+
+The preparer now pins the exact current file and the output of its unchanged hook transformation. Only those two checksum literals changed. Source-only review exercised all 11 original repository hooks, both prepared WireGuard hooks from their exact upstream inputs, all 34 template pins and 47 original agent copies; all 96 generated Go source files passed the pinned parser and exact output readback. The hook edits, refusal checks, case contracts, original owners, sample counts and 600-second deadline remain unchanged. These checks verify the corrected hook pins and generated-source bytes; full canonical native preparation, module compilation and native qualification still require a successful run on the new source.
+
 ## Provisioning a server-owned exit
 
 Server execution requires an operator-paired exit registry on the entry node.
@@ -2727,3 +2731,6 @@ remained pending. That published source predates this diagnostic.
 
 [ba72-source]: https://github.com/Eabusham2/router-vpn/commit/ba72cad7e7222666395f222cafe62fb2247c1fbb
 [ba72-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46317861864
+
+[7fa-source]: https://github.com/Eabusham2/router-vpn/commit/7fa3ae2dd57baf623a154f146432316e65700f71
+[7fa-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46324528822

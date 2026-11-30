@@ -389,8 +389,8 @@ HOOKS = [
   {
     "source": "internal/mobilemultihop/node_chain_candidates.go",
     "target": "experimental/libbox/routervpn/mobilemultihop/node_chain_candidates.go",
-    "before_sha256": "0811a755cc4a985bc8db527b0e984a6c9d503394e6fe44faa8ec97ff31d85ee9",
-    "after_sha256": "8c9abbdadc515fbc1198218ba336205b1c142d5d8bcaebfdb9a3f620f2fdb3d7",
+    "before_sha256": "503b04cf09e2973d3ad9f9ef58083fe353abafb3a74ac7cfefd45ee3adff5249",
+    "after_sha256": "e176945bb7f1b6cb262ee5af72b5c96709bf2601b88e1a40ff0cd5e3e0871fa1",
     "edits": [
       {
         "before": "\tconnection, err := active.dial(ctx, tag, address)\n\t_, observeErr := e.current(ctx)\n",

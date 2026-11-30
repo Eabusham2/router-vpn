@@ -2,7 +2,7 @@
 
 Router VPN has a native map-first daily client and a private Setup Center. See [current requirements](CURRENT-REQUIREMENTS.md), [user guide](CURRENT-GUIDE.md), [platform documentation](NATIVE-APPS.md), and [build instructions](BUILDS.md) for the supported product and delivery paths.
 
-This page records native results against their exact source. The latest reviewed [ba72cad7 source][ba72-source] [native run][ba72-native] finished with failure: its recursive group timed out after 22 completed cases, Android VPN qualification stopped while locating the ordinary Add Router control, and protected macOS VPN admission still required an isolated host. Its completed platform and component checks are recorded below. The earlier [199574c][current-source] [native run][current-native] and [f0c9de3][f0c9-source] [native run][f0c9-native] retain their own scope; individual passes do not qualify a full release or a later commit.
+This page records native results against their exact source. The [7fa3ae2d source][7fa-source] [native run][7fa-native] finished with failure: recursive qualification stopped before its Go build because one preparation hook still pinned the previous file, and both protected macOS connection checks refused hosted-runner admission. Its verified platform and component results are recorded below. The earlier [ba72cad7 source][ba72-source] [native run][ba72-native], [199574c][current-source] [native run][current-native] and [f0c9de3][f0c9-source] [native run][f0c9-native] retain their own scope; individual passes do not qualify a full release or a later commit.
 
 ## Current selected-route work
 
@@ -29,6 +29,10 @@ The later [199574c native run][current-native] accepted 22 recursive case receip
 The [ba72cad7 native run][ba72-native] again completed 22 recursive cases, 44 original operations and 2,200 fresh authenticated responses, with 66 private probes, 66 TLS probes, all 44 completed native/TUN/agent joins and all 44 retired-runtime refusals. Its unchanged 600-second deadline interrupted case 23, `proxy_retained_hy2_packet_server`, after 46 seconds in that case. No acceptance or native-owner retirement is claimed for the interrupted case; complete-route, MAX and PQ execution were not reached. The original test process exited with its timeout status and joined without TERM or KILL, while the outer namespace/firewall/peer cleanup completed. These cleanup observations do not replace the missing full qualification.
 
 That run also retained the original passive CPU profile from its first two recursive cases. The profile writer joined, synced and closed before case 3 without a recorded write or close failure. The 32.58-second profile contains 20.12 sampled CPU seconds; 3.36 seconds (16.7%) occur under the private candidate plan's canonical append digest. This is a measured cost in the original test process, not a unique explanation of the entire timeout or a promised wall-time improvement. The candidate-plan path now compares every current canonical input with independent original values before reusing its digest. Changed inputs take the unchanged canonical fallback; external candidate plans retain their existing path. Native owner, namespace, TUN, remote-response and per-sample observations remain fresh, and all sample counts, joins and the 600-second deadline are unchanged. Mutation and aliasing controls belong to the existing disposable qualification group; exact-source native acceptance remains required.
+
+The recursive qualification in the [7fa3ae2d native run][7fa-native] stopped in the original compiler's canonical preparation preflight: the pinned predecessor for `internal/mobilemultihop/node_chain_candidates.go` still described the file before the private plan snapshot field was added. The original compiler exited with status 1 and joined its process, pidfd and log without TERM or KILL. It did not compile or execute the recursive qualification, the private seal controls, the passive CPU profile, or any complete-route, MAX or PQ case. No performance improvement or new recursive acceptance is inferred from that run.
+
+The preparer now pins the exact current file and the output of its unchanged hook transformation. Only those two checksum literals changed. Source-only review exercised all 11 original repository hooks, both prepared WireGuard hooks from their exact upstream inputs, all 34 template pins and 47 original agent copies; all 96 generated Go source files passed the pinned parser and exact output readback. The hook edits, refusal checks, case contracts, original owners, sample counts and 600-second deadline remain unchanged. These checks verify the corrected hook pins and generated-source bytes; full canonical native preparation, module compilation and native qualification still require a successful run on the new source.
 
 Server prefix retirement keeps the operation lock until the original quota callback has released its one-use slot. A deterministic source reproduction exposed a false refusal of the next grant while that callback was still pending; the corrected ordering passes the same original-owner, quota and joined-retirement controls under the race detector. Full native qualification still requires the exact source containing that correction.
 
@@ -78,6 +82,25 @@ Windows controller pipes now pin their original read/write buffers, byte-count c
 
 The routine workflow is [Router VPN CI](../.github/workflows/ci.yml). The manual [Router VPN Release](../.github/workflows/build-all.yml) workflow builds and packages the supported desktop/mobile platforms and ARM64 server images. Use the latest exact-commit [CI results](https://github.com/Eabusham2/router-vpn/actions) and [published releases](https://github.com/Eabusham2/router-vpn/releases) to determine current readiness. Passing source checks alone does not establish cross-platform packaging, physical-device operation, private router deployment, or live networking acceptance.
 
+### Recorded 7fa3ae2d native qualification
+
+The [7fa3ae2d native run][7fa-native] followed successful [exact-source CI](https://github.com/Eabusham2/router-vpn/actions/runs/46324225850). Its delivered snapshot matched all 2,785 reviewed source files and their modes.
+
+| Gate | Verified result for this source |
+| --- | --- |
+| Native engines | All six delivered runtime bundles passed the immutable production verifier. The original jobs passed all 102 protocol cases and their required refusal controls. |
+| Linux AMD64 IPv4 HTTPS kernel TUN | All 15 cases across 14 carriers passed, including 45 physical denials and retirement of every original owner. |
+| Recursive, complete-route, MAX and PQ | Recursive preparation refused a stale whole-file hook pin before the qualification Go build. No recursive case, private seal control, CPU profile, complete-route case, MAX or PQ group executed. The two-hash correction is described above. |
+| Android | The debug APK version 7396 and 22 portrait/landscape layout captures passed. The separate API 35 Wi-Fi emulator passed all eight original IPv4 ordinary-app phases, private DNS/HTTP, upstream loss, physical denials and exact app/host restoration with all original owners joined. This does not qualify a physical device or cellular handoff. |
+| Windows | Installed and Portable lifecycles passed on AMD64 and ARM64, including selected DNS/private HTTP, upstream-loss refusal, original-owner joins and host restoration. Four original WFP executions passed 2,473 checks each. |
+| Linux | Both packages passed the production verifier. Each architecture passed 18 installed SMART cases, the ordered WG/Hysteria2/Shadowsocks path with independently counted per-hop latency and 8 MiB per hop in each direction, fresh automatic Last replay, all original joins and host restoration. All 32 original layout frames per architecture verified. |
+| macOS | Both packages, native AppKit launches/layouts and component PF deny/grant/revoke checks passed. Both protected connection checks refused environment admission before network mutation; an isolated Mac with an independent control connection remains required. |
+| iOS/iPadOS | The release and simulator builds, unsigned IPA identities, generated SDK headers and four original iPhone/iPad launches verified, with Dynamic Type restored. Physical-device PacketTunnel operation remains unqualified. |
+
+The initial normal iPad capture has a blank map background; the subsequent largest-text capture renders the map. Connect is visible in all four captures. These snapshots do not establish a persistent map defect or runtime scroll reachability.
+
+The [aggregate job](https://github.com/Eabusham2/router-vpn/actions/runs/46324528822/job/141553619014) accepted the Android and kernel-TUN evidence, then rejected the missing `dist/native-prefix-qualification/package-index.json` success index from the failed recursive preparation. Aggregate sealing and upload did not run. ARM64 image publication, production Compose materialization and immutable release publication were skipped. All 22 jobs finished; no release was published by this run.
+
 The [199574c native run][current-native] finished with failure. Its [aggregate job](https://github.com/Eabusham2/router-vpn/actions/runs/46310761347/job/141512208360) accepted the Android receipt and Linux kernel-TUN proof, then failed because the incomplete recursive qualification had not produced the required `dist/native-prefix-qualification/package-index.json` success artifact. The Compose, ARM64 image and immutable download-release jobs were skipped. Platform build artifacts from that run do not constitute a published release.
 
 The [ba72cad7 aggregate job](https://github.com/Eabusham2/router-vpn/actions/runs/46317861864/job/141534783664) rejected the failed original Android VPN job before accepting any release candidate. The run's separate kernel-TUN and partial recursive proofs were reviewed independently; the aggregate did not reach those later acceptance gates. Its Compose, ARM64 image and immutable download-release jobs were skipped, and this run published no release.
@@ -119,3 +142,6 @@ Do not treat older receipts as proof of a newer commit. The full prior implement
 
 [ba72-source]: https://github.com/Eabusham2/router-vpn/commit/ba72cad7e7222666395f222cafe62fb2247c1fbb
 [ba72-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46317861864
+
+[7fa-source]: https://github.com/Eabusham2/router-vpn/commit/7fa3ae2dd57baf623a154f146432316e65700f71
+[7fa-native]: https://github.com/Eabusham2/router-vpn/actions/runs/46324528822
