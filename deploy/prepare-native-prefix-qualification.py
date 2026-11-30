@@ -91,7 +91,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_owner.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_owner_test.go",
-    "sha256": "068b65155baebe43774a1d9d2be2d8c6ca93760a05a6719dc8f5af2d92ffd089"
+    "sha256": "e89e26caf3c05f9b12a93da1d16727cb711f116ba7804b5dbf0875f7140cb252"
   },
   "mobile/qualification/compact/complete_peers.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_peers_test.go",
@@ -99,7 +99,7 @@ TEMPLATES = {
   },
   "mobile/qualification/compact/complete_driver.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_complete_test.go",
-    "sha256": "79b07702e8633e8e3b1640adf6de85ff5af76a2ecbb12c288b89ea838b6813c9"
+    "sha256": "492a5a0786d751b04a9cfda44abdcbbe2724f5f04cef59452f5a9fb3172be570"
   },
   "mobile/qualification/compact/max_inputs.go.tmpl": {
     "target": "experimental/libbox/routervpn/qualificationagent/qualification_max_inputs_test.go",
@@ -491,6 +491,70 @@ HOOKS = [
       {
         "before": "\t\t\treturn errors.New(\"native WG rejected its negotiated PQ key\")\n\t\t}\n",
         "after": "\t\t\treturn errors.New(\"native WG rejected its negotiated PQ key\")\n\t\t}\n\t\te.qualificationPQApplied(e.device, encoded)\n"
+      }
+    ]
+  },
+  {
+    "source": "internal/hopmeasure/measure.go",
+    "target": "experimental/libbox/routervpn/hopmeasure/measure.go",
+    "before_sha256": "3723db7f1f17ba27431bdb6f1f9d327ba1bcf990e4a5d91c52bda40348666014",
+    "after_sha256": "56cc3da277d661acab25c7409de7fb1b1477008664b28019ae5d7c746c649886",
+    "edits": [
+      {
+        "before": "\t\"errors\"\n\t\"io\"\n",
+        "after": "\t\"errors\"\n\t\"fmt\"\n\t\"io\"\n"
+      },
+      {
+        "before": "\t\"sync\"\n\t\"time\"\n",
+        "after": "\t\"sync\"\n\t\"syscall\"\n\t\"time\"\n"
+      },
+      {
+        "before": "\t\tif err != nil {\n\t\t\tr = Result{ID: h.ID, Role: h.Role, Kind: h.Kind, Label: h.Label, Failure: \"Routed identity, byte count, or transfer deadline failed\"}\n",
+        "after": "\t\tif err != nil {\n\t\t\tqualificationPrivateMeasurementError(\"per-hop\", h.Role, err, -1)\n\t\t\tr = Result{ID: h.ID, Role: h.Role, Kind: h.Kind, Label: h.Label, Failure: \"Routed identity, byte count, or transfer deadline failed\"}\n"
+      },
+      {
+        "before": "\tresp, err := client.Do(r)\n\tif err != nil {\n\t\tclient.CloseIdleConnections()\n",
+        "after": "\tresp, err := client.Do(r)\n\tif err != nil {\n\t\tqualificationPrivateMeasurementError(\"request\", h.Role, err, -1)\n\t\tclient.CloseIdleConnections()\n"
+      },
+      {
+        "before": "\tif resp.StatusCode != 200 || resp.Header.Get(\"Content-Encoding\") != \"\" && resp.Header.Get(\"Content-Encoding\") != \"identity\" {\n\t\tresp.Body.Close()\n",
+        "after": "\tif resp.StatusCode != 200 || resp.Header.Get(\"Content-Encoding\") != \"\" && resp.Header.Get(\"Content-Encoding\") != \"identity\" {\n\t\tfmt.Printf(\"passive complete private response: upload=%t status=%d content_length=%d identity_encoding=%t\\n\", upload, resp.StatusCode, resp.ContentLength, resp.Header.Get(\"Content-Encoding\") == \"\" || resp.Header.Get(\"Content-Encoding\") == \"identity\")\n\t\tresp.Body.Close()\n"
+      },
+      {
+        "before": "\tif err != nil || len(data) > 4096 {\n\t\treturn 0, errors.New(\"invalid hop proof size\")\n",
+        "after": "\tif err != nil || len(data) > 4096 {\n\t\tqualificationPrivateMeasurementError(\"health-body\", h.Role, err, int64(len(data)))\n\t\treturn 0, errors.New(\"invalid hop proof size\")\n"
+      },
+      {
+        "before": "\tif strictJSON(data, &value) != nil || !value.OK || value.Node != h.Proof || value.Proof != \"router-vpn-private-agent-v1\" {\n\t\treturn 0, errors.New(\"wrong hop proof\")\n",
+        "after": "\tif strictJSON(data, &value) != nil || !value.OK || value.Node != h.Proof || value.Proof != \"router-vpn-private-agent-v1\" {\n\t\tfmt.Printf(\"passive complete private health proof: bytes=%d ok=%t node_match=%t proof_match=%t\\n\", len(data), value.OK, value.Node == h.Proof, value.Proof == \"router-vpn-private-agent-v1\")\n\t\treturn 0, errors.New(\"wrong hop proof\")\n"
+      },
+      {
+        "before": "\t\tif e != nil || len(data) > 4096 || strictJSON(data, &ack) != nil || !ack.OK || ack.Direction != \"upload\" || ack.Bytes != int64(size) || ack.Proof != \"authenticated tunnel-peer private throughput sink\" {\n\t\t\terr = errors.New(\"unproved upload byte count\")\n",
+        "after": "\t\tif e != nil || len(data) > 4096 || strictJSON(data, &ack) != nil || !ack.OK || ack.Direction != \"upload\" || ack.Bytes != int64(size) || ack.Proof != \"authenticated tunnel-peer private throughput sink\" {\n\t\t\tqualificationPrivateMeasurementError(\"upload-body\", h.Role, e, int64(len(data)))\n\t\t\tfmt.Printf(\"passive complete private upload proof: ok=%t direction_upload=%t bytes=%d requested=%d proof_match=%t\\n\", ack.OK, ack.Direction == \"upload\", ack.Bytes, size, ack.Proof == \"authenticated tunnel-peer private throughput sink\")\n\t\t\terr = errors.New(\"unproved upload byte count\")\n"
+      },
+      {
+        "before": "\t\tif resp.ContentLength != int64(size) || resp.Header.Get(\"X-Routervpn-Benchmark\") != \"download-v1\" || resp.Header.Get(\"X-Routervpn-Benchmark-Bytes\") != strconv.Itoa(size) {\n\t\t\terr = errors.New(\"unproved download framing\")\n",
+        "after": "\t\tif resp.ContentLength != int64(size) || resp.Header.Get(\"X-Routervpn-Benchmark\") != \"download-v1\" || resp.Header.Get(\"X-Routervpn-Benchmark-Bytes\") != strconv.Itoa(size) {\n\t\t\tfmt.Printf(\"passive complete private download framing: content_length=%d requested=%d kind_match=%t bytes_header_match=%t\\n\", resp.ContentLength, size, resp.Header.Get(\"X-Routervpn-Benchmark\") == \"download-v1\", resp.Header.Get(\"X-Routervpn-Benchmark-Bytes\") == strconv.Itoa(size))\n\t\t\terr = errors.New(\"unproved download framing\")\n"
+      },
+      {
+        "before": "\tif err != nil {\n\t\treturn nil, errors.New(\"incomplete routed transfer\")\n",
+        "after": "\tif err != nil {\n\t\tqualificationPrivateMeasurementError(\"transfer\", h.Role, err, n)\n\t\treturn nil, errors.New(\"incomplete routed transfer\")\n"
+      },
+      {
+        "before": "// Small control/proof objects have unique keys, exact framing, and no unknown fields.\n",
+        "after": "// Disposable qualification-only failure observation. This reads only the\n// original held error and fixed scalar arguments. No error text, URL, address,\n// source, token or node identity is emitted; the original return is unchanged.\nfunc qualificationPrivateMeasurementError(stage, role string, err error, count int64) {\n\troleCode := 0\n\tswitch role {\n\tcase \"entry\":\n\t\troleCode = 1\n\tcase \"intermediate\":\n\t\troleCode = 2\n\tcase \"exit\":\n\t\troleCode = 3\n\t}\n\tvar requestError *url.Error\n\trequest := errors.As(err, &requestError)\n\tcause := err\n\tif request && requestError.Err != nil {\n\t\tcause = requestError.Err\n\t}\n\tkind := \"other\"\n\tif cause == nil {\n\t\tkind = \"none\"\n\t} else {\n\t\tswitch cause.Error() {\n\t\tcase \"routed measurement request failed\":\n\t\t\tkind = \"request\"\n\t\tcase \"invalid measurement response\":\n\t\t\tkind = \"response\"\n\t\tcase \"invalid hop proof size\":\n\t\t\tkind = \"health-size\"\n\t\tcase \"wrong hop proof\":\n\t\t\tkind = \"health-proof\"\n\t\tcase \"incomplete routed transfer\":\n\t\t\tkind = \"transfer\"\n\t\tcase \"unproved upload byte count\":\n\t\t\tkind = \"upload-proof\"\n\t\tcase \"unproved download framing\":\n\t\t\tkind = \"download-framing\"\n\t\tcase \"download byte count differs\":\n\t\t\tkind = \"download-size\"\n\t\tcase \"private measurement native dial failed\":\n\t\t\tkind = \"native-dial\"\n\t\tcase \"private measurement native dial failed or retired\":\n\t\t\tkind = \"native-dial-retired\"\n\t\tcase \"private measurement transport retired\":\n\t\t\tkind = \"transport-retired\"\n\t\tcase \"private measurement native socket close failed\":\n\t\t\tkind = \"native-close\"\n\t\tcase \"ordered measurement cannot dial outside its captured node API\":\n\t\t\tkind = \"uncaptured-api\"\n\t\t}\n\t}\n\tvar networkError net.Error\n\tvar operationError *net.OpError\n\tnetwork := errors.As(err, &networkError)\n\toperation := errors.As(err, &operationError)\n\top := \"none\"\n\tif operation {\n\t\tswitch operationError.Op {\n\t\tcase \"dial\", \"read\", \"write\":\n\t\t\top = operationError.Op\n\t\tdefault:\n\t\t\top = \"other\"\n\t\t}\n\t}\n\tfmt.Printf(\"passive complete private error: stage=%s role=%d kind=%s bytes=%d present=%t deadline=%t cancelled=%t eof=%t unexpected_eof=%t closed_network=%t closed_pipe=%t stale=%t clock=%t network_error=%t network_op=%s url_error=%t timeout=%t refused=%t reset=%t net_unreachable=%t host_unreachable=%t broken_pipe=%t\\n\",\n\t\tstage, roleCode, kind, count, err != nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed), errors.Is(err, io.ErrClosedPipe), errors.Is(err, ErrStale), errors.Is(err, errMeasurementClock), network, op, request, network && networkError.Timeout(), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.EPIPE))\n}\n\n// Small control/proof objects have unique keys, exact framing, and no unknown fields.\n"
+      }
+    ]
+  },
+  {
+    "source": "internal/hopmeasure/private_transport.go",
+    "target": "experimental/libbox/routervpn/hopmeasure/private_transport.go",
+    "before_sha256": "e403ea33f51a731768d26a33926787c045978d28213525769eb6a250f2d117c0",
+    "after_sha256": "87b694ab6de89bb4d79ef5f2904ac4f7e04f874562a0778ad68aea4d8ee5e108",
+    "edits": [
+      {
+        "before": "\tconnection, err := t.service.engine.Dial(ctx, t.tag, address)\n\tif connection == nil {\n\t\tt.workers.Done()\n",
+        "after": "\tconnection, err := t.service.engine.Dial(ctx, t.tag, address)\n\tif connection == nil {\n\t\tqualificationPrivateMeasurementError(\"native-dial\", \"\", err, -1)\n\t\tt.workers.Done()\n"
       }
     ]
   }

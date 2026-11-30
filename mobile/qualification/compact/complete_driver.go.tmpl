@@ -891,6 +891,23 @@ func compactRunCompleteCase(parent context.Context, middleMode, finalMode string
 	}
 	measurement, err := native.MeasureContext(ctx)
 	if err != nil {
+		// Read only already-held fixture counters; never wait behind an active
+		// handler or emit its private profile/source/endpoint fields.
+		for i, api := range private {
+			if i >= 3 {
+				break
+			}
+			if api == nil || api.transfers == nil || !api.transfers.mu.TryLock() {
+				fmt.Printf("passive complete private counters: row=%d available=false\n", i)
+				continue
+			}
+			stats := api.transfers
+			active, health, downloads, uploads, failed := stats.active, stats.health, stats.downloads, stats.uploads, stats.failed
+			downloadBytes, uploadBytes, bad := stats.downloadBytes, stats.uploadBytes, stats.bad
+			stats.mu.Unlock()
+			fmt.Printf("passive complete private counters: row=%d available=true active=%d health=%d downloads=%d uploads=%d failed=%d download_bytes=%d upload_bytes=%d bad=%t\n",
+				i, active, health, downloads, uploads, failed, downloadBytes, uploadBytes, bad)
+		}
 		return nil, compactCompleteFailure("complete_driver.go.tmpl:893", err)
 	}
 	live, err := compactCompleteObserve(ctx, private, public, resolver, peers)

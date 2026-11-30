@@ -395,6 +395,51 @@ func (o *compactCompleteNative) readStatus(ctx context.Context) (HM.Status, erro
 	return status, ctx.Err()
 }
 
+// Failure-only values from the already-decoded original status. No private
+// identity, label, request, token or underlying error text is emitted, and no
+// source/owner/status observation or additional measurement is performed.
+func compactCompleteLogLatency(row int, metric string, value *HM.Latency, expected int) {
+	if value == nil {
+		fmt.Printf("passive complete measurement latency: row=%d metric=%s present=false expected=%d\n", row, metric, expected)
+		return
+	}
+	fmt.Printf("passive complete measurement latency: row=%d metric=%s present=true samples=%d expected=%d min=%.17g median=%.17g average=%.17g p90=%.17g max=%.17g jitter=%.17g\n",
+		row, metric, value.Samples, expected, value.Min, value.Median, value.Average, value.P90, value.Max, value.Jitter)
+}
+
+func compactCompleteLogTransfer(row int, metric string, value *HM.Transfer) {
+	if value == nil {
+		fmt.Printf("passive complete measurement transfer: row=%d metric=%s present=false\n", row, metric)
+		return
+	}
+	bufferbloat := 0.0
+	if value.Bufferbloat != nil {
+		bufferbloat = *value.Bufferbloat
+	}
+	fmt.Printf("passive complete measurement transfer: row=%d metric=%s present=true bytes=%d seconds=%.17g mbps=%.17g loaded_present=%t loaded_reason_present=%t bufferbloat_present=%t bufferbloat=%.17g\n",
+		row, metric, value.Bytes, value.Seconds, value.Mbps, value.Loaded != nil, value.LoadedReason != "", value.Bufferbloat != nil, bufferbloat)
+	if value.Loaded != nil {
+		compactCompleteLogLatency(row, metric, value.Loaded, value.Loaded.Samples)
+	}
+}
+
+func (o *compactCompleteNative) logMeasurementFailure(status HM.Status, request string, readErr, validationErr error) {
+	fmt.Printf("passive complete measurement status: read_failed=%t validation_observed=%t validation_failed=%t request_match=%t stage_complete=%t complete=%t drained=%t failed=%t results=%d proofs=%d\n",
+		readErr != nil, readErr == nil, validationErr != nil, status.Request == request, status.Stage == "complete", status.Complete, status.Drained, status.Failure != "", len(status.Results), len(o.capture.Proofs))
+	roles := []string{"entry", "intermediate", "exit"}
+	for i, result := range status.Results {
+		if i >= len(roles) {
+			break
+		}
+		idMatch := i < len(o.capture.Proofs) && result.ID == o.capture.Proofs[i].ProfileID
+		fmt.Printf("passive complete measurement row: row=%d id_match=%t role_match=%t kind_private=%t label_present=%t ready=%t failed=%t candidate_empty=%t benchmark_absent=%t response_absent=%t\n",
+			i, idMatch, result.Role == roles[i], result.Kind == "private-node", result.Label != "", result.Ready, result.Failure != "", result.CandidateDisposition == "", result.Benchmark == nil, result.Response == nil)
+		compactCompleteLogLatency(i, "idle", result.Idle, 6)
+		compactCompleteLogTransfer(i, "download", result.Download)
+		compactCompleteLogTransfer(i, "upload", result.Upload)
+	}
+}
+
 // Only the original live service generates traffic. Its 90-second request
 // budget stays inside the existing 120-second operation ceiling.
 func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactCompleteMeasurement, error) {
@@ -457,8 +502,13 @@ func (o *compactCompleteNative) MeasureContext(parent context.Context) (compactC
 	}
 	// A final fresh status read follows the actual worker/socket drain.
 	out.Status, err = o.readStatus(operation)
-	if err != nil || o.validateMeasurement(out.Status, out.Request) != nil {
-		return out, errors.Join(err, compactCompleteFailure("complete_owner.go.tmpl:454", compactNativeError))
+	var validationErr error
+	if err == nil {
+		validationErr = o.validateMeasurement(out.Status, out.Request)
+	}
+	if err != nil || validationErr != nil {
+		o.logMeasurementFailure(out.Status, out.Request, err, validationErr)
+		return out, errors.Join(err, validationErr, compactCompleteFailure("complete_owner.go.tmpl:454", compactNativeError))
 	}
 	out.After, err = o.Readback(operation)
 	if err != nil || out.Before.Chain.Identity != out.After.Chain.Identity ||
