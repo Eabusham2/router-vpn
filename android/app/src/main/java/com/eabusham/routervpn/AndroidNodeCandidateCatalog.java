@@ -157,6 +157,20 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
         requireCurrent();
         return responseMode.equals(connectedResponseMode(session,prefix));
     }
+    private boolean connectedProxyAWGFinal() {
+        return !preparedPurpose && appendSource == null && selectedPacketOwner == null
+                && prefix == 1 && AndroidNodeChainCapture.pairedProxyPacketFinalModes(originalSource.modes, originalSource.execution)
+                && List.of("awg2-fast", "awg2-strong").contains(responseMode)
+                && responseMode.equals(originalSource.modes.get(2));
+    }
+
+    boolean connectedFinalFits(RouterNodeChain plan, String input, AndroidNodeStore.ChainSource candidate) throws Exception {
+        if ("hysteria2".equals(responseMode) || connectedProxyAWGFinal()) {
+            return Libbox.routerNodeChainConnectedFinalCandidateFitsSourceWithIdentity(plan, prefix, input, AndroidNodeChainCapture.identityInput(candidate));
+        }
+        return Libbox.routerNodeChainResponseCandidateInputSupported(input, responseMode);
+    }
+
     boolean connectedFinalResponse() throws Exception {
         AndroidNodeChainSession retained=session;
         if(retained==null
@@ -226,7 +240,7 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                     Libbox.routerNodeChainConnectedPacketSuccessorCandidateMode(originalPlan,prefix);
             if(!responseMode.equals(expected))throw new IllegalStateException("The original candidate measurement purpose changed.");
         }
-        boolean companionInventory="hysteria2".equals(responseMode)&&(appendSource==null||source.appendExecutionDraft());
+        boolean companionInventory="hysteria2".equals(responseMode)&&(appendSource==null||source.appendExecutionDraft()) || connectedProxyAWGFinal();
         boolean publicResponse="routed-public-candidate-response".equals(metric);
         if(publicResponse && appendSource==null && (!java.util.List.of("local","server","auto").contains(source.execution) || !source.members.get(source.members.size()-1).imported))throw new IllegalStateException("A public exit response requires the original imported exit.");
         if(!publicResponse&&!"routed-candidate-response".equals(metric)&&!"routed-tcp-connect".equals(metric))throw new IllegalStateException("This prefix has no supported candidate measurement; no score is available.");
@@ -263,10 +277,10 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                     else AndroidNodeChainCapture.requireLiteralImportedSS(candidate);
                 }
                 if(companionInventory) {
-                    if(candidate.imported||!List.of("","off").contains(layer))throw new IllegalStateException("Hysteria2 candidates require paired sources with Start Layer Off.");
-                    AndroidNumericAddress.parse(profile.getString("endpoint"));
+                    if(candidate.imported||!List.of("","off").contains(layer))throw new IllegalStateException("This final candidate requires a paired source with Start Layer Off.");
+                    if ("hysteria2".equals(responseMode)) AndroidNumericAddress.parse(profile.getString("endpoint"));
                     identitySource=AndroidNodeChainCapture.identityInput(candidate);
-                    if(identitySource.isEmpty())throw new IllegalStateException("The Hysteria2 candidate lost its original paired companion assets.");
+                    if(identitySource.isEmpty())throw new IllegalStateException("The candidate lost its original paired WireGuard identity.");
                 }
                 input=AndroidNodeChainCapture.memberInput(candidate,measuredMode(candidate),profile);
                 boolean supported;

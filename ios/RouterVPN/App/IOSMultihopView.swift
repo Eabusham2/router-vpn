@@ -51,7 +51,7 @@ extension RouterVPNModel {
                 source.routerAPI = profile.routerAPI; source.apiToken = profile.apiToken; source.endpoint = profile.endpoint
                 result.append(source); continue
             }
-            guard (!publicExit || position == 0), !(IOSMultihopNodeSelection.usesLocalImportedEntry(nodes) && position < 2), source.routerProfiles.filter({ $0.id == node.id }).count == 1,
+            guard (!publicExit || position == 0), source.routerProfiles.filter({ $0.id == node.id }).count == 1,
                   let profile = source.routerProfiles.first(where: { $0.id == node.id }),
                   profile.normalizedNodeKind == "router-vpn", profile.external == nil,
                   let proof = profile.nodeProofID, proof.range(of: "\\A[0-9a-f]{64}\\z", options: .regularExpression) != nil,

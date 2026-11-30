@@ -20,12 +20,11 @@ type nodeChainPairedHysteriaLocal struct {
 	frozen                               bool
 }
 
-// This one packet-final shape reuses the original complete Local HY2 owner.
-// The closure compiler still proves all sources, Off layers, physical intent,
-// and the finite HY2 datagram envelope before producing a complete graph.
-func pairedHysteriaPacketFinalNodes(nodes []*NodeProfile) bool {
+// The three-node packet final reuses the complete Local SS/HY2 owner. The
+// compiler validates every closure, Off layer, physical root and datagram bound.
+func pairedProxyPacketFinalNodes(nodes []*NodeProfile) bool {
 	return len(nodes) == 3 && nodes[0] != nil && nodes[1] != nil && nodes[2] != nil &&
-		NodeChainPrefixMode(nodes[0].mode) && nodes[1].mode == "hysteria2" && NodeChainPrefixMode(nodes[2].mode)
+		NodeChainPrefixMode(nodes[0].mode) && nodeChainAppendProxyMode(nodes[1].mode) && NodeChainPrefixMode(nodes[2].mode)
 }
 
 // Shape is descriptive only. Construction validates every original companion,
@@ -41,7 +40,7 @@ func pairedHysteriaLocalNodes(nodes []*NodeProfile) bool {
 			return false
 		}
 		if position == len(nodes)-1 {
-			if node.mode != "shadowsocks" && node.mode != "hysteria2" && !pairedHysteriaPacketFinalNodes(nodes) {
+			if node.mode != "shadowsocks" && node.mode != "hysteria2" && !pairedProxyPacketFinalNodes(nodes) {
 				return false
 			}
 		} else if !NodeChainPrefixMode(node.mode) && node.mode != "shadowsocks" && node.mode != "hysteria2" {
@@ -66,7 +65,7 @@ func pairedHysteriaLocalProofs(proofs []NodeChainProof) bool {
 		}
 		if position == len(proofs)-1 {
 			if proof.Mode != "shadowsocks" && proof.Mode != "hysteria2" &&
-				!(len(proofs) == 3 && NodeChainPrefixMode(proofs[0].Mode) && proofs[1].Mode == "hysteria2" && NodeChainPrefixMode(proofs[2].Mode)) {
+				!(len(proofs) == 3 && NodeChainPrefixMode(proofs[0].Mode) && nodeChainAppendProxyMode(proofs[1].Mode) && NodeChainPrefixMode(proofs[2].Mode)) {
 				return false
 			}
 		} else if !NodeChainPrefixMode(proof.Mode) && proof.Mode != "shadowsocks" && proof.Mode != "hysteria2" {

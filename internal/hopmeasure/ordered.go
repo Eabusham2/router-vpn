@@ -11,6 +11,16 @@ import (
 // frame. Native graph validation still accounts for every auxiliary frame.
 const PhysicalTraversalDepth = 96
 
+// OrderedThroughputMailboxLimit bounds the private desktop file containing one
+// request envelope and one measured result per original hop. Network control
+// messages and other native files have their own limits.
+func OrderedThroughputMailboxLimit(nodes int) int {
+	if nodes < 2 || nodes > PhysicalTraversalDepth {
+		return 64 << 10
+	}
+	return max(64<<10, (16<<10)+512+1536*nodes)
+}
+
 // Both digests and the zero-based position come from the sealed chain. The
 // constructor checks the exact decimal index as well as the ordered inventory.
 var orderedPrefixTag = regexp.MustCompile(`^routervpn-chain-(0|[1-9][0-9]*)-[0-9a-f]{12}-node-[0-9a-f]{12}$`)

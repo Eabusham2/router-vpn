@@ -263,7 +263,7 @@ func NewNodeChain(sourceJSON string) (*NodeChain, error) {
 				return nil, errors.New("paired packet nodes cannot share a client and server identity")
 			}
 		}
-		if !pairedHysteriaPacketFinalNodes(c.nodes) {
+		if !pairedProxyPacketFinalNodes(c.nodes) {
 			for _, member := range c.nodes {
 				if member == nil || !NodeChainPrefixMode(member.mode) || !nodeChainFinalCapture(member) {
 					return nil, nodeChainError

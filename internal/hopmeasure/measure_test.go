@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,8 @@ type testEngine struct {
 	servers      map[string]*httptest.Server
 	destinations map[string]string
 	requests     map[string]int
+	lanes        map[string]string
+	size         int
 	wrongToken   bool
 	badAck       bool
 	dialContext  func(context.Context, string, string) (net.Conn, error)
@@ -42,7 +45,11 @@ func (e *testEngine) Dial(ctx context.Context, tag, address string) (net.Conn, e
 	if dial != nil {
 		return dial(ctx, "tcp", server.Listener.Addr().String())
 	}
-	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	target := server.Listener.Addr().String()
+	if e.lanes != nil {
+		target = e.lanes[tag]
+	}
+	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", target)
 	if err == nil {
 		// A native transport may retain this context while the socket is in use.
 		context.AfterFunc(ctx, func() { connection.Close() })
@@ -53,26 +60,38 @@ func fixture(t *testing.T) (*Service, *testEngine) {
 	t.Helper()
 	e := &testEngine{
 		generation: "generation-one:local", servers: map[string]*httptest.Server{}, requests: map[string]int{},
-		destinations: map[string]string{},
+		destinations: map[string]string{}, size: 65536,
 	}
 	hops := []Hop{
 		{ID: "one", Role: "entry", Tag: "routervpn-chain-0-0123456789ab-node-0123456789ab", API: "http://10.77.0.1:8787", Token: "token-one", Proof: strings.Repeat("a", 64)},
 		{ID: "middle", Role: "intermediate", Tag: "routervpn-chain-1-123456789abc-node-123456789abc", API: "http://10.79.0.1:8787", Token: "token-middle", Proof: strings.Repeat("c", 64)},
 		{ID: "two", Role: "exit", Tag: "routervpn-chain-2-23456789abcd-node-23456789abcd", API: "http://10.88.0.1:8787", Token: "token-two", Proof: strings.Repeat("b", 64)},
 	}
-	for _, h := range hops {
+	var lanes [][2]int
+	if raw, ok := os.LookupEnv("ROUTERVPN_SMOKE_HOP_PORTS"); ok {
+		if json.Unmarshal([]byte(raw), &lanes) != nil || len(lanes) != len(hops) {
+			t.Fatal("native smoke requires a listener and HTTP service port for each original hop")
+		}
+		e.lanes, e.size = make(map[string]string), MaxBytes
+	}
+	for i, h := range hops {
 		e.destinations[h.Tag] = strings.TrimPrefix(h.API, "http://")
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			e.mu.Lock()
-			e.wrongToken = e.wrongToken || r.Header.Get("Authorization") != "Bearer "+h.Token
+			wrongToken := r.Header.Get("Authorization") != "Bearer "+h.Token
+			e.wrongToken = e.wrongToken || wrongToken
 			badAck := e.badAck && h.Role == "exit"
 			e.mu.Unlock()
+			if wrongToken {
+				http.Error(w, "wrong hop credential", http.StatusForbidden)
+				return
+			}
 			switch r.URL.Path {
 			case "/health":
 				json.NewEncoder(w).Encode(map[string]any{"ok": true, "node_id": h.Proof, "proof": "router-vpn-private-agent-v1"})
 			case "/api/benchmark/download":
 				var n int
-				if _, err := fmt.Sscanf(r.URL.Query().Get("bytes"), "%d", &n); err != nil || n != 65536 {
+				if _, err := fmt.Sscanf(r.URL.Query().Get("bytes"), "%d", &n); err != nil || n != e.size {
 					t.Error("unexpected download size")
 					w.WriteHeader(http.StatusBadRequest)
 					return
@@ -95,6 +114,20 @@ func fixture(t *testing.T) (*Service, *testEngine) {
 				w.WriteHeader(http.StatusNotFound)
 			}
 		}))
+		if lanes != nil {
+			listen, service := lanes[i][0], lanes[i][1]
+			if listen < 1 || listen > 65535 || service < 1 || service > 65535 || listen == service {
+				t.Fatal("invalid native smoke ports")
+			}
+			server.Listener.Close()
+			listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", service))
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.Listener = listener
+			e.lanes[h.Tag] = fmt.Sprintf("127.0.0.1:%d", listen)
+		}
+		server.Start()
 		e.servers[h.Tag] = server
 		t.Cleanup(server.Close)
 	}
@@ -119,7 +152,11 @@ func status(t *testing.T, s *Service) Status {
 }
 func wait(t *testing.T, s *Service) Status {
 	t.Helper()
-	deadline := time.Now().Add(6 * time.Second)
+	timeout := 6 * time.Second
+	if _, native := os.LookupEnv("ROUTERVPN_SMOKE_HOP_PORTS"); native {
+		timeout = RequestTimeout
+	}
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if result := status(t, s); result.Complete && result.Drained {
 			return result
@@ -133,7 +170,7 @@ func wait(t *testing.T, s *Service) Status {
 func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 	s, engine := fixture(t)
 	id := strings.Repeat("1", 32)
-	if err := s.Start(id, 65536); err != nil {
+	if err := s.Start(id, engine.size); err != nil {
 		t.Fatal(err)
 	}
 	result := wait(t, s)
@@ -144,8 +181,12 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 		if !row.Ready || row.ID != s.hops[i].ID || row.Role != s.hops[i].Role || row.Kind != "private-node" || row.Idle == nil || row.Idle.Samples != 6 || row.Download == nil || row.Upload == nil {
 			t.Fatal(row)
 		}
+		if engine.lanes != nil {
+			t.Logf("%s: %d authenticated responses, median %.3f ms, download %d bytes at %.2f Mbps, upload %d bytes at %.2f Mbps",
+				row.Role, row.Idle.Samples, row.Idle.Median, row.Download.Bytes, row.Download.Mbps, row.Upload.Bytes, row.Upload.Mbps)
+		}
 		for _, transfer := range []*Transfer{row.Download, row.Upload} {
-			if transfer.Bytes != 65536 || transfer.Seconds <= 0 ||
+			if transfer.Bytes != int64(engine.size) || transfer.Seconds <= 0 ||
 				transfer.Mbps != float64(transfer.Bytes)*8/transfer.Seconds/1e6 {
 				t.Fatal("measured bytes/timing were lost or a rate was invented", transfer)
 			}

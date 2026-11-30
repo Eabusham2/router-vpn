@@ -105,7 +105,7 @@ final class AndroidNodeCandidateProfile {
             boolean fits=selectedPacketResponse?catalog.executionOwner.selectedPacketCandidateInputFitsSource(catalog.prefix,actual):
                     preparedResponse?Libbox.routerNodeChainPreparedCandidateInputFitsSource(catalog.session.capture.plan,catalog.prefix,actual):
                     packetResponse?Libbox.routerNodeChainPacketSuccessorCandidateFitsSource(catalog.session.capture.plan,catalog.prefix,actual):
-                    Libbox.routerNodeChainResponseCandidateInputSupported(actual,catalog.responseMode);
+                    catalog.connectedFinalFits(catalog.session.capture.plan,actual,candidate);
             if(!fits)throw new IllegalStateException("This candidate cannot replace the original measured successor.");
         }
         if(finalResponse&&(retainFinal||replacement!=original.members.size()-1))

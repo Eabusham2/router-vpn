@@ -71,20 +71,11 @@ extension IOSRuntimeSelector {
     /// Only a complete native compilation can make an ordered selection.
     /// The app retains this source across its first system-manager lookup.
     static func selectNodeChain(_ capture: IOSNodeChainCapture) throws -> IOSRuntimeSelection {
-        let importedEntry = capture.members.count == 3 && capture.members.allSatisfy { $0.mode == "shadowsocks" } &&
-            capture.members.prefix(2).allSatisfy { $0.profile["node_kind"] as? String == "external" }
-        guard capture.selectionExecution == "local",
-              (2...IOSMultihopNodeSelection.maximumNodes).contains(capture.members.count) || IOSMultihopNodeSelection.extendedOriginalModes(capture.members.map(\.mode), execution: capture.selectionExecution),
-              capture.pairedHysteriaLocal || capture.pairedProxyEntryLocal || capture.members.dropLast().enumerated().allSatisfy({ position, member in
-                  IOSMultihopNodeSelection.supportsNativePrefix(member.mode) && member.profile["node_kind"] as? String == "router-vpn" ||
-                  (IOSMultihopNodeSelection.supportsImportedMiddle(member.mode, position: position, count: capture.members.count) && ["shadowsocks", "openvpn"].contains(member.mode) || IOSMultihopNodeSelection.supportsLocalImportedNode(member.mode, position: position, count: capture.members.count, importedEntry: importedEntry)) && member.profile["node_kind"] as? String == "external"
-              }),
-              let final = capture.members.last, final.profile["node_kind"] as? String == (capture.sourceSchema == 8 ? "external" : "router-vpn"),
-              capture.pairedHysteriaLocal || capture.pairedProxyEntryLocal || final.mode == "shadowsocks" || IOSMultihopNodeSelection.supportsNativePrefix(final.mode) && capture.sourceSchema == 1 || final.mode == "hysteria2" &&
-                (final.profile["start_layer"] == nil ||
-                 (final.profile["start_layer"] as? String).map({ ["", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains($0) }) == true) &&
-                capture.members.dropLast().allSatisfy({ IOSMultihopNodeSelection.supportsNativePrefix($0.mode) && $0.profile["node_kind"] as? String == "router-vpn" }) else {
-            throw IOSMultihopNodeSelection.issue("Choose a Local packet route with Start Layer off, or paired packet nodes followed by Shadowsocks 2022 or Hysteria2. An imported middle requires a Shadowsocks 2022 final node.")
+        // The capture has already compiled and checked the original credentials,
+        // member order, roles, transport and Start Layers. Its final member
+        // names the runtime mode even when the control profile is the entry.
+        guard capture.selectionExecution == "local", let final = capture.members.last else {
+            throw IOSMultihopNodeSelection.issue("The selected Local route has no captured final node.")
         }
         return IOSRuntimeSelection(engine: .multihop, logicalModeID: "multihop", rawProfileID: final.mode,
                                    files: [:], nodeChainInput: capture.launchInput)

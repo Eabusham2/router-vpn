@@ -289,12 +289,12 @@ final class AndroidOrderedPathSelection {
                 Member prefix=members.get(i);
                 packetPrefix=AndroidNodeChainCapture.pairedPacketWithoutStartLayer(prefix.source,prefix.mode);
             }
-            boolean hysteriaPacketPrefix="local".equals(execution)&&members.size()-(unfinished?0:1)==2
-                    &&PREFIX_MODES.contains(members.get(0).mode)&&"hysteria2".equals(members.get(1).mode);
-            if(packetPrefix||hysteriaPacketPrefix)for(String mode:PREFIX_MODES) {
-                if(!packetPrefix&&!pairedHysteriaPacketFinal(List.of(members.get(0),members.get(1),new Member(source,mode))))continue;
-                if(!AndroidNodeChainCapture.pairedPacketWithoutStartLayer(source,mode)||!hasMode(source,mode))continue;
+            boolean proxyPacketPrefix="local".equals(execution)&&members.size()-(unfinished?0:1)==2
+                    &&PREFIX_MODES.contains(members.get(0).mode)&&AndroidNodeCandidateAppendSource.proxyEntryMode(members.get(1).mode);
+            if(packetPrefix||proxyPacketPrefix)for(String mode:PREFIX_MODES) {
                 try {
+                    if(!packetPrefix&&!pairedProxyPacketFinal(List.of(members.get(0),members.get(1),new Member(source,mode))))continue;
+                    if(!AndroidNodeChainCapture.pairedPacketWithoutStartLayer(source,mode)||!hasMode(source,mode))continue;
                     String input=AndroidNodeChainCapture.memberInput(source,mode,source.profile());
                     if(Libbox.routerNodeChainResponseCandidateInputSupported(input,mode))result.add(mode);
                 } catch(Exception unavailable) { /* Another transport may have a valid source. */ }
@@ -560,18 +560,18 @@ final class AndroidOrderedPathSelection {
             description=text.toString();
         }
     }
-    private boolean pairedHysteriaPacketFinal(List<Member> path) throws Exception {
+    private boolean pairedProxyPacketFinal(List<Member> path) throws Exception {
         if(path.size()!=3)return false;
         List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
         for(Member member:path){sources.add(member.source);modes.add(member.mode);}
-        return AndroidNodeChainCapture.pairedHysteriaPacketFinalModes(modes,execution)
+        return AndroidNodeChainCapture.pairedProxyPacketFinalModes(modes,execution)
                 &&AndroidNodeChainCapture.pairedHysteriaLocalSource(sources,modes,execution);
     }
     boolean canCompleteAppend() {
         if(!unfinished||!"local".equals(execution)||members.size()<2||members.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH)return false;
         Member last=members.get(members.size()-1);
         if(!last.source.imported&&List.of("shadowsocks","hysteria2").contains(last.mode))return true;
-        try{return pairedHysteriaPacketFinal(members);}catch(Exception unavailable){return false;}
+        try{return pairedProxyPacketFinal(members);}catch(Exception unavailable){return false;}
     }
     AppendCompletion prepareAppendCompletion(Runnable current) throws Exception {
         current.run();requireCurrent();requireBound();
@@ -662,7 +662,12 @@ final class AndroidOrderedPathSelection {
 
     private boolean canAppendPairedStream(AndroidNodeStore.ChainSource source) throws Exception {
         if (members.isEmpty() || !hasMode(source,"shadowsocks")) return false;
-        try { return qualifiesPairedStream(members.size()-1,source,true); }
+        try {
+            if (members.size() == 3 && members.get(1).source.id.equals(source.id)
+                    && NativeSingBoxController.nativeWireGuardFamily(members.get(2).mode))
+                return qualifiesPairedStream(1,source,false);
+            return qualifiesPairedStream(members.size()-1,source,true);
+        }
         catch (Exception unavailable) { return false; }
     }
 
@@ -675,7 +680,9 @@ final class AndroidOrderedPathSelection {
         } else {
             sources.set(position, source); modes.set(position, "shadowsocks");
         }
-        return AndroidNodeChainCapture.pairedStreamInterior(sources, modes, execution, position);
+        return position == 1 && AndroidNodeChainCapture.pairedProxyPacketFinalModes(modes, execution)
+                && AndroidNodeChainCapture.pairedHysteriaLocalSource(sources, modes, execution)
+                || AndroidNodeChainCapture.pairedStreamInterior(sources, modes, execution, position);
     }
 
     private boolean canAppendImportedSS(AndroidNodeStore.ChainSource source) {

@@ -469,7 +469,7 @@ def prepare_native_sources(source, xray, env):
     POLICY.AMNEZIA.verify(source)
 
 
-def smoke_wireguard_hysteria_wireguard(binary, env):
+def smoke_wireguard_proxy_wireguard(binary, env, protocol):
     def stop(process):
         process.terminate()
         try:
@@ -481,20 +481,40 @@ def smoke_wireguard_hysteria_wireguard(binary, env):
     with ExitStack() as scope:
         work = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix='routervpn-three-hop-')))
         sockets = []
-        for kind in (socket.SOCK_DGRAM,) * 3 + (socket.SOCK_STREAM,) * 2:
-            listener = scope.enter_context(socket.socket(type=kind))
-            listener.bind(('127.0.0.1', 0))
-            sockets.append(listener)
-        entry_port, middle_port, exit_port, client_port, target_port = [s.getsockname()[1] for s in sockets]
-        target = sockets[-1]
+        middle_tcp = scope.enter_context(socket.socket()) if protocol == 'shadowsocks' else None
+        for kind in (socket.SOCK_DGRAM,) * 3 + (socket.SOCK_STREAM,) * 8:
+            for _ in range(32):
+                listener = scope.enter_context(socket.socket(type=kind))
+                listener.bind(('127.0.0.1', 0))
+                if len(sockets) == 1 and middle_tcp is not None:
+                    try:
+                        middle_tcp.bind(listener.getsockname())
+                    except OSError as error:
+                        if error.errno != errno.EADDRINUSE:
+                            raise
+                        listener.close()
+                        continue
+                sockets.append(listener)
+                break
+            else:
+                raise RuntimeError('No loopback port available for both Shadowsocks transports')
+        entry_port, middle_port, exit_port, client_port, target_port, *ports = [s.getsockname()[1] for s in sockets]
+        lanes = list(zip(ports[:3], ports[3:]))
+        target = sockets[4]
         target.listen(1)
         target.settimeout(15)
         keys = [dict(line.split(': ', 1) for line in run([binary, 'generate', 'wg-keypair'], env=env, timeout=10).splitlines())
                 for _ in range(4)]
-        pem = run([binary, 'generate', 'tls-keypair', 'localhost'], env=env, timeout=10)
-        key, marker, body = pem.partition('-----BEGIN CERTIFICATE-----')
-        trust = {'enabled': True, 'certificate': marker + body}
-        password = os.urandom(32).hex()
+        if protocol == 'hysteria2':
+            pem = run([binary, 'generate', 'tls-keypair', 'localhost'], env=env, timeout=10)
+            key, marker, body = pem.partition('-----BEGIN CERTIFICATE-----')
+            trust = {'enabled': True, 'certificate': marker + body}
+            password = os.urandom(32).hex()
+            inbound = {'type': protocol, 'users': [{'password': password}], 'tls': {**trust, 'key': key}}
+            outbound = {'type': protocol, 'password': password, 'tls': {**trust, 'server_name': 'localhost'}}
+        else:
+            inbound = outbound = {'type': 'shadowsocks', 'method': '2022-blake3-aes-256-gcm',
+                                  'password': base64.b64encode(os.urandom(32)).decode('ascii')}
 
         def wireguard(tag, address, local, remote, allowed, *, listen=None, dial=None, lower=None):
             peer = {'public_key': keys[remote]['PublicKey'], 'allowed_ips': [allowed]}
@@ -517,21 +537,38 @@ def smoke_wireguard_hysteria_wireguard(binary, env):
         entry, exit_ip = '198.18.1.1', '198.18.2.1'
         peers = {'endpoints': [wireguard('first', entry, 0, 1, '198.18.1.2/32', listen=entry_port),
                                wireguard('last', exit_ip, 2, 3, '198.18.2.2/32', listen=exit_port)],
-                 'inbounds': [{'type': 'hysteria2', 'tag': 'middle', 'listen': '127.0.0.1', 'listen_port': middle_port,
-                               'users': [{'password': password}], 'tls': {**trust, 'key': key}}],
+                 'inbounds': [{**inbound, 'tag': 'middle', 'listen': '127.0.0.1', 'listen_port': middle_port}],
                  'outbounds': [{'type': 'direct', 'tag': 'local'}],
                  'route': {'rules': [peer_route('first', 'udp', '127.0.0.1', middle_port, middle_port),
                                      peer_route('middle', 'udp', exit_ip, exit_port, exit_port),
                                      peer_route('last', 'tcp', '127.0.0.1', 8787, target_port), {'action': 'reject'}]}}
         client = {'endpoints': [wireguard('entry', '198.18.1.2', 1, 0, entry + '/32', dial=('127.0.0.1', entry_port)),
-                                wireguard('exit', '198.18.2.2', 3, 2, exit_ip + '/32', dial=(exit_ip, exit_port), lower='via-hysteria')],
+                                wireguard('exit', '198.18.2.2', 3, 2, exit_ip + '/32', dial=(exit_ip, exit_port), lower='via-proxy')],
                   'inbounds': [{'type': 'direct', 'tag': 'probe', 'listen': '127.0.0.1', 'listen_port': client_port,
                                 'network': 'tcp', 'override_address': exit_ip, 'override_port': 8787}],
-                  'outbounds': [{'type': 'hysteria2', 'tag': 'via-hysteria', 'detour': 'entry', 'server': entry,
-                                 'server_port': middle_port, 'password': password, 'tls': {**trust, 'server_name': 'localhost'}}],
+                  'outbounds': [{**outbound, 'tag': 'via-proxy', 'detour': 'entry', 'server': entry, 'server_port': middle_port}],
                   'route': {'final': 'exit'}}
-        for s in sockets[:-1]:
-            s.close()
+        # Each benchmark listener reaches one authenticated HTTP fixture only
+        # through its corresponding native prefix. WG endpoints deliver locally
+        # addressed TCP to loopback. HY2 preserves the inner destination.
+        if protocol == 'shadowsocks':
+            peers['route']['rules'].insert(1, peer_route('first', 'tcp', '127.0.0.1', middle_port, middle_port))
+        client['route']['rules'] = []
+        for i, (role, peer, address, delivered, outbound) in enumerate((
+                ('entry', 'first', entry, '127.0.0.1', 'entry'),
+                ('intermediate', 'middle', '10.79.0.1', '10.79.0.1', 'via-proxy'),
+                ('exit', 'last', exit_ip, '127.0.0.1', 'exit'))):
+            listen, service = lanes[i]
+            tag = 'measure-' + role
+            client['inbounds'].append({'type': 'direct', 'tag': tag, 'listen': '127.0.0.1', 'listen_port': listen,
+                                       'network': 'tcp', 'override_address': address, 'override_port': 8788})
+            client['route']['rules'].append({'inbound': [tag], 'action': 'route', 'outbound': outbound})
+            peers['route']['rules'].insert(-1, peer_route(peer, 'tcp', delivered, 8788, service))
+        if middle_tcp is not None:
+            middle_tcp.close()
+        for s in sockets:
+            if s is not target:
+                s.close()
         processes = []
         for name, config in (('peers', peers), ('client', client)):
             path = work / (name + '.json')
@@ -560,7 +597,14 @@ def smoke_wireguard_hysteria_wireguard(binary, env):
         with tunnel.makefile('rb') as stream:
             if stream.read(len(response)) != response:
                 raise ValueError('Three-hop native download payload changed')
-        print('Native WireGuard through Hysteria2 to WireGuard passed both payload directions', flush=True)
+        print(f'Native WireGuard through {protocol} to WireGuard passed both payload directions', flush=True)
+        receipt = run(['go', 'test', '-count=1', '-v', '-run', '^TestMeasuresActualSeparateHopBytesAndLatency$',
+                       './internal/hopmeasure'], cwd=ROOT,
+                      env={**env, 'ROUTERVPN_SMOKE_HOP_PORTS': json.dumps(lanes)}, timeout=180)
+        print(receipt, flush=True)
+        if any(receipt.count(f'{role}: 6 authenticated responses, median ') != 1
+               for role in ('entry', 'intermediate', 'exit')):
+            raise ValueError(f'Native {protocol} run omitted a per-hop measurement receipt')
 
 
 def smoke_engine(binary, policy, env):
@@ -571,7 +615,8 @@ def smoke_engine(binary, policy, env):
     if '--runtime-dir' not in help_text or '--session' not in help_text:
         raise ValueError('Native engine omitted the external session command')
     if sys.platform == 'linux' and platform.machine() in ('x86_64', 'amd64'):
-        smoke_wireguard_hysteria_wireguard(binary, env)
+        for protocol in ('hysteria2', 'shadowsocks'):
+            smoke_wireguard_proxy_wireguard(binary, env, protocol)
 
 
 def build(target, destination, *, source=None, xray=None, pq=None, cache=None, tor_compiled=None, dnssec_compiled=None):

@@ -1428,13 +1428,13 @@ private enum RouterVPNOrderedCandidateDisplay {
     }
     // This exception belongs only to a fresh connected Local final catalog.
     // Saved/draft preparation and other final transports keep their own gates.
-    static func connectedHysteriaFinal(_ value: [String:Any], position: Int) -> Bool {
+    static func connectedStreamPacketFinal(_ value: [String:Any], position: Int) -> Bool {
         guard position == 1, value["scope"] == nil, value["origin"] == nil,
-              value["candidate_mode"] as? String == "wg", pairedFinalEnvelope(value,position:position),
+              ["wg","awg2-fast","awg2-strong"].contains(value["candidate_mode"] as? String ?? ""), pairedFinalEnvelope(value,position:position),
               let prefixes=value["prefixes"] as? [[String:Any]], prefixes.count == 2,
               number(prefixes[0],"position") == 0,
               ["wg","awg2-fast","awg2-strong"].contains(prefixes[0]["mode"] as? String ?? ""),
-              number(prefixes[1],"position") == 1, prefixes[1]["mode"] as? String == "hysteria2",
+              number(prefixes[1],"position") == 1, ["shadowsocks","hysteria2"].contains(prefixes[1]["mode"] as? String ?? ""),
               prefixes[1]["measurement"] as? String == "routed-candidate-response" else { return false }
         return true
     }
@@ -1549,7 +1549,7 @@ private enum RouterVPNOrderedCandidateDisplay {
                 let prefix=prefixes[i]
                 guard number(prefix,"position") == Double(i), let mode=prefix["mode"] as? String,
                       (["wg","awg2-fast","awg2-strong"].contains(mode) || pairedHysteria ||
-                        i == 1 && mode == "hysteria2" && connectedHysteriaFinal(view,position:position)),
+                        i == 1 && connectedStreamPacketFinal(view,position:position)),
                       node["mode"] == mode, nodeID == prefix["id"] as? String else { return false }
             }
         }
@@ -2157,7 +2157,7 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
                   value["scope"] == nil, value["origin"] == nil,
                   let resolved=RouterVPNOrderedCandidateDisplay.number(value,"prefix_position"),
                   resolved >= 0, resolved < 95, resolved.rounded(.towardZero) == resolved,
-                  resolved == 0 || resolved == 1 && RouterVPNOrderedCandidateDisplay.connectedHysteriaFinal(value,position:1) ||
+                  resolved == 0 || resolved == 1 && RouterVPNOrderedCandidateDisplay.connectedStreamPacketFinal(value,position:1) ||
                     RouterVPNOrderedCandidateDisplay.connectedPairedHysteriaFinal(value,position:Int(resolved)) ||
                     RouterVPNOrderedCandidateDisplay.connectedPairedStreamCatalog(value,position:Int(resolved)) else {
                 throw Self.issue("Initial discovery did not return its original connected prefix.")

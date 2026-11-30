@@ -4,38 +4,33 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"router-vpn/internal/common"
 )
 
 // ALL preserves the established TLS-first order, honoring the selected base
 // within each transport family. These are complete graphs, not aliases for
 // the raw dual-transport mode. Every attempt uses the ordinary captured native
 // constructor, selected-node/DNS proof and owned retirement path.
-func desktopNodeALLCandidates(preferred string) []runtimeCandidate {
-	first, second := "wg", "awg"
-	if normalizeBase(preferred) == "awg" {
-		first, second = second, first
+func desktopNodeALLCandidates(bases []string) []runtimeCandidate {
+	var candidates []runtimeCandidate
+	for _, family := range []string{"max-tls-", "max-quic-"} {
+		for _, base := range bases {
+			candidates = append(candidates, runtimeCandidate{RuntimeID: family + base, Base: base})
+		}
 	}
-	return []runtimeCandidate{
-		{RuntimeID: "max-tls-" + first, Base: first},
-		{RuntimeID: "max-tls-" + second, Base: second},
-		{RuntimeID: "max-quic-" + first, Base: first},
-		{RuntimeID: "max-quic-" + second, Base: second},
-	}
+	return candidates
 }
 
-func (a *app) startDesktopNodeALL(requestedBase string) (runtimeCandidate, error) {
+func (a *app) startDesktopNodeALL(profile common.RouterProfile, bases []string) (runtimeCandidate, error) {
 	operation := a.connectionOperationContextOrBackground()
 	if err := a.checkCapturedConnectionOperation(operation); err != nil {
-		return runtimeCandidate{}, err
-	}
-	profile, err := a.activeProfile()
-	if err != nil {
 		return runtimeCandidate{}, err
 	}
 	profileToken := desktopOwnedNodeProfileToken(profile)
 	stopped := false
 	var failures []string
-	for _, candidate := range desktopNodeALLCandidates(a.preferredBase(requestedBase)) {
+	for _, candidate := range desktopNodeALLCandidates(bases) {
 		if err := a.checkCapturedConnectionOperation(operation); err != nil {
 			return runtimeCandidate{}, err
 		}

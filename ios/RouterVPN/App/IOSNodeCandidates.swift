@@ -283,12 +283,11 @@ private final class IOSCandidateReply: @unchecked Sendable {
         guard info.request_id == request, UUID(uuidString: info.session_id) != nil, info.mtu_session_id == binding.session,
               IOSCandidateCatalogPublication.isDigest(info.source_sha256), IOSCandidateCatalogPublication.isDigest(info.config_sha256),
               (2...8).contains(info.proofs.count) || info.proofs.count == binding.identity.hopMeasurementRows && IOSMultihopNodeSelection.extendedOriginalModes(info.proofs.map(\.mode), execution: info.requested_execution ?? "local"), info.proofs.enumerated().allSatisfy({ $0.offset == $0.element.position }) else { throw IOSNodeCandidateResult.issue() }
-        let packetPrefixes = info.proofs.filter { $0.packetSuccessorResponse(in: info.proofs) }
-        let hysteriaFinal = info.proofs.contains { $0.connectedHysteriaWGFinalResponse(in: info.proofs) }
-        if !packetPrefixes.isEmpty || hysteriaFinal {
+        let typedResponses = info.proofs.filter { $0.candidate_mode != nil }
+        if !typedResponses.isEmpty {
             guard info.requested_execution == nil, info.execution == nil,
-                  packetPrefixes.allSatisfy({ $0.supported(in: info.proofs) }),
-                  info.response_source_nodes == info.proofs.map({ IOSNodeCandidateResponseNode(id: $0.profile_id, mode: $0.mode) }) else { throw IOSNodeCandidateResult.issue() }
+                  typedResponses.allSatisfy({ $0.supported(in: info.proofs) && ($0.packetSuccessorResponse(in: info.proofs) || $0.connectedFinalResponse(in: info.proofs)) }),
+                  info.response_source_nodes == info.proofs.map({ IOSNodeCandidateResponseNode(id: $0.profile_id, mode: $0.mode, kind: $0.node_id.isEmpty ? "external" : "router-vpn") }) else { throw IOSNodeCandidateResult.issue() }
         } else if info.response_source_nodes != nil { throw IOSNodeCandidateResult.issue() }
         if let original = binding.identity.nodeChainExecutionSource {
             guard binding.identity.nodeChainSource == nil,
@@ -308,7 +307,7 @@ private final class IOSCandidateReply: @unchecked Sendable {
         } else {
             guard info.requested_execution == nil, info.execution == nil, info.candidate_positions == nil,
                   info.proposal_source_sha256 == nil, info.proposal_config_sha256 == nil else { throw IOSNodeCandidateResult.issue() }
-            if IOSMultihopNodeSelection.extendedMixedPacketCount(info.proofs.map(\.mode), execution: "local") > 0 ||
+            if !typedResponses.isEmpty || IOSMultihopNodeSelection.extendedMixedPacketCount(info.proofs.map(\.mode), execution: "local") > 0 ||
                info.proofs.contains(where: { $0.typedImportedResponse || $0.connectedFinalResponse(in: info.proofs) }) ||
                info.proofs.contains(where: { $0.metric == "routed-public-candidate-response" }) ||
                binding.identity.nodeChainSource.flatMap({ (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["schema"] as? Int }) == 8 ||

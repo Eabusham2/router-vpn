@@ -96,9 +96,9 @@ func ExtendedMixedLocalPacketCount(nodes []MultihopNodeSelection) int {
 }
 
 // PairedHysteriaPacketFinalMultihopSelection is the exact three-node shape
-// packet -> Hysteria2 -> packet. It grants no source or native authority.
+// packet -> SS/Hysteria2 -> packet. It grants no source or native authority.
 func PairedHysteriaPacketFinalMultihopSelection(nodes []MultihopNodeSelection) bool {
-	if len(nodes) != 3 || nodes[1].Mode != "hysteria2" {
+	if len(nodes) != 3 || nodes[1].Mode != "hysteria2" && nodes[1].Mode != "shadowsocks" {
 		return false
 	}
 	for _, position := range []int{0, 2} {

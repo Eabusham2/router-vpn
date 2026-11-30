@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -125,33 +126,41 @@ func (a *app) logicalModeByID(id string) (logicalMode, bool) {
 	return logicalMode{}, false
 }
 
-func (a *app) preferredBase(requested string) string {
+func logicalBaseOrder(profile common.RouterProfile, requested string, catalogFallback bool) []string {
 	base := normalizeBase(requested)
-	if base != "auto" {
-		return base
+	if base == "auto" {
+		base = normalizeBase(profile.BaseTunnel)
 	}
-	p, err := a.activeProfile()
-	if err == nil {
-		if saved := normalizeBase(p.BaseTunnel); saved != "auto" {
-			return saved
-		}
+	automatic := base == "auto"
+	if automatic {
+		base = "wg"
 	}
-	return "wg"
+	if !catalogFallback || (!automatic && !profile.BaseFallback) {
+		return []string{base}
+	}
+	if base == "awg" {
+		return []string{"awg", "wg"}
+	}
+	return []string{"wg", "awg"}
 }
 
-func (a *app) candidatesForLogical(mode logicalMode, requestedBase string) []runtimeCandidate {
-	if runtime, ok := mode.Variants["native"]; ok && runtime != "" {
+func (a *app) preferredBase(requested string) string {
+	profile, _ := a.activeProfile()
+	return logicalBaseOrder(profile, requested, false)[0]
+}
+
+func candidatesForLogical(mode logicalMode, profile common.RouterProfile, requestedBase string) []runtimeCandidate {
+	if runtime := mode.Variants["native"]; runtime != "" {
 		return []runtimeCandidate{{RuntimeID: runtime, Base: "native"}}
 	}
-	preferred := a.preferredBase(requestedBase)
-	order := []string{preferred}
-	other := "awg"
-	if preferred == "awg" {
-		other = "wg"
+	if !mode.BaseSelector && len(mode.Variants) == 1 {
+		for base, runtime := range mode.Variants {
+			if runtime != "" {
+				return []runtimeCandidate{{RuntimeID: runtime, Base: base}}
+			}
+		}
 	}
-	if mode.Fallback {
-		order = append(order, other)
-	}
+	order := logicalBaseOrder(profile, requestedBase, mode.Fallback)
 	out := make([]runtimeCandidate, 0, len(order))
 	seen := map[string]bool{}
 	for _, base := range order {
@@ -280,13 +289,14 @@ func restoreEnv(key, old string, existed bool) {
 	}
 }
 
-func (a *app) startAllLogical(requestedBase string) (runtimeCandidate, error) {
-	if a.desktopNodeConnectionSelected("max-tls-wg") {
-		return a.startDesktopNodeALL(requestedBase)
-	}
+func (a *app) startAllLogical(requestedBase string, catalogFallback bool) (runtimeCandidate, error) {
 	p, err := a.activeProfile()
 	if err != nil {
 		return runtimeCandidate{}, err
+	}
+	bases := logicalBaseOrder(p, requestedBase, catalogFallback)
+	if a.desktopNodeConnectionSelected("max-tls-wg") {
+		return a.startDesktopNodeALL(p, bases)
 	}
 	stateDir := filepath.Dir(a.cfg.StateFile)
 	if stateDir == "" {
@@ -298,13 +308,15 @@ func (a *app) startAllLogical(requestedBase string) (runtimeCandidate, error) {
 	resultFile := filepath.Join(stateDir, ".router-vpn-all-"+safeProfileIDForRuntimeFile(p.ID)+".selected")
 	_ = os.Remove(resultFile)
 
-	preferred := a.preferredBase(requestedBase)
 	logicalLaunchEnvMu.Lock()
 	oldResult, hadResult := os.LookupEnv("HOMEVPN_ALL_RESULT_FILE")
 	oldBase, hadBase := os.LookupEnv("HOMEVPN_BASE")
+	oldOrder, hadOrder := os.LookupEnv("HOMEVPN_ALL_BASE_ORDER")
 	_ = os.Setenv("HOMEVPN_ALL_RESULT_FILE", resultFile)
-	_ = os.Setenv("HOMEVPN_BASE", preferred)
+	_ = os.Setenv("HOMEVPN_BASE", bases[0])
+	_ = os.Setenv("HOMEVPN_ALL_BASE_ORDER", strings.Join(bases, " "))
 	err = a.startMode("all")
+	restoreEnv("HOMEVPN_ALL_BASE_ORDER", oldOrder, hadOrder)
 	restoreEnv("HOMEVPN_BASE", oldBase, hadBase)
 	restoreEnv("HOMEVPN_ALL_RESULT_FILE", oldResult, hadResult)
 	logicalLaunchEnvMu.Unlock()
@@ -332,6 +344,9 @@ func (a *app) startAllLogical(requestedBase string) (runtimeCandidate, error) {
 				return runtimeCandidate{}, err
 			}
 			actual, parseErr := allRuntimeCandidate(string(b))
+			if parseErr == nil && !slices.Contains(bases, actual.Base) {
+				parseErr = fmt.Errorf("ALL reported base %q outside the captured base preference", actual.Base)
+			}
 			if parseErr != nil {
 				_ = a.stopMode()
 				return runtimeCandidate{}, parseErr
@@ -379,14 +394,18 @@ func (a *app) startLogicalMode(id, requestedBase string) (runtimeCandidate, erro
 
 	if id == "all" {
 		operation := a.connectionOperationContextOrBackground()
-		candidate, err := a.startAllLogical(requestedBase)
+		candidate, err := a.startAllLogical(requestedBase, logical.Fallback)
 		if errors.Is(err, errConnectionOperationCancelled) {
 			return runtimeCandidate{}, a.finalizeCancelledFallbackFor("ALL", operation)
 		}
 		return candidate, err
 	}
 
-	candidates := a.candidatesForLogical(logical, requestedBase)
+	profile, err := a.activeProfile()
+	if err != nil {
+		return runtimeCandidate{}, err
+	}
+	candidates := candidatesForLogical(logical, profile, requestedBase)
 	if len(candidates) == 0 {
 		return runtimeCandidate{}, fmt.Errorf("logical mode %s has no runnable variant", id)
 	}
@@ -488,6 +507,10 @@ func (a *app) connectLogical(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fallbackUsed := used.Base != "native" && used.Base != "auto" && used.Base != preferred
+	if fallbackUsed {
+		mode, ok := a.logicalModeByID(q.Mode)
+		fallbackUsed = ok && mode.BaseSelector
+	}
 	a.mu.Lock()
 	a.state.LogicalMode = q.Mode
 	a.state.RuntimeMode = used.RuntimeID

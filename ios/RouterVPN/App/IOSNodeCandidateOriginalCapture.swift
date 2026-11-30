@@ -31,23 +31,26 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
             (IOSMultihopNodeSelection.supportsNativePrefix(mode) && !node_id.isEmpty ||
              candidate_mode == "hysteria2" && ["shadowsocks", "hysteria2"].contains(mode) && !node_id.isEmpty ||
              IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") && mode == "shadowsocks" && node_id.isEmpty ||
-             position == 1 && mode == "hysteria2" && candidate_mode == "wg" && !node_id.isEmpty)
+             position == 1 && IOSMultihopNodeSelection.nativeFinalModes.contains(mode) && IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") && !node_id.isEmpty)
     }
     func packetSuccessorResponse(in proofs: [Self]) -> Bool {
-        pairedFinalResponse && mode != "hysteria2" && IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") &&
+        pairedFinalResponse && (IOSMultihopNodeSelection.supportsNativePrefix(mode) || mode == "shadowsocks" && node_id.isEmpty) && IOSMultihopNodeSelection.supportsNativePrefix(candidate_mode ?? "") &&
             position >= 0 && position < proofs.count - 2 && proofs[position] == self && candidate_mode == proofs[position + 1].mode
     }
-    func connectedHysteriaWGFinalResponse(in proofs: [Self]) -> Bool {
-        guard pairedFinalResponse, position == 1, mode == "hysteria2", candidate_mode == "wg",
-              proofs.count == 3, proofs[1] == self,
-              IOSMultihopNodeSelection.supportsNativePrefix(proofs[0].mode), proofs[2].mode == "wg",
+    func connectedProxyPacketFinalResponse(in proofs: [Self]) -> Bool {
+        guard pairedFinalResponse, position == 1, IOSMultihopNodeSelection.pairedProxyPacketFinalModes(proofs.map(\.mode), execution: "local"),
+              proofs[1] == self, let candidate_mode, proofs[2].mode == candidate_mode,
               Set(proofs.map(\.profile_id)).count == 3, Set(proofs.map(\.node_id)).count == 3 else { return false }
         return proofs.enumerated().allSatisfy { index, row in
             row.position == index && !row.profile_id.isEmpty && !row.node_id.isEmpty &&
                 row.purpose == nil && row.candidate_kind == nil &&
-                (index == 1 ? row.measurement == "routed-candidate-response" && row.candidate_mode == "wg" :
+                (index == 1 ? row.measurement == "routed-candidate-response" && row.candidate_mode == candidate_mode :
                     row.measurement == nil && row.candidate_mode == nil)
         }
+    }
+    func needsConnectedFinalIdentity(in proofs: [Self]) -> Bool {
+        pairedFinalResponse && (candidate_mode == "hysteria2" ||
+            candidate_mode != "wg" && connectedProxyPacketFinalResponse(in: proofs))
     }
     // Descriptive public rows only. Reopening the complete source below binds
     // this vector to its actual paired Local family and native getters.
@@ -64,7 +67,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
             if let mode = row.candidate_mode {
                 guard row.supported, row.pairedFinalResponse, mode == proofs[index + 1].mode else { return false }
                 return index == proofs.count - 2
-                    ? mode == "hysteria2" || IOSMultihopNodeSelection.supportsNativePrefix(row.mode) || row.connectedHysteriaWGFinalResponse(in: proofs)
+                    ? mode == "hysteria2" || IOSMultihopNodeSelection.supportsNativePrefix(row.mode) || row.connectedProxyPacketFinalResponse(in: proofs)
                     : row.packetSuccessorResponse(in: proofs)
             }
             if IOSMultihopNodeSelection.supportsNativePrefix(row.mode) {
@@ -165,7 +168,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         if connectedStreamResponse(in: proofs) { return true }
         if connectedPairedHysteriaFinalResponse(in: proofs) { return true }
         if mode == "hysteria2" && candidate_mode == nil { return false }
-        if mode == "hysteria2" && pairedFinalResponse { return connectedHysteriaWGFinalResponse(in: proofs) }
+        if pairedFinalResponse && IOSMultihopNodeSelection.nativeFinalModes.contains(mode) && !node_id.isEmpty { return connectedProxyPacketFinalResponse(in: proofs) }
         if pairedFinalResponse {
             let bounded = (2...IOSMultihopNodeSelection.maximumNodes).contains(proofs.count)
             let privateIDs = proofs.map(\.node_id).filter { !$0.isEmpty }

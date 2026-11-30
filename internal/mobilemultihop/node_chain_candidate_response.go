@@ -111,7 +111,7 @@ func parseCandidateNativeResponseSource(input, mode string) (candidateResponseSo
 // Compile the complete prospective route, including every unchanged suffix.
 // Its replacement uses the same nested MTU and peer options as future launch.
 // The active prefix cannot be resized to accommodate a replacement candidate.
-func (c *NodeChain) candidatePacketOptions(position int, input string) (string, error) {
+func (c *NodeChain) candidatePacketOptions(position int, input, identity string) (string, error) {
 	candidate, err := ParseNodeLaunchInput(input)
 	if err != nil || candidate == nil || c == nil {
 		return "", errors.Join(err, nodeChainCandidatePreparationError)
@@ -125,9 +125,9 @@ func (c *NodeChain) candidatePacketOptions(position int, input string) (string, 
 	var config string
 	var proofs []NodeChainProof
 	var physical []PhysicalEgress
-	if c.connectedHysteriaWGFinalCandidate(position) {
+	if c.connectedProxyPacketFinalCandidate(position) {
 		var prospective *NodeChain
-		prospective, err = c.connectedHysteriaWGFinalGraph(position, input, candidate)
+		prospective, err = c.connectedProxyPacketFinalGraph(position, input, identity, candidate)
 		if err == nil {
 			config, proofs, physical = prospective.config, prospective.proofs, prospective.physical
 		}
@@ -170,20 +170,43 @@ func (c *NodeChain) candidatePacketOptions(position int, input string) (string, 
 	return string(raw), err
 }
 
+// Compare the prospective graph at the same platform and device MTU as the
+// connected graph. In particular desktop physical roots have a sealed detour.
+func (c *NodeChain) newProspectiveCandidateChain(raw string) (*NodeChain, error) {
+	base, err := NewNodeChain(raw)
+	projection := c.projection
+	if err != nil || projection == (nodeChainProjection{}) {
+		return base, err
+	}
+	if projection.Kind == nodeChainDesktopPhysicalKind {
+		policy, err := NewDesktopNodeChainPolicyWithDevicePreference(base, projection.SessionID, projection.TargetOS,
+			projection.RestoredMTU, projection.DeviceRevision, projection.DeviceFixedMTU)
+		if err != nil {
+			return nil, err
+		}
+		return policy.NodeChain(), nil
+	}
+	if projection.Kind != "" {
+		return nil, nodeChainCandidatePreparationError
+	}
+	return projectNodeChainWithDevice(base, desktopNodePolicyInputs{targetOS: projection.TargetOS, restoredMTU: projection.RestoredMTU,
+		deviceRevision: projection.DeviceRevision, deviceFixed: projection.DeviceFixedMTU})
+}
+
 // This description belongs only to an already complete Local source. The
 // connected measurement factory separately requires its original healthy native
 // owner; temporary and selected execution constructors retain their own gates.
-func (c *NodeChain) connectedHysteriaWGFinalCandidate(position int) bool {
-	return c != nil && position == 1 && c.pairedHysteria != nil && pairedHysteriaPacketFinalNodes(c.nodes) &&
-		c.nodes[2].mode == "wg" && c.validateCapture() == nil
+func (c *NodeChain) connectedProxyPacketFinalCandidate(position int) bool {
+	return c != nil && position == 1 && c.pairedHysteria != nil && pairedProxyPacketFinalNodes(c.nodes) &&
+		c.validateCapture() == nil
 }
 
-// Recompile the complete prospective source through its existing HY2 owner.
-// The actual WG selected asset map is also its original standard-WG identity;
-// an AWG candidate cannot borrow that identity and remains outside this path.
+// Recompile the complete prospective source through its existing paired proxy owner.
+// A WG candidate carries its identity in the selected asset map. An AWG
+// candidate supplies its separate original standard-WG identity in the inventory.
 // This creates only a sealed data capture, never a native owner or socket.
-func (c *NodeChain) connectedHysteriaWGFinalGraph(position int, input string, candidate *NodeProfile) (*NodeChain, error) {
-	if !c.connectedHysteriaWGFinalCandidate(position) || candidate == nil || candidate.mode != "wg" ||
+func (c *NodeChain) connectedProxyPacketFinalGraph(position int, input, identity string, candidate *NodeProfile) (*NodeChain, error) {
+	if !c.connectedProxyPacketFinalCandidate(position) || candidate == nil || candidate.mode != c.nodes[2].mode ||
 		candidate.validateNodeDesktopCapture() != nil {
 		return nil, nodeChainCandidatePreparationError
 	}
@@ -192,14 +215,20 @@ func (c *NodeChain) connectedHysteriaWGFinalGraph(position int, input string, ca
 		source.Schema != 1 || source.Execution != "local" || len(source.Nodes) != 3 || len(source.IdentitySources) != 3 {
 		return nil, nodeChainCandidatePreparationError
 	}
-	source.Nodes[2], source.IdentitySources[2] = input, candidate.inputs.Files
+	if candidate.mode == "wg" {
+		identity = candidate.inputs.Files
+	}
+	if validateNodeChainIdentity(identity, candidate) != nil {
+		return nil, nodeChainCandidatePreparationError
+	}
+	source.Nodes[2], source.IdentitySources[2] = input, identity
 	raw, err := json.Marshal(source)
 	if err != nil || len(raw) > NodeChainInputLimit {
 		return nil, nodeChainCandidatePreparationError
 	}
 	defer clear(raw)
-	prospective, err := NewNodeChain(string(raw))
-	if err != nil || prospective == nil || !prospective.connectedHysteriaWGFinalCandidate(position) ||
+	prospective, err := c.newProspectiveCandidateChain(string(raw))
+	if err != nil || prospective == nil || !prospective.connectedProxyPacketFinalCandidate(position) ||
 		prospective.nodes[2].SourceSHA256() != candidate.SourceSHA256() {
 		return nil, errors.Join(err, nodeChainCandidatePreparationError)
 	}
@@ -248,7 +277,7 @@ func (c *NodeChain) candidateHysteriaFinalResponse(position int, input, identity
 		return empty, nodeChainCandidatePreparationError
 	}
 	defer clear(raw)
-	prospective, err := NewNodeChain(string(raw))
+	prospective, err := c.newProspectiveCandidateChain(string(raw))
 	if err != nil || prospective == nil || len(prospective.proofs) != len(c.proofs) ||
 		prospective.ConnectedFinalCandidateResponseMode(position) != "hysteria2" ||
 		(c.pairedHysteria != nil) != (prospective.pairedHysteria != nil) ||
@@ -286,7 +315,7 @@ func (c *NodeChain) candidateHysteriaFinalResponse(position int, input, identity
 // The active final remains alive during measurement. A replacement and every
 // other offered row therefore need independent endpoints, selected transport
 // secrets and paired companions across the complete original inventory.
-func (c *NodeChain) validateHysteriaFinalCandidateInventory(record NodeChainCandidateInventory) error {
+func (c *NodeChain) validateFinalCandidateIdentities(record NodeChainCandidateInventory) error {
 	var original NodeChainSource
 	if c == nil || c.validateCapture() != nil || exactJSON([]byte(c.sourceJSON), &original, NodeChainInputLimit) != nil ||
 		original.Schema != 1 || original.Execution != "local" || len(original.Nodes) != len(c.nodes) ||
@@ -304,8 +333,8 @@ func (c *NodeChain) validateHysteriaFinalCandidateInventory(record NodeChainCand
 		closures = append(closures, closure)
 		if NodeChainPrefixMode(node.mode) {
 			client, server, err := nodeChainPacketKeys(node)
-			if err != nil {
-				return err
+			if err != nil || candidate && (keys[client] || keys[server]) {
+				return errors.Join(err, nodeChainCandidatePreparationError)
 			}
 			keys[client], keys[server] = true, true
 			sockets, err := node.PhysicalEgress()
@@ -348,7 +377,7 @@ func (c *NodeChain) validateHysteriaFinalCandidateInventory(record NodeChainCand
 	}
 	for position, input := range record.Inputs {
 		node, err := ParseNodeLaunchInput(input)
-		if err != nil || node == nil || node.mode != "hysteria2" || validateNodeChainIdentity(record.IdentitySources[position], node) != nil {
+		if err != nil || node == nil || node.mode != record.ResponseMode || validateNodeChainIdentity(record.IdentitySources[position], node) != nil {
 			return nodeChainCandidatePreparationError
 		}
 		if err := remember(node, record.IdentitySources[position], true); err != nil {
@@ -497,8 +526,8 @@ func nodeChainNativeResponseMode(mode string) bool {
 }
 
 func (c *NodeChain) ConnectedFinalCandidateResponseMode(position int) string {
-	if c.connectedHysteriaWGFinalCandidate(position) {
-		return "wg"
+	if c.connectedProxyPacketFinalCandidate(position) {
+		return c.nodes[2].mode
 	}
 	if c.connectedPairedHysteriaFinalCandidate(position) {
 		return "hysteria2"
@@ -829,7 +858,7 @@ func (c *NodeChain) ConnectedCandidatePrefixMeasurement(position int) string {
 	if metric := c.connectedOriginalPrefixMeasurement(position); metric != "" {
 		return metric
 	}
-	if c.connectedHysteriaWGFinalCandidate(position) || c.connectedPairedHysteriaFinalCandidate(position) {
+	if c.connectedProxyPacketFinalCandidate(position) || c.connectedPairedHysteriaFinalCandidate(position) {
 		return hopmeasure.CandidatePrivateResponseMeasurement
 	}
 	return c.candidatePrefixMeasurementValidated(position)

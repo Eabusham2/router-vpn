@@ -185,7 +185,7 @@ import Libbox
             } else if packetResponse, case .ordinary(let captured) = original {
                 supported = pairedMode == original.members[position + 1].mode &&
                     LibboxRouterNodeChainPacketSuccessorCandidateFitsSource(captured.plan, Int32(position), measuredInput)
-            } else if pairedFinalResponse && pairedMode == "hysteria2", case .ordinary(let captured) = original {
+            } else if prefixes[position].needsConnectedFinalIdentity(in: prefixes), case .ordinary(let captured) = original {
                 guard let identity = candidate.files["wg"], !identity.isEmpty else { throw IOSNodeCandidateCapture.issue() }
                 let companion = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
                 guard companion.count <= 16 * 1024 * 1024 else { throw IOSNodeCandidateCapture.issue() }

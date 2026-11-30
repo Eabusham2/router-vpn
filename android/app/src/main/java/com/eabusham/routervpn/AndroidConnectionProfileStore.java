@@ -435,11 +435,16 @@ final class AndroidConnectionProfileStore {
                 modes.add(member.getString("mode"));
                 imports.add("external".equals(member.optString("node_kind")));
             }
+            boolean pairedRoute = importedCount == 0 && (AndroidNodeChainCapture.pairedProxyEntryLocalModes(modes, requested)
+                    || AndroidNodeChainCapture.pairedHysteriaLocalModes(modes, requested));
             boolean selectedStreams = AndroidNodeChainCapture.selectedStreamLayout(modes, imports);
             if(!java.util.Arrays.asList("local","server","auto").contains(requested))throw new IllegalStateException("Unknown saved execution.");
             for(int i=0;i<=last;i++){
                 JSONObject member=members.getJSONObject(i);String mode=member.getString("mode");
                 boolean imported="external".equals(member.optString("node_kind"));
+                if(!imported && !(externalFinal && i==0) && !java.util.Arrays.asList("","off").contains(member.getJSONObject("policy").optString("start_layer","off")))
+                    throw new IllegalStateException("The saved longer route lost its original Off layer.");
+                if (pairedRoute) continue;
                 if("shadowsocks".equals(mode)){
                     if(i==0||i<last&&!imported&&(importedCount==0||!localExecution && !selectedStreams))
                         throw new IllegalStateException("The saved stream lost its original private or imported owner.");
@@ -447,8 +452,6 @@ final class AndroidConnectionProfileStore {
                 }else if(i==last||stream||imported||!java.util.Arrays.asList("wg","awg2-fast","awg2-strong").contains(mode)
                         ||importedCount==0&&!"wg".equals(mode)||!localExecution&&(i!=0||!List.of("wg","awg2-fast","awg2-strong").contains(mode)))
                     throw new IllegalStateException("The saved longer mixed route lost its Local execution or packet entry.");
-                if(!imported && !(externalFinal && i==0) && !java.util.Arrays.asList("","off").contains(member.getJSONObject("policy").optString("start_layer","off")))
-                    throw new IllegalStateException("The saved longer route lost its original Off layer.");
             }
         }
         if(independent&&(!("local".equals(requested)||!customEntry&&java.util.Arrays.asList("server","auto").contains(requested))

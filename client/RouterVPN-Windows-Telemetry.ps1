@@ -804,15 +804,16 @@ function TestOrderedCandidatePairedFinalDraft($S,$Value){
  }
  return $true
 }
-function TestOrderedCandidateConnectedHysteriaWGFinal($View,[int]$Position){
+function TestOrderedCandidateConnectedStreamPacketFinal($View,[int]$Position){
  if($Position -ne 1 -or -not(TestOrderedCandidatePairedFinalEnvelope $View $Position) -or
-    (ExternalComparisonValue $View 'candidate_mode') -cne 'wg'){return $false}
+    (ExternalComparisonValue $View 'candidate_mode') -cnotin @('wg','awg2-fast','awg2-strong')){return $false}
  $fields=if($View -is [Collections.IDictionary]){$View.Keys}else{$View.PSObject.Properties.Name}
  foreach($field in @('scope','origin','proof_scope','application_open','dns_open')){if($field -cin $fields){return $false}}
  $prefixes=ExternalComparisonValue $View 'prefixes'
  return $prefixes -is [array] -and $prefixes.Count -eq 2 -and
     (OrderedCandidateNumber $prefixes[0] 'position') -eq 0 -and (OrderedCandidateNumber $prefixes[1] 'position') -eq 1 -and
-    $prefixes[0].mode -cin @('wg','awg2-fast','awg2-strong') -and $prefixes[1].mode -ceq 'hysteria2'
+    $prefixes[0].mode -cin @('wg','awg2-fast','awg2-strong') -and $prefixes[1].mode -cin @('shadowsocks','hysteria2') -and
+    (ExternalComparisonValue $prefixes[1] 'measurement') -ceq 'routed-candidate-response'
 }
 # The retained connected catalog binds the original native paired source and
 # companions. Receipt envelopes reuse that source without granting preparation.
@@ -973,14 +974,14 @@ function TestOrderedCandidatePairedFinalPath($View,$Choice,$Path,[int]$Position,
  $fields=if($Choice -is [Collections.IDictionary]){$Choice.Keys}else{$Choice.PSObject.Properties.Name}
  if('draft_action' -cin $fields -or 'draft_path' -cin $fields -or
     ('proposal_action' -cin $fields -and $Choice.proposal_action -cne 'save-final-profile')){return $false}
- $hysteria=$Connected -and (TestOrderedCandidateConnectedHysteriaWGFinal $View $Position)
+ $streamMiddle=$Connected -and (TestOrderedCandidateConnectedStreamPacketFinal $View $Position)
  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i -lt $Path.Count;$i++){
   $node=$Path[$i];$keys=if($node -is [Collections.IDictionary]){$node.Keys}else{$node.PSObject.Properties.Name}
   if(@($keys).Count -ne 2 -or 'id' -cnotin $keys -or 'mode' -cnotin $keys -or $node.mode -isnot [string] -or $node.id -ceq $View.original_final.id -or $node.id -isnot [string] -or $node.id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or -not $ids.Add($node.id)){return $false}
   if($i -eq $Position+1){if($node.id -cne $id -or $node.mode -cne $View.candidate_mode){return $false};continue}
   $prefix=$prefixes[$i]
-  if((OrderedCandidateNumber $prefix 'position') -ne $i -or ($prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -and -not($hysteria -and $i -eq 1) -and -not $pairedHysteria) -or
+  if((OrderedCandidateNumber $prefix 'position') -ne $i -or ($prefix.mode -cnotin @('wg','awg2-fast','awg2-strong') -and -not($streamMiddle -and $i -eq 1) -and -not $pairedHysteria) -or
      $node.id -cne $prefix.id -or $node.mode -cne $prefix.mode){return $false}
  }
  return $true
@@ -1552,7 +1553,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
   }
   $position=ExternalComparisonValue $Value 'prefix_position'
   if(($position -isnot [int] -and $position -isnot [long]) -or $position -lt 0 -or $position -ge 95 -or
-     ($position -ne 0 -and -not(TestOrderedCandidateConnectedHysteriaWGFinal $Value ([int]$position)) -and
+     ($position -ne 0 -and -not(TestOrderedCandidateConnectedStreamPacketFinal $Value ([int]$position)) -and
       -not(TestOrderedCandidateConnectedPairedHysteriaFinal $Value ([int]$position)) -and
       -not(TestOrderedCandidateConnectedPairedSSCatalog $S $Value ([int]$position)))){
    throw 'Initial candidate discovery changed its captured prefix.'

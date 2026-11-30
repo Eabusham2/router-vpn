@@ -14,20 +14,34 @@ if [[ -n $RESULT_FILE ]]; then
   python3 "$SCRIPT_DIR/all-result.py" prepare "$ROOT" "$RESULT_FILE"
 fi
 
-if [[ $BASE == auto ]]; then
-  BASE=$(python3 - "$ROOT/routers.json" "$PROFILE_ID" <<'PY'
+base_order=${HOMEVPN_ALL_BASE_ORDER:-}
+if [[ -z $base_order ]]; then
+  base_order=$(python3 - "$ROOT/routers.json" "$PROFILE_ID" "$BASE" <<'PY'
 import json,sys
-try: x=json.load(open(sys.argv[1]))
-except Exception: print('wg'); raise SystemExit
-p=next((p for p in x.get('profiles',[]) if p.get('id')==sys.argv[2]),{})
-print(str(p.get('base_tunnel') or 'wg').lower())
+try:
+    with open(sys.argv[1]) as source:
+        profiles = json.load(source)['profiles']
+except FileNotFoundError:
+    profiles = []
+profile = next((p for p in profiles if p.get('id') == sys.argv[2]), {})
+base = sys.argv[3] if sys.argv[3] != 'auto' else profile.get('base_tunnel') or 'auto'
+first = 'awg' if base.lower() in ('awg','amnezia','amneziawg','amneziawg2') else 'wg'
+second = 'wg' if first == 'awg' else 'awg'
+if not profile or base.lower() == 'auto' or profile.get('base_fallback') is True:
+    print(first, second)
+else:
+    print(first)
 PY
   )
 fi
-case "$BASE" in
-  awg|amnezia|amneziawg|amneziawg2) candidates=(max-tls-awg max-tls-wg max-quic-awg max-quic-wg) ;;
-  *) candidates=(max-tls-wg max-tls-awg max-quic-wg max-quic-awg) ;;
+case "$base_order" in
+  wg|awg|'wg awg'|'awg wg') read -ra bases <<< "$base_order" ;;
+  *) echo 'Invalid ALL base order.' >&2; exit 2 ;;
 esac
+candidates=()
+for family in tls quic; do
+  for base in "${bases[@]}"; do candidates+=("max-$family-$base"); done
+done
 
 health(){
   python3 - "$HEALTH_URL" "$TEST_SECONDS" <<'PY'

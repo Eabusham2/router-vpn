@@ -700,12 +700,17 @@ func waitDesktopOrderedLatencyDrain(launch *desktopNodeLaunch, request desktopNo
 			}
 		}
 		if !stopped {
-			raw, err := readDesktopRuntimeFileContext(ctx, launch, "node-chain-measure-result.json", 128<<10)
-			var result desktopNodeChainMeasurementResult
-			if err == nil && decodeRelayControlJSON(raw, &result) == nil && result.desktopNodeChainMeasurementRequest == request && result.Status.Request == request.Request && result.Status.Complete && result.Status.Drained {
+			result, err := readDesktopNodeChainMeasurementResult(ctx, launch)
+			if err == nil && result.desktopNodeChainMeasurementRequest == request && result.Status.Request == request.Request && result.Status.Complete && result.Status.Drained {
 				_, err = readDesktopRuntimeFileContext(ctx, launch, "node-chain-measure-request.json", 16384)
 				if errors.Is(err, os.ErrNotExist) {
-					stopped = retireDesktopNodeChainMeasurementCancel(ctx, launch, mustDesktopOrderedRequestJSON(request)) == nil
+					if retireDesktopNodeChainMeasurementCancel(ctx, launch, mustDesktopOrderedRequestJSON(request)) == nil && mobilemtu.LockContext(ctx, &launch.chain.measurementMu) == nil {
+						if launch.chain.measurementGeneration == request.Generation {
+							launch.chain.measurementLast = request.Request
+						}
+						launch.chain.measurementMu.Unlock()
+						stopped = true
+					}
 				}
 			}
 		}

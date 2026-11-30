@@ -114,10 +114,9 @@ func desktopPairedLocalStreamCandidateMembers(members []desktopNodeChainMember, 
 		desktopPairedLocalCandidateMembers(members, execution, candidate)
 }
 
-func desktopConnectedHysteriaWGFinalMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
-	return mode == "wg" && len(members) == 3 && position == 1 &&
-		mobilemultihop.NodeChainPrefixMode(members[0].Mode) && members[1].Mode == "hysteria2" && members[2].Mode == "wg" &&
-		desktopPairedLocalCandidateMembers(members, execution, candidate)
+func desktopPairedStreamPacketFinalMatches(members []desktopNodeChainMember, position int, mode string) bool {
+	return position == 1 && len(members) == 3 && members[2].Mode == mode &&
+		common.PairedHysteriaPacketFinalMultihopSelection(nodeChainSelectedReferences(members))
 }
 
 func desktopConnectedPairedHysteriaFinalMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
@@ -130,7 +129,7 @@ func desktopConnectedPairedHysteriaFinalMembers(members []desktopNodeChainMember
 // classifier grants no native or dormant measurement authority.
 func desktopConnectedResponseMembers(members []desktopNodeChainMember, execution string, position int, candidate common.RouterProfile, mode string) bool {
 	if desktopFinalResponseMembers(members, execution, position, candidate, mode) ||
-		desktopConnectedHysteriaWGFinalMembers(members, execution, position, candidate, mode) ||
+		desktopPairedStreamPacketFinalMatches(members, position, mode) && desktopPairedLocalCandidateMembers(members, execution, candidate) ||
 		desktopConnectedPairedHysteriaFinalMembers(members, execution, position, candidate, mode) {
 		return true
 	}

@@ -51,15 +51,22 @@ func measureSpeedLabOrderedHops(ctx context.Context, a *app, identity speedLabPa
 	if err != nil {
 		return nil, err
 	}
-	status, err := exchangeDesktopNodeChainMeasurement(ctx, launch, func(call context.Context) error { return validateSpeedLabIdentityContext(call, a, identity) })
-	finishHold(!errors.Is(err, errDesktopNodeChainMeasurementPending))
+	result, err := exchangeDesktopNodeChainMeasurementOperation(ctx, launch, func(call context.Context) error { return validateSpeedLabIdentityContext(call, a, identity) }, nil)
+	if result.Request != "" && errors.Is(err, errDesktopNodeChainMeasurementPending) {
+		go func() {
+			waitDesktopOrderedLatencyDrain(launch, result.desktopNodeChainMeasurementRequest)
+			finishHold(true)
+		}()
+		return nil, err
+	}
+	defer finishHold(true)
 	if err != nil {
 		return nil, err
 	}
 	if err := validateSpeedLabIdentityContext(ctx, a, identity); err != nil {
 		return nil, err
 	}
-	return desktopNodeChainMeasurementRows(status, launch.chain.selection.Nodes, 8<<20)
+	return desktopNodeChainMeasurementRows(result.Status, launch.chain.selection.Nodes, 8<<20)
 }
 
 func beginDesktopNodeChainMeasurementHold(ctx context.Context, a *app, launch *desktopNodeLaunch) (func(bool), error) {
@@ -197,13 +204,6 @@ func desktopNodeChainThroughputRows(status hopmeasure.Status, members []desktopN
 	return rows, nil
 }
 
-// Only the captured child dials the private APIs. This exchange never creates a
-// proxy, adopts another process, or reconstructs a member from mutable selection.
-func exchangeDesktopNodeChainMeasurement(parent context.Context, launch *desktopNodeLaunch, current func(context.Context) error) (hopmeasure.Status, error) {
-	result, err := exchangeDesktopNodeChainMeasurementOperation(parent, launch, current, nil)
-	return result.Status, err
-}
-
 type desktopOrderedLatencyTarget struct {
 	NodeID   string
 	Position int
@@ -327,41 +327,19 @@ func exchangeDesktopNodeChainOperation(parent context.Context, launch *desktopNo
 	chain.measurementGeneration = request.Generation
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	// Long Local throughput publishes one verified result per original member.
-	// Keep the private native publisher's 64 KiB ceiling and the relay's ordinary
-	// 8 KiB control bound for every other response.
-	resultLimit := multihoprelay.MaxControlResponseBytes
-	if target == nil && chain.policy != nil && chain.execution == nil && chain.preparation == nil &&
-		len(chain.selection.Nodes) > mobilemultihop.NodeChainMaximumNodes && chain.selection.Native != nil && chain.selection.Native.chain != nil {
-		source := chain.selection.Native.chain.chain
-		if source != nil && source == chain.policy.OriginalChain() && source.SourceSHA256() == capture.Identity.SourceSHA256 {
-			if statusLimit := source.ExtendedLocalStatusLimit(); statusLimit > 0 {
-				resultLimit = min(64<<10, len(raw)+128+statusLimit)
-			}
-		}
-	}
 	read := func(call context.Context) (*desktopNodeChainMeasurementResult, error) {
-		raw, err := readDesktopRuntimeFileContext(call, launch, "node-chain-measure-result.json", 128<<10)
+		result, err := readDesktopNodeChainMeasurementResult(call, launch)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		var result desktopNodeChainMeasurementResult
-		if decodePrivateControlJSONBounded(raw, &result, resultLimit) != nil {
-			return nil, errors.New("ordered measurement malformed result")
-		}
 		if result.Request != request.Request {
 			if result.Request == chain.measurementLast {
 				return nil, nil
 			}
 			return nil, errors.New("ordered measurement foreign result")
-		}
-		// The native mailbox retains the last completed operation until this
-		// request publishes. Its valid result may use a different operation shape.
-		if target == nil && responseSamples == 0 && !desktopNodeChainOrdinaryResultShape(raw) || responseSamples != 0 && !desktopNodeChainResponseResultShape(raw) {
-			return nil, errors.New("ordered measurement malformed result")
 		}
 		if result.desktopNodeChainMeasurementRequest != request || result.CompletedAt < started-1 || result.CompletedAt > time.Now().Add(time.Second).UnixMilli() || result.Status.Request != request.Request || !result.Status.Complete || !result.Status.Drained {
 			return nil, errors.New("ordered measurement result changed its captured owner")
@@ -372,7 +350,7 @@ func exchangeDesktopNodeChainOperation(parent context.Context, launch *desktopNo
 			}
 			return nil, nil
 		}
-		return &result, nil
+		return result, nil
 	}
 	drain := func(cause error) (desktopNodeChainMeasurementResult, error) {
 		joined, stop := context.WithTimeout(context.Background(), 7*time.Second)
@@ -387,7 +365,10 @@ func exchangeDesktopNodeChainOperation(parent context.Context, launch *desktopNo
 		for {
 			if result, err := read(joined); err == nil && result != nil {
 				chain.measurementLast = request.Request
-				return empty, errors.Join(cause, retireDesktopNodeChainMeasurementCancel(joined, launch, raw))
+				if err := retireDesktopNodeChainMeasurementCancel(joined, launch, raw); err != nil {
+					return empty, errors.Join(cause, err, errDesktopNodeChainMeasurementPending)
+				}
+				return empty, cause
 			}
 			if stopped, _ := readDesktopNodeStoppedContext(joined, launch); stopped {
 				return empty, cause
@@ -423,6 +404,28 @@ func exchangeDesktopNodeChainOperation(parent context.Context, launch *desktopNo
 		case <-ticker.C:
 		}
 	}
+}
+
+// Decode the mailbox by the operation its publisher completed. A throughput
+// receipt can still be present while the next latency request is starting.
+func readDesktopNodeChainMeasurementResult(ctx context.Context, launch *desktopNodeLaunch) (*desktopNodeChainMeasurementResult, error) {
+	nativeResultLimit := hopmeasure.OrderedThroughputMailboxLimit(len(launch.chain.selection.Nodes))
+	raw, err := readDesktopRuntimeFileContext(ctx, launch, "node-chain-measure-result.json", int64(nativeResultLimit))
+	if err != nil {
+		return nil, err
+	}
+	var result desktopNodeChainMeasurementResult
+	if err := decodePrivateControlJSONBounded(raw, &result, nativeResultLimit); err != nil {
+		return nil, errors.New("ordered measurement malformed result")
+	}
+	if result.Schema == 1 {
+		if !desktopNodeChainOrdinaryResultShape(raw) {
+			return nil, errors.New("ordered throughput result has foreign fields")
+		}
+	} else if len(raw) > multihoprelay.MaxControlResponseBytes || result.Schema != 2 && (result.Schema != 3 || !desktopNodeChainResponseResultShape(raw)) {
+		return nil, errors.New("ordered latency result has invalid size or fields")
+	}
+	return &result, nil
 }
 
 func publishDesktopNodeChainMeasurement(ctx context.Context, launch *desktopNodeLaunch, name string, raw []byte) error {

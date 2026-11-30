@@ -248,8 +248,8 @@ func (a *app) orderedCandidateCatalog(w http.ResponseWriter, r *http.Request) {
 		// or infer an active graph from a selected editor/profile description.
 		launch := identity.Ordered.launch
 		members := launch.chain.selection.Nodes
-		if len(members) == 3 && mobilemultihop.NodeChainPrefixMode(members[0].Mode) &&
-			members[1].Mode == "hysteria2" && members[2].Mode == "wg" && desktopConnectedFinalCandidateMode(launch, 1) == "wg" {
+		if len(members) == 3 && desktopPairedStreamPacketFinalMatches(members, 1, members[2].Mode) &&
+			desktopConnectedFinalCandidateMode(launch, 1) == members[2].Mode {
 			position = 1
 		} else {
 			for i := 0; i < len(members)-1; i++ {

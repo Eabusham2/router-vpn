@@ -1108,9 +1108,9 @@ func (a *app) guardDesktopOwnedNodeTemporary(request speedLabRequest, snapshot s
 	}
 	mode := strings.ToLower(strings.TrimSpace(request.Mode))
 	if logical, exists := a.logicalModeByID(mode); exists {
-		candidates := a.candidatesForLogical(logical, request.Base)
+		candidates := candidatesForLogical(logical, profile, request.Base)
 		if mode == "all" {
-			candidates = desktopNodeALLCandidates(a.preferredBase(request.Base))
+			candidates = desktopNodeALLCandidates(logicalBaseOrder(profile, request.Base, logical.Fallback))
 		}
 		if len(candidates) == 0 {
 			return errors.New("temporary Router mode has no captured native successor")

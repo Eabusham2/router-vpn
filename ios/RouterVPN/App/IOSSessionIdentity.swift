@@ -55,7 +55,7 @@ struct IOSSessionIdentity: Equatable, Sendable {
                   source["projection_kind"] == nil, source["session_id"] == nil, source["target_os"] == nil, source["restored_mtu"] == nil,
                   let nodes = source["nodes"] as? [String], (2...Self.physicalTraversalDepth).contains(nodes.count) else { throw Self.invalid() }
             if nodes.count > 8 || source["schema"] as? Int == 8 {
-                guard rawProfile == "shadowsocks", Self.extendedLocalMembers(source, nodes: nodes) else { throw Self.invalid() }
+                guard Self.extendedLocalMembers(source, nodes: nodes, finalMode: rawProfile) else { throw Self.invalid() }
                 if nodes.count > 8 { capturedRows = nodes.count }
             }
             if source["schema"] as? Int == 8 {
@@ -317,10 +317,29 @@ struct IOSSessionIdentity: Equatable, Sendable {
     // A session has the private launch record, not a profile editor or live
     // native handle. Check each original member's concrete family before
     // retaining the wider reply budget for this immutable session.
-    private static func extendedLocalMembers(_ source: [String: Any], nodes: [String], selected: Bool = false) -> Bool {
+    private static func extendedLocalMembers(_ source: [String: Any], nodes: [String], finalMode: String = "shadowsocks", selected: Bool = false) -> Bool {
         guard let schema = source["schema"] as? Int, schema == 6 || schema == 1 || schema == 8, source["kind"] as? String == "routervpn-node-chain-launch-input",
               let identities = source["identity_sources"] as? [String], identities.count == nodes.count else { return false }
         guard !selected || schema == 6 else { return false }
+        if schema == 1 {
+            var route: [IOSMultihopNodeSelection] = [], profiles: [RouterProfile] = []
+            for (index, raw) in nodes.enumerated() {
+                guard !identities[index].isEmpty,
+                      let member = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                      member["kind"] as? String == "routervpn-node-launch-input", let mode = member["mode"] as? String,
+                      let text = member["profile_json"] as? String,
+                      let profile = try? JSONDecoder().decode(RouterProfile.self, from: Data(text.utf8)),
+                      profile.nodeKind == "router-vpn", profile.external == nil,
+                      [nil, "", "off"].contains(profile.startLayer) else { return false }
+                route.append(.init(id: profile.id, mode: mode))
+                profiles.append(profile)
+            }
+            guard route.last?.mode == finalMode, Set(route.map(\.id)).count == route.count else { return false }
+            return IOSMultihopNodeSelection.extendedPairedModes(route.map(\.mode), execution: "local") ||
+                IOSMultihopNodeSelection.pairedHysteriaLocalSource(route, execution: "local", profiles: profiles) ||
+                IOSMultihopNodeSelection.pairedProxyEntryLocalSource(route, execution: "local", profiles: profiles)
+        }
+        guard finalMode == "shadowsocks" else { return false }
         if schema == 8 {
             guard (3...physicalTraversalDepth).contains(nodes.count), !identities[0].isEmpty,
                   identities.dropFirst().allSatisfy({ $0.isEmpty }) else { return false }
@@ -340,7 +359,7 @@ struct IOSSessionIdentity: Equatable, Sendable {
         for (index, text) in nodes.enumerated() {
             guard let member = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return false }
             if identities[index].isEmpty {
-                guard schema == 6, packets > 0, index < nodes.count - 1,
+                guard packets > 0, index < nodes.count - 1,
                       member["kind"] as? String == "routervpn-node-chain-imported-member" else { return false }
                 hasStream = true; hasImport = true
                 continue
@@ -356,16 +375,15 @@ struct IOSSessionIdentity: Equatable, Sendable {
                 if selected {
                     guard index >= 2, packets == 1, ["wg", "awg2-fast", "awg2-strong"].contains(entryMode ?? ""), hasImport else { return false }
                 }
-                guard schema == 6, packets > 0, let id = profile["node_proof_id"] as? String, !id.isEmpty else { return false }
+                guard packets > 0, let id = profile["node_proof_id"] as? String, !id.isEmpty else { return false }
                 hasStream = true
             } else {
-                let permitted = !selected && schema == 1 ? ["wg"] : ["wg", "awg2-fast", "awg2-strong"]
-                guard !hasStream, permitted.contains(mode) else { return false }
+                guard !hasStream, IOSMultihopNodeSelection.supportsNativePrefix(mode) else { return false }
                 if index == 0 { entryMode = mode }
                 packets += 1
             }
         }
-        return packets > 0 && (schema == 1 || hasImport) && (!selected || packets == 1)
+        return packets > 0 && hasImport && (!selected || packets == 1)
     }
 
     private static func invalid() -> NSError {

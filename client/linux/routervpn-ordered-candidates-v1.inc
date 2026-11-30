@@ -91,20 +91,21 @@ static gboolean linux_oc_paired_final_draft(JsonObject *view, JsonObject *draft,
     return TRUE;
 }
 /* Discovery only: selecting this advertised row still needs a fresh catalog. */
-static gboolean linux_oc_connected_hysteria_prefixes(JsonObject *view) {
+static gboolean linux_oc_connected_packet_stream_prefixes(JsonObject *view) {
     JsonArray *prefixes=linux_ec_array(view,"prefixes");
     if (linux_ec_member(view,"scope") || linux_ec_member(view,"origin") ||
         (linux_ec_member(view,"requested_execution") && strcmp(linux_ec_string(view,"requested_execution"),"local")) ||
         !prefixes || json_array_get_length(prefixes)!=2) return FALSE;
     JsonObject *entry=linux_oc_root(json_array_get_element(prefixes,0));
     JsonObject *middle=linux_oc_root(json_array_get_element(prefixes,1));
+    const char *mode=linux_ec_string(middle,"mode");
     return linux_ec_number(entry,"position")==0 && linux_oc_packet_mode(linux_ec_string(entry,"mode")) &&
-        linux_ec_number(middle,"position")==1 && !strcmp(linux_ec_string(middle,"mode"),"hysteria2") &&
+        linux_ec_number(middle,"position")==1 && (!strcmp(mode,"shadowsocks") || !strcmp(mode,"hysteria2")) &&
         !strcmp(linux_ec_string(middle,"measurement"),"routed-candidate-response");
 }
-static gboolean linux_oc_connected_hysteria_final(JsonObject *view, int position) {
-    return position==1 && !strcmp(linux_ec_string(view,"candidate_mode"),"wg") &&
-        linux_oc_paired_final_envelope(view,position) && linux_oc_connected_hysteria_prefixes(view);
+static gboolean linux_oc_connected_stream_packet_final(JsonObject *view, int position) {
+    return position==1 && linux_oc_packet_mode(linux_ec_string(view,"candidate_mode")) &&
+        linux_oc_paired_final_envelope(view,position) && linux_oc_connected_packet_stream_prefixes(view);
 }
 /* Descriptive rows only; selecting one still obtains a fresh native catalog. */
 static JsonArray *linux_oc_connected_paired_prefixes(JsonObject *view) {
@@ -234,8 +235,8 @@ static gboolean linux_oc_paired_final_path(JsonObject *view, JsonObject *choice,
             continue;
         }
         JsonObject *prefix=linux_oc_root(json_array_get_element(prefixes,i));
-        gboolean retained_hysteria=i==1 && !strcmp(mode,"hysteria2") && linux_oc_connected_hysteria_final(view,position);
-        if (linux_ec_number(prefix,"position")!=i || (!linux_oc_packet_mode(linux_ec_string(prefix,"mode")) && !retained_hysteria && !paired_hysteria) ||
+        gboolean retained_stream=i==1 && linux_oc_connected_stream_packet_final(view,position);
+        if (linux_ec_number(prefix,"position")!=i || (!linux_oc_packet_mode(linux_ec_string(prefix,"mode")) && !retained_stream && !paired_hysteria) ||
             strcmp(node_id,linux_ec_string(prefix,"id")) || strcmp(mode,linux_ec_string(prefix,"mode"))) return FALSE;
     }
     return TRUE;
@@ -1148,7 +1149,7 @@ static gboolean linux_oc_receive(LinuxOrderedCandidates*s,JsonObject*o,int phase
         JsonArray *choices=linux_ec_array(o,"candidates");
         if (phase!=1 || s->saved_path || s->draft || linux_ec_member(o,"scope") || linux_ec_member(o,"origin") ||
             !isfinite(position) || position<0 || position>=95 || floor(position)!=position ||
-            (position!=0 && !(position==1 && linux_oc_connected_hysteria_final(o,1)) &&
+            (position!=0 && !(position==1 && linux_oc_connected_stream_packet_final(o,1)) &&
                 !linux_oc_connected_paired_hysteria_final(o,(int)position) &&
                 !linux_oc_connected_paired_stream_catalog(o,(int)position)) ||
             !linux_oc_catalog_measurement(o,(int)position) || !linux_ec_token(linux_ec_string(o,"view_token"),64) ||
@@ -1408,7 +1409,7 @@ static gboolean linux_oc_receive(LinuxOrderedCandidates*s,JsonObject*o,int phase
             gboolean packet_response=linux_ec_member(o,"candidate_mode")&&linux_oc_packet_mode(linux_ec_string(p,"mode"))&&
                 !strcmp(linux_ec_string(p,"measurement"),append_mode?linux_ec_string(o,"measurement"):"routed-candidate-response");
             gboolean connected_prefix=!s->saved_path&&!s->draft&&
-                (linux_oc_connected_paired_prefixes(o) || (value==1&&linux_oc_connected_hysteria_prefixes(o)));
+                (linux_oc_connected_paired_prefixes(o) || (value==1&&linux_oc_connected_packet_stream_prefixes(o)));
             if(!isfinite(value)||value<0||value>=96||floor(value)!=value||(!linux_oc_prefix_measurement(p)[0]&&!packet_response&&!connected_prefix))continue;
             char*id=g_strdup_printf("%d",(int)value),*name=g_strdup_printf("After node %d · %s · %s",(int)value+1,linux_ec_string(p,"name"),linux_ec_string(p,"mode"));
             gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(s->prefix),id,name);if((int)value==s->position)gtk_combo_box_set_active_id(GTK_COMBO_BOX(s->prefix),id);g_free(id);g_free(name);

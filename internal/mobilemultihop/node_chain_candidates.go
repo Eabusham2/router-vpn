@@ -158,11 +158,12 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 	// through those imported hops or the captured imported-entry SS route.
 	// Neither admission turns an imported UDP transport into a TCP timing
 	// target or grants a dormant preparation its native owner.
+	awgFinal := (responseMode == "awg2-fast" || responseMode == "awg2-strong") && c.connectedProxyPacketFinalCandidate(position)
 	var record NodeChainCandidateInventory
 	if exactJSON([]byte(inventory), &record, NodeChainInputLimit) != nil || record.Schema != 1 ||
 		!nodeChainIdentityText(record.Revision) || len(record.Inputs) == 0 || record.ResponseMode != responseMode ||
-		record.IdentitySources != nil && (responseMode != "hysteria2" || len(record.IdentitySources) != len(record.Inputs)) ||
-		responseMode == "hysteria2" && c.connectedPairedHysteriaFinalCandidate(position) && record.IdentitySources == nil {
+		record.IdentitySources != nil && (responseMode != "hysteria2" && !awgFinal || len(record.IdentitySources) != len(record.Inputs)) ||
+		(awgFinal || responseMode == "hysteria2" && c.connectedPairedHysteriaFinalCandidate(position)) && record.IdentitySources == nil {
 		return nil, errors.New("candidate timing requires the complete original source inventory")
 	}
 	plan := &NodeChainCandidatePlan{metadataPages: &nodeChainCandidateMetadataCache{}, chain: c, multiple: multiple, inventory: inventory, revision: record.Revision, prefix: c.proofs[position]}
@@ -253,12 +254,16 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 					return nil, errors.New("packet candidate requires independent client and server keys")
 				}
 				packetKeys[source.ClientKey], packetKeys[source.ServerKey] = true, true
-				source.PacketOptions, err = c.candidatePacketOptions(position, input)
+				var identity string
+				if awgFinal {
+					identity = record.IdentitySources[i]
+				}
+				source.PacketOptions, err = c.candidatePacketOptions(position, input, identity)
 				if err != nil {
 					return nil, err
 				}
 			}
-			if record.IdentitySources != nil {
+			if record.IdentitySources != nil && responseMode == "hysteria2" {
 				prospective, err := c.candidateHysteriaFinalResponse(position, input, record.IdentitySources[i])
 				if err != nil || prospective != source {
 					return nil, errors.Join(err, nodeChainCandidatePreparationError)
@@ -269,7 +274,7 @@ func (c *NodeChain) newCandidatePlanInputs(position int, inventory string, multi
 		plan.targets = append(plan.targets, target)
 	}
 	if record.IdentitySources != nil {
-		if err := c.validateHysteriaFinalCandidateInventory(record); err != nil {
+		if err := c.validateFinalCandidateIdentities(record); err != nil {
 			return nil, err
 		}
 	}

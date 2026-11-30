@@ -315,14 +315,16 @@ function global:Get-RouterVPNOrderedFinalModes {
     if($null-eq$Profile-or[string](Get-RouterVPNOrderedValue $Profile 'node_kind' '')-cnotin@('','router-vpn')){return @()}
     $choices=@('shadowsocks')
     $retained=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='hysteria2'})
+    $packet=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='wg'})
+    $packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape $packet) -and (Test-RouterVPNOrderedHysteriaLocalPath $packet $Execution $ProfileIndex)
     if((Test-RouterVPNOrderedHysteriaLocalPath $retained $Execution $ProfileIndex) -or (Test-RouterVPNOrderedPairedProxyEntryLocalPath $retained $Execution $ProfileIndex)){
-        $packet=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='wg'})
-        if((Test-RouterVPNOrderedHysteriaPacketFinalShape $packet) -and (Test-RouterVPNOrderedHysteriaLocalPath $packet $Execution $ProfileIndex)){return @('shadowsocks','hysteria2','wg','awg2-fast','awg2-strong')}
+        if($packetFinal){return @('shadowsocks','hysteria2','wg','awg2-fast','awg2-strong')}
         return @('shadowsocks','hysteria2')
     }
     $layer=Get-RouterVPNOrderedValue $Profile 'start_layer' ''
     $imported=@($Prefixes|Where-Object{(Get-RouterVPNOrderedValue $_ 'mode')-cin@('shadowsocks','socks5','http-connect','https-connect','openvpn')}).Count-gt0
     if($Prefixes.Count -lt 8 -and $layer-is[string]-and$layer-cin@('','off','aes-256-gcm','aes-256-gcm+xor-whitening')-and-not$imported){$choices+='hysteria2'}
+    if($packetFinal){return $choices+@('wg','awg2-fast','awg2-strong')}
     if($Execution -ceq 'local' -and $Prefixes.Count -ge 1 -and $Prefixes.Count -le 7 -and
        $null -ne $ProfileIndex -and (Test-RouterVPNOrderedPairedOff $Profile)){
         foreach($prefix in $Prefixes){
@@ -395,15 +397,16 @@ function global:Test-RouterVPNOrderedHysteriaPacketFinalShape {
     param($Nodes)
     return $Nodes -is [Collections.IList] -and $Nodes.Count -eq 3 -and
         (Test-RouterVPNOrderedPrefixMode (Get-RouterVPNOrderedValue $Nodes[0] 'mode')) -and
-        (Get-RouterVPNOrderedValue $Nodes[1] 'mode') -ceq 'hysteria2' -and
+        (Get-RouterVPNOrderedValue $Nodes[1] 'mode') -cin @('shadowsocks','hysteria2') -and
         (Test-RouterVPNOrderedPrefixMode (Get-RouterVPNOrderedValue $Nodes[2] 'mode'))
 }
 
 function global:Test-RouterVPNOrderedHysteriaLocalShape {
     param($Nodes)
+    if(Test-RouterVPNOrderedHysteriaPacketFinalShape $Nodes){return $true}
     if($Nodes -isnot [Collections.IList] -or $Nodes.Count -lt 3 -or $Nodes.Count -gt (Get-RouterVPNOrderedPhysicalTraversalDepth) -or
        -not(Test-RouterVPNOrderedPrefixMode (Get-RouterVPNOrderedValue $Nodes[0] 'mode')) -or
-       ((Get-RouterVPNOrderedValue $Nodes[-1] 'mode') -cnotin @('shadowsocks','hysteria2') -and -not(Test-RouterVPNOrderedHysteriaPacketFinalShape $Nodes))){return $false}
+       (Get-RouterVPNOrderedValue $Nodes[-1] 'mode') -cnotin @('shadowsocks','hysteria2')){return $false}
     $retained=$false
     for($i=1;$i -lt $Nodes.Count-1;$i++){
         $mode=Get-RouterVPNOrderedValue $Nodes[$i] 'mode'
@@ -820,7 +823,7 @@ function global:New-RouterVPNOrderedConnectPayload {
     $firstSource=$profileIndex[[string]$nodes[0].id]
     $pairedFirst=$null-ne$firstSource-and(Get-RouterVPNOrderedValue $firstSource 'node_kind' '')-cin@('','router-vpn')-and$null-eq(Get-RouterVPNOrderedValue $firstSource 'external')
     if($pairedFirst-and(Test-RouterVPNOrderedPairedProxyEntryLocalShape $nodes)-and-not$proxyEntry){throw 'A paired Shadowsocks or Hysteria2 entry requires Local execution and paired nodes with Start Layer Off throughout.'}
-    if((Test-RouterVPNOrderedHysteriaLocalShape $nodes) -and -not $hysteria){throw 'A retained Hysteria2 route requires Local execution and paired nodes with Start Layer Off throughout.'}
+    if((Test-RouterVPNOrderedHysteriaLocalShape $nodes) -and -not $hysteria){throw 'A retained Shadowsocks or Hysteria2 route requires Local execution and paired nodes with Start Layer Off throughout.'}
     $externalFinal=$nodes[0].id -ceq $control
     if($externalFinal){
         if(-not(Test-RouterVPNOrderedExternalFinalShape $nodes $control) -or
@@ -910,7 +913,7 @@ function global:Set-RouterVPNLoadedOrderedSnapshot {
         $nodes=@(Copy-RouterVPNOrderedNodes $raw $id)
         if(-not[bool](Get-RouterVPNOrderedValue $Loaded 'multihop_enabled' $false)-or[string](Get-RouterVPNOrderedValue $Loaded 'multihop_execution')-cnotin@('local','server','auto')){throw 'The loaded ordered path has an invalid execution choice.'}
         foreach($key in @('multihop_entry_id','multihop_exit_id','multihop_entry_mode','multihop_exit_mode')){if([string](Get-RouterVPNOrderedValue $Loaded $key)){throw 'The loaded profile mixes an ordered path with another entry or exit.'}}
-        if((Test-RouterVPNOrderedHysteriaLocalShape $nodes) -and [string]$Loaded.multihop_execution -cne 'local'){throw 'A retained Hysteria2 route requires its original Local execution.'}
+        if((Test-RouterVPNOrderedHysteriaLocalShape $nodes) -and [string]$Loaded.multihop_execution -cne 'local'){throw 'A retained Shadowsocks or Hysteria2 route requires its original Local execution.'}
         if($null-eq$toggle-or$null-eq$button){throw 'This window cannot display the complete loaded ordered path.'}
         $rawTokens=Get-RouterVPNOrderedValue $Loaded 'profile_tokens';$tokens=@{}
         foreach($node in $nodes){$token=Get-RouterVPNOrderedValue $rawTokens $node.id;if($token-isnot[string]-or$token-cnotmatch'\A[0-9a-f]{64}\z'){throw 'The loaded ordered path is missing a captured node source.'};$tokens[$node.id]=$token}

@@ -97,7 +97,7 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
         "the controller rejects connected/transition mutations.");
     gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
-    gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(content), note, FALSE, FALSE, 6);
     GtkWidget *encrypted = gtk_check_button_new_with_label("Require encrypted AUTO candidates");
     GtkWidget *obfuscated = gtk_check_button_new_with_label("Require obfuscation for AUTO candidates");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(encrypted), require_encrypted);
@@ -216,14 +216,17 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
         json_generator_set_root(gen, payload_root);
         char *payload = json_generator_to_data(gen, NULL);
         Buffer saved = {0}; char *save_err = NULL;
-        if (api_request("/api/profile/settings", "POST", payload, 8000, &saved, &save_err)) {
+        gboolean accepted = api_request("/api/profile/settings", "POST", payload, 8000, &saved, &save_err);
+        if (accepted) {
             append_diag(app, "AUTO / SMART requirements and authenticated Start Layer saved for the selected Router VPN node; saved policy is not runtime proof.");
         } else {
-            append_diag(app, save_err != NULL ? save_err : "AUTO / SMART / Start Layer save failed.");
+            const char *reason = save_err != NULL ? save_err : "Could not save the selected node's settings.";
+            gtk_label_set_text(GTK_LABEL(note), reason);
+            append_diag(app, reason);
         }
         free(saved.data); g_free(save_err); g_free(payload);
         json_node_free(payload_root); g_object_unref(gen); g_object_unref(builder);
-        break;
+        if (accepted) break;
     }
     gtk_widget_destroy(dialog);
     json_node_free(root); g_free(err); free(out.data);

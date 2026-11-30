@@ -96,11 +96,12 @@ enum RouterVPNOrderedNodes {
     }
     static func pairedHysteriaPacketFinalShape(_ rows: [[String: String]]) -> Bool {
         rows.count == 3 && prefixModes.contains(rows[0]["mode"] ?? "") &&
-            rows[1]["mode"] == "hysteria2" && prefixModes.contains(rows[2]["mode"] ?? "")
+            ["shadowsocks", "hysteria2"].contains(rows[1]["mode"] ?? "") && prefixModes.contains(rows[2]["mode"] ?? "")
     }
     static func pairedHysteriaLocalShape(_ rows: [[String: String]]) -> Bool {
-        (3...physicalTraversalDepth).contains(rows.count) && prefixModes.contains(rows.first?["mode"] ?? "") &&
-            (["shadowsocks", "hysteria2"].contains(rows.last?["mode"] ?? "") || pairedHysteriaPacketFinalShape(rows)) &&
+        pairedHysteriaPacketFinalShape(rows) ||
+            (3...physicalTraversalDepth).contains(rows.count) && prefixModes.contains(rows.first?["mode"] ?? "") &&
+            ["shadowsocks", "hysteria2"].contains(rows.last?["mode"] ?? "") &&
             rows.dropFirst().dropLast().contains { $0["mode"] == "hysteria2" } &&
             rows.dropLast().allSatisfy { prefixModes.contains($0["mode"] ?? "") || ["shadowsocks", "hysteria2"].contains($0["mode"] ?? "") }
     }
@@ -437,7 +438,7 @@ enum RouterVPNOrderedNodes {
             throw issue("The ordered path or selected exit changed. Reopen its editor.")
         }
         if prefixModes.contains(rows.last?["mode"] ?? "") && !supportsPacketFinal(rows, execution: selection.execution, profiles: profiles) {
-            throw issue("A WireGuard or AWG2 final requires a paired Local packet path or exactly packet, literal Hysteria2, packet, with Start Layer Off throughout.")
+            throw issue("A WireGuard or AWG2 final requires a paired Local packet path or exactly packet, literal Shadowsocks or Hysteria2, packet, with Start Layer Off throughout.")
         }
         let externalFinal = rows.first?["id"] == selection.selectedNodeID
         if externalFinal && !externalFinalPath(rows, control: selection.selectedNodeID, profiles: profiles) {
@@ -446,7 +447,7 @@ enum RouterVPNOrderedNodes {
         let retainedHysteria = pairedHysteriaLocalPath(rows, execution: selection.execution, profiles: profiles)
         let pairedProxy = pairedProxyEntryLocalPath(rows, execution: selection.execution, profiles: profiles)
         if pairedProxyEntrySource(rows, profiles: profiles) && !pairedProxy { throw issue("A paired Shadowsocks or Hysteria2 entry requires Local execution and paired nodes with Start Layer Off throughout.") }
-        if pairedHysteriaLocalShape(rows) && !retainedHysteria { throw issue("A retained Hysteria2 route requires Local execution and paired nodes with Start Layer Off throughout.") }
+        if pairedHysteriaLocalShape(rows) && !retainedHysteria { throw issue("A retained Shadowsocks or Hysteria2 route requires Local execution and paired nodes with Start Layer Off throughout.") }
         let localImported = selection.execution == "local" && (externalFinal || localImportedPath(rows, profiles: profiles))
         let multipleImported = selection.execution != "local" && localImportedPath(rows, profiles: profiles, selectedExecution: true)
         guard rows.count <= 8 || externalFinal || localImported || multipleImported || retainedHysteria || pairedProxy || extendedPairedPath(rows, execution: selection.execution, profiles: profiles) else { throw issue("For a longer Local route, choose paired WireGuard nodes or paired WireGuard/AWG2 nodes followed by literal Shadowsocks 2022 imports. End at a paired Shadowsocks node and use Start Layer Off throughout. Longer Server or Compare routes require a single WireGuard, AWG2 Fast, or AWG2 Strong entry before the imports.") }
@@ -642,7 +643,7 @@ struct RouterVPNOrderedNodeDraft {
         }
         if RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(prefixNodes),
            !RouterVPNOrderedNodes.pairedHysteriaLocalPath(prefixNodes, execution: execution, profiles: profiles) {
-            throw RouterVPNOrderedNodes.issue("The original paired packet, literal Hysteria2, packet sources changed.")
+            throw RouterVPNOrderedNodes.issue("The original paired packet, literal Shadowsocks or Hysteria2, packet sources changed.")
         }
         var expected:[String:String]=[:]
         for id in Set(prefixes+[control]) {
@@ -805,7 +806,7 @@ struct RouterVPNOrderedNodeDraft {
             return RouterVPNOrderedNodes.prefixModes
         }
         if index == prefixes.count {
-            let packetFinal = RouterVPNOrderedNodes.supportsPacketFinal(nodes, execution: execution, profiles: capturedCatalog)
+            let packetFinal = RouterVPNOrderedNodes.supportsPacketFinal(prefixNodes + [["id":control, "mode":"wg"]], execution: execution, profiles: capturedCatalog)
             return finalModes.filter { mode in
                 RouterVPNOrderedNodes.prefixModes.contains(mode) ? packetFinal : mode == "shadowsocks" || importedIDs.isDisjoint(with: prefixes)
             }
@@ -1024,7 +1025,7 @@ struct RouterVPNOrderedNodeDraft {
         let retainedHysteria = RouterVPNOrderedNodes.pairedHysteriaLocalPath(ordered, execution: execution, profiles: capturedCatalog)
         let pairedProxy = RouterVPNOrderedNodes.pairedProxyEntryLocalPath(ordered, execution: execution, profiles: capturedCatalog)
         if RouterVPNOrderedNodes.pairedProxyEntrySource(ordered, profiles: capturedCatalog) && !pairedProxy { throw RouterVPNOrderedNodes.issue("Keep the paired Shadowsocks or Hysteria2 entry route Local and unlayered throughout.") }
-        if RouterVPNOrderedNodes.pairedHysteriaLocalShape(ordered) && !retainedHysteria { throw RouterVPNOrderedNodes.issue("Keep the retained Hysteria2 route Local, paired, and unlayered.") }
+        if RouterVPNOrderedNodes.pairedHysteriaLocalShape(ordered) && !retainedHysteria { throw RouterVPNOrderedNodes.issue("Keep the retained Shadowsocks or Hysteria2 route Local, paired, and unlayered.") }
         let localImported = execution == "local" && RouterVPNOrderedNodes.localImportedPath(ordered, profiles: capturedCatalog)
         let multipleImported = execution != "local" && RouterVPNOrderedNodes.localImportedPath(ordered, profiles: capturedCatalog, selectedExecution: true)
         guard ordered.count <= 8 || localImported || multipleImported || retainedHysteria || pairedProxy ||
@@ -1336,7 +1337,7 @@ extension ProductWindowController {
                   fromCatalog || (stored?["mode"] as? String == selection.orderedNodes.last?["mode"] && payload["mode"] as? String == selection.orderedNodes.last?["mode"]) else {
                 throw RouterVPNOrderedNodes.issue("The loaded ordered path mixes an independent entry, exit or execution.")
             }
-            if RouterVPNOrderedNodes.pairedHysteriaLocalShape(selection.orderedNodes) && selection.execution != "local" { throw RouterVPNOrderedNodes.issue("The loaded retained Hysteria2 route lost its original Local execution.") }
+            if RouterVPNOrderedNodes.pairedHysteriaLocalShape(selection.orderedNodes) && selection.execution != "local" { throw RouterVPNOrderedNodes.issue("The loaded retained Shadowsocks or Hysteria2 route lost its original Local execution.") }
             referenced.formUnion(selection.orderedNodes.compactMap { $0["id"] })
         } else if selection.multihopEnabled {
             guard !selection.entryID.isEmpty, !selection.exitID.isEmpty, selection.entryID != selection.exitID,

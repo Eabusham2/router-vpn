@@ -635,17 +635,17 @@ final class AndroidNodeChainCapture implements AutoCloseable {
                 && List.of("wg", "awg2-fast", "awg2-strong").contains(modes.get(0)) && modes.subList(1, modes.size()).stream().allMatch("shadowsocks"::equals);
     }
 
-    static boolean pairedHysteriaPacketFinalModes(List<String> modes,String execution) {
+    static boolean pairedProxyPacketFinalModes(List<String> modes,String execution) {
         return "local".equals(execution)&&modes.size()==3
                 &&NativeSingBoxController.nativeWireGuardFamily(modes.get(0))
-                &&"hysteria2".equals(modes.get(1))&&NativeSingBoxController.nativeWireGuardFamily(modes.get(2));
+                &&AndroidNodeCandidateAppendSource.proxyEntryMode(modes.get(1))&&NativeSingBoxController.nativeWireGuardFamily(modes.get(2));
     }
 
     /** Shape only. The complete native compiler and its dedicated getter own admission. */
     static boolean pairedHysteriaLocalModes(List<String> modes,String execution) {
         if(!"local".equals(execution)||modes.size()<3||modes.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH
                 ||!NativeSingBoxController.nativeWireGuardFamily(modes.get(0))
-                ||!List.of("shadowsocks","hysteria2").contains(modes.get(modes.size()-1))&&!pairedHysteriaPacketFinalModes(modes,execution))return false;
+                ||!List.of("shadowsocks","hysteria2").contains(modes.get(modes.size()-1))&&!pairedProxyPacketFinalModes(modes,execution))return false;
         boolean retained=false;
         for(int i=1;i<modes.size()-1;i++) {
             String mode=modes.get(i);
@@ -657,13 +657,13 @@ final class AndroidNodeChainCapture implements AutoCloseable {
 
     static boolean pairedHysteriaLocalSource(List<AndroidNodeStore.ChainSource> members,List<String> modes,String execution) throws Exception {
         if(members.size()!=modes.size()||!pairedHysteriaLocalModes(modes,execution))return false;
-        if(pairedHysteriaPacketFinalModes(modes,execution))AndroidNumericAddress.parse(members.get(1).profile().getString("endpoint"));
         for(AndroidNodeStore.ChainSource member:members) {
             if(member.imported)return false;
             member.requirePairedIdentity();
             Object layer=member.profile().opt("start_layer");
             if(layer!=null&&!"".equals(layer)&&!"off".equals(layer))return false;
         }
+        if(pairedProxyPacketFinalModes(modes,execution))AndroidNumericAddress.parse(members.get(1).profile().getString("endpoint"));
         return true;
     }
 

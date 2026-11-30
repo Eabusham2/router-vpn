@@ -28,6 +28,18 @@ production-approval job in the same source commit and workflow attempt. See
 
 ## Current source repairs
 
+- Complete-route desktop measurements accept the native throughput envelope,
+  retain cancellation ownership until cleanup finishes, and allow subsequent
+  live latency updates to read past the previous throughput result.
+- Mobile connection and saved-profile validation reuse the supported native
+  route families, including mixed private/imported Shadowsocks and longer
+  paired Hysteria2/Shadowsocks paths. Desktop base fallback now follows the
+  saved setting; Auto and the AWG-only Strong mode retain their intended choices.
+- Three-node Local WG/AWG routes can retain a paired Shadowsocks or Hysteria2
+  middle and a WG/AWG final. Connected AWG final candidates retain their own
+  separate standard-WG identity assets through measurement and proposal saving.
+- Linux DNS settings retain entered values and display the reason when a save
+  is rejected.
 - Removed the generated qualification framework, repeated native test compilers
   and CPU-profile machinery. Routine CI retains 19 small Go/Python test files;
   the release retains real native artifact and protection checks.
@@ -51,18 +63,18 @@ production-approval job in the same source commit and workflow attempt. See
   Fastest requires an actual successful measurement. Mobile summaries show only
   the selected resolver's measured transport, not a different resolver's RTT.
 
-## Last completed native run
+## Verified native baseline
 
-The package run for `243f01cff8fe175eb117768dcdbfc529bef78240` succeeded on
-attempt 2. It published ten client packages and nine matching ARM64 server
+The package run for `3207c1fb262fb9844eb1682a859645bcccaffed7` succeeded on
+attempt 1. It published ten client packages and nine matching ARM64 server
 images. The Linux amd64 engine transferred payloads in both directions through
-WireGuard → Hysteria2 → WireGuard. The Android emulator VPN and OS-lockdown
-checks failed on the first attempt and passed with the same APK on retry.
-Hosted macOS package launches and the unsigned iOS/iPadOS app and PacketTunnel
-build passed. Physical acceptance remains open on both platforms.
-[Release run 46345307495, attempt 2](https://github.com/Eabusham2/router-vpn/actions/runs/46345307495/attempts/2)
+WireGuard → Hysteria2 → WireGuard. The Android emulator receipt confirms selected
+DNS, ordinary-app tunnel traffic, peer-loss denial and restored connectivity.
+Hosted Windows and macOS package launches and the unsigned iOS/iPadOS app and
+PacketTunnel build passed. Physical acceptance remains separate.
+[Release run 46375620978](https://github.com/Eabusham2/router-vpn/actions/runs/46375620978)
 
-## Source changes since that run
+## Current interface behavior
 
 The native map can show the device-to-first-node leg when both coordinates are
 available, including on a single-node route. Fastest uses measured node results
@@ -94,10 +106,9 @@ distinct measurements.
 Selected-route measurement retains the complete node inventory and original Local
 or Server winner. Each private hop has its own authenticated response/transfer
 path. A missing metric has an unavailable reason, not invented zero throughput.
-The request-lifecycle repair above addresses the retained failure. The subsequent
-[`76ddda67` diagnostic run](https://github.com/Eabusham2/router-vpn/actions/runs/46338686707)
-showed all three native dials losing their request deadline, with no download or
-upload attempted; that superseded run was stopped after retaining its evidence.
+The request-lifecycle repair above addresses the original native-dial deadline
+failure. Current source checks, native encrypted traffic and packaged device
+acceptance remain distinct evidence.
 
 ## Imported and layered paths
 

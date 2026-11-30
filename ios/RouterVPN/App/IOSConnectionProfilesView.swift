@@ -667,6 +667,7 @@ private enum IOSConnectionProfileStore {
                     throw issue("Saved ordered chain policies are incomplete or mixed with a separate entry.")
                 }
                 let publicExit = IOSMultihopNodeSelection.externalExitReferences(nodes, controlID: record.nodeID, execution: record.preferences?.multihopExecution)
+                let importedEntry = IOSMultihopNodeSelection.usesLocalImportedEntry(nodes) && captures.contains { $0.nodeKind == "external" }
                 var proofs = Set<String>()
                 for position in captures.indices {
                     var capture = captures[position]
@@ -677,7 +678,7 @@ private enum IOSConnectionProfileStore {
                         capture.preferences = try validatePreferences(capture.preferences, external: true, orderedWireGuardEntry: publicExit)
                         captures[position] = capture; continue
                     }
-                    guard (!publicExit || position == 0), !(IOSMultihopNodeSelection.usesLocalImportedEntry(nodes) && position < 2), capture.nodeID == nodes[position].id, capture.nodeKind == "router-vpn",
+                    guard (!publicExit || position == 0), !(importedEntry && position < 2), capture.nodeID == nodes[position].id, capture.nodeKind == "router-vpn",
                           let proof = capture.nodeProofID, proof.range(of: "\\A[0-9a-f]{64}\\z", options: .regularExpression) != nil,
                           proofs.insert(proof).inserted, capture.externalProtocol == nil, capture.externalPublicIP == nil else {
                         throw issue("Saved ordered chain member policy has another position or paired identity.")

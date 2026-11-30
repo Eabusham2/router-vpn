@@ -169,7 +169,7 @@ func captureDesktopCandidateSourceProfiles(ctx context.Context, a *app, launch *
 	} else if scope == orderedCandidateSelectedDraftScope {
 		candidateMode = desktopSelectedPacketCandidateMode(launch, position)
 	}
-	result, err := captureDesktopCandidateSourceInventory(ctx, a, launch, profiles, revision, candidateMode, nil, nil)
+	result, err := captureDesktopCandidateSourceInventory(ctx, a, launch, position, profiles, revision, candidateMode, scope, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -183,9 +183,20 @@ func captureDesktopCandidateSourceProfiles(ctx context.Context, a *app, launch *
 	return result, nil
 }
 
+func desktopCandidateNeedsWGIdentity(launch *desktopNodeLaunch, position int, mode, scope string) bool {
+	if mode == "hysteria2" {
+		return !orderedCandidateAppendPurpose(scope) || scope == orderedCandidateAppendExecutionScope
+	}
+	// The caller already classified mode on the sealed chain. Only its live
+	// Local packet/stream prefix needs the original WG files for an AWG replacement.
+	return scope == orderedCandidateSavedCompleteScope && (mode == "awg2-fast" || mode == "awg2-strong") &&
+		launch != nil && launch.command != nil && launch.chain != nil && launch.chain.preparation == nil &&
+		launch.chain.execution == nil && launch.chain.policy != nil && desktopPairedStreamPacketFinalMatches(launch.chain.selection.Nodes, position, mode)
+}
+
 // This shared parser grants no runtime or source purpose; callers seal the
 // resulting inventory against their exact complete-route or append owner.
-func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch *desktopNodeLaunch, profiles []common.RouterProfile, revision, mode string, appendSource *mobilemultihop.NodeChainCandidateAppendSource, appendRequest *orderedCandidateAppendRequest) (*desktopNodeChainCandidateCatalog, error) {
+func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch *desktopNodeLaunch, position int, profiles []common.RouterProfile, revision, mode, scope string, appendSource *mobilemultihop.NodeChainCandidateAppendSource, appendRequest *orderedCandidateAppendRequest) (*desktopNodeChainCandidateCatalog, error) {
 	if ctx == nil || ctx.Err() != nil || a == nil || launch == nil || len(profiles) == 0 || revision == "" {
 		return nil, errors.New("candidate source inventory lost its original caller")
 	}
@@ -193,10 +204,10 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		return nil, errors.New("explicit SS response inventory requires its original append source")
 	}
 	if (appendSource == nil) != (appendRequest == nil) || appendRequest != nil &&
-		(appendRequest.validate() != nil || appendRequest.NextMode != mode || appendRequest.candidateKind() != appendSource.CandidateKind()) {
+		(appendRequest.validate() != nil || appendRequest.Purpose != scope || appendRequest.NextMode != mode || appendRequest.candidateKind() != appendSource.CandidateKind()) {
 		return nil, errors.New("append inventory lost its original captured request")
 	}
-	companionInventory := mode == "hysteria2" && (appendRequest == nil || appendRequest.Purpose == orderedCandidateAppendExecutionScope)
+	companionInventory := desktopCandidateNeedsWGIdentity(launch, position, mode, scope)
 	publicAppend := appendSource != nil && appendSource.CandidateKind() == "external"
 	if publicAppend && (mode != "shadowsocks" || appendSource.CandidateMeasurement() != hopmeasure.CandidatePublicResponseMeasurement) {
 		return nil, errors.New("imported response inventory lost its original public append purpose")
@@ -216,7 +227,7 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 	for _, p := range profiles {
 		if companionInventory {
 			if _, err := netip.ParseAddr(p.Endpoint); err != nil {
-				return nil, errors.New("Hysteria2 candidates require original literal endpoints")
+				return nil, errors.New("candidate companion identity requires an original literal endpoint")
 			}
 		}
 		if publicAppend {
@@ -307,7 +318,7 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		}
 		if companionInventory {
 			if identitySource == "" {
-				return nil, errors.New("Hysteria2 candidate lost its original paired companion assets")
+				return nil, errors.New("candidate lost its original paired WireGuard identity assets")
 			}
 			inventory.IdentitySources = append(inventory.IdentitySources, identitySource)
 		}
@@ -437,8 +448,7 @@ func combineDesktopCandidateViewSources(ctx context.Context, parts []*desktopNod
 	first := parts[0]
 	result := &desktopNodeChainCandidateCatalog{serverResponse: first.serverResponse, app: first.app, launch: first.launch, revision: first.revision, candidateMode: first.candidateMode, appendCapture: first.appendCapture, profiles: map[string]string{}}
 	inventory := mobilemultihop.NodeChainCandidateInventory{Schema: 1, Revision: first.revision, ResponseMode: first.candidateMode}
-	companionInventory := first.candidateMode == "hysteria2" && (first.appendCapture == nil ||
-		first.appendCapture.request != nil && first.appendCapture.request.Purpose == orderedCandidateAppendExecutionScope)
+	companionInventory := desktopCandidateNeedsWGIdentity(first.launch, position, first.candidateMode, scope)
 	total := 0
 	for _, part := range parts {
 		if ctx.Err() != nil || part == nil || part.app != first.app || part.launch != first.launch || part.serverResponse != first.serverResponse || part.revision != first.revision || part.candidateMode != first.candidateMode || part.appendCapture != first.appendCapture {
@@ -454,7 +464,7 @@ func combineDesktopCandidateViewSources(ctx context.Context, parts []*desktopNod
 		}
 		if companionInventory {
 			if len(source.IdentitySources) != 1 || source.IdentitySources[0] == "" {
-				return nil, errors.New("candidate view lost its original Hysteria2 companion")
+				return nil, errors.New("candidate view lost its original paired WireGuard identity")
 			}
 		} else if source.IdentitySources != nil {
 			return nil, errors.New("candidate view mixed unrelated companion sources")

@@ -850,7 +850,7 @@ func applyProfileDefaults(p *common.RouterProfile) {
 		p.DAITARateKbps = 192
 	}
 	if p.BaseTunnel == "" {
-		p.BaseTunnel = "wg"
+		p.BaseTunnel = "auto"
 	}
 	if p.DNSMode == "" {
 		p.DNSMode = "home"

@@ -331,13 +331,13 @@ struct IOSNodeChainCapture {
             }
         }
         if let packet = members.last, IOSMultihopNodeSelection.supportsNativePrefix(packet.mode) {
-            let hysteriaPacket = IOSMultihopNodeSelection.pairedHysteriaPacketFinalModes(members.map(\.mode), execution: selectionExecution) &&
+            let proxyPacket = IOSMultihopNodeSelection.pairedProxyPacketFinalModes(members.map(\.mode), execution: selectionExecution) &&
                 Int(plan.pairedHysteriaLocalNodeCount()) == members.count
             guard schema == 1, selectionExecution == "local", (2...IOSMultihopNodeSelection.maximumNodes).contains(members.count),
-                  members.allSatisfy({ (hysteriaPacket || IOSMultihopNodeSelection.supportsNativePrefix($0.mode)) && $0.profile["node_kind"] as? String == "router-vpn" &&
+                  members.allSatisfy({ (proxyPacket || IOSMultihopNodeSelection.supportsNativePrefix($0.mode)) && $0.profile["node_kind"] as? String == "router-vpn" &&
                     ($0.profile["start_layer"] == nil || ($0.profile["start_layer"] as? String).map { ["", "off"].contains($0) } == true) }),
-                  hysteriaPacket || LibboxRouterNodeChainConnectedFinalCandidateResponseMode(plan, Int32(members.count - 2)) == packet.mode else {
-                throw Self.issue("A packet final requires the original paired Local packet route, or the exact packet–Hysteria2–packet route, with Start Layer off.")
+                  proxyPacket || LibboxRouterNodeChainConnectedFinalCandidateResponseMode(plan, Int32(members.count - 2)) == packet.mode else {
+                throw Self.issue("A packet final requires the original paired Local packet route, or two packet endpoints with a paired Shadowsocks 2022 or Hysteria2 node between them. Use Start Layer Off on every node.")
             }
         }
         let pairedProxyCount = Int(plan.pairedProxyEntryLocalNodeCount())

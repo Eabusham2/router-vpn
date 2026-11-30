@@ -148,8 +148,12 @@ func (f *routerVPNExternalFiles) publish(name string, value any) error {
 	if !f.current(name) {
 		return routerVPNExternalFailure
 	}
+	limit := 64 << 10
+	if result, ok := value.(routerVPNNodeChainMeasurementResult); ok && name == "node-chain-measure-result.json" && result.Schema == 1 {
+		limit = hopmeasure.OrderedThroughputMailboxLimit(len(result.Status.Results))
+	}
 	raw, err := json.Marshal(value)
-	if err != nil || len(raw) > 64<<10 {
+	if err != nil || len(raw) > limit {
 		return routerVPNExternalFailure
 	}
 	temporary := "." + name + ".pending"

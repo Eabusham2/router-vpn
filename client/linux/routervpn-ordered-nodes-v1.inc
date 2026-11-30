@@ -129,13 +129,17 @@ static gboolean linux_ordered_extended_paired_shape_v1(JsonArray *nodes) {
     return TRUE;
 }
 
+static gboolean linux_ordered_proxy_mode_v1(const char *mode) {
+    return !g_strcmp0(mode, "shadowsocks") || !g_strcmp0(mode, "hysteria2");
+}
+
 static gboolean linux_ordered_hysteria_packet_final_shape_v1(JsonArray *nodes) {
     if (!nodes || json_array_get_length(nodes) != 3) return FALSE;
     for (guint i = 0; i < 3; i++) {
         JsonNode *row = json_array_get_element(nodes, i);
         if (!row || !JSON_NODE_HOLDS_OBJECT(row)) return FALSE;
         const char *mode = linux_ordered_string_v1(json_node_get_object(row), "mode");
-        if (i == 1 ? strcmp(mode, "hysteria2") != 0 : !linux_ordered_prefix_v1(mode)) return FALSE;
+        if (i == 1 ? !linux_ordered_proxy_mode_v1(mode) : !linux_ordered_prefix_v1(mode)) return FALSE;
     }
     return TRUE;
 }
@@ -151,18 +155,13 @@ static gboolean linux_ordered_hysteria_local_shape_v1(JsonArray *nodes) {
         if (i == 0) {
             if (!linux_ordered_prefix_v1(mode)) return FALSE;
         } else if (i + 1 == count) {
-            if (strcmp(mode, "shadowsocks") && strcmp(mode, "hysteria2") &&
-                !linux_ordered_hysteria_packet_final_shape_v1(nodes)) return FALSE;
+            if (!linux_ordered_proxy_mode_v1(mode)) return linux_ordered_hysteria_packet_final_shape_v1(nodes);
         } else {
             if (!linux_ordered_prefix_v1(mode) && strcmp(mode, "shadowsocks") && strcmp(mode, "hysteria2")) return FALSE;
             retained = retained || !strcmp(mode, "hysteria2");
         }
     }
     return retained;
-}
-
-static gboolean linux_ordered_proxy_mode_v1(const char *mode) {
-    return !g_strcmp0(mode, "shadowsocks") || !g_strcmp0(mode, "hysteria2");
 }
 
 static gboolean linux_ordered_paired_proxy_entry_shape_v1(JsonArray *nodes) {
@@ -334,10 +333,10 @@ static gboolean linux_ordered_hysteria_local_path_v1(const LinuxOrderedSelection
     if (!selection || g_strcmp0(selection->execution, "local") || !linux_ordered_hysteria_local_shape_v1(selection->nodes)) return FALSE;
     gboolean packet_final = linux_ordered_hysteria_packet_final_shape_v1(selection->nodes);
     for (guint i = 0; i < json_array_get_length(selection->nodes); i++) {
-        const char *id = linux_ordered_string_v1(json_array_get_object_element(selection->nodes, i), "id");
-        JsonObject *profile = external_source_profile_v24(catalog, id);
+        JsonObject *row = json_array_get_object_element(selection->nodes, i);
+        JsonObject *profile = external_source_profile_v24(catalog, linux_ordered_string_v1(row, "id"));
         if (!linux_ordered_paired_off_v1(profile) ||
-            (packet_final && i == 1 && !linux_ordered_paired_proxy_member_v1(profile, "hysteria2"))) return FALSE;
+            (packet_final && i == 1 && !linux_ordered_paired_proxy_member_v1(profile, linux_ordered_string_v1(row, "mode")))) return FALSE;
     }
     return TRUE;
 }

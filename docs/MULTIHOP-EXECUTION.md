@@ -32,7 +32,9 @@ router-vpn-agent compile-server-node-chain-prefix-plan < private-plan.json > pri
 
 Measure the saved or currently selected route to obtain results for its original ordered nodes. Each private node uses its own authenticated response and transfer lane. A public imported entry uses its own entry-routed HTTPS measurement. Results distinguish a missing transfer measurement from zero throughput. Durable node statistics require fifty valid samples. Live telemetry and a throughput transfer have separate meanings.
 
-The first Local WG → Hysteria2 → WG complete-route measurement exposed a deadline loss between Go's HTTP client and the private dialer. The request now gives the native dialer its original deadline and cancellation signal. A late connection is closed and a retired owner cannot publish a result. The focused regression covers the HTTP call through the actual measurement service. The corrected complete route still needs same-source native traffic evidence. [Current results](CURRENT-STATUS.md)
+The native release check exercises the shared measurement service through WG → Hysteria2 → WG and WG → Shadowsocks 2022 → WG. Each hop requires its own authenticated responses and an 8 MiB upload and download. Private dials retain the original request deadline and cancellation; late retirement retains ownership until cleanup finishes. The desktop mailbox accepts the original complete result before a subsequent latency operation. [Current results](CURRENT-STATUS.md)
+
+Three-node paired Local routes also support WG/AWG → Shadowsocks 2022 or Hysteria2 → WG/AWG. A connected final-node replacement keeps the same selected packet mode. AWG Fast and Strong candidates carry their own independently paired standard-WG identity assets; missing, swapped or shared companions are rejected. This connected replacement does not grant a temporary or Server/Compare candidate owner.
 
 <a id="section-desktop-imported-router-path"></a>
 <a id="section-mobile-imported-router-path"></a>

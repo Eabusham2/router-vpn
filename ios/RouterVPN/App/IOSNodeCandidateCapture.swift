@@ -58,7 +58,8 @@ import Libbox
         guard !connectedStream || !selectedResponse && !preparedResponse else { throw issue() }
         guard !selectedResponse || (!preparedResponse && (!pairedFinalResponse || selectedPacket != nil)) else { throw issue() }
         let candidateMode = proofs[prefixPosition].candidate_mode ?? "shadowsocks"
-        let companionInventory = candidateMode == "hysteria2" && (!appendResponse || ["server", "auto"].contains(appendExecution))
+        let companionInventory = candidateMode == "hysteria2" && (!appendResponse || ["server", "auto"].contains(appendExecution)) ||
+            !appendResponse && !selectedResponse && !preparedResponse && proofs[prefixPosition].needsConnectedFinalIdentity(in: proofs)
         let packetResponse = proofs[prefixPosition].packetSuccessorResponse(in: proofs)
         if let selectedPacket, let selectedWinner {
             guard selectedResponse, !preparedResponse, !appendResponse, packetResponse,
@@ -116,7 +117,7 @@ import Libbox
                     var identitySource = ""
                     if let appendSource { guard profile["node_kind"] as? String == appendSource.nextKind else { throw issue() } }
                     if companionInventory {
-                        guard IOSImportedShadowsocksSource.literal(profile["endpoint"] as? String ?? "") else { throw issue() }
+                        if candidateMode == "hysteria2", !IOSImportedShadowsocksSource.literal(profile["endpoint"] as? String ?? "") { throw issue() }
                         guard let identity = files["wg"], !identity.isEmpty else { throw issue() }
                         let original = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
                         guard original.count <= 16 * 1024 * 1024 else { throw issue() }
