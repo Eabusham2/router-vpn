@@ -185,9 +185,15 @@ jobs:
           - {arch: arm64, runner: windows-11-arm}
     runs-on: ${{ matrix.runner }}
     steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
       - uses: actions/download-artifact@v4
         with: {name: RouterVPN-generic-release-candidate, path: artifacts}
-      - name: Launch installed and relocated Portable packages
+      - name: Connect, lose the peer and restore installed and relocated Portable packages
         shell: pwsh
         env: {ARCH: '${{ matrix.arch }}'}
         run: |
@@ -213,7 +219,17 @@ jobs:
               & pwsh -NoProfile -File (Join-Path $product 'client/test-windows-wfp.ps1') -SourceRoot $root
               if ($LASTEXITCODE -ne 0) { throw 'Packaged WFP enforcement failed' }
             }
+            $connectionFamily = $family.ToLowerInvariant()
+            python deploy/build-native-runtime.py --desktop-connect --family $connectionFamily --package $root --evidence (Join-Path $env:RUNNER_TEMP "routervpn-connect-$connectionFamily")
+            if ($LASTEXITCODE -ne 0) { throw "$family packaged VPN connection check failed" }
           }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RouterVPN-Windows-connect-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/routervpn-connect-*/desktop-connect-qualification.json
+          if-no-files-found: warn
+          retention-days: 7
 
   android:
     needs: source-snapshot
@@ -436,7 +452,7 @@ jobs:
       - uses: actions/setup-go@v5
         with: {go-version: '1.26.3', cache: false}
       - name: Install GTK build and runtime dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libcurl4-openssl-dev libjson-glib-dev pkg-config file xvfb xauth binutils python3 nftables iproute2 passwd util-linux libc-bin pkexec polkitd systemd
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libcurl4-openssl-dev libjson-glib-dev libpam0g-dev pkg-config file xvfb xauth binutils python3 nftables iproute2 wireguard-tools dnsmasq-base openssl kbd tcpdump passwd util-linux libc-bin pkexec polkitd systemd
       - uses: actions/download-artifact@v4
         with:
           pattern: RouterVPN-native-runtime-linux-${{ matrix.arch }}-${{ github.sha }}
@@ -457,6 +473,24 @@ jobs:
       - name: Verify native route-loss protection
         if: matrix.arch == 'amd64'
         run: sudo env ROUTERVPN_NATIVE_KILLSWITCH=1 python3 modes/test_kill_switch.py
+      - name: Verify installed recursive measurements and VPN
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 20
+        run: python3 deploy/verify-linux-smart.py --ordered-ci-archive dist/linux-native/RouterVPN-linux-amd64.tar.gz "$RUNNER_TEMP/routervpn-installed-ordered"
+      - name: Verify Rosenpass and Naive application traffic
+        if: matrix.arch == 'amd64'
+        timeout-minutes: 25
+        run: python3 deploy/verify-linux-smart.py --protocol-smoke-archive dist/linux-native/RouterVPN-linux-amd64.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.arch == 'amd64'
+        with:
+          name: RouterVPN-Linux-connection-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/routervpn-installed-ordered/ordered-result.json
+            ${{ runner.temp }}/routervpn-installed-ordered/ordered-topology-result.json
+            ${{ runner.temp }}/routervpn-installed-ordered/original-case-owner.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: RouterVPN-Linux-${{ matrix.arch }}-release-candidate

@@ -408,16 +408,37 @@ func (d *candidatePacketDialer) DialContext(ctx context.Context, network string,
 	d.opening.Add(1)
 	d.mu.Unlock()
 	defer d.opening.Done()
-	raw, err := d.request.dial(ctx)
+	// Protocol workers may open the carrier with their own context. Preserve
+	// its values and deadline and let endpoint retirement interrupt this dial.
+	var call context.Context
+	var cancel context.CancelFunc
+	if deadline, ok := d.ctx.Deadline(); ok {
+		call, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		call, cancel = context.WithCancel(ctx)
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(d.ctx, func() {
+		cancel()
+		close(done)
+	})
+	finish := func() {
+		cancel()
+		if !stop() {
+			<-done
+		}
+	}
+	raw, err := d.request.dial(call)
 	if raw == nil {
+		finish()
 		return nil, errors.Join(err, errCandidateHysteria2)
 	}
-	socket := &candidatePacketSocket{Conn: raw, ctx: d.ctx}
+	socket := &candidatePacketSocket{Conn: raw, ctx: d.ctx, finish: finish}
 	d.mu.Lock()
 	d.sockets = append(d.sockets, socket)
 	closing := d.closing
 	d.mu.Unlock()
-	if err != nil || closing || ctx.Err() != nil || d.ctx.Err() != nil {
+	if err != nil || closing || call.Err() != nil || d.ctx.Err() != nil {
 		_ = socket.Close()
 		return nil, errCandidateHysteria2
 	}
@@ -455,6 +476,7 @@ func (d *candidatePacketDialer) join() error {
 type candidatePacketSocket struct {
 	net.Conn
 	ctx     context.Context
+	finish  func()
 	mu      sync.Mutex
 	closing bool
 	io      sync.WaitGroup
@@ -511,6 +533,9 @@ func (s *candidatePacketSocket) Close() error {
 		s.mu.Lock()
 		s.closing = true
 		s.mu.Unlock()
+		if s.finish != nil {
+			s.finish()
+		}
 		s.err = s.Conn.Close()
 		s.io.Wait()
 		if common.SocketClosedOnly(s.err, false) {

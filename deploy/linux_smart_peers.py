@@ -30,10 +30,18 @@ def output(args, *, data=None):
     return subprocess.run(args, input=data, stdout=subprocess.PIPE, check=True).stdout
 
 
-def prepare_reference_tools(directory):
-    """Run on the host before entering the qualification namespaces."""
+def prepare_reference_agent(directory):
     target = Path(directory).resolve() / 'reference-tools'
     target.mkdir(mode=0o700)
+    agent = target/'router-agent'
+    subprocess.run(['go', 'build', '-buildvcs=false', '-mod=readonly', '-o', agent, './cmd/router-agent'], cwd=ROOT, check=True)
+    return agent
+
+
+def prepare_reference_tools(directory):
+    """Run on the host before entering the qualification namespaces."""
+    agent = prepare_reference_agent(directory)
+    target = agent.parent
     # This is the same upstream binary copied into the shipping Rosenpass peer.
     source = (ROOT/'server/rosenpass/Dockerfile').read_text().splitlines()[0].split()
     if source[:1] != ['FROM'] or source[2:] != ['AS', 'rosenpass']:
@@ -44,9 +52,8 @@ def prepare_reference_tools(directory):
     finally:
         subprocess.run(['docker', 'rm', container], stdout=subprocess.DEVNULL, check=True)
     subprocess.run([target/'rosenpass', '--version'], check=True)
-    subprocess.run(['go', 'build', '-buildvcs=false', '-mod=readonly', '-o', target/'router-agent', './cmd/router-agent'], cwd=ROOT, check=True)
     return {'ROUTERVPN_QUALIFICATION_ROSENPASS': str(target/'rosenpass'),
-            'ROUTERVPN_QUALIFICATION_ROUTER_AGENT': str(target/'router-agent')}
+            'ROUTERVPN_QUALIFICATION_ROUTER_AGENT': str(agent)}
 
 
 def http_header_summary(data):

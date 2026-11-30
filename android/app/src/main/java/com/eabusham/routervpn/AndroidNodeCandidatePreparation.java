@@ -29,6 +29,7 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
     }
     private static AndroidNodeCandidatePreparation active;
     private Runnable afterReviewRelease;
+    private boolean reviewReleased;
     private final Context context;
     private final AndroidNodeChainRuntime runtime;
     private final AndroidNodeStore.ChainCapture source;
@@ -104,7 +105,11 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
     static synchronized boolean busy(){return active!=null&&!active.retired;}
     static synchronized AndroidNodeCandidatePreparation retained(){return active;}
     static synchronized boolean testingHome(String home){return active!=null&&!active.retired&&active.homeSession.equals(home);}
-    static synchronized boolean cancelActive(){if(active==null)return false;active.cancelFromUser();return true;}
+    static boolean cancelActive(){
+        AndroidNodeCandidatePreparation original=retained();
+        if(original==null)return false;
+        original.cancelFromUser();return true;
+    }
     static boolean packetPrefix(AndroidNodeStore.ChainCapture source,int prefix){
         if(source==null||!"local".equals(source.execution)||prefix<0)return false;
         if(source.appendDraft())return prefix==source.modes.size()-1&&AndroidNodeCandidateAppendSource.supportsNext(source.appendKind,source.appendMode);
@@ -122,7 +127,10 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
     }
     void detach(Callback callback){synchronized(this){if(observer==callback){observer=null;observerVersion++;}}}
     synchronized boolean observes(Callback callback){return observer==callback;}
-    void cancelFromUser(){userCancelled=true;cancel();}
+    void cancelFromUser(){
+        synchronized(this){userCancelled=true;afterReviewRelease=null;}
+        cancel();
+    }
     void start() {
         synchronized(this){
             if(started||stopRequested||temporary==null)throw new IllegalStateException("The captured temporary permission owner is unavailable.");
@@ -160,29 +168,8 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
                 public void completed(AndroidNodeCandidateMeasurement owner,List<AndroidNodeCandidateResult> results)throws Exception {
                     requireCurrent();List<Choice> captured=new ArrayList<>();
                     for(AndroidNodeCandidateResult result:results){
-                        requireCurrent();owner.requireResult(result);
-                        Choice choice;
-                        try {
-                            choice=new Choice(result,AndroidNodeCandidateProfile.captureTemporary(owner,result,AndroidNodeCandidatePreparation.this::requireSavedResultCurrent));
-                        } catch(AndroidNodeCandidateProfile.ProposalUnavailable unavailable) {
-                            // Only a precise complete-path incompatibility is a
-                            // row-level Save reason. A stale owner is still fatal.
-                            requireCurrent();owner.requireResult(result);
-                            choice=new Choice(result,unavailable);
-                        }
-                        try {
-                            choice.draftInsertion=AndroidNodeCandidateProfile.captureDraftInsertion(owner,result,
-                                    AndroidNodeCandidatePreparation.this::requireSavedResultCurrent,choice.profile);
-                        } catch (AndroidNodeCandidateProfile.ProposalUnavailable unavailable) {
-                            choice.draftReason=unavailable.getMessage();
-                        } catch (Exception insertionFailure) {
-                            if (choice.profile == null) throw insertionFailure;
-                            // The longer insertion has its own compiler limits. The
-                            // separately compiled named replacement remains usable
-                            // only while its original result and sources stay live.
-                            choice.draftReason="The complete inserted route could not be compiled from these sources.";
-                        }
-                        requireCurrent();owner.requireResult(result);captured.add(choice);
+                        try { captured.add(captureChoice(owner,result)); }
+                        catch(AndroidNodeCandidateMeasurement.ReceiptExpired expired) { /* Other candidates retain their own deadlines. */ }
                     }
                     requireCurrent();choices=Collections.unmodifiableList(captured);batchDone=true;
                 }
@@ -190,6 +177,31 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
             });
             if(stopRequested)measurement.cancel();
         } finally {startingMeasurement=false;}
+    }
+    private Choice captureChoice(AndroidNodeCandidateMeasurement owner,AndroidNodeCandidateResult result)throws Exception {
+        requireCurrent();owner.requireResult(result);
+        Choice choice;
+        try {
+            choice=new Choice(result,AndroidNodeCandidateProfile.captureTemporary(owner,result,this::requireSavedResultCurrent));
+        } catch(AndroidNodeCandidateProfile.ProposalUnavailable unavailable) {
+            // Only a precise complete-path incompatibility is a
+            // row-level Save reason. A stale owner is still fatal.
+            requireCurrent();owner.requireResult(result);
+            choice=new Choice(result,unavailable);
+        }
+        try {
+            choice.draftInsertion=AndroidNodeCandidateProfile.captureDraftInsertion(owner,result,
+                    this::requireSavedResultCurrent,choice.profile);
+        } catch (AndroidNodeCandidateProfile.ProposalUnavailable unavailable) {
+            choice.draftReason=unavailable.getMessage();
+        } catch (Exception insertionFailure) {
+            if (choice.profile == null) throw insertionFailure;
+            // The longer insertion has its own compiler limits. The
+            // separately compiled named replacement remains usable
+            // only while its original result and sources stay live.
+            choice.draftReason="The complete inserted route could not be compiled from these sources.";
+        }
+        requireCurrent();owner.requireResult(result);return choice;
     }
     private void watch() {
         try {
@@ -224,7 +236,7 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
                 if(resultHome.connected||!resultHome.sessionId.isEmpty()||!"off".equals(resultHome.phase)
                         ||resultHome.pathGeneration!=idle.pathGeneration+2)
                     throw new IllegalStateException("The temporary graph did not return to its exact expected idle Home epoch.");
-                for(Choice choice:choices)requireSavedResultCurrent(choice.result);
+                if(!choices.isEmpty())refreshReviewChoices();
             }
         } catch(Throwable invalid){failure=invalid;choices=Collections.emptyList();}
         terminalCompletionReady=choices.isEmpty()||userCancelled;
@@ -232,8 +244,13 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
         // Keep the captured network observer alive while the explicitly shown
         // result can authorize a future profile. A change-away/back retires it.
         while(!userCancelled&&!choices.isEmpty()){
-            try{for(Choice choice:choices)requireSavedResultCurrent(choice.result);}
-            catch(Throwable expired){failure=expired;choices=Collections.emptyList();terminalCompletionReady=true;deliverCompletion(-1);break;}
+            try{
+                if(refreshReviewChoices()){
+                    terminalCompletionReady=choices.isEmpty();
+                    delivered=deliverCompletion(-1);
+                }
+            }
+            catch(Throwable invalid){failure=invalid;choices=Collections.emptyList();terminalCompletionReady=true;deliverCompletion(-1);break;}
             delivered=deliverCompletion(delivered);
             pause();
         }
@@ -243,24 +260,28 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
         releaseReview();
     }
 
-    boolean finishDraftReview(Callback attached, Runnable continuation) {
-        synchronized(AndroidNodeCandidatePreparation.class) {
-            if(active!=this || !retired || userCancelled || !observes(attached) || afterReviewRelease!=null)return false;
-            afterReviewRelease=continuation;
-            userCancelled=true;
-        }
+    synchronized boolean finishDraftReview(Callback attached, java.util.concurrent.Callable<Runnable> choose)throws Exception {
+        if(reviewReleased || !retired || userCancelled || attached==null || observer!=attached || afterReviewRelease!=null)return false;
+        // Editing advances the draft revision. Its observer may immediately
+        // retire, so install the continuation before that retirement can finish.
+        afterReviewRelease=choose.call();
+        userCancelled=true;
         return true;
     }
 
     private void releaseReview() {
         Runnable continuation;
+        synchronized(this) {
+            if(reviewReleased)return;
+            reviewReleased=true;
+            continuation=afterReviewRelease;
+            afterReviewRelease=null;
+            observer=null;
+        }
         synchronized(AndroidNodeCandidatePreparation.class) {
             if(active!=this)return;
             active=null;
-            continuation=afterReviewRelease;
-            afterReviewRelease=null;
         }
-        observer=null;
         if(continuation!=null)continuation.run();
     }
 
@@ -270,16 +291,33 @@ final class AndroidNodeCandidatePreparation implements AndroidNodeChainRuntime.T
         if(version!=delivered&&callback!=null)try{callback.finished(choices,failure);}catch(Throwable ignored){}
         return version;
     }
-    void requireSavedResultCurrent(AndroidNodeCandidateResult result)throws Exception {
-        if(!retired||userCancelled||failure!=null||!batchDone||measurement==null||!measurement.joined()||resultHome==null
-                ||!result.current(System.currentTimeMillis()))throw new IllegalStateException("Retest this completed original candidate before saving.");
-        boolean found=false;for(Choice choice:choices)if(choice.result==result)found=true;
-        if(!found)throw new IllegalStateException("This result does not belong to the original completed candidate batch.");
+    private void requireReviewCurrent()throws Exception {
+        if(!retired||userCancelled||failure!=null||!batchDone||measurement==null||!measurement.joined()||resultHome==null)
+            throw new IllegalStateException("Retest this completed original candidate before saving.");
         requireSavedInputs();catalog.requireSavedSourcesCurrent();network.requireCurrent();
-        if(source.appendExecutionDraft())result.requireAppendExecution(capturedPrefix,false);
         AndroidHomeStateStore.Snapshot now=AndroidHomeStateStore.snapshot(context);
         if(runtime.isActiveOrTransitioning()||!sameIdle(now,resultHome)||AndroidHomeStateStore.emergencyDisconnectPending(context))
             throw new IllegalStateException("A newer connection or Home epoch retired the completed candidate batch.");
+    }
+    private boolean refreshReviewChoices()throws Exception {
+        requireReviewCurrent();
+        long now=System.currentTimeMillis();
+        List<Choice> fresh=new ArrayList<>();
+        for(Choice choice:choices){
+            if(!choice.result.current(now))continue;
+            if(source.appendExecutionDraft())choice.result.requireAppendExecution(capturedPrefix,false);
+            fresh.add(choice);
+        }
+        if(fresh.size()==choices.size())return false;
+        choices=Collections.unmodifiableList(fresh);
+        return true;
+    }
+    void requireSavedResultCurrent(AndroidNodeCandidateResult result)throws Exception {
+        requireReviewCurrent();
+        boolean found=false;for(Choice choice:choices)if(choice.result==result)found=true;
+        if(!found)throw new IllegalStateException("This result does not belong to the original completed candidate batch.");
+        if(source.appendExecutionDraft())result.requireAppendExecution(capturedPrefix,false);
+        if(!result.current(System.currentTimeMillis()))throw new IllegalStateException("Retest this expired candidate before saving.");
     }
     private static boolean sameIdle(AndroidHomeStateStore.Snapshot a,AndroidHomeStateStore.Snapshot b) {
         return !a.connected&&!b.connected&&a.pathGeneration==b.pathGeneration

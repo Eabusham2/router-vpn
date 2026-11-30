@@ -144,8 +144,12 @@ func preparedCandidateAdoptableLocked(owner *viaEntryOwner, q orderedCandidateSa
 		job.preparation.runtime == nil || job.preparation.runtime.catalog == nil {
 		return false
 	}
+	return job.hasCurrentResult(q.CandidateID, now)
+}
+
+func (job *orderedCandidatePreparedJob) hasCurrentResult(id string, now time.Time) bool {
 	for _, result := range job.results {
-		if result.CandidateID == q.CandidateID && len(result.Results) == 1 && result.Results[0].Ready && validateOrderedCandidatePreparedStatus(job.preparation, q.CandidateID, result, now) == nil {
+		if result.CandidateID == id && len(result.Results) == 1 && result.Results[0].Ready && validateOrderedCandidatePreparedStatus(job.preparation, id, result, now) == nil {
 			return true
 		}
 	}
@@ -407,7 +411,7 @@ func (a *app) saveOrderedCandidatePreparedProfile(w http.ResponseWriter, request
 			return
 		}
 		valid := control.owner == owner && !owner.cancelled && owner.drained && job.nativeDown &&
-			time.Now().Before(job.expires) && p.draftDeliveryCurrentLocked() && a.profiles.SelectedID == profile.ID &&
+			p.draftDeliveryCurrentLocked() && a.profiles.SelectedID == profile.ID &&
 			a.validateDesktopProfileExpectationsLocked(desktopProfileExpectations{
 				ExpectedSelectedNodeID: &profile.ID, ExpectedProfileTokens: tokens}, nodeChainIDsForDraft(nodes), true) == nil
 		response := orderedCandidatePreparedResponseLocked(owner, time.Now())
@@ -425,6 +429,10 @@ func (a *app) saveOrderedCandidatePreparedProfile(w http.ResponseWriter, request
 			compiled.validate(ctx, profile, profiles)); err != nil {
 			p.invalidate()
 			http.Error(w, "the original linked files changed before draft delivery", 409)
+			return
+		}
+		if !job.hasCurrentResult(q.CandidateID, time.Now()) {
+			http.Error(w, "the selected candidate receipt expired or changed before draft delivery", 409)
 			return
 		}
 		response["chosen"], response["candidate_id"], response["proposed_path"] = true, q.CandidateID, nodes
@@ -661,7 +669,7 @@ func (a *app) chooseOrderedCandidateAppend(w http.ResponseWriter, request *http.
 	}
 	defer release()
 	valid = control.owner == owner && !owner.cancelled && owner.drained && job.nativeDown &&
-		time.Now().Before(job.expires) && p.draftDeliveryCurrentLocked() && a.profiles.SelectedID == deviceID &&
+		p.draftDeliveryCurrentLocked() && a.profiles.SelectedID == deviceID &&
 		a.validateDesktopProfileExpectationsLocked(p.request.append.desktopProfileExpectations, p.request.append.requiredIDs(), true) == nil
 	device, found := a.profileByIDLocked(deviceID)
 	valid = valid && found && publicProfileToken(device) == deviceToken
@@ -676,6 +684,10 @@ func (a *app) chooseOrderedCandidateAppend(w http.ResponseWriter, request *http.
 	if err := errors.Join(p.savedInventoryFilesCurrent(ctx), validateDesktopCandidateSavedSelection(ctx, p.selection, a.profiles.Profiles)); err != nil {
 		p.invalidate()
 		http.Error(w, "append linked source changed before delivery", 409)
+		return
+	}
+	if !job.hasCurrentResult(q.CandidateID, time.Now()) {
+		http.Error(w, "the selected candidate receipt expired or changed before append delivery", 409)
 		return
 	}
 	response := orderedCandidatePreparedResponseLocked(owner, time.Now())

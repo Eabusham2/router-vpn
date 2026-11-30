@@ -380,13 +380,13 @@ func (p *orderedCandidatePreparation) measureRuntime(ctx context.Context, r *ord
 	return r.current(ctx)
 }
 
-// Review expiry uses the measured receipts' original finite deadline. It does
-// not refresh a native receipt or extend the worker's request budget.
+// The observer can retire when the last receipt expires. Each choice still
+// has to pass its own native receipt deadline at adoption.
 func orderedCandidateResultExpiry(results []hopmeasure.CandidateStatus) time.Time {
 	var expiry time.Time
 	for _, result := range results {
 		at := time.UnixMilli(result.ExpiresAt)
-		if expiry.IsZero() || at.Before(expiry) {
+		if at.After(expiry) {
 			expiry = at
 		}
 	}

@@ -171,13 +171,17 @@ final class AndroidNodeCandidateMeasurement {
     private final java.util.concurrent.CountDownLatch joined=new java.util.concurrent.CountDownLatch(1);
     private volatile Throwable completionFailure;
     private volatile List<AndroidNodeCandidateResult> admitted=java.util.Collections.emptyList();
+    static final class ReceiptExpired extends IllegalStateException {
+        ReceiptExpired(){super("Retest this expired candidate before saving.");}
+    }
     synchronized void requireResult(AndroidNodeCandidateResult result)throws Exception {
-        if(cancelled||nativeOwner==null||!admitted.contains(result)||!result.current(System.currentTimeMillis()))throw new IllegalStateException("Retest this candidate before saving its next connection.");
+        if(cancelled||nativeOwner==null||!admitted.contains(result))throw new IllegalStateException("Retest this candidate before saving its next connection.");
         requireMetadata();
         if(catalog.originalSource.appendExecutionDraft())result.requireAppendExecution(catalog.session.candidatePrefix,true);
         JSONObject current=new JSONObject(nativeOwner.statusJSON());
         if("invalidated".equals(current.optString("stage"))||!current.optString("failure").isEmpty())throw new IllegalStateException("The original native prefix proof changed.");
         catalog.requireCurrent();
+        if(!result.current(System.currentTimeMillis()))throw new ReceiptExpired();
     }
     private AndroidNodeCandidateMeasurement(AndroidNodeCandidateCatalog catalog,Callback callback){this.catalog=catalog;this.callback=callback;}
     static synchronized AndroidNodeCandidateMeasurement start(AndroidNodeCandidateCatalog catalog,Callback callback){

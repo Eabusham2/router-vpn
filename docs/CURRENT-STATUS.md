@@ -28,6 +28,11 @@ production-approval job in the same source commit and workflow attempt. See
 
 ## Current source repairs
 
+- Recursive candidate review retains each still-fresh result until its own
+  deadline. The selected receipt is checked again at final adoption. Retiring
+  a native packet candidate also cancels an admitted socket open and joins its
+  cancellation owner before release. Android binds draft adoption and its next
+  measurement continuation before the previous review can retire.
 - Complete-route desktop measurements accept the native throughput envelope,
   retain cancellation ownership until cleanup finishes, and allow subsequent
   live latency updates to read past the previous throughput result.
@@ -65,14 +70,17 @@ production-approval job in the same source commit and workflow attempt. See
 
 ## Verified native baseline
 
-The package run for `3207c1fb262fb9844eb1682a859645bcccaffed7` succeeded on
+The package run for `859012d239a81c2c443585c3665f66fae8410d87` succeeded on
 attempt 1. It published ten client packages and nine matching ARM64 server
 images. The Linux amd64 engine transferred payloads in both directions through
-WireGuard → Hysteria2 → WireGuard. The Android emulator receipt confirms selected
-DNS, ordinary-app tunnel traffic, peer-loss denial and restored connectivity.
-Hosted Windows and macOS package launches and the unsigned iOS/iPadOS app and
-PacketTunnel build passed. Physical acceptance remains separate.
-[Release run 46375620978](https://github.com/Eabusham2/router-vpn/actions/runs/46375620978)
+WireGuard → Hysteria2 → WireGuard and WireGuard → SS2022 → WireGuard. Both paths
+also completed six authenticated responses and 8 MiB in each direction at every
+hop. The Android WireGuard emulator receipt confirms selected DNS, ordinary-app
+tunnel traffic, peer-loss denial and restored connectivity. Windows installed
+and Portable launches and WFP enforcement, macOS native package launches, and the
+unsigned iOS/iPadOS app and PacketTunnel build passed. Physical acceptance and
+the newer recursive-candidate source repairs remain separate.
+[Release run 46503303728](https://github.com/Eabusham2/router-vpn/actions/runs/46503303728)
 
 ## Current interface behavior
 

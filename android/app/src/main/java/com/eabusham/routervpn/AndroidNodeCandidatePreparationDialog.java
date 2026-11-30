@@ -149,12 +149,14 @@ final class AndroidNodeCandidatePreparationDialog {
                 AndroidNodeCandidatePreparation original=capturedOwner();
                 if(original==null)throw new IllegalStateException("This candidate review has closed.");
                 AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(activity);
-                int inserted=available.get(w).draftInsertion().useInDraft(editor);
-                long revision=editor.revision();
                 WeakReference<AndroidNodeCandidatePreparationDialog> screen=new WeakReference<>(this);
                 if(!original.finishDraftReview(notice,()->{
-                    AndroidNodeCandidatePreparationDialog attached=screen.get();
-                    if(attached!=null)attached.activity.runOnUiThread(()->attached.continueReleasedDraft(home,revision,inserted));
+                    int inserted=available.get(w).draftInsertion().useInDraft(editor);
+                    long revision=editor.revision();
+                    return ()->{
+                        AndroidNodeCandidatePreparationDialog attached=screen.get();
+                        if(attached!=null)attached.activity.runOnUiThread(()->attached.continueReleasedDraft(home,revision,inserted));
+                    };
                 }))throw new IllegalStateException("The previous review changed. Reopen the current draft.");
                 choices=Collections.emptyList();
                 waitingForReviewRelease=true;

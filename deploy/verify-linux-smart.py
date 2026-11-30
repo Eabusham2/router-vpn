@@ -28,7 +28,7 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from linux_smart_peers import OUTER, OrderedChild, open_ordered_peers, open_peers, prepare_reference_tools
+from linux_smart_peers import OUTER, OrderedChild, open_ordered_peers, open_peers, prepare_reference_agent, prepare_reference_tools
 
 HERE = Path(__file__).resolve()
 REPO = HERE.parents[1]
@@ -1398,7 +1398,7 @@ def installed_case(template, work, retirement, namespace_factory=paired_namespac
         retirement["complete"] = True
 
 
-def root_fixture(archive, references, ordered_admission=None, ordered_evidence=None):
+def root_fixture(archive, references, ordered_admission=None, ordered_evidence=None, *, protocol_smoke=False):
     if os.getuid() or os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"):
         raise RuntimeError("Qualification requires its own private root mount namespace")
     for name in ("/dev/net/tun", "/dev/tty0", "/sys/class/tty/tty0/active", "/run/systemd/system"):
@@ -1412,7 +1412,10 @@ def root_fixture(archive, references, ordered_admission=None, ordered_evidence=N
         temp.chmod(0o711)
         secure = temp / "private"
         secure.mkdir(mode=0o700)
-        for key, exe in (("ROSENPASS", "rosenpass"), ("ROUTER_AGENT", "router-agent")):
+        reference_tools = [("ROUTER_AGENT", "router-agent")]
+        if ordered_admission is None:
+            reference_tools.append(("ROSENPASS", "rosenpass"))
+        for key, exe in reference_tools:
             shutil.copyfile(references / exe, secure / exe)
             (secure / exe).chmod(0o700)
             os.environ["ROUTERVPN_QUALIFICATION_" + key] = str(secure / exe)
@@ -1436,7 +1439,7 @@ def root_fixture(archive, references, ordered_admission=None, ordered_evidence=N
         if admitted is not None:
             ordered_installed_case(template, temp, user, password, retirement, admitted, ordered_evidence)
             return
-        for source, candidate, policy, layer, outcome in matrix(archive.name):
+        for source, candidate, policy, layer, outcome in matrix(archive.name, protocol_smoke=protocol_smoke):
             label = "-".join((source, candidate, policy, layer, outcome))
             print("Qualifying installed SMART", label, flush=True)
             retirement["complete"] = False
@@ -1447,7 +1450,11 @@ def root_fixture(archive, references, ordered_admission=None, ordered_evidence=N
                         work, user, password, peer, source, candidate, policy, layer, outcome, timeout=650)
 
 
-def matrix(package_name):
+def matrix(package_name, *, protocol_smoke=False):
+    if protocol_smoke:
+        yield ("wg-pq", "wg", "on-connect", "off", "success")
+        yield ("naive-h3", "naive-h2", "on-connect", "off", "success")
+        return
     # Each architecture runs every transport, layer and policy with one outcome.
     # Together the two release jobs exercise successful and restored trials for each.
     arch = 0 if "amd64" in package_name else 1
@@ -1997,6 +2004,63 @@ def ordered_profile_tokens(catalog, ids):
     return result
 
 
+def ordered_measure_next(request, peers, prefix, candidate, device, tokens):
+    base = '/api/multihop/draft-candidates'
+    scope, metric = 'draft-prefix-append', 'routed-candidate-response'
+    position, revision = len(prefix) - 1, secrets.token_hex(16)
+    draft = {'schema': 1, 'purpose': scope, 'execution': 'local', 'draft_revision': revision,
+             'nodes': prefix, 'append_position': len(prefix), 'next_mode': candidate['mode'],
+             'expected_selected_node_id': device, 'expected_profile_tokens': tokens}
+    view = request(f'{base}/catalog?scope={scope}&prefix_position={position}', draft)
+    path = prefix + [candidate]
+    ordered_require(view['draft_revision'] == revision and view['measurement'] == metric and
+                    any(row['id'] == candidate['id'] and row.get('draft_path') == path
+                        for row in view['candidates']), 'Draft omitted its original prospective candidate')
+    job = {'scope': scope, 'view_token': view['view_token'], 'request_id': secrets.token_hex(16)}
+    before = peers.observation()
+    try:
+        status = request(base, {**job, 'prefix_position': position, 'candidate_ids': [candidate['id']], 'samples': 50})
+        while status['running']:
+            time.sleep(0.25)
+            status = request(base + '?request_id=' + job['request_id'])
+        if not status['accepted']:
+            detail = diagnostic_error(status['failure'] or status['cleanup_error'])
+            raise RuntimeError(f"Draft {candidate['mode']} measurement failed: {detail}")
+        ordered_require(status['request_id'] == job['request_id'] and status['view_token'] == job['view_token'] and
+                        status['native_down'] and not status['cleanup_pending'] and
+                        not status['application_open'] and not status['dns_open'] and not status['errors'] and
+                        status['source_sha256'] == view['source_sha256'], 'Original draft worker failed to retire with a score')
+        receipt, = status['results']
+        row, = receipt['results']
+        benchmark = row['benchmark']
+        ordered_require(re.fullmatch('[0-9a-f]{32}', receipt['request_id']) and ordered_sha(receipt['capture_sha256']) and
+                        receipt['prefix_position'] == position and
+                        receipt['prefix_id'] == prefix[-1]['id'] and receipt['candidate_id'] == candidate['id'] and
+                        receipt['complete'] and receipt['drained'] and row['ready'] and row['node_id'] == candidate['id'] and
+                        row['kind'] == 'private-agent-response' and benchmark['measurement'] == metric and
+                        benchmark['attempts'] == benchmark['distribution']['samples'] == 50 and not benchmark['failed'],
+                        'Draft candidate lacks fifty authenticated responses through its captured prefix')
+        after = peers.observation()
+        lanes = ['hy2-in', 'hy2-out']
+        if candidate['mode'] == 'shadowsocks':
+            lanes += ['ss-tcp-in', 'ss-tcp-out']
+        ordered_require(all(after['wg'][key] > before['wg'][key] for key in ('received', 'sent')) and
+                        all(after[lane]['packets'] > before[lane]['packets'] for lane in lanes),
+                        'Draft measurement did not traverse every original encrypted peer')
+        chosen = request(base + '/choose', {**job, 'candidate_id': candidate['id'], 'proposed_path': path})
+    except BaseException as failure:
+        try:
+            request(base + '/cancel', job)
+        except BaseException as cleanup:
+            failure.add_note('Original draft cancellation also failed: ' + type(cleanup).__name__)
+        raise
+    ordered_require(chosen['chosen'] and chosen['drained'] and chosen['native_down'] and chosen['proposed_path'] == path and
+                    chosen['draft_action'] == 'append-measured-hop' and chosen['expected_selected_node_id'] == device and
+                    not chosen['active_path_changed'], 'Adoption lost the measured draft or its retirement')
+    return chosen, {'mode': candidate['mode'], 'receipt': receipt, 'encrypted_before': before,
+                    'encrypted_after': after, 'native_down': chosen['native_down'], 'drained': chosen['drained']}
+
+
 def ordered_load(headers, saved, device, tokens, nodes, request):
     base='/api/connection-profile/setup/load/'
     operation=secrets.token_hex(16)
@@ -2471,10 +2535,19 @@ def qualify_ordered(work,user,password,topology_file):
                     ordered_require(remaining>timeout, 'Ordered case exhausted its original cleanup reserve')
                     return api(path,method='GET' if body is None else 'POST',headers=headers,timeout=timeout,body=body)
                 try:
-                    result['stage']='normal-completion'
                     catalog=request('/api/profiles')
                     ordered_require(catalog['selected_id']==device, 'Original independent device changed before completion')
                     tokens=ordered_profile_tokens(catalog,[node['id'] for node in nodes])
+                    prefix, prefix_tokens = nodes[:1], {device: tokens[device]}
+                    result['draft_measurements'] = []
+                    for candidate in nodes[1:]:
+                        result['stage'] = 'measure-draft-' + candidate['mode']
+                        chosen, receipt = ordered_measure_next(request, peers, prefix, candidate, device, prefix_tokens)
+                        result['draft_measurements'].append(receipt)
+                        prefix, prefix_tokens = chosen['proposed_path'], chosen['expected_profile_tokens']
+                    ordered_require(prefix == nodes and prefix_tokens == tokens and ordered_host_snapshot() == baseline,
+                                    'Growing the unsaved draft changed its sources or original host networking')
+                    result['stage']='normal-completion'
                     proposal={'schema':1,'purpose':'draft-last-ss-final','execution':'local',
                         'draft_revision':secrets.token_hex(16),'device_id':device,'device_revision':tokens[device],
                         'final_id':nodes[-1]['id'],'nodes':nodes,'expected_selected_node_id':device,
@@ -2795,8 +2868,7 @@ def ordered_ci_archive(archive,evidence):
                     archive.stat().st_size==original.st_size and ordered_file_sha(archive)==digest,
                     'Original same-run package changed during source/native admission')
     with tempfile.TemporaryDirectory(prefix='routervpn-ordered-reference-') as temp:
-        tools=prepare_reference_tools(temp)
-        agent=Path(tools['ROUTERVPN_QUALIFICATION_ROUTER_AGENT'])
+        agent=prepare_reference_agent(temp)
         admission={'schema':1,'published_commit':commit,'repository':repository,
             'reviewed_parent_source_manifest_sha256':'d001dd50dcaaa754e05633db947ec6e38d1822c65b047c034e87dc4a4cd50bdf',
             'archive_sha256':digest,'archive_bytes':original.st_size,
@@ -2811,22 +2883,22 @@ def ordered_ci_archive(archive,evidence):
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--archive":
+    if len(sys.argv) == 3 and sys.argv[1] in ("--archive", "--protocol-smoke-archive"):
         with tempfile.TemporaryDirectory(prefix="routervpn-peer-tools-") as temp:
             tools = prepare_reference_tools(temp)
             references = Path(tools["ROUTERVPN_QUALIFICATION_ROSENPASS"]).parent
+            action = "--protocol-smoke-installed" if sys.argv[1] == "--protocol-smoke-archive" else "--installed"
             run("sudo", "--", "unshare", "--mount", "--propagation", "private", "/usr/bin/python3",
-                HERE, "--installed", Path(sys.argv[2]).resolve(), references)
-    elif len(sys.argv) == 4 and sys.argv[1] == "--installed":
-        root_fixture(Path(sys.argv[2]), Path(sys.argv[3]))
+                HERE, action, Path(sys.argv[2]).resolve(), references)
+    elif len(sys.argv) == 4 and sys.argv[1] in ("--installed", "--protocol-smoke-installed"):
+        root_fixture(Path(sys.argv[2]), Path(sys.argv[3]), protocol_smoke=sys.argv[1] == "--protocol-smoke-installed")
     elif len(sys.argv) == 11 and sys.argv[1] == "--case":
         qualify(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), *sys.argv[5:10], sys.argv[10] == "success")
     elif len(sys.argv) == 4 and sys.argv[1] == "--ordered-ci-archive":
         ordered_ci_archive(Path(sys.argv[2]), Path(sys.argv[3]))
     elif len(sys.argv) == 5 and sys.argv[1] == "--ordered-archive":
         with tempfile.TemporaryDirectory(prefix="routervpn-peer-tools-") as temp:
-            tools = prepare_reference_tools(temp)
-            references = Path(tools["ROUTERVPN_QUALIFICATION_ROSENPASS"]).parent
+            references = prepare_reference_agent(temp).parent
             run("sudo", "--", "unshare", "--mount", "--propagation", "private", "/usr/bin/python3",
                 HERE, "--ordered-installed", Path(sys.argv[2]).resolve(), references,
                 Path(sys.argv[3]).resolve(), Path(sys.argv[4]).resolve())
@@ -2835,7 +2907,8 @@ def main():
     elif len(sys.argv) == 6 and sys.argv[1] == "--ordered-case":
         qualify_ordered(Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), Path(sys.argv[5]))
     else:
-        raise SystemExit("usage: verify-linux-smart.py --archive PATH or --ordered-archive PATH ADMISSION EVIDENCE")
+        raise SystemExit("usage: verify-linux-smart.py --archive PATH, --protocol-smoke-archive PATH, "
+                         "--ordered-ci-archive PATH EVIDENCE or --ordered-archive PATH ADMISSION EVIDENCE")
 
 
 if __name__ == "__main__":
