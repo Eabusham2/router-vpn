@@ -949,8 +949,8 @@ func (s *Service) run(ctx context.Context, id string, size int) {
 		s.state.Results = []Result{}
 	}
 }
-func (s *Service) client(h Hop) *http.Client {
-	transport := &privateMeasurementTransport{service: s, tag: h.Tag, connections: map[*privateMeasurementConn]struct{}{}}
+func (s *Service) client(request context.Context, h Hop) *http.Client {
+	transport := &privateMeasurementTransport{request: request, service: s, tag: h.Tag, connections: map[*privateMeasurementConn]struct{}{}}
 	transport.Transport = &http.Transport{Proxy: nil, DisableKeepAlives: true, DisableCompression: true,
 		TLSHandshakeTimeout: 2 * time.Second, ResponseHeaderTimeout: 3 * time.Second, DialContext: transport.dial}
 	return &http.Client{Transport: transport,
@@ -983,7 +983,7 @@ func (s *Service) requestWithActivity(ctx context.Context, h Hop, path string, s
 	r.Header.Set("Authorization", "Bearer "+h.Token)
 	r.Header.Set("Accept-Encoding", "identity")
 	r.Header.Set("Cache-Control", "no-store, no-transform")
-	client := s.client(h)
+	client := s.client(r.Context(), h)
 	// Private-node response timing includes the captured request's connection
 	// preparation, as before. Keep that boundary while using a clock that can
 	// represent a short interval on every native platform.

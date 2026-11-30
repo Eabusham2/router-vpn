@@ -24,34 +24,48 @@ type testEngine struct {
 	requests     map[string]int
 	wrongToken   bool
 	badAck       bool
+	dialContext  func(context.Context, string, string) (net.Conn, error)
 }
 
 func (e *testEngine) Identity() string { e.mu.Lock(); defer e.mu.Unlock(); return e.generation }
 func (e *testEngine) Dial(ctx context.Context, tag, address string) (net.Conn, error) {
 	e.mu.Lock()
-	server, wanted := e.servers[tag], e.destinations[tag]
+	server, wanted, dial := e.servers[tag], e.destinations[tag], e.dialContext
 	e.requests[tag]++
 	e.mu.Unlock()
+	if _, bounded := ctx.Deadline(); !bounded {
+		return nil, errors.New("native measurement requires the original request deadline")
+	}
 	if server == nil || address != wanted {
 		return nil, fmt.Errorf("unexpected native dial tag/destination")
 	}
-	return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	if dial != nil {
+		return dial(ctx, "tcp", server.Listener.Addr().String())
+	}
+	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	if err == nil {
+		// A native transport may retain this context while the socket is in use.
+		context.AfterFunc(ctx, func() { connection.Close() })
+	}
+	return connection, err
 }
 func fixture(t *testing.T) (*Service, *testEngine) {
 	t.Helper()
 	e := &testEngine{
 		generation: "generation-one:local", servers: map[string]*httptest.Server{}, requests: map[string]int{},
-		destinations: map[string]string{"entry-wg": "10.77.0.1:8787", "proxy": "10.88.0.1:8787"},
+		destinations: map[string]string{},
 	}
 	hops := []Hop{
-		{ID: "one", Role: "entry", Tag: "entry-wg", API: "http://10.77.0.1:8787", Token: "token-one", Proof: strings.Repeat("a", 64)},
-		{ID: "two", Role: "exit", Tag: "proxy", API: "http://10.88.0.1:8787", Token: "token-two", Proof: strings.Repeat("b", 64)},
+		{ID: "one", Role: "entry", Tag: "routervpn-chain-0-0123456789ab-node-0123456789ab", API: "http://10.77.0.1:8787", Token: "token-one", Proof: strings.Repeat("a", 64)},
+		{ID: "middle", Role: "intermediate", Tag: "routervpn-chain-1-123456789abc-node-123456789abc", API: "http://10.79.0.1:8787", Token: "token-middle", Proof: strings.Repeat("c", 64)},
+		{ID: "two", Role: "exit", Tag: "routervpn-chain-2-23456789abcd-node-23456789abcd", API: "http://10.88.0.1:8787", Token: "token-two", Proof: strings.Repeat("b", 64)},
 	}
 	for _, h := range hops {
+		e.destinations[h.Tag] = strings.TrimPrefix(h.API, "http://")
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			e.mu.Lock()
 			e.wrongToken = e.wrongToken || r.Header.Get("Authorization") != "Bearer "+h.Token
-			badAck := e.badAck && h.Tag == "proxy"
+			badAck := e.badAck && h.Role == "exit"
 			e.mu.Unlock()
 			switch r.URL.Path {
 			case "/health":
@@ -84,7 +98,7 @@ func fixture(t *testing.T) (*Service, *testEngine) {
 		e.servers[h.Tag] = server
 		t.Cleanup(server.Close)
 	}
-	s, err := New(e, hops)
+	s, err := NewOrderedContext(t.Context(), e, hops)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,11 +137,11 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := wait(t, s)
-	if result.Request != id || len(result.Results) != 2 || result.Failure != "" {
+	if result.Request != id || len(result.Results) != len(s.hops) || result.Failure != "" {
 		t.Fatal(result)
 	}
 	for i, row := range result.Results {
-		if !row.Ready || row.ID != s.hops[i].ID || row.Idle == nil || row.Idle.Samples != 6 || row.Download == nil || row.Upload == nil {
+		if !row.Ready || row.ID != s.hops[i].ID || row.Role != s.hops[i].Role || row.Kind != "private-node" || row.Idle == nil || row.Idle.Samples != 6 || row.Download == nil || row.Upload == nil {
 			t.Fatal(row)
 		}
 		for _, transfer := range []*Transfer{row.Download, row.Upload} {
@@ -138,7 +152,10 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 		}
 	}
 	engine.mu.Lock()
-	bad := engine.requests["entry-wg"] == 0 || engine.requests["proxy"] == 0 || engine.wrongToken
+	bad := engine.wrongToken
+	for _, hop := range s.hops {
+		bad = bad || engine.requests[hop.Tag] == 0
+	}
 	engine.mu.Unlock()
 	if bad {
 		t.Fatal("measurement substituted another hop or credential")
@@ -157,7 +174,7 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 	if unavailable.Request != id || unavailable.Stage != "observing" || unavailable.Complete || unavailable.Drained || len(unavailable.Results) != 0 {
 		t.Fatal("expired reader published an unobserved result", unavailable)
 	}
-	if fresh := status(t, s); !fresh.Complete || !fresh.Drained || fresh.Stage != "complete" || len(fresh.Results) != 2 {
+	if fresh := status(t, s); !fresh.Complete || !fresh.Drained || fresh.Stage != "complete" || len(fresh.Results) != len(s.hops) {
 		t.Fatal("expired reader destroyed the original completed measurement", fresh)
 	}
 	engine.mu.Lock()
@@ -177,9 +194,56 @@ func TestFailedPrivateTransferNeverBecomesZeroSpeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := wait(t, s)
-	if len(result.Results) != 2 || !result.Results[0].Ready || result.Results[1].Ready ||
-		result.Results[1].Failure == "" || result.Results[1].Download != nil || result.Results[1].Upload != nil {
+	if len(result.Results) != 3 || !result.Results[0].Ready || !result.Results[1].Ready || result.Results[2].Ready ||
+		result.Results[2].Failure == "" || result.Results[2].Download != nil || result.Results[2].Upload != nil {
 		t.Fatal("unproved transfer was retained as a measurement", result)
+	}
+
+	// The transport may return from Do while a native dial is still running.
+	// The original request must cancel that dial and retain its late socket.
+	native := make(chan context.Context, 1)
+	release := make(chan struct{})
+	socket, peer := net.Pipe()
+	defer peer.Close()
+	var unblock sync.Once
+	finish := func() { unblock.Do(func() { close(release) }) }
+	defer finish()
+	engine.mu.Lock()
+	engine.dialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		native <- ctx
+		<-release
+		return socket, nil
+	}
+	engine.mu.Unlock()
+	id := strings.Repeat("3", 32)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := s.StartContext(ctx, id, 65536); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case call := <-native:
+		cancel()
+		select {
+		case <-call.Done():
+		case <-time.After(time.Second):
+			t.Fatal("native dial outlived its cancelled private request")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("private request never reached its native dial")
+	}
+	if status(t, s).Drained {
+		t.Fatal("private request released a native dial still in progress")
+	}
+	finish()
+	if err := s.Drain(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil && !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatal("the late native socket survived request drain", err)
 	}
 }
 
