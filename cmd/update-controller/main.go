@@ -28,6 +28,8 @@ const (
 	defaultStackName      = "router-vpn"
 	defaultRepo           = "Eabusham2/router-vpn"
 	defaultBranch         = "main"
+	releaseWorkflow       = "release.yml"
+	productionApprovalJob = "Approve production deployment"
 	defaultSetupTokenFile = "/etc/router-vpn/setup-center.token"
 	defaultPortainerKey   = "/etc/router-vpn/portainer-api.key"
 	defaultPortainerPin   = "/etc/router-vpn/portainer-tls.sha256"
@@ -41,14 +43,6 @@ var (
 	githubRepoComponentRE    = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	customImageRE            = regexp.MustCompile(`(ghcr\.io/eabusham2/router-vpn-(?:init|agent|wireguard|awg2|rosenpass|naive|ss-v2ray|aux|updater):)([0-9a-f]{40})`)
 	brokerSHARe              = regexp.MustCompile(`(?m)^(\s*ROUTER_VPN_GITHUB_SHA:\s*)([0-9a-f]{40})(\s*)$`)
-	requiredReleaseWorkflows = []string{
-		// Reusable workflow jobs run in the caller's GitHub run context. Build-all
-		// is the single automatic caller and its dependency graph owns source
-		// snapshot, release candidate, ARM64 preflight/images, and production
-		// compose. A successful exact-SHA Build-all run therefore is the run-level
-		// proof; source audits separately prevent that graph from being weakened.
-		"build-all.yml",
-	}
 	ownedImageRE             = regexp.MustCompile(`ghcr\.io/eabusham2/(router-vpn-[a-z0-9-]+):([^\s]+)`)
 	requiredCustomImageRepos = []string{
 		"router-vpn-init",
@@ -100,11 +94,49 @@ type workflowRun struct {
 	HeadBranch string `json:"head_branch"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
-	CreatedAt  string `json:"created_at"`
+	Attempt    int    `json:"run_attempt"`
+	Path       string `json:"path"`
+	Event      string `json:"event"`
 }
 
 type workflowRuns struct {
 	Runs []workflowRun `json:"workflow_runs"`
+}
+
+type workflowJob struct {
+	ID         int64  `json:"id"`
+	RunID      int64  `json:"run_id"`
+	Name       string `json:"name"`
+	HeadSHA    string `json:"head_sha"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+}
+
+type workflowJobs struct {
+	Total int           `json:"total_count"`
+	Jobs  []workflowJob `json:"jobs"`
+}
+
+// The attempt-specific jobs endpoint excludes jobs from older reruns. A
+// package-only run has a skipped approval and must never authorize Portainer.
+func (jobs workflowJobs) hasProductionApproval(run workflowRun) bool {
+	if run.ID <= 0 || run.Attempt <= 0 || !shaRE.MatchString(run.HeadSHA) ||
+		run.Path != ".github/workflows/"+releaseWorkflow || run.Event != "workflow_dispatch" ||
+		run.Status != "completed" || run.Conclusion != "success" || jobs.Total != len(jobs.Jobs) {
+		return false
+	}
+	approved := false
+	for _, job := range jobs.Jobs {
+		if job.Name != productionApprovalJob {
+			continue
+		}
+		if approved || job.ID <= 0 || job.RunID != run.ID || job.HeadSHA != run.HeadSHA ||
+			job.Status != "completed" || job.Conclusion != "success" {
+			return false
+		}
+		approved = true
+	}
+	return approved
 }
 
 type githubCompare struct {
@@ -635,8 +667,8 @@ func (c *controller) successfulWorkflowRun(file, sha string) (workflowRun, error
 	if !ok || run.Conclusion != "success" {
 		return workflowRun{}, fmt.Errorf("%s has no settled successful exact-SHA run", file)
 	}
-	if run.ID <= 0 {
-		return workflowRun{}, fmt.Errorf("%s successful run has invalid id", file)
+	if run.ID <= 0 || run.Attempt <= 0 {
+		return workflowRun{}, fmt.Errorf("%s successful run has invalid id or attempt", file)
 	}
 	return run, nil
 }
@@ -676,10 +708,19 @@ func (c *controller) verifiedTarget(sha string) error {
 	if !shaRE.MatchString(sha) {
 		return errors.New("target must be a lowercase full 40-character commit SHA")
 	}
-	for _, workflow := range requiredReleaseWorkflows {
-		if _, err := c.successfulWorkflowRun(workflow, sha); err != nil {
-			return fmt.Errorf("verify %s: %w", workflow, err)
-		}
+	run, err := c.successfulWorkflowRun(releaseWorkflow, sha)
+	if err != nil {
+		return err
+	}
+	// The release workflow fits on one GitHub jobs page. Reject an incomplete
+	// page rather than overlooking an ambiguous second approval.
+	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100", c.repo, run.ID, run.Attempt)
+	var jobs workflowJobs
+	if err := githubJSON(endpoint, &jobs); err != nil {
+		return fmt.Errorf("verify production approval: %w", err)
+	}
+	if !jobs.hasProductionApproval(run) {
+		return errors.New("this exact release attempt has no verified production deployment approval")
 	}
 	return nil
 }
@@ -693,7 +734,7 @@ func (c *controller) latestVerified(current string) (string, error) {
 	// in-progress rerun for the same SHA is meaningful negative/unsettled
 	// evidence and must block resurrection of an older green run.
 	q := url.Values{"branch": {c.branch}, "per_page": {"100"}}
-	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/actions/workflows/build-all.yml/runs?%s", c.repo, q.Encode())
+	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/actions/workflows/%s/runs?%s", c.repo, releaseWorkflow, q.Encode())
 	var runs workflowRuns
 	if err := githubJSON(endpoint, &runs); err != nil {
 		return "", err
@@ -706,7 +747,7 @@ func (c *controller) latestVerified(current string) (string, error) {
 			return sha, nil
 		}
 	}
-	return "", errors.New("no current or strict-descendant exact-SHA release has settled Build-all evidence")
+	return "", errors.New("no current or strict-descendant exact-SHA release has verified production deployment approval")
 }
 
 func ownedImageSHAs(content string) (map[string]string, error) {
@@ -772,7 +813,7 @@ func validateAndMaterializeTemplate(text, target string) (string, error) {
 	if !strings.Contains(out, "ROUTER_VPN_GITHUB_SHA: "+target) {
 		return "", errors.New("materialized compose broker SHA mismatch")
 	}
-	header := "# GENERATED exact-SHA Router VPN production compose: " + target + "\n# Update controller verified RC + ARM64 Portainer preflight + ARM64 image publication + production compose before materialization.\n"
+	header := "# GENERATED exact-SHA Router VPN production compose: " + target + "\n# Update controller verified exact-source production approval before materialization.\n"
 	return header + out, nil
 }
 
@@ -995,7 +1036,7 @@ func (c *controller) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": configured, "configuration_reason": reason, "current_sha": current, "busy": busy, "state": state, "semantics": "Exact-SHA update requires a settled successful authoritative Build-all chain (source snapshot, release candidate, ARM64 preflight/images and production compose); Portainer owns deployment; prune is always false; stack environment and previous exact compose are preserved; terminal failed is written only after exact prior-stack rollback is health-verified."})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": configured, "configuration_reason": reason, "current_sha": current, "busy": busy, "state": state, "semantics": "Exact-SHA update requires a successful exact-source release attempt with completed production deployment approval; Portainer owns deployment; prune is always false; stack environment and previous exact compose are preserved; terminal failed is written only after exact prior-stack rollback is health-verified."})
 }
 
 func decodeSHARequest(w http.ResponseWriter, r *http.Request) (string, bool) {

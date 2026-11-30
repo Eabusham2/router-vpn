@@ -136,6 +136,38 @@ func TestReleaseSelectionRequiresFreshEvidenceAndStrictAncestry(t *testing.T) {
 	if newestMeaningfulWorkflowSuccess(runs, testNewSHA, "main") {
 		t.Fatal("unsettled newer run borrowed older green evidence")
 	}
+	approvalRun := workflowRun{ID: 22, Attempt: 2, HeadSHA: testNewSHA, HeadBranch: "main",
+		Path: ".github/workflows/release.yml", Event: "workflow_dispatch", Status: "completed", Conclusion: "success"}
+	good := workflowJob{ID: 73, RunID: approvalRun.ID, Name: productionApprovalJob, HeadSHA: testNewSHA, Status: "completed", Conclusion: "success"}
+	approval := workflowJobs{Total: 1, Jobs: []workflowJob{good}}
+	if !approval.hasProductionApproval(approvalRun) {
+		t.Fatal("successful production approval for this exact attempt rejected")
+	}
+	for _, conclusion := range []string{"skipped", "cancelled", "failure", ""} {
+		approval.Jobs[0].Conclusion = conclusion
+		if approval.hasProductionApproval(approvalRun) {
+			t.Fatalf("%q production approval admitted", conclusion)
+		}
+	}
+	approval.Jobs[0] = good
+	approval.Jobs[0].HeadSHA = testOldSHA
+	if approval.hasProductionApproval(approvalRun) {
+		t.Fatal("approval for another SHA admitted")
+	}
+	approval.Jobs[0] = good
+	approval.Jobs[0].RunID--
+	if approval.hasProductionApproval(approvalRun) {
+		t.Fatal("approval from another run admitted")
+	}
+	approval.Jobs[0] = good
+	approval.Total++
+	if approval.hasProductionApproval(approvalRun) {
+		t.Fatal("incomplete approval inventory admitted")
+	}
+	approval.Jobs = append(approval.Jobs, good)
+	if approval.hasProductionApproval(approvalRun) {
+		t.Fatal("duplicate production approval admitted")
+	}
 	comparison := githubCompare{Status: "ahead", AheadBy: 7, BehindBy: 0}
 	comparison.BaseCommit.SHA, comparison.MergeBaseCommit.SHA = testOldSHA, testOldSHA
 	if !compareProvesStrictUpgrade(testOldSHA, testNewSHA, comparison) {

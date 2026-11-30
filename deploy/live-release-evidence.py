@@ -176,7 +176,16 @@ def cmd_status(args):
 def cmd_validate(args):
     if args.sha and not SHA_RE.fullmatch(args.sha): raise ValueError("--sha must be exactly 40 lowercase hex characters")
     data=load(Path(args.manifest)); bad=problems(data,args.sha,args.require_final)
-    if args.require_final: bad.extend(evidence_source_problems(data))
+    if args.require_final:
+        bad.extend(evidence_source_problems(data))
+    elif args.require_predeployment:
+        required = (*[gate for gate in GATES if gate.startswith("physical-")], "off-lan-methods", "private-server-features")
+        gates = data.get("gates")
+        if isinstance(gates, dict):
+            for gate in required:
+                if not isinstance(gates.get(gate), dict) or gates[gate].get("status") != "pass":
+                    bad.append(f"{gate}: production approval requires verified physical evidence")
+            bad.extend(evidence_source_problems(data, required))
     if bad:
         for value in bad: print("INVALID:",value)
         return 2
@@ -189,7 +198,7 @@ def build_parser():
     x=sub.add_parser("init"); x.add_argument("manifest"); x.add_argument("--sha",required=True); x.add_argument("--force",action="store_true"); x.set_defaults(func=cmd_init)
     x=sub.add_parser("record"); x.add_argument("manifest"); x.add_argument("--gate",required=True,choices=sorted(GATES)); x.add_argument("--status",required=True,choices=("pending","pass","fail")); x.add_argument("--evidence",action="append",default=[]); x.add_argument("--note",default=""); x.add_argument("--replace",action="store_true"); x.set_defaults(func=cmd_record)
     x=sub.add_parser("status"); x.add_argument("manifest"); x.add_argument("--sha"); x.set_defaults(func=cmd_status)
-    x=sub.add_parser("validate"); x.add_argument("manifest"); x.add_argument("--sha"); x.add_argument("--require-final",action="store_true"); x.set_defaults(func=cmd_validate)
+    x=sub.add_parser("validate"); x.add_argument("manifest"); x.add_argument("--sha"); mode=x.add_mutually_exclusive_group(); mode.add_argument("--require-final",action="store_true"); mode.add_argument("--require-predeployment",action="store_true"); x.set_defaults(func=cmd_validate)
     return p
 
 def main():

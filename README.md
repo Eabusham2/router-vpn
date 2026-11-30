@@ -11,7 +11,7 @@ Router VPN is MIT-licensed open-source software. See [LICENSE](LICENSE) and [thi
 ## Downloads and project status
 
 - [Releases](https://github.com/Eabusham2/router-vpn/releases) contain versioned client packages, `RouterVPN-RELEASE.json`, and `SHA256SUMS`. Releases are identified by the complete source commit; a prerelease label means testing and deployment acceptance are still required.
-- [Router VPN Release](https://github.com/Eabusham2/router-vpn/actions/workflows/build-all.yml) is the manual publishing workflow and requires successful CI for the same commit. A failed or incomplete run does not provide a new validated release.
+- [Router VPN Release](https://github.com/Eabusham2/router-vpn/actions/workflows/release.yml) is the manual publishing workflow and requires successful CI for the same commit. A failed or incomplete run does not provide a new validated release.
 - [Installation guide](docs/INSTALL-PORTAINER.md), [full user guide](docs/CURRENT-GUIDE.md), and [current platform status](docs/CURRENT-STATUS.md) explain deployment, operation, and remaining limitations.
 
 Use client packages, server images, and generated Compose from the same verified commit. Do not combine an older release with a newer `main` snapshot. Download checksums from that release and verify the selected archive before installation. The iOS/iPadOS IPA is unsigned and requires compatible signing and provisioning; it is not an App Store installation.

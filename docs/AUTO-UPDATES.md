@@ -4,7 +4,7 @@ Router VPN uses **exact-source identity**, not a moving `latest` branch or mutab
 
 ## Release identity
 
-The authoritative `Build all Router VPN release gates` workflow publishes a gated GitHub prerelease named:
+The `release.yml` workflow publishes verified native packages in a GitHub prerelease named
 
 ```text
 router-vpn-sha-<40-character-source-SHA>
@@ -41,7 +41,11 @@ ROUTER_VPN_AUTO_UPDATE_INTERVAL=1h
 
 An empty enable setting uses the documented default. A malformed explicit enable setting disables unattended updates rather than silently falling back to `true`. Intervals outside the bounded `5m` to `24h` range fall back to the documented one-hour interval.
 
-Before applying a target, the controller requires one full exact SHA with successful release-candidate, ARM64 image-publication and production-compose evidence. It preserves the current Portainer environment, always uses `Prune=false`, applies core services while the old updater remains available, proves the deployed image set and health, and updates the updater last.
+Native package publication records `production_ready: false`. Portainer promotion requires a separate successful `release.yml` dispatch for the same full source SHA. Its `Approve production deployment` job verifies operator-held predeployment evidence against that SHA after the packaged release and protected macOS networking checks pass. The controller reads the jobs for that specific workflow attempt before applying the target. A missing, skipped or failed approval keeps the stack at its current revision.
+
+Older app and server updaters recognize only the previous `build-all.yml` producer. To move an existing installation to this workflow, install the verified native package through its normal platform installation flow or deploy the generated, approved exact-SHA Compose once through Portainer. Subsequent updates use the new producer.
+
+The controller preserves the current Portainer environment, always uses `Prune=false`, applies core services while the old updater remains available, proves the deployed image set and health, and updates the updater last.
 
 Before the first mutation, the previous exact compose is retained as private rollback state. A failed deployment is not called terminal `failed` until the previous exact stack is restored and health-checked. If rollback cannot complete, durable state remains `rolling-back` so restart reconciliation can retry. Mixed image generations cannot masquerade as one exact SHA.
 
@@ -76,7 +80,7 @@ Android checks at application startup without blocking VPN startup. Before notif
 - strict descendant history from the installed source SHA;
 - one `RouterVPN-RELEASE.json`;
 - one `app-debug.apk` asset;
-- manifest schema/repository/source/tag/`build-all.yml` identity; and
+- manifest schema/repository/source/tag/`release.yml` identity; and
 - matching APK size plus a valid published SHA-256 digest.
 
 The shipped daily-use screen exposes **Help → More → Updates**, including an

@@ -1,4 +1,4 @@
 # This file is regenerated automatically by release-make-zip.sh.
 # The checked-in copy is intentionally not an authoritative static file list.
-# Build router-vpn.zip (locally or through .github/workflows/build-all.yml)
+# Build router-vpn.zip (locally or through .github/workflows/release.yml)
 # to produce the exact manifest for that release package.

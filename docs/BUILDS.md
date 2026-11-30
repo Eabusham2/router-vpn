@@ -4,18 +4,33 @@ GitHub Actions is the normal compile/test environment. The AI Board is not the r
 
 ## CI and release
 
-The repository has two workflows. [Router VPN CI](../.github/workflows/ci.yml)
-runs source syntax, shared Go behavior, VPN policy, router safety and Setup
-Center checks on ordinary changes. It does not publish packages.
+[Router VPN CI](../.github/workflows/ci.yml) runs on `main` pushes. It checks
+shared Go behavior, VPN policy, router and Setup Center security, and source syntax.
 
-[Router VPN Release](../.github/workflows/build-all.yml) is dispatched manually
-for a stable `main` commit after CI succeeds for that exact SHA. Its jobs build
-and verify the native engines, package the desktop and mobile apps, run native
-platform and artifact checks, aggregate the ten packages, build and verify the
-ARM64 images, generate production Compose, and publish the immutable release.
-These stages retain their own results within the single release run.
+[Router VPN Release](../.github/workflows/release.yml) is a manual workflow. Leave
+both optional inputs empty for a hosted build. It requires successful push CI
+for the same commit. It produces ten client packages, builds nine ARM64 images,
+runs the init/finalize preflight, and generates image-only Portainer Compose.
+The published exact-SHA prerelease contains the packages, release manifest and
+checksums. The generated Compose is a separate artifact in the package run.
 
-A release candidate is valid only for its exact source SHA. Do not deploy an older candidate merely because it passed previously.
+Hosted macOS launches the extracted Intel and Apple Silicon applications on
+their native architectures and verifies the app signatures. Whole-device PF
+and utun tests change host routing and need an isolated Mac. Selecting
+`isolated_macos` runs the protected connection, peer-loss and restoration checks
+on dedicated `routervpn-isolated` Intel and ARM64 runners after publication.
+
+To approve a candidate for a production update, dispatch Release on the same
+commit and enter the previous successful package run ID in `production_run`.
+This dispatch verifies that run and its published tag, downloads the published
+Mac packages for protected connection checks, and leaves the binaries intact.
+The `routervpn-release-evidence` runner must hold the exact-SHA manifest at
+`/var/lib/routervpn-release/<sha>/manifest.json` with the operator's original
+evidence files available. The approval job rehashes the receipts for all five
+physical platforms, off-LAN methods and private server features. The update
+controller requires that job to succeed. Package manifests record
+`production_ready: false` at publication. Subsequent approval is recorded by
+the separate workflow run.
 
 ## Desktop / Unix artifacts
 
@@ -44,13 +59,13 @@ CI execution still does not replace physical Windows full-device routing, DNS/IP
 
 ## Android
 
-The APK is a real native `VpnService` application. Build/runtime-contract CI compiles WireGuard/AmneziaWG and the combined pinned Libbox/Xray runtime, including supported PQ, helper/composite and complete MAX graphs. It also packages native Tor/pluggable transports and the bounded userspace OpenVPN endpoint. Native constructor/configuration gates exercise supported captured graphs and missing-engine rejection; they do not prove all requested compositions or physical networking. See [NATIVE-APPS.md](NATIVE-APPS.md) and [MOBILE-OPENVPN.md](MOBILE-OPENVPN.md) for current boundaries.
+The APK is a real native `VpnService` application. Build/runtime-contract CI compiles WireGuard/AmneziaWG and the combined pinned Libbox/Xray runtime, including supported PQ, helper/composite and complete MAX graphs. It also packages native Tor/pluggable transports and the bounded userspace OpenVPN endpoint. Release checks install the packaged APK on an API 35 emulator and exercise its VPN, selected DNS, lockdown and disconnect behavior. Physical cellular and Wi-Fi transitions require device testing. See [NATIVE-APPS.md](NATIVE-APPS.md) and [MOBILE-OPENVPN.md](MOBILE-OPENVPN.md) for current boundaries.
 
 The authoritative Android delivery selects a production-signed release when the complete persistent-key configuration is present, verifies the actual APK signer/version/source, and publishes its receipt. Missing optional configuration produces a labeled debug package; partial, invalid or required-but-missing production configuration fails. Routine CI does not produce an Android package. See [Android signing and upgrade delivery](../android/PRODUCTION-SIGNING.md). Availability of the owner's persistent key, a production-signed full package and real-device upgrade acceptance still need evidence. Physical VPN permission, lockdown, reconnect, DNS/IPv4/IPv6, custom-exit traffic and leak-negative tests also remain release gates; native-library/provenance verification does not close them.
 
 ## iOS / iPadOS
 
-CI builds the SwiftUI app plus PacketTunnel with the pinned WireGuardKit/AmneziaWG and Libbox Apple bridge, including supported layered/multihop, Tor and bounded inline OpenVPN paths, then packages an unsigned re-signable IPA. Source and constructor gates remain separate from the actual Xcode app/extension build and package verification.
+Release builds the SwiftUI app plus PacketTunnel with the pinned WireGuardKit/AmneziaWG and Libbox Apple bridge, including supported layered/multihop, Tor and bounded inline OpenVPN paths, then packages an unsigned re-signable IPA. Packaging checks the extension executable and the embedded provenance of both the app and its PacketTunnel.
 
 A green unsigned build does not provide Apple signing/provisioning or physical-device proof. Legitimate signing plus real iPhone/iPad VPN permission, route-lockdown, reconnect, DNS/IPv4/IPv6, supported Libbox/custom-exit traffic and leak-negative validation remain release gates.
 
@@ -92,7 +107,12 @@ Production custom server services are built/published by GitHub Actions for ARM6
 
 ## What CI proves
 
-Current workflows can prove source/security contracts, package integrity, logical/raw mode contracts, native compilation, Windows normal/Portable execution and relocation, ARM64 server preflight, userspace WireGuard fallback, auxiliary proxy/runtime startup, generated mode validation, exact-SHA image publication and production-compose invariants.
+The hosted release checks installed and relocated Windows package launches,
+Windows Filtering Platform enforcement, Linux nftables behavior after route
+loss, the packaged GTK application, macOS launches, Android emulator VPN
+behavior, iOS app and extension provenance, server initialization, exact-SHA
+ARM64 image publication and generated Compose. Check the results for the
+specific commit and job.
 
 CI results apply only to the exact commit and jobs that actually passed. A successful build or published package does not complete an unsupported requested feature, and an older green release cannot certify later source changes.
 

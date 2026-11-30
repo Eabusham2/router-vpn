@@ -43,7 +43,7 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
     private static final String TAG_PREFIX = "router-vpn-sha-";
     private static final String RELEASE_MANIFEST = "RouterVPN-RELEASE.json";
     private static final String APK_ASSET = "app-debug.apk";
-    private static final String PRODUCER = "build-all.yml";
+    private static final String PRODUCER = "release.yml";
     private static final String CHANNEL = "router_vpn_updates";
     private static final int MAX_METADATA = 1024 * 1024;
     private static final long MAX_APK_BYTES = 768L * 1024L * 1024L;

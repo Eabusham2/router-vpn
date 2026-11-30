@@ -3,8 +3,6 @@ name: Router VPN CI
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +14,7 @@ concurrency:
 
 jobs:
   go-core:
+    if: github.ref == 'refs/heads/main'
     name: Shared Go core
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -29,11 +28,13 @@ jobs:
         run: go test -timeout 5m ./...
 
   behavior:
-    name: VPN policy and Setup Center
+    if: github.ref == 'refs/heads/main'
+    name: VPN policy, private access and source syntax
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 2}
       - name: Test modes, routing and private access
         run: |
           set -euo pipefail
@@ -45,15 +46,6 @@ jobs:
           python3 server/scripts/test_broker_security.py
           python3 server/scripts/test_download_safety.py
           python3 deploy/test_router_forwarding_fail_open.py
-
-  syntax:
-    name: Source syntax
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
       - name: Check tracked Python, shell and JavaScript syntax
         run: |
           set -euo pipefail

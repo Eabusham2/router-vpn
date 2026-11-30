@@ -29,7 +29,7 @@ final class IOSUpdateChecker: ObservableObject {
     private let prefix = "router-vpn-sha-"
     private let manifestName = "RouterVPN-RELEASE.json"
     private let ipaName = "RouterVPN-native-unsigned-resignable.ipa"
-    private let producer = "build-all.yml"
+    private let producer = "release.yml"
     private let maxMetadata = 1024 * 1024
     private let maxIPABytes: Int64 = 768 * 1024 * 1024
 

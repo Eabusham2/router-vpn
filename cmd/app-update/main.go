@@ -59,12 +59,28 @@ type compareResult struct {
 }
 
 type releaseManifest struct {
-	SchemaVersion int    `json:"schema_version"`
-	Repository    string `json:"repository"`
-	SourceSHA     string `json:"source_sha"`
-	Tag           string `json:"tag"`
-	Producer      string `json:"producer_workflow"`
-	Assets        []struct {
+	SchemaVersion   int    `json:"schema_version"`
+	Repository      string `json:"repository"`
+	SourceSHA       string `json:"source_sha"`
+	Tag             string `json:"tag"`
+	Producer        string `json:"producer_workflow"`
+	ProductionReady bool   `json:"production_ready"`
+	AndroidDelivery struct {
+		SchemaVersion      int    `json:"schema_version"`
+		SourceSHA          string `json:"source_sha"`
+		ApplicationID      string `json:"application_id"`
+		VersionCode        int    `json:"version_code"`
+		VersionName        string `json:"version_name"`
+		Variant            string `json:"variant"`
+		Signing            string `json:"signing"`
+		CertificateSHA256  string `json:"certificate_sha256"`
+		Label              string `json:"label"`
+		CompatibilityAsset string `json:"compatibility_asset"`
+		SignatureVerified  bool   `json:"apk_signature_verified"`
+		APKSHA256          string `json:"apk_sha256"`
+		APKSize            int64  `json:"apk_size"`
+	} `json:"android_delivery"`
+	Assets []struct {
 		Name   string `json:"name"`
 		Size   int64  `json:"size"`
 		SHA256 string `json:"sha256"`
@@ -326,7 +342,7 @@ func verifiedManifest(rel release, target string) (releaseManifest, error) {
 	if err != nil {
 		return releaseManifest{}, err
 	}
-	if manifest.SchemaVersion != 1 || manifest.Repository != repository || manifest.SourceSHA != target || manifest.Tag != releaseTagPrefix+target || manifest.Producer != "build-all.yml" {
+	if manifest.SchemaVersion != 1 || manifest.Repository != repository || manifest.SourceSHA != target || manifest.Tag != releaseTagPrefix+target || manifest.Producer != "release.yml" {
 		return releaseManifest{}, errors.New("release manifest identity does not match the exact release")
 	}
 	return manifest, nil

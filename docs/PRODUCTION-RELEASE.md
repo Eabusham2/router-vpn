@@ -2,7 +2,7 @@
 
 `server/portainer-current.yaml` is the tracked, image-only production **template/baseline**. It intentionally contains one previously approved exact runtime SHA so the tracked file is reproducible and validates as a real Compose file. It is not proof that its embedded SHA equals a newer source commit.
 
-For a release, the **Materialize exact-head production compose** job in the manual [Router VPN Release workflow](../.github/workflows/build-all.yml) runs `deploy/materialize-production-compose.py` against that template and produces:
+For a release, the **Materialize exact-head production compose** job in the manual [Router VPN Release workflow](../.github/workflows/release.yml) runs `deploy/materialize-production-compose.py` against that template and produces:
 
 ```text
 RouterVPN-Portainer-<40-character-release-SHA>.yaml

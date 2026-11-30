@@ -1,0 +1,742 @@
+name: Router VPN Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      isolated_macos:
+        description: Exercise the packaged app on dedicated isolated Macs
+        type: boolean
+        default: false
+      production_run:
+        description: For production approval only, enter the successful package run ID for this SHA
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: routervpn-release-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+
+  source-snapshot:
+    if: inputs.production_run == ''
+    runs-on: ubuntu-24.04
+    permissions: {contents: read, actions: read, statuses: write}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Require successful CI for this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
+            --jq '.workflow_runs[0] | select(.status == "completed" and .conclusion == "success") | .head_sha' | grep -Fx "$GITHUB_SHA"
+      - name: Archive source and Android version metadata
+        working-directory: ${{ runner.temp }}
+        run: |
+          name="router-vpn-source-$GITHUB_SHA"
+          git -C "$GITHUB_WORKSPACE" archive --prefix="router-vpn-$GITHUB_SHA/" --format=tar.gz -o "$name.tar.gz" HEAD
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
+            --arg tree "$(git -C "$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')" \
+            --argjson code "$(( $(git -C "$GITHUB_WORKSPACE" rev-list --count HEAD) + 1 ))" \
+            '{schema_version:1,repository:$repo,source_sha:$sha,tree_sha:$tree,artifact_family:"exact-source-snapshot",android_version_code:$code}' > "$name.json"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: router-vpn-source-${{ github.sha }}
+          path: ${{ runner.temp }}/router-vpn-source-${{ github.sha }}.*
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish source snapshot pointer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success \
+            -f context=router-vpn/source-snapshot -f description="artifact:$ARTIFACT_ID" -f target_url="$ARTIFACT_URL" >/dev/null
+
+  tor-windows:
+    name: Pinned Windows Tor compile prerequisite
+    needs: source-snapshot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install source build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends autoconf automake libtool make perl pkg-config
+      - name: Compile the exact user-mode Tor helper and native C tests
+        run: |
+          python3 deploy/build-desktop-tor.py compile windows/amd64 dist/tor-compiled/windows-amd64 --work "$RUNNER_TEMP/tor-source-build" --cache "$RUNNER_TEMP/tor-source-cache" --compiler "$RUNNER_TEMP/tor-llvm-mingw" --jobs 2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-Tor-Windows-compile-${{ github.sha }}
+          path: dist/tor-compiled/windows-amd64
+          if-no-files-found: error
+          retention-days: 3
+
+  native-runtimes:
+    name: Complete native engine ${{ matrix.target }}
+    needs: tor-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux/amd64, slug: linux-amd64, runner: ubuntu-24.04}
+          - {target: linux/arm64, slug: linux-arm64, runner: ubuntu-24.04-arm}
+          - {target: darwin/amd64, slug: darwin-amd64, runner: macos-15-intel}
+          - {target: darwin/arm64, slug: darwin-arm64, runner: macos-15}
+          - {target: windows/amd64, slug: windows-amd64, runner: windows-latest}
+          - {target: windows/arm64, slug: windows-arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - uses: ./.github/actions/go-windows-sockets
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native Linux build libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang libclang-dev cmake ninja-build pkg-config libssl-dev autoconf automake libtool make perl nftables iproute2 passwd util-linux
+      - name: Install native macOS build libraries
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja pkg-config openssl@3 autoconf automake libtool
+      - name: Prepare exact Rust and native C toolchains
+        shell: bash
+        run: python3 deploy/setup-desktop-native-toolchain.py '${{ matrix.target }}' "$RUNNER_TEMP/native-toolchain"
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: RouterVPN-Tor-Windows-compile-${{ github.sha }}
+          path: dist/tor-compiled/windows-amd64
+      - name: Build and seal native runtime
+        shell: bash
+        run: |
+          args=('${{ matrix.target }}' 'dist/native-runtime/${{ matrix.slug }}')
+          if [[ '${{ runner.os }}' == Windows ]]; then args+=(--tor-compiled dist/tor-compiled/windows-amd64); fi
+          python3 deploy/build-native-runtime.py "${args[@]}"
+          python3 deploy/native-runtime-bundle.py archive '${{ matrix.target }}' 'dist/native-runtime/${{ matrix.slug }}' 'dist/native-artifact/native-${{ matrix.slug }}.tar.gz'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-native-runtime-${{ matrix.slug }}-${{ github.sha }}
+          path: dist/native-artifact/native-${{ matrix.slug }}.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  generic-builds:
+    needs: native-runtimes
+    name: Windows installed and Portable packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: RouterVPN-native-runtime-windows-*-${{ github.sha }}
+          path: ${{ runner.temp }}/native-runtime-artifacts
+          merge-multiple: true
+      - name: Build and package Windows clients
+        run: |
+          chmod +x deploy/build-client.sh deploy/package-builds.sh
+          ./deploy/build-client.sh --windows
+          python3 deploy/native-runtime-bundle.py stage "$RUNNER_TEMP/native-runtime-artifacts" dist/native-runtime windows/amd64 windows/arm64
+          ./deploy/package-builds.sh
+          (cd dist/packages && sha256sum -c SHA256SUMS)
+          bash deploy/scope-windows-release-candidate.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-generic-release-candidate
+          path: |
+            dist/packages/*
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-native-smoke:
+    name: Windows native + Portable ${{ matrix.arch }}
+    needs: generic-builds
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: windows-latest}
+          - {arch: arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: RouterVPN-generic-release-candidate, path: artifacts}
+      - name: Launch installed and relocated Portable packages
+        shell: pwsh
+        env: {ARCH: '${{ matrix.arch }}'}
+        run: |
+          foreach ($family in 'Windows','Portable-Windows') {
+            $archive = Get-Item "artifacts/RouterVPN-$family-$env:ARCH.zip" -ErrorAction Stop
+            $destination = Join-Path $env:RUNNER_TEMP "extracted-$family"
+            Expand-Archive $archive.FullName $destination
+            $root = (Get-ChildItem -Directory $destination).FullName
+            if ($family -eq 'Portable-Windows') {
+              $moved = Join-Path $env:RUNNER_TEMP 'Relocated Portable'
+              Move-Item -LiteralPath $root -Destination $moved
+              $root = $moved
+              $product = Join-Path $root 'App/RouterVPN'
+              $launcher = 'RouterVPNPortable.exe'
+            } else {
+              $product = $root
+              $launcher = 'RouterVPN.exe'
+            }
+            & (Join-Path $product 'client/Protect-RouterVPN-Windows-PrivateRoot.ps1') -Root $root -TraceSetup
+            $process = Start-Process (Join-Path $root $launcher) -ArgumentList '--self-test' -WorkingDirectory $root -PassThru
+            if (-not $process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw "$family packaged launcher failed" }
+            if ($family -eq 'Windows') {
+              & pwsh -NoProfile -File (Join-Path $product 'client/test-windows-wfp.ps1') -SourceRoot $root
+              if ($LASTEXITCODE -ne 0) { throw 'Packaged WFP enforcement failed' }
+            }
+          }
+
+  android:
+    needs: source-snapshot
+    name: Android native APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '9.5.0'}
+      - name: Install Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Android graph integration dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq build-essential autoconf automake libtool pkg-config perl patch
+      - name: Build and verify the configured Android delivery
+        env:
+          ROUTERVPN_ANDROID_KEYSTORE_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.ROUTERVPN_ANDROID_KEYSTORE_BASE64 || '' }}
+          ROUTERVPN_ANDROID_STORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.ROUTERVPN_ANDROID_STORE_PASSWORD || '' }}
+          ROUTERVPN_ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && secrets.ROUTERVPN_ANDROID_KEY_ALIAS || '' }}
+          ROUTERVPN_ANDROID_KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.ROUTERVPN_ANDROID_KEY_PASSWORD || '' }}
+          ROUTERVPN_ANDROID_CERT_SHA256: ${{ github.ref == 'refs/heads/main' && vars.ROUTERVPN_ANDROID_CERT_SHA256 || '' }}
+          ROUTERVPN_ANDROID_REQUIRE_PRODUCTION: ${{ github.ref == 'refs/heads/main' && vars.ROUTERVPN_ANDROID_REQUIRE_PRODUCTION || '' }}
+        run: python3 android/build-delivery.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-Android-release-candidate
+          path: |
+            android/app/build/outputs/routervpn/app-debug.apk
+            android/app/build/outputs/routervpn/android-delivery.json
+          if-no-files-found: error
+          retention-days: 1
+
+  android-native-smoke:
+    name: Android App VPN and OS lockdown
+    needs: [android, native-runtimes]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-Android-release-candidate
+          path: dist/release-candidate/RouterVPN-Android-release-candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-native-runtime-linux-amd64-${{ github.sha }}
+          path: dist/android-connect-native-artifact
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - name: Prepare the original Android VPN qualification emulator
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          test -e /dev/kvm
+          sudo chmod a+rw /dev/kvm
+          python3 deploy/native-runtime-bundle.py extract linux/amd64 dist/android-connect-native-artifact/native-linux-amd64.tar.gz "$RUNNER_TEMP/routervpn-android-connect-native"
+      - name: Prove the actual Android App VPN and OS lockdown lifecycle
+        timeout-minutes: 18
+        run: |
+          python3 deploy/build-native-runtime.py --android-connect \
+            --native "$RUNNER_TEMP/routervpn-android-connect-native" \
+            --apk dist/release-candidate/RouterVPN-Android-release-candidate/app-debug.apk \
+            --evidence "$RUNNER_TEMP/routervpn-android-connect-evidence"
+
+  ios:
+    needs: source-snapshot
+    name: iOS/iPadOS real WireGuard + Libbox PacketTunnel
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen autoconf automake libtool pkg-config
+      - name: Prepare exact pinned WireGuardKit
+        working-directory: ios/RouterVPN
+        run: |
+          sh prepare-wireguard-kit.sh
+
+      - name: Prepare exact pinned Libbox before Xcode resolves the framework
+        working-directory: ios/RouterVPN
+        run: ./prepare-libbox.sh
+      - name: Generate and build unsigned native app
+        working-directory: ios/RouterVPN
+        run: |
+          xcodegen generate
+          xcodebuild -project RouterVPN.xcodeproj -scheme RouterVPN -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$PWD/build/DerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM='' ROUTER_VPN_SOURCE_SHA="$GITHUB_SHA" INFOPLIST_KEY_RouterVPNSourceSHA="$GITHUB_SHA" build
+      - name: Package and verify the app and PacketTunnel extension
+        working-directory: ios/RouterVPN
+        run: |
+          app=build/DerivedData/Build/Products/Release-iphoneos/RouterVPN.app
+          test -x "$app/PlugIns/RouterVPNPacketTunnel.appex/RouterVPNPacketTunnel"
+          mkdir -p build/unsigned/Payload
+          ditto "$app" build/unsigned/Payload/RouterVPN.app
+          (cd build/unsigned && zip -qry ../RouterVPN-native-unsigned-resignable.ipa Payload)
+          python3 ../../server/scripts/mobile-artifact-provenance.py --name router-vpn-ios.ipa \
+            --path build/RouterVPN-native-unsigned-resignable.ipa --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with: {name: RouterVPN-iOS-release-candidate, path: ios/RouterVPN/build/RouterVPN-native-unsigned-resignable.ipa, if-no-files-found: error, retention-days: 1}
+
+  macos:
+    needs: native-runtimes
+    name: macOS native AppKit amd64 + arm64
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: RouterVPN-native-runtime-darwin-*-${{ github.sha }}
+          path: ${{ runner.temp }}/native-runtime-artifacts
+          merge-multiple: true
+      - name: Verify and stage exact native runtime payloads
+        shell: bash
+        run: python3 deploy/native-runtime-bundle.py stage "$RUNNER_TEMP/native-runtime-artifacts" dist/native-runtime darwin/amd64 darwin/arm64
+      - name: Build native macOS packages
+        run: bash deploy/package-macos-native.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-macOS-release-candidate
+          path: |
+            dist/macos-native/RouterVPN-darwin-amd64.tar.gz
+            dist/macos-native/RouterVPN-darwin-arm64.tar.gz
+            dist/macos-native/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
+
+  macos-smoke:
+    name: Launch packaged macOS app (${{ matrix.arch }})
+    needs: macos
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, runner: macos-15-intel}
+          - {arch: arm64, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: RouterVPN-macOS-release-candidate}
+      - name: Verify signature and launch extracted app
+        env: {ARCH: '${{ matrix.arch }}'}
+        run: |
+          tar -xzf "RouterVPN-darwin-$ARCH.tar.gz"
+          app="RouterVPN-darwin-$ARCH/RouterVPN.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/RouterVPN" --self-test
+
+  macos-live:
+    name: Protected macOS VPN (${{ matrix.arch }})
+    if: |-
+      !cancelled() && ((inputs.isolated_macos && needs.publish-exact-sha-release.result == 'success') || needs.existing-release.result == 'success')
+    needs: [publish-exact-sha-release, existing-release]
+    strategy:
+      matrix:
+        include:
+          - {arch: amd64, label: X64}
+          - {arch: arm64, label: ARM64}
+    runs-on: [self-hosted, macOS, '${{ matrix.label }}', routervpn-isolated]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - name: Verify published macOS package and exercise protected VPN
+        env:
+          ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          root="$(mktemp -d "$RUNNER_TEMP/routervpn.XXXXXX")"
+          trap 'rm -rf "$root"' EXIT
+          asset="RouterVPN-darwin-$ARCH.tar.gz"
+          gh release download "router-vpn-sha-$GITHUB_SHA" --dir "$root" --pattern "$asset" --pattern RouterVPN-RELEASE.json
+          cd "$root"
+          jq -er --arg sha "$GITHUB_SHA" --arg name "$asset" \
+            'select(.source_sha == $sha and .producer_workflow == "release.yml") | .assets[] | select(.name == $name) | "\(.sha256)  \(.name)"' RouterVPN-RELEASE.json > expected.sha256
+          shasum -a 256 -c expected.sha256
+          tar -xzf "$asset"
+          python3 "$GITHUB_WORKSPACE/deploy/build-native-runtime.py" --desktop-connect --family macos \
+            --package "$root/RouterVPN-darwin-$ARCH" --evidence "$root/connection"
+
+  linux:
+    needs: native-runtimes
+    name: Linux native GTK ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache: false}
+      - name: Install GTK build and runtime dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libcurl4-openssl-dev libjson-glib-dev pkg-config file xvfb xauth binutils python3 nftables iproute2 passwd util-linux libc-bin pkexec polkitd systemd
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: RouterVPN-native-runtime-linux-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/native-runtime-artifacts
+          merge-multiple: true
+      - name: Verify and stage exact native runtime payloads
+        shell: bash
+        run: python3 deploy/native-runtime-bundle.py stage "$RUNNER_TEMP/native-runtime-artifacts" dist/native-runtime linux/${{ matrix.arch }}
+      - name: Build native Linux package
+        run: |
+          chmod +x client/linux/build-native-app.sh deploy/package-linux-native.sh
+          ./deploy/package-linux-native.sh '${{ matrix.arch }}'
+          (cd dist/linux-native && sha256sum -c "RouterVPN-linux-${{ matrix.arch }}.sha256")
+          export ROUTERVPN_UI_EVIDENCE_DIR="$RUNNER_TEMP/routervpn-linux-layout/evidence"
+          mkdir -p "$ROUTERVPN_UI_EVIDENCE_DIR"
+          tar -xzf "dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.tar.gz" -C "$RUNNER_TEMP/routervpn-linux-layout"
+          xvfb-run -a "$RUNNER_TEMP/routervpn-linux-layout/RouterVPN-linux-${{ matrix.arch }}/router-vpn-app" --layout-self-test
+      - name: Verify native route-loss protection
+        if: matrix.arch == 'amd64'
+        run: sudo env ROUTERVPN_NATIVE_KILLSWITCH=1 python3 modes/test_kill_switch.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-Linux-${{ matrix.arch }}-release-candidate
+          path: dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.*
+          if-no-files-found: error
+          retention-days: 1
+
+  aggregate:
+    name: Verify ten native packages for one source commit
+    needs: [windows-native-smoke, android-native-smoke, ios, macos-smoke, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: '*-release-candidate', path: dist/release-candidate}
+      - run: python3 deploy/verify-release-candidate-provenance.py dist/release-candidate --sha "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-release-candidate-${{ github.sha }}
+          path: dist/release-candidate/
+          if-no-files-found: error
+          retention-days: 1
+
+  server-images:
+    needs: aggregate
+    permissions: {contents: read, actions: read, packages: write}
+    name: Build and publish ARM64 images
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: init, image: router-vpn-init, dockerfile: server/init/Dockerfile}
+          - {name: agent, image: router-vpn-agent, dockerfile: deploy/router-agent.Dockerfile}
+          - {name: updater, image: router-vpn-updater, dockerfile: deploy/update-controller.Dockerfile}
+          - {name: wireguard, image: router-vpn-wireguard, dockerfile: server/wireguard/Dockerfile}
+          - {name: awg2, image: router-vpn-awg2, dockerfile: server/awg2/Dockerfile}
+          - {name: rosenpass, image: router-vpn-rosenpass, dockerfile: server/rosenpass/Dockerfile}
+          - {name: naive, image: router-vpn-naive, dockerfile: server/naive/Dockerfile}
+          - {name: ss-v2ray, image: router-vpn-ss-v2ray, dockerfile: server/ss-v2ray/Dockerfile}
+          - {name: aux, image: router-vpn-aux, dockerfile: server/aux-proxies/Dockerfile}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        if: matrix.name == 'init'
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - uses: actions/download-artifact@v4
+        if: matrix.name == 'init'
+        with:
+          pattern: RouterVPN-native-runtime-windows-*-${{ github.sha }}
+          path: ${{ runner.temp }}/native-runtime-artifacts
+          merge-multiple: true
+      - name: Verify complete Windows runtimes for same-image fallback
+        if: matrix.name == 'init'
+        run: python3 deploy/native-runtime-bundle.py stage "$RUNNER_TEMP/native-runtime-artifacts" dist/native-runtime windows/amd64 windows/arm64
+      - name: Capture source tree for OCI label
+        run: echo "SOURCE_TREE_SHA=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: publish
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: |
+            ghcr.io/eabusham2/${{ matrix.image }}:arm64-main
+            ghcr.io/eabusham2/${{ matrix.image }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Eabusham2/router-vpn
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source-tree=${{ env.SOURCE_TREE_SHA }}
+      - name: Run ARM64 init end to end
+        if: matrix.name == 'init'
+        run: |
+          TEST_ROOT="$RUNNER_TEMP/router-vpn-preflight"
+          rm -rf "$TEST_ROOT"
+          mkdir -p "$TEST_ROOT"
+          docker run --rm --privileged --platform linux/arm64 \
+            -e WAN_INTERFACE=eth0 -e LAN_CIDR=192.168.50.0/24 \
+            -e ADGUARD4=192.168.50.133 -e ENDPOINT=1.1.1.1 \
+            -v "$TEST_ROOT:/opt/router-vpn" ghcr.io/eabusham2/router-vpn-init:${GITHUB_SHA}
+          docker run --rm --platform linux/arm64 -v "$TEST_ROOT:/opt/router-vpn:ro" alpine:3.22 sh -c '
+            test -e /opt/router-vpn/.initialized &&
+            test -s /opt/router-vpn/config/router-agent.json &&
+            test -s /opt/router-vpn/config/transports/server.json &&
+            test -s /opt/router-vpn/config/xray/server.json &&
+            test -s /opt/router-vpn/client-bundle/router-vpn-bundle.json
+          '
+      - name: Run ARM64 finalizer end to end
+        if: matrix.name == 'init'
+        run: |
+          TEST_ROOT="$RUNNER_TEMP/router-vpn-preflight"
+          docker run --rm --privileged --platform linux/arm64 \
+            -e WAN_INTERFACE=eth0 -e LAN_CIDR=192.168.50.0/24 \
+            -e ADGUARD4=192.168.50.133 -e ENDPOINT=1.1.1.1 \
+            -e OVERTLS_PORT=14443 -e OVERTLS_INTERNAL_PORT=14444 -e SSR_PORT=15443 \
+            -v "$TEST_ROOT:/opt/router-vpn" --entrypoint /bin/bash \
+            ghcr.io/eabusham2/router-vpn-init:${GITHUB_SHA} /src/server/finalize/current-entrypoint.sh
+          docker run --rm --platform linux/arm64 -v "$TEST_ROOT:/opt/router-vpn:ro" alpine:3.22 sh -c '
+            test -e /opt/router-vpn/.finalized &&
+            test ! -e /opt/router-vpn/router-vpn-client-bundle.zip &&
+            test ! -e /opt/router-vpn/downloads/router-vpn-client-bundle.zip &&
+            test -s /opt/router-vpn/config/rosenpass/server.toml &&
+            test -s /opt/router-vpn/client-bundle/routers.json &&
+            test -s /opt/router-vpn/client-bundle/router-vpn-bundle.json &&
+            test -s /opt/router-vpn/client-bundle/logical-modes.json &&
+            test -s /opt/router-vpn/client-bundle/setup-assets.json &&
+            test -s /opt/router-vpn/downloads/router-vpn-device-setup.html &&
+            test -s /opt/router-vpn/downloads/download-policy.json &&
+            test -s /opt/router-vpn/config/aux/overtls-server.json &&
+            test -s /opt/router-vpn/config/aux/ssr-server.json &&
+            test -z "$(find /opt/router-vpn/downloads -maxdepth 1 -type f -name "*.zip" -print -quit)"
+          '
+      - name: Verify installed standalone Tor control without network access
+        if: matrix.name == 'agent'
+        run: |
+          docker run --rm --network none --platform linux/arm64 \
+            --entrypoint python3 ghcr.io/eabusham2/router-vpn-agent:${GITHUB_SHA} \
+            /usr/local/share/router-vpn/tor/verify.py --prefix /usr/local \
+            --platform linux/arm64 --offline-self-test
+      - name: Push the already built and verified image
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/eabusham2/${{ matrix.image }}:${GITHUB_SHA}"
+          test "$(docker image inspect "$ref" --format '{{.Architecture}}')" = arm64
+          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
+          docker push "$ref"
+          docker push "ghcr.io/eabusham2/${{ matrix.image }}:arm64-main"
+      - name: Verify published exact-SHA ARM64 image provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="ghcr.io/eabusham2/${{ matrix.image }}:${GITHUB_SHA}"
+          docker pull --platform linux/arm64 "$ref" >/dev/null
+          test "$(docker image inspect "$ref" --format '{{.Architecture}}')" = 'arm64'
+          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
+          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.source" }}')" = 'https://github.com/Eabusham2/router-vpn'
+          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.source-tree" }}')" = "$SOURCE_TREE_SHA"
+          printf '%s %s\n' "$ref" "$SOURCE_TREE_SHA"
+
+  production-compose:
+    needs: server-images
+    name: Materialize exact-head production compose
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate image-only Compose pinned to this commit
+        run: |
+          mkdir -p dist/production-release
+          out="dist/production-release/RouterVPN-Portainer-$GITHUB_SHA.yaml"
+          python3 deploy/materialize-production-compose.py --sha "$GITHUB_SHA" --output "$out"
+          test "$(python3 server/scripts/verify-production-compose.py "$out")" = "$GITHUB_SHA"
+          (cd dist/production-release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+      - name: Upload exact-head Portainer compose
+        uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-production-compose-${{ github.sha }}
+          path: dist/production-release/*
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-exact-sha-release:
+    name: Publish immutable exact-SHA native download release
+    needs: production-compose
+    permissions: {contents: write, actions: read}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-release-candidate-${{ github.sha }}
+          path: dist/release-input
+      - name: Materialize packages and manifests
+        run: |
+          python3 deploy/materialize-exact-sha-release.py --input dist/release-input --output dist/exact-sha-release \
+            --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
+          (cd dist/exact-sha-release && sha256sum -c SHA256SUMS)
+      - name: Publish exact-SHA downloadable prerelease
+        env:
+          TAG: router-vpn-sha-${{ github.sha }}
+        run: |
+          cd dist/exact-sha-release
+          android=$(jq -r '.android_delivery | "\(.label), version \(.version_code), certificate SHA-256 \(.certificate_sha256)"' RouterVPN-RELEASE.json)
+          cat > "$RUNNER_TEMP/notes" <<EOF
+          Router VPN packages for commit \`$GITHUB_SHA\`. Verify your download with SHA256SUMS.
+          Android: $android. An upgrade requires the same signing identity.
+          The unsigned iOS IPA requires signing and provisioning. Physical-device VPN and production approval are separate.
+          EOF
+          tagged=$(git ls-remote --refs origin "refs/tags/$TAG" | cut -f1)
+          [[ -z "$tagged" || "$tagged" == "$GITHUB_SHA" ]]
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --prerelease --target "$GITHUB_SHA" --title "Router VPN $GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes"
+          fi
+          test "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
+          release_api=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)
+          gh api "$release_api" > "$RUNNER_TEMP/uploaded.json"
+          for asset in *; do
+            remote=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .digest' "$RUNNER_TEMP/uploaded.json")
+            if [[ -z "$remote" ]]; then
+              jq -e .draft "$RUNNER_TEMP/uploaded.json" >/dev/null
+              gh release upload "$TAG" "$asset"
+            else
+              test "$remote" = "sha256:$(sha256sum "$asset" | cut -d' ' -f1)"
+            fi
+          done
+          gh api "$release_api" > "$RUNNER_TEMP/uploaded.json"
+          diff -u <(ls -1 | sort) <(jq -r '.assets[].name' "$RUNNER_TEMP/uploaded.json" | sort)
+          if [[ "$(jq -r .draft "$RUNNER_TEMP/uploaded.json")" == true ]]; then
+            gh release edit "$TAG" --draft=false --prerelease
+          fi
+      - name: Verify release target, tag and uploaded asset digests
+        run: |
+          set -euo pipefail
+          TAG="router-vpn-sha-${GITHUB_SHA}"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" > dist/exact-sha-release-api.json
+          gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" > dist/exact-sha-tag-api.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          sha = os.environ["GITHUB_SHA"]
+          tag = "router-vpn-sha-" + sha
+          root = Path("dist/exact-sha-release")
+          release = json.loads(Path("dist/exact-sha-release-api.json").read_text())
+          ref = json.loads(Path("dist/exact-sha-tag-api.json").read_text())
+          assert release["tag_name"] == tag, release
+          assert release["target_commitish"] == sha, release
+          assert release["draft"] is False and release["prerelease"] is True, release
+          assert ref["object"]["type"] == "commit" and ref["object"]["sha"] == sha, ref
+          expected = {path.name: path for path in root.iterdir() if path.is_file()}
+          actual = {item["name"]: item for item in release.get("assets", [])}
+          assert set(actual) == set(expected), (sorted(actual), sorted(expected))
+          for name, path in expected.items():
+              item = actual[name]
+              digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+              assert int(item["size"]) == path.stat().st_size, (name, item)
+              assert item.get("digest") == digest, (name, item.get("digest"), digest)
+          print("exact-SHA GitHub Release assets verified", tag)
+          PY
+
+  existing-release:
+    name: Locate the previously published release for production acceptance
+    if: inputs.production_run != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful package publication on this exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.production_run }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$PACKAGE_RUN" =~ ^[1-9][0-9]*$ ]]
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/actions/runs/$PACKAGE_RUN" > run.json
+          attempt=$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" \
+            'select(.path == ".github/workflows/release.yml" and .event == "workflow_dispatch" and .head_repository.full_name == $repo and .head_branch == "main" and .head_sha == $sha and .status == "completed" and .conclusion == "success") | .run_attempt' run.json)
+          gh api --paginate "$api/actions/runs/$PACKAGE_RUN/attempts/$attempt/jobs?per_page=100" \
+            --jq '.jobs[] | select(.status == "completed" and .conclusion == "success") | .name' | grep -Fx 'Publish immutable exact-SHA native download release'
+          tag="router-vpn-sha-$GITHUB_SHA"
+          gh api "$api/git/ref/tags/$tag" --jq '.object | select(.type == "commit") | .sha' | grep -Fx "$GITHUB_SHA"
+          gh api "$api/releases/tags/$tag" --jq 'select(.draft == false) | .target_commitish' | grep -Fx "$GITHUB_SHA"
+
+  production-approval:
+    name: Approve production deployment
+    needs: [existing-release, macos-live]
+    if: inputs.production_run != ''
+    runs-on: [self-hosted, routervpn-release-evidence]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Verify operator-held acceptance evidence for this exact release
+        run: |
+          python3 deploy/live-release-evidence.py validate "/var/lib/routervpn-release/$GITHUB_SHA/manifest.json" \
+            --sha "$GITHUB_SHA" --require-predeployment

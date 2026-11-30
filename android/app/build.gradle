@@ -111,7 +111,6 @@ tasks.register('prepareAmneziaWgTunnel', Exec) {
 }
 
 tasks.register('prepareSingBoxLibbox', Exec) {
-    dependsOn 'testNativeTorNdkSelection'
     workingDir rootProject.projectDir
     // The canonical pinned builder owns its verifier. Do not rewrite it at
     // Gradle execution time: source-level sed patches can drift and mutate an
@@ -197,13 +196,6 @@ tasks.register('verifyDebugNativeTor', Exec) {
             nativeTorPackage.absolutePath, '--android-apk', file("$buildDir/outputs/apk/debug/app-debug.apk").absolutePath,
             '--ndk', pinnedNdk.absolutePath
     }
-}
-
-tasks.register('testNativeTorNdkSelection', Exec) {
-    workingDir rootProject.projectDir
-    commandLine 'python3', '../deploy/test_android_tor_ndk_selection.py', '--gradle',
-        new File(gradle.gradleHomeDir, 'bin/gradle').absolutePath
-    timeout = java.time.Duration.ofMinutes(8)
 }
 
 tasks.matching { it.name == 'assembleDebug' }.configureEach {

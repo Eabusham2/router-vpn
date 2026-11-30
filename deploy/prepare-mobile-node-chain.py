@@ -21,7 +21,7 @@ TEMPLATES = {'original_peer_dialer.go.tmpl': 'common/dialer/routervpn_original_p
 
 
 def inputs():
-    return [*CONNECT_BINDING.inputs(), Path(STREAM.__file__).resolve(), Path(__file__).resolve(), ROOT / '.github/workflows/build-all.yml', *sorted((ROOT / 'mobile/chain').glob('*.tmpl'))]
+    return [*CONNECT_BINDING.inputs(), Path(STREAM.__file__).resolve(), Path(__file__).resolve(), ROOT / '.github/workflows/release.yml', *sorted((ROOT / 'mobile/chain').glob('*.tmpl'))]
 
 
 def digest():

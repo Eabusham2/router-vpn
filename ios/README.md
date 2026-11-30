@@ -18,7 +18,7 @@ The manual release workflow builds the real unsigned re-signable IPA after
 routine CI succeeds for the same source commit:
 
 ```text
-.github/workflows/build-all.yml
+.github/workflows/release.yml
 ```
 
 The iOS job compiles the native runtime, app and PacketTunnel before packaging.

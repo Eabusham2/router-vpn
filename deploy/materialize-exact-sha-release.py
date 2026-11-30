@@ -155,7 +155,8 @@ def materialize(input_root: Path, output_root: Path, source_sha: str, repository
         "repository": repository,
         "source_sha": source_sha,
         "tag": tag,
-        "producer_workflow": "build-all.yml",
+        "producer_workflow": "release.yml",
+        "production_ready": False,
         "assets": assets,
         "android_delivery": android_delivery,
     }

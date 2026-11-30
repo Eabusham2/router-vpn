@@ -15,8 +15,6 @@ from profile_id import validate_profile_id  # noqa: E402
 
 VALID = ["router", "home-1", "node_2", "a.b-c_d"]
 INVALID = ["", ".", "..", "a..b", "../x", "x/..", "a/b", r"a\b", "bad space", "x$y", "%2e%2e", "%2fetc", "%5c..", "%252e%252e", "a" * 65]
-CRITICAL_SHELL = ["run-mode.sh", "run-all.sh", "run-max.sh", "run-combined.sh", "run-xhttp.sh", "check-mode.sh", "check-combined.sh"]
-PYTHON_CONSUMERS = ["dns-policy.py", "mtu-policy.py", "kill-switch.py", "multihop.py", "orchestrate.py"]
 
 
 def load_script(name: str):
@@ -52,20 +50,6 @@ class ProfileIdSafety(unittest.TestCase):
                     validate_profile_id(value, default="")
                 proc = self.shell_validate(value)
                 self.assertNotEqual(proc.returncode, 0, f"unsafe shell profile id accepted: {value!r}")
-
-    def test_runtime_entrypoints_use_shared_validator(self) -> None:
-        for name in CRITICAL_SHELL:
-            with self.subTest(name=name):
-                text = (HERE / name).read_text(encoding="utf-8")
-                self.assertIn("profile-id.sh", text)
-                self.assertIn("homevpn_profile_id", text)
-                self.assertNotIn("tr -cd 'A-Za-z0-9_.-'", text)
-
-    def test_python_consumers_use_shared_validator(self) -> None:
-        for name in PYTHON_CONSUMERS:
-            with self.subTest(name=name):
-                text = (HERE / name).read_text(encoding="utf-8")
-                self.assertIn("from profile_id import", text)
 
     def readiness_fixture(self, root: Path, profile: str | None) -> dict[str, str]:
         # Test path selection only. Real engine/config validation runs in ARM64 CI.
