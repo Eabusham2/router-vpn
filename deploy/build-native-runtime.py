@@ -1126,7 +1126,9 @@ class AndroidConnectionQualification:
         end=min(self.deadline-30,time.monotonic()+6)
         commands=(('rules4',('shell','ip','-4','rule','show')),
                   ('rules6',('shell','ip','-6','rule','show')),
-                  ('resolver',('shell','dumpsys','dnsresolver')))
+                  ('resolver',('shell','dumpsys','dnsresolver')),
+                  ('resolver_log',('shell','logcat','-d','-v','threadtime','-t','256',
+                                   '-s','resolv:I','*:S')))
         for label, argv in commands:
             if time.monotonic()>=end:
                 captured[label]={'unavailable':'original-budget'}
@@ -1154,7 +1156,17 @@ class AndroidConnectionQualification:
                         rows.append(' '.join(tokens))
                     value['rows']=rows
                     value['truncated']=len(raw.splitlines())>128
-                else:
+                elif label=='resolver':
+                    # The shell cannot find dnsresolver under Android's SELinux
+                    # policy. That response is not an empty DNS configuration.
+                    if raw=="Can't find service: dnsresolver":
+                        value['unavailable']='service-not-found'
+                        captured[label]=value
+                        continue
+                    if not any(re.fullmatch(r'NetId: [0-9]+',line.strip()) for line in raw.splitlines()):
+                        value['unavailable']='unrecognized-resolver-dump'
+                        captured[label]=value
+                        continue
                     # Retain numeric resolver configuration/statistics for this
                     # original netId, never search domains, query names or TLS names.
                     value.update(network_found=False,servers=[])
@@ -1176,6 +1188,55 @@ class AndroidConnectionQualification:
                             try:address=str(ipaddress.ip_address(server[1]))
                             except ValueError:continue
                             value['servers'].append({'address':address,'statistics':server[2]})
+                else:
+                    # AOSP logs six unsigned context fields, without the query
+                    # name or application PID. Attribute only a unique matching
+                    # UID/netId context and event on the same resolver PID/TID.
+                    entries=[]
+                    malformed=False
+                    for line in raw.splitlines():
+                        if not line or re.fullmatch(r'-{9} beginning of (main|system|crash)',line):
+                            continue
+                        row=re.fullmatch(r'[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} +([1-9][0-9]{0,9}) +([1-9][0-9]{0,9}) +([VDIWEF]) +resolv *: (.*)',line)
+                        if not row or max(int(row[1]),int(row[2]))>2147483647:
+                            malformed=True
+                            break
+                        entries.append((int(row[1]),int(row[2]),row[3],row[4]))
+                    if malformed or len(entries)>=256:
+                        value['unavailable']='unrecognized-log-format' if malformed else 'log-window-full'
+                    else:
+                        contexts=[]
+                        for index,entry in enumerate(entries):
+                            match=re.fullmatch(r'GetAddrInfoHandler::run: \{([0-9]{1,10}) ([0-9]{1,10}) ([0-9]{1,10}) ([0-9]{1,10}) ([0-9]{1,10}) ([0-9]{1,10})\}',entry[3])
+                            if not match or entry[2]!='I':
+                                continue
+                            numbers=tuple(int(v) for v in match.groups())
+                            if max(numbers)<=4294967295 and numbers[4]==self.traffic_uid:
+                                contexts.append((index,entry,numbers))
+                        if len(contexts)!=1:
+                            value['unavailable']='unmatched-context' if not contexts else 'ambiguous-context'
+                        else:
+                            index,entry,numbers=contexts[0]
+                            owned=[(i,row) for i,row in enumerate(entries) if row[:2]==entry[:2]]
+                            # Any extra record on that thread could be an earlier,
+                            # later or interleaved request. Do not infer its cause.
+                            if len(owned)>2 or owned[0][0]!=index:
+                                value['unavailable']='ambiguous-thread'
+                            else:
+                                value['context']=dict(zip(('app_netid','app_mark','dns_netid','dns_mark','uid','flags'),numbers))
+                                value['resolver_pid'],value['resolver_tid']=entry[:2]
+                                if numbers[2]!=captured['net_id']:
+                                    value['unavailable']='network-mismatch'
+                                elif len(owned)==1:
+                                    value['unavailable']='query-outcome-unavailable'
+                                else:
+                                    _,event=owned[1]
+                                    if event[2]=='I' and event[3]=='GetAddrInfoHandler::run: network access blocked':
+                                        value['event']='network-access-blocked'
+                                    elif event[2]=='E' and event[3]==f'GetAddrInfoHandler::run: from UID {self.traffic_uid}, max concurrent queries reached':
+                                        value['event']='query-limit'
+                                    else:
+                                        value['unavailable']='ambiguous-event'
                 captured[label]=value
             except Exception as failure:
                 captured[label]={'unavailable':'timeout' if isinstance(failure,subprocess.TimeoutExpired) else 'readback-failed'}
