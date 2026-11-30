@@ -64,30 +64,3 @@ func ModeHasQuantumResistance(mode string) bool {
 	}
 	return false
 }
-
-func NormalizeConnectionOptions(p *RouterProfile) error {
-	if err := ValidateDNSUpstreams(p.DNSUpstreams, p.DNSParallel); err != nil {
-		return err
-	}
-	if p.DNSParallel {
-		first := p.DNSUpstreams[0]
-		p.DNSMode, p.DNSProtocol, p.DNSHost, p.DNSPort, p.DNSServerName, p.DNSPath = "custom", first.Protocol, first.Host, first.Port, first.ServerName, first.Path
-	}
-	if p.SplitTunnelMode == "" {
-		p.SplitTunnelMode = "off"
-	}
-	if p.SplitTunnelMode != "off" && p.SplitTunnelMode != "include" && p.SplitTunnelMode != "exclude" {
-		return errors.New("split tunneling must be off, include or exclude")
-	}
-	if len(p.SplitTunnelApps) > 64 || p.SplitTunnelMode != "off" && len(p.SplitTunnelApps) == 0 {
-		return errors.New("split tunneling needs one to 64 explicit applications")
-	}
-	seen := map[string]bool{}
-	for _, app := range p.SplitTunnelApps {
-		if app == "" || len(app) > 1024 || strings.TrimSpace(app) != app || strings.ContainsAny(app, "\x00\r\n") || seen[app] {
-			return errors.New("invalid or repeated split-tunnel application")
-		}
-		seen[app] = true
-	}
-	return nil
-}
