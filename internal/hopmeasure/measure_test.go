@@ -185,6 +185,57 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 	}
 }
 
+// The documented custom-context hook holds the native child's cancellation
+// after Done closes, so retirement must join the callback rather than observe
+// cancellation alone. The real parent still supplies its deadline and lifetime.
+type privateCallbackJoinParent struct {
+	context.Context
+	entered, release chan struct{}
+	stops            atomic.Int64
+	once             sync.Once
+}
+
+func (*privateCallbackJoinParent) Value(any) any { return nil }
+func (c *privateCallbackJoinParent) AfterFunc(f func()) func() bool {
+	stop := context.AfterFunc(c.Context, f)
+	return func() bool {
+		stopped := stop()
+		c.stops.Add(1)
+		c.once.Do(func() { close(c.entered) })
+		<-c.release
+		return stopped
+	}
+}
+
+type privateCallbackJoinEngine struct {
+	*testEngine
+	observe func(context.Context) (string, error)
+}
+
+func (e *privateCallbackJoinEngine) IdentityContext(ctx context.Context) (string, error) {
+	if e.observe != nil {
+		return e.observe(ctx)
+	}
+	return e.Identity(), ctx.Err()
+}
+
+type privateCallbackJoinConn struct {
+	net.Conn
+	ctx             context.Context
+	closed          chan struct{}
+	once            sync.Once
+	calls           atomic.Int64
+	cancelledBefore atomic.Bool
+}
+
+func (c *privateCallbackJoinConn) Close() error {
+	c.calls.Add(1)
+	c.cancelledBefore.Store(errors.Is(c.ctx.Err(), context.Canceled))
+	err := c.Conn.Close()
+	c.once.Do(func() { close(c.closed) })
+	return err
+}
+
 func TestFailedPrivateTransferNeverBecomesZeroSpeed(t *testing.T) {
 	s, engine := fixture(t)
 	engine.mu.Lock()
@@ -244,6 +295,126 @@ func TestFailedPrivateTransferNeverBecomesZeroSpeed(t *testing.T) {
 	}
 	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatal("the late native socket survived request drain", err)
+	}
+
+	for _, boundary := range []string{"admission-refusal", "nil-native", "original-socket-close"} {
+		t.Run("private-callback-join-"+boundary, func(t *testing.T) {
+			service, native := fixture(t)
+			request, cancelRequest := context.WithTimeout(t.Context(), 10*time.Second)
+			callbackRelease := make(chan struct{})
+			parent := &privateCallbackJoinParent{Context: request, entered: make(chan struct{}), release: callbackRelease}
+			httpContext, cancelHTTP := context.WithCancel(t.Context())
+			observeEntered, observeRelease := make(chan struct{}), make(chan struct{})
+			dialEntered, dialRelease := make(chan context.Context, 1), make(chan struct{})
+			local, peer := net.Pipe()
+			socket := &privateCallbackJoinConn{Conn: local, closed: make(chan struct{})}
+			engine := &privateCallbackJoinEngine{testEngine: native}
+			if boundary == "admission-refusal" {
+				engine.observe = func(ctx context.Context) (string, error) {
+					close(observeEntered)
+					<-observeRelease
+					return engine.Identity(), ctx.Err()
+				}
+			}
+			// This fresh three-hop fixture has not admitted any work.
+			service.engine = engine
+			native.mu.Lock()
+			native.dialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				socket.ctx = ctx
+				dialEntered <- ctx
+				<-dialRelease
+				if boundary == "original-socket-close" {
+					return socket, nil
+				}
+				return nil, errors.New("held native dial returned no socket")
+			}
+			native.mu.Unlock()
+			client := service.client(parent, service.hops[0])
+			transport := client.Transport.(*privateMeasurementTransport)
+			dialDone, retired := make(chan struct{}), make(chan struct{})
+			var observeOnce, dialOnce, callbackOnce, retireOnce sync.Once
+			releaseObserve := func() { observeOnce.Do(func() { close(observeRelease) }) }
+			releaseDial := func() { dialOnce.Do(func() { close(dialRelease) }) }
+			releaseCallback := func() { callbackOnce.Do(func() { close(callbackRelease) }) }
+			retire := func() { retireOnce.Do(func() { go func() { client.CloseIdleConnections(); close(retired) }() }) }
+			waitSignal := func(done <-chan struct{}, message string) {
+				t.Helper()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					t.Fatal(message)
+				}
+			}
+			t.Cleanup(func() {
+				releaseObserve()
+				releaseDial()
+				releaseCallback()
+				cancelHTTP()
+				cancelRequest()
+				retire()
+				waitSignal(dialDone, "original private dial did not join cleanup")
+				waitSignal(retired, "original private transport did not join cleanup")
+				local.Close()
+				peer.Close()
+			})
+			var result net.Conn
+			var dialErr error
+			go func() {
+				result, dialErr = transport.dial(httpContext, "tcp", native.destinations[service.hops[0].Tag])
+				close(dialDone)
+			}()
+			if boundary == "admission-refusal" {
+				waitSignal(observeEntered, "original validity check never started")
+			} else {
+				select {
+				case <-dialEntered:
+				case <-time.After(3 * time.Second):
+					t.Fatal("original native dial never started")
+				}
+			}
+			cancelHTTP()
+			waitSignal(parent.entered, "original cancellation callback never entered its held parent detach")
+			// Done has closed, but the original cancellation callback is still
+			// executing. Neither refusal nor a worker may retire on Done alone.
+			releaseObserve()
+			releaseDial()
+			if boundary == "original-socket-close" {
+				waitSignal(socket.closed, "original native socket Close never completed")
+				transport.mu.Lock()
+				retained := len(transport.connections) == 1
+				for connection := range transport.connections {
+					retained = retained && connection.Conn == socket
+				}
+				transport.mu.Unlock()
+				if !retained || socket.calls.Load() != 1 || !socket.cancelledBefore.Load() {
+					t.Fatal("original socket or existing cancel-before-Close ordering changed")
+				}
+			}
+			retire()
+			select {
+			case <-dialDone:
+				t.Fatal("private dial retired before its original cancellation callback joined")
+			case <-retired:
+				t.Fatal("private transport drained before its original cancellation callback joined")
+			case <-time.After(50 * time.Millisecond):
+			}
+			releaseCallback()
+			waitSignal(dialDone, "private dial failed to join its original cancellation callback")
+			waitSignal(retired, "private transport failed to join its original cancellation callback")
+			transport.mu.Lock()
+			remaining := len(transport.connections)
+			transport.mu.Unlock()
+			native.mu.Lock()
+			dials := native.requests[service.hops[0].Tag]
+			native.mu.Unlock()
+			wantDials := 1
+			if boundary == "admission-refusal" {
+				wantDials = 0
+			}
+			if result != nil || dialErr == nil || remaining != 0 || parent.stops.Load() != 1 || dials != wantDials || request.Err() != nil {
+				t.Fatal("callback retirement changed the original request, native dial or socket ownership")
+			}
+		})
 	}
 }
 

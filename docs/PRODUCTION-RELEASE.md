@@ -16,12 +16,13 @@ The materializer changes only Router VPN custom GHCR image tags and `ROUTER_VPN_
 Use a generated production compose only when all of these are true for the **same SHA**:
 
 1. `main` points at that SHA.
-2. `Router VPN CI` and the complete `Router VPN Release` run are green for that SHA.
+2. `Router VPN CI` and the package-publication `Router VPN Release` run are green for that SHA.
 3. Every `Build and publish ARM64 images` matrix job succeeded for that SHA.
 4. The release's `Materialize exact-head production compose` job succeeded for that SHA.
 5. The generated compose artifact checksum passes.
 6. The generated file's Router VPN image tags and `ROUTER_VPN_GITHUB_SHA` all equal that SHA.
 7. `server/scripts/verify-production-compose.py` accepts the generated YAML.
+8. A separate `Router VPN Release` run for the same SHA, dispatched with `production_run` set to the successful package run ID, has a successful `Approve production deployment` job. Both isolated macOS jobs and verification of the operator-held predeployment evidence must succeed in that run.
 
 Do not deploy the tracked baseline file merely because it is named `portainer-current.yaml`, and do not deploy an older generated RC after `main` has moved.
 
@@ -31,7 +32,7 @@ The ordinary GitHub-hosted macOS jobs can build and launch the native AppKit pac
 
 To qualify both architectures in the existing manual Router VPN Release workflow, provision dedicated, disposable self-hosted macOS environments with the original build tools, a working GUI session, noninteractive administrative access for the native test, and independent out-of-band control/recovery. Register an ARM64 runner and an X64 runner with their normal self-hosted macOS architecture labels and the explicit `routervpn-isolated` label. Apply that label only after verifying isolation and recovery; a label alone is not proof of safe network separation. Do not use a daily-use Mac or a shared production host. Restrict runner access to trusted workflows and remove the runners after qualification.
 
-Dispatch the existing workflow on `main` with `isolated_macos=true`. The two macOS native package/connection jobs then select the respective dedicated runners. Both retain the existing package, provenance, UI, actual utun traffic, peer-loss and retirement checks. The other jobs and the exact-SHA release gate are unchanged. With the input off (default), hosted macOS build diagnostics remain available, but the protected connection gate cannot certify a release. A runner that is not available or cannot safely qualify the real VPN remains a release blocker; no successful receipt may be manufactured or substituted.
+The existing workflow builds and publishes the exact-SHA packages independently of protected macOS qualification. With `isolated_macos=true`, the two `macos-live` jobs run on the respective dedicated runners after successful publication and verify the published packages before exercising the protected VPN. With the input off (default), these live jobs are skipped during package publication; the published packages are previews, and hosted build and self-test results do not establish protected VPN or production acceptance. For separate production approval, dispatch the workflow on the same `main` SHA with `production_run` set to its successful package run ID. That path requires both isolated Mac jobs to succeed, then validates the operator-held predeployment evidence on a `routervpn-release-evidence` runner. Unavailable or unqualified hardware blocks this production approval; no successful receipt may be manufactured or substituted.
 
 ## Portainer
 

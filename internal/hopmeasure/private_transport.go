@@ -27,12 +27,24 @@ func (t *privateMeasurementTransport) dial(transport context.Context, network, a
 	// net/http detaches its dial from the request so a connection could serve
 	// a later request. This transport belongs to exactly one measurement.
 	ctx, cancel := context.WithCancel(t.request)
-	stop := context.AfterFunc(transport, cancel)
-	defer stop()
 	t.mu.Lock()
+	// Admission owns this callback before a worker exists. A stopped callback
+	// needs no join; an already-started one must finish before retirement.
+	callbackDone := make(chan struct{})
+	stop := context.AfterFunc(transport, func() { cancel(); close(callbackDone) })
+	var callbackOnce sync.Once
+	joinCallback := func() {
+		callbackOnce.Do(func() {
+			if !stop() {
+				<-callbackDone
+			}
+		})
+	}
+	defer joinCallback()
 	if t.closed || transport.Err() != nil || network != "tcp" || t.service.valid(ctx) != nil {
-		t.mu.Unlock()
 		cancel()
+		joinCallback()
+		t.mu.Unlock()
 		return nil, errors.New("private measurement transport retired")
 	}
 	t.workers.Add(1)
@@ -40,10 +52,11 @@ func (t *privateMeasurementTransport) dial(transport context.Context, network, a
 	connection, err := t.service.engine.Dial(ctx, t.tag, address)
 	if connection == nil {
 		cancel()
+		joinCallback()
 		t.workers.Done()
 		return nil, errors.New("private measurement native dial failed")
 	}
-	owned := &privateMeasurementConn{Conn: connection, owner: t, cancel: cancel, done: make(chan struct{})}
+	owned := &privateMeasurementConn{Conn: connection, owner: t, cancel: cancel, joinCallback: joinCallback, done: make(chan struct{})}
 	t.mu.Lock()
 	t.connections[owned] = struct{}{}
 	closed := t.closed
@@ -74,11 +87,12 @@ func (t *privateMeasurementTransport) CloseIdleConnections() {
 
 type privateMeasurementConn struct {
 	net.Conn
-	owner  *privateMeasurementTransport
-	cancel context.CancelFunc
-	once   sync.Once
-	done   chan struct{}
-	err    error
+	owner        *privateMeasurementTransport
+	cancel       context.CancelFunc
+	joinCallback func()
+	once         sync.Once
+	done         chan struct{}
+	err          error
 }
 
 func (c *privateMeasurementConn) Close() error {
@@ -89,6 +103,9 @@ func (c *privateMeasurementConn) Close() error {
 			c.err = errors.New("private measurement native socket close failed")
 			c.owner.service.Invalidate()
 		}
+		// Keep cancellation-before-native-Close unchanged, then join its
+		// original dial callback before the socket ledger or worker retires.
+		c.joinCallback()
 		c.owner.mu.Lock()
 		delete(c.owner.connections, c)
 		c.owner.mu.Unlock()

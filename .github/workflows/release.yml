@@ -285,6 +285,14 @@ jobs:
             --native "$RUNNER_TEMP/routervpn-android-connect-native" \
             --apk dist/release-candidate/RouterVPN-Android-release-candidate/app-debug.apk \
             --evidence "$RUNNER_TEMP/routervpn-android-connect-evidence"
+      - name: Retain the original Android connection receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-Android-connection-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/routervpn-android-connect-evidence/android-connect-qualification.json
+          if-no-files-found: error
+          retention-days: 3
 
   ios:
     needs: source-snapshot
