@@ -41,7 +41,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           name="router-vpn-source-$GITHUB_SHA"
-          git -C "$GITHUB_WORKSPACE" archive --prefix="router-vpn-$GITHUB_SHA/" --format=tar.gz -o "$name.tar.gz" HEAD
+          git -C "$GITHUB_WORKSPACE" archive --prefix="router-vpn-$GITHUB_SHA/" --format=tar.gz -o "$RUNNER_TEMP/$name.tar.gz" HEAD
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
           jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
             --arg tree "$(git -C "$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')" \
