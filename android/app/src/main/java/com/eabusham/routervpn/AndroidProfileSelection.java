@@ -24,26 +24,40 @@ final class AndroidProfileSelection {
                 "selectedRouterID",
                 bundle.optString("selected_id", "")
         ).trim();
-        JSONObject first = null;
+        if (selected.isEmpty()) {
+            if (profiles.length() == 1 && profiles.optJSONObject(0) != null) return profiles.optJSONObject(0);
+            // Older saved multi-profile bundles used the first ordinary node.
+            // Preserve that choice only if its identity resolves uniquely.
+            for (int i = 0; i < profiles.length(); i++) {
+                JSONObject candidate = profiles.optJSONObject(i);
+                if (candidate != null && "router-vpn".equalsIgnoreCase(candidate.optString("node_kind", "router-vpn"))) {
+                    selected = candidate.optString("id", "").trim();
+                    if (!selected.isEmpty()) break;
+                }
+            }
+            if (selected.isEmpty()) throw new IllegalStateException("The bundle has no identifiable default Router profile.");
+        }
         JSONObject match = null;
         for (int i = 0; i < profiles.length(); i++) {
             JSONObject profile = profiles.optJSONObject(i);
-            if (profile == null) continue;
-            if (first == null) first = profile;
-            if (!selected.isEmpty() && selected.equals(profile.optString("id", "").trim())) {
+            if (profile != null && selected.equals(profile.optString("id", "").trim())) {
                 if (match != null) throw new IllegalStateException("Selected Router VPN profile is duplicated; policy ownership is ambiguous.");
                 match = profile;
             }
         }
+        if (match == null) throw new IllegalStateException("Selected Router VPN profile is missing from this Android node bundle.");
+        return match;
+    }
 
-        if (match != null) return match;
-        if (!selected.isEmpty()) {
-            throw new IllegalStateException(
-                    "Selected Router VPN profile '" + selected + "' is missing from this Android node bundle."
-            );
+    static boolean recordDefaultForImport(JSONObject bundle) throws org.json.JSONException {
+        JSONArray profiles = bundle.optJSONArray("routerProfiles");
+        if (profiles == null || profiles.length() < 2 ||
+                !bundle.optString("selectedRouterID", bundle.optString("selected_id", "")).trim().isEmpty()) {
+            return false;
         }
-        if (first == null) throw new IllegalStateException("Router VPN bundle has no valid Router profile objects.");
-        return first;
+        String id = selectedRouterProfile(bundle).getString("id").trim();
+        bundle.put("selectedRouterID", id);
+        return true;
     }
 
     private AndroidProfileSelection() {}

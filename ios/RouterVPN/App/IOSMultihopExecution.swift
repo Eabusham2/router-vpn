@@ -1,4 +1,5 @@
 import Foundation
+import Libbox
 import CoreFoundation
 #if canImport(Darwin)
 import Darwin
@@ -401,14 +402,37 @@ enum IOSImportedEntryMultihop {
     }
     static let methods: Set<String> = ["2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305"]
     static func supports(entry: String, final: String) -> Bool {
-        if ["http-connect", "https-connect"].contains(entry) { return final == "shadowsocks" || final == "naive-h2" || xrayFinal(final) }
-        if ["socks5", "shadowsocks", "hysteria2", "wireguard", "amneziawg", "openvpn"].contains(entry) && (["naive-h2", "naive-h3"].contains(final) || xrayFinal(final)) { return true }
-        if ["socks5", "openvpn"].contains(entry) { return ["shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong"].contains(final) }
-        if ["shadowsocks", "hysteria2"].contains(final) {
-            return ["wireguard", "amneziawg", "shadowsocks", "hysteria2"].contains(entry)
-        }
-        return ["wireguard", "amneziawg", "shadowsocks", "hysteria2"].contains(entry) && ["wg", "awg2-fast", "awg2-strong"].contains(final)
+        LibboxRouterImportedEntryFinalMode(entry, final)
     }
+
+    /// Capture the selected node's actual files. Complete MAX owns its embedded
+    /// Start Layer. Other layered modes use the same paired node's SS source.
+    static func finalSource(mode: String, profile: [String: Any], profiles: [String: [String: String]]) throws -> (files: String, start: String) {
+        guard let assets = profiles[mode], !assets.isEmpty else { throw issue() }
+        let data = try JSONSerialization.data(withJSONObject: assets, options: [.sortedKeys])
+        guard data.count <= 16 * 1024 * 1024 else { throw issue() }
+        let files = String(decoding: data, as: UTF8.self)
+        let selected = try IOSMultihopStartLayer.selected(profile)
+        if IOSNativeMAXProfile.modeIDs.contains(mode) {
+            try requireLiteralMAXFinal(profile)
+            return (files, "")
+        }
+        if selected == "off" { return (files, "") }
+        _ = try IOSMultihopStartLayer.capture(profile: profile, profiles: profiles)
+        if mode == "shadowsocks" { return (files, "") }
+        guard let layer = profiles["shadowsocks"] else { throw issue() }
+        let start = try JSONSerialization.data(withJSONObject: layer, options: [.sortedKeys])
+        guard start.count <= IOSMultihopStartLayer.maximumBytes else { throw issue() }
+        return (files, String(decoding: start, as: UTF8.self))
+    }
+
+    static func requireLiteralMAXFinal(_ profile: [String: Any]) throws {
+        guard let endpoint = profile["endpoint"] as? String, literalLayerAddress(endpoint) else {
+            throw NSError(domain: "RouterVPN.ImportedEntry", code: 2, userInfo: [NSLocalizedDescriptionKey:
+                "A complete MAX final behind an imported entry requires the paired node’s literal endpoint address."])
+        }
+    }
+
     static func configuredCONNECTUoT(final: [String: Any], profiles: [String: [String: String]]) throws -> Bool {
         guard final["multihop_exit_mode"] as? String == "shadowsocks" else { return false }
         guard let files = profiles["shadowsocks"], files["routervpn-ss-service.json"] != nil else { return false }
@@ -574,7 +598,7 @@ enum IOSImportedEntryMultihop {
                       original["routervpn-ss-service.json"] == nil else { throw issue() }
             }
             let uot = try configuredCONNECTUoT(final: final, profiles: profiles)
-            let datagrams = reality || uot || naiveH2
+            let datagrams = reality || uot || naiveH2 || ["max-tls-wg", "max-tls-awg"].contains(mode)
             let layers = datagrams ? ["", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"] : ["", "off"]
             // Naive H2's strict literal transport and optional literal final
             // layer retain the complete dormant lower resolver tree. These
@@ -631,6 +655,6 @@ enum IOSImportedEntryMultihop {
 
     static func issue() -> NSError {
         NSError(domain: "RouterVPN.ImportedEntry", code: 1, userInfo: [NSLocalizedDescriptionKey:
-            "Choose a Local imported entry and a different paired Router VPN final with their original settings. WireGuard, AmneziaWG, OpenVPN, SOCKS5, Shadowsocks 2022, Hysteria2 and HTTP/HTTPS CONNECT entries can use a paired REALITY Vision, PQ REALITY Vision or XHTTP final while retaining each node's independently provisioned Start Layer. Naive H2 retains its own authenticated H2 and UDP stream transport. Over HTTP/HTTPS CONNECT a captured literal Naive H2 final supports the original literal Home UDP resolver with its independently captured final Start Layer Off, AES or AES+XOR. Hostname resolver trees still require TCP-compatible bootstrap; saved DNS is never rewritten. REALITY carries TCP and UDP; Vision requires the final node's UDP 443 option for QUIC or DoH3 on port 443. HTTP/HTTPS CONNECT can also use SS2022 with selected TCP, DoT or DoH DNS. Its captured UoT-v2 service additionally permits UDP and final AES or AES+XOR; without it, SS2022 is TCP-only with the final layer Off. Resolver hostnames require their saved bootstrap through the same final. WireGuard and AmneziaWG finals require the captured entry capacity to fit their complete packet and handshake envelope. Auto may derive a smaller final endpoint MTU; Fixed overflow is refused. These configured bounds are not a measured path MTU."])
+            "Choose a Local imported entry and a different paired Router VPN final with complete source files. Each node needs its own selected Start Layer. HTTP/HTTPS CONNECT supports Shadowsocks 2022, REALITY, Naive H2 and MAX TLS. With Shadowsocks, UDP and a final Start Layer require the paired node's UoT-v2 service. Complete MAX requires the final node's literal endpoint. Check the selected DNS, its bootstrap, and the entry's capacity for the full packet and handshake."])
     }
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import random
@@ -12,7 +13,7 @@ import time
 from urllib.parse import urlparse
 
 TEST_NAME = os.environ.get("HOMEVPN_DNS_TEST_NAME", "example.com")
-MODE = os.environ.get("HOMEVPN_DNS_MODE", "fastest").strip().lower()
+MODE = os.environ.get("HOMEVPN_DNS_MODE", "home").strip().lower()
 FAMILY = os.environ.get("HOMEVPN_DNS_FAMILY", "auto").strip().lower()
 CUSTOM_ADDRESS = os.environ.get("HOMEVPN_DNS_ADDRESS", "").strip()
 CUSTOM_PORT = os.environ.get("HOMEVPN_DNS_PORT", "").strip()
@@ -68,7 +69,7 @@ def probe_udp(address: str, port: int = 53, timeout: float = 0.9) -> float | Non
     return statistics.median(samples) if samples else None
 
 
-def fastest() -> tuple[str, str, float | None]:
+def fastest(*, bootstrap: bool = False) -> tuple[str, str, float | None]:
     results: list[tuple[float, str, str]] = []
     for name, address in CANDIDATES:
         if not family_ok(address):
@@ -79,12 +80,11 @@ def fastest() -> tuple[str, str, float | None]:
     if results:
         latency, name, address = min(results)
         return name, address, latency
-    # DNS may be blocked before the VPN exists. Keep a deterministic bootstrap;
-    # the runtime will carry it through the tunnel once the mode is up.
-    for name, address in CANDIDATES:
-        if family_ok(address):
-            return name + " fallback", address, None
-    return "Cloudflare IPv4 fallback", "1.1.1.1", None
+    if bootstrap:
+        for name, address in CANDIDATES:
+            if family_ok(address):
+                return name, address, None
+    raise SystemExit("No resolver answered the DNS benchmark; select a resolver explicitly and retry.")
 
 
 def home_address() -> str:
@@ -171,8 +171,13 @@ def main() -> int:
     # Bootstrap is only used to resolve a named encrypted resolver. It is itself
     # routed through the selected VPN outbound so local DNS filtering cannot see it.
     servers = []
-    if server.get("type") in {"tls", "https", "h3"} and ":" not in str(server.get("server", "")):
-        _, bootstrap_addr, _ = fastest()
+    try:
+        ipaddress.ip_address(server["server"])
+        named_resolver = False
+    except ValueError:
+        named_resolver = True
+    if server.get("type") in {"tls", "https", "h3"} and named_resolver:
+        _, bootstrap_addr, _ = fastest(bootstrap=True)
         servers.append(dns_server("dns-bootstrap", "udp", bootstrap_addr, 53))
         server["domain_resolver"] = "dns-bootstrap"
     servers.append(server)

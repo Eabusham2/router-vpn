@@ -268,11 +268,25 @@ enum IOSDNSRuntimePolicy {
         return true
     }
 
+    static func measuredUDPLatency(_ profile: RouterProfile, host: String) -> Double? {
+        guard !host.isEmpty else { return nil }
+        if let rows = profile.dnsResults, !rows.isEmpty {
+            guard let result = rows.first(where: { $0.address.caseInsensitiveCompare(host) == .orderedSame }),
+                  result.working, let value = result.latencyMs, value.isFinite, value > 0 else { return nil }
+            return value
+        }
+        guard let fastest = profile.fastestDNSHost, fastest.caseInsensitiveCompare(host) == .orderedSame,
+              let value = profile.fastestDNSLatencyMs, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
     private static func fastestHost(_ profile: RouterProfile) -> String {
         let saved = clean(profile.fastestDNSHost)
-        if !saved.isEmpty { return saved }
-        return (profile.dnsResults ?? []).filter { $0.working && ($0.latencyMs ?? -1) >= 0 }
-            .min(by: { ($0.latencyMs ?? .greatestFiniteMagnitude) < ($1.latencyMs ?? .greatestFiniteMagnitude) })?.address ?? ""
+        if measuredUDPLatency(profile, host: saved) != nil { return saved }
+        return (profile.dnsResults ?? []).filter { result in
+            guard result.working, let latency = result.latencyMs else { return false }
+            return latency.isFinite && latency > 0 && !result.address.isEmpty
+        }.min(by: { $0.latencyMs! < $1.latencyMs! })?.address ?? ""
     }
     private static func clean(_ value: String?) -> String { (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     private static func firstNonEmpty(_ values: String...) -> String { values.map { clean($0) }.first(where: { !$0.isEmpty }) ?? "" }

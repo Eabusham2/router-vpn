@@ -187,25 +187,14 @@ enum RouterVPNExternalExitBuilder {
     /// Keep final transport and optional outer AES assets in separate original
     /// maps. The native node compiler owns certificate inlining and layering.
     static func importedRouterFinalSource(profile: [String: Any], profiles: [String: [String: String]]) throws -> (mode: String, files: String, start: String) {
-        guard let mode = profile["multihop_exit_mode"] as? String, ["shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3"].contains(mode),
-              let assets = profiles[mode], !assets.isEmpty else { throw error("The paired final transport lost its original assets.") }
-        let layer = try IOSMultihopStartLayer.capture(profile: profile, profiles: profiles)
-        if ["reality-vision", "reality-pq-vision", "reality-xhttp"].contains(mode) {
-            guard ["socks5", "shadowsocks", "hysteria2", "http-connect", "https-connect", "wireguard", "amneziawg", "openvpn"].contains(profile["multihop_entry_mode"] as? String ?? ""),
-                  (profile["multihop_execution"] as? String ?? "local") == "local" else {
-                throw error("REALITY requires a captured Local WireGuard, AmneziaWG, OpenVPN, SOCKS5, Shadowsocks 2022, Hysteria2 or HTTP/HTTPS CONNECT entry and independently provisioned Start Layers.")
-            }
+        guard let mode = profile["multihop_exit_mode"] as? String,
+              let entry = profile["multihop_entry_mode"] as? String,
+              (profile["multihop_execution"] as? String ?? "local") == "local",
+              IOSImportedEntryMultihop.supports(entry: entry, final: mode) else {
+            throw error("The captured imported entry cannot carry the selected paired final.")
         }
-        let files = try JSONSerialization.data(withJSONObject: assets, options: [.sortedKeys])
-        var start = ""
-        if mode != "shadowsocks", layer.mode != "off" {
-            guard let originalAES = profiles["shadowsocks"] else { throw error("The paired final lost its original same-node AES assets.") }
-            let encoded = try JSONSerialization.data(withJSONObject: originalAES, options: [.sortedKeys])
-            guard encoded.count <= IOSMultihopStartLayer.maximumBytes else { throw error("The paired final layer exceeds its private source bound.") }
-            start = String(decoding: encoded, as: UTF8.self)
-        }
-        guard files.count <= 8 * 1024 * 1024 else { throw error("The paired final assets exceed their private source bound.") }
-        return (mode, String(decoding: files, as: UTF8.self), start)
+        let source = try IOSImportedEntryMultihop.finalSource(mode: mode, profile: profile, profiles: profiles)
+        return (mode, source.files, source.start)
     }
 
     static func build(profile: [String: Any], predecessorFiles: [String: Data] = [:], predecessorProfile: [String: Any]? = nil,

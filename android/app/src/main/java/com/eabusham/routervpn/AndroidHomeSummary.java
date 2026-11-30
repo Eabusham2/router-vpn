@@ -123,7 +123,13 @@ final class AndroidHomeSummary {
 
             String dnsHost = profile.optString("dns_host", profile.optString("adguard_ipv4", ""));
             String dnsMode = profile.optString("dns_mode", "home");
-            double dnsRtt = measuredDnsRtt(profile, dnsHost);
+            double dnsRtt = 0;
+            try {
+                dnsHost = AndroidNativeProfilePolicy.selectedPlainUdpDnsForProfile(profile);
+                dnsRtt = AndroidDNSResolverCatalog.measuredRtt(profile, dnsHost);
+            } catch (Exception unavailable) {
+                // The home-node benchmark probes UDP/53 only.
+            }
             int samples = profile.optInt("latency_samples", 0);
             double latency = profile.optDouble("latency_median_ms", 0);
             int mtu = profile.optInt("effective_mtu", 0);
@@ -145,9 +151,9 @@ final class AndroidHomeSummary {
                     "\nConnection: " + (connected ? "connected • " + proofLabel + " passed by the active engine" : runtime.phase) +
                     "\nLogical/runtime/base: " + empty(logical) + " • " + empty(runtime.runtime) + " • " + empty(base) +
                     "\nFallback: " + fallback +
-                    "\nDNS: " + dnsMode + " • " + empty(dnsHost) + (dnsRtt > 0 ? String.format(Locale.US," • home query RTT %.2f ms",dnsRtt) : " • query RTT not measured") +
+                    "\nDNS: " + dnsMode + " • " + empty(dnsHost) + (dnsRtt > 0 ? String.format(Locale.US," • home-node UDP/53 query RTT %.2f ms",dnsRtt) : " • query RTT not measured") +
                     "\nNode latency: " + (samples > 0 ? String.format(Locale.US,"%.2f ms / %d samples",latency,samples) : "Not measured") +
-                    "\nLAN access: " + (profile.optBoolean("home_lan_access", true) ? "On" : "Off") + " • Kill switch: " + killSwitch(profile) +
+                    "\nLAN access: " + (profile.optBoolean("home_lan_access", true) ? "On" : "Off") + " • Kill switch: " + AndroidKillSwitchPolicy.savedPolicy(profile) +
                     "\nEffective MTU: " + mtuText + " • IPv6: " + profile.optString("ipv6_mode", "default") +
                     "\nWarnings: " + (warnings.isEmpty() ? "None" : String.join(" | ", warnings));
         } catch (Throwable error) {
@@ -279,8 +285,6 @@ final class AndroidHomeSummary {
     private static String fetchIP(Network network)throws Exception{for(String raw:new String[]{"https://api64.ipify.org","https://api.ipify.org"}){HttpURLConnection c=null;try{c=(HttpURLConnection)network.openConnection(new URL(raw));c.setConnectTimeout(6000);c.setReadTimeout(6000);c.setUseCaches(false);if(c.getResponseCode()/100!=2)continue;byte[]data=readLimited(c.getInputStream(),128);String value=new String(data,StandardCharsets.UTF_8).trim();if(value.matches("[0-9A-Fa-f:.]+")){InetAddress.getByName(value);return value;}}catch(Throwable ignored){}finally{if(c!=null)c.disconnect();}}throw new IllegalStateException("Could not determine public VPN exit through the active Router VPN network.");}
     private static JSONObject proofProfile(AndroidNodeStore store,RuntimeState runtime)throws Exception{String id;if(runtime.connected){id="multihop".equals(runtime.logical)?runtime.activeExitId:runtime.activeNodeId;}else{id=store.activeId();}if(id==null||id.isEmpty())throw new IllegalStateException(runtime.connected?"Active session node identity is unavailable.":"Pair/import and select a Router VPN node first.");return AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));}
     private static String nodeName(AndroidNodeStore store,String id){try{JSONObject p=AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));String name=p.optString("name",id).trim();return name.isEmpty()?id:name;}catch(Throwable ignored){return id==null||id.isEmpty()?"unknown":id;}}
-    private static double measuredDnsRtt(JSONObject p,String host){JSONArray a=p.optJSONArray("dns_results");if(a!=null)for(int i=0;i<a.length();i++){JSONObject r=a.optJSONObject(i);if(r!=null&&r.optBoolean("working")&&host.equals(r.optString("address")))return r.optDouble("latency_ms",0);}return p.optDouble("fastest_dns_latency_ms",0);}
-    private static String killSwitch(JSONObject p){String value=p.optString("kill_switch_policy","").trim();if(!value.isEmpty())return value;return p.optBoolean("kill_switch",false)?"strict":"off";}
     private static String inferredBase(String runtime){if(runtime==null)return"";if(runtime.startsWith("awg"))return"awg";if("wg".equals(runtime)||runtime.contains("-wg"))return"wg";if(!runtime.isEmpty())return"embedded";return"";}
     private static String empty(String value){return value==null||value.isEmpty()?"—":value;}
     private static byte[] readLimited(InputStream input,int max)throws Exception{try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[]b=new byte[128];int n,total=0;while((n=input.read(b))!=-1){total+=n;if(total>max)throw new IllegalStateException("Public-exit response exceeded safety limit.");out.write(b,0,n);}return out.toByteArray();}}

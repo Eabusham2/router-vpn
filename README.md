@@ -139,7 +139,7 @@ First-class native product targets are:
 - Android — native `VpnService` app
 - iOS / iPadOS — SwiftUI app with PacketTunnel
 
-CI also compiles supported controller/package targets for Linux ARMv7, BSD and illumos where documented.
+The release workflow builds these native targets. Routine CI checks the shared core and policy behavior.
 
 ### Windows
 
@@ -155,11 +155,11 @@ The native GTK application includes nftables protection, supported multihop grap
 
 ### Android
 
-Android uses one owned `VpnService` with WireGuard, AmneziaWG and the pinned combined Libbox/Xray runtime. Source includes AUTO/SMART/CUSTOM, Tor, supported layered/MAX and multihop graphs, selected-node/DNS proofs and validated external imports. OpenVPN uses the real bundled endpoint for the [documented inline-profile subset](docs/MOBILE-OPENVPN.md). Imported SS2022 and Hysteria2 entries can reach paired SS2022, Hysteria2, WireGuard or AmneziaWG Fast/Strong finals through the [captured Local path](docs/MULTIHOP-EXECUTION.md#section-mobile-imported-router-path); imported WireGuard and AmneziaWG entries currently require SS2022 or Hysteria2 finals. Other graph and execution combinations retain their individual readiness checks and unfinished requirements. APK builds, signing and physical VPN/lockdown/leak/transition tests are separate acceptance evidence.
+Android uses one owned `VpnService` with WireGuard, AmneziaWG and the pinned combined Libbox/Xray runtime. It supports AUTO/SMART/CUSTOM, Tor, captured layered/MAX paths and selected-node/DNS proofs. SOCKS5 with UDP capability, SS2022, Hysteria2, WireGuard, AmneziaWG and bounded inline OpenVPN can carry 19 paired final modes in Local multihop. HTTP/HTTPS CONNECT can carry seven stream-compatible finals. Each choice requires its original source, layer, DNS and transport capacity. APK signing and physical-device lockdown, leak and network-transition acceptance have their own requirements. [Imported paths and mode matrix](docs/MULTIHOP-EXECUTION.md#section-mobile-imported-router-path) · [OpenVPN profile support](docs/MOBILE-OPENVPN.md)
 
 ### iOS / iPadOS
 
-The SwiftUI application uses its owned PacketTunnel, pinned WireGuardKit for applicable raw WireGuard paths and the pinned Libbox/Xray integration for supported native graphs. Source includes imported AmneziaWG, bounded [OpenVPN](docs/MOBILE-OPENVPN.md), Tor, layered/MAX and multihop paths. Strict sessions require the selected NetworkExtension route-lockdown and LAN policy; ordinary external paths require selected DNS and expected-public-exit proof. Imported SS2022/Hysteria2/WireGuard/AmneziaWG entries support the [captured Local paired-final path](docs/MULTIHOP-EXECUTION.md#section-mobile-imported-router-path). Per-graph readiness, Xcode builds, signing/distribution and physical iPhone/iPad networking remain separate checks; these implementations do not establish every requested combination or device acceptance.
+The SwiftUI application uses an owned PacketTunnel, WireGuardKit for applicable raw WireGuard paths and the pinned Libbox/Xray runtime. Its Local imported-entry picker and tunnel use the same 19 paired final modes and seven CONNECT-compatible finals as Android. Each node retains its original assets and independently selected Start Layer. Strict sessions enforce the selected NetworkExtension route-lockdown and LAN policy. The client proves selected DNS and the expected exit through the chosen route. Physical iPhone/iPad acceptance requires a signed and provisioned installation with observed device traffic. [Imported paths and mode matrix](docs/MULTIHOP-EXECUTION.md#section-mobile-imported-router-path) · [Current device evidence](docs/CURRENT-STATUS.md)
 
 ## Custom standard-protocol exits
 

@@ -175,32 +175,19 @@ func normalizeSavedConnectionDNS(p *connectionProfilePreferences) error {
 		// untouched when this connection profile is loaded.
 		return nil
 	}
-	probe := common.RouterProfile{AdGuardIPv4: "10.77.0.1", FastestDNSHost: "1.1.1.1"}
-	request := dnsPolicyRequest{
-		Mode: mode, Protocol: p.DNSProtocol, Host: p.DNSHost, Port: p.DNSPort,
-		ServerName: p.DNSServerName, Path: p.DNSPath,
-	}
+	// Home and Fastest derive the resolver from the linked node when applied.
+	// Legacy snapshots can contain a stale concrete resolver and transport.
 	if mode == "home" || mode == "fastest" {
-		// Legacy Router connection preferences reference a node-derived preset,
-		// not the concrete resolver left in an older snapshot. Validate that
-		// preset after discarding those stale transport/address fields. Explicit
-		// custom and encrypted policies still pass every selected-field check.
-		request = dnsPolicyRequest{Mode: mode}
+		p.DNSMode, p.DNSProtocol, p.DNSHost, p.DNSPort, p.DNSServerName, p.DNSPath = mode, "udp", "", 53, "", ""
+		return nil
 	}
-	validated, err := applyDNSPolicyToProfile(probe, request)
+	request := dnsPolicyRequest{Mode: mode, Protocol: p.DNSProtocol, Host: p.DNSHost, Port: p.DNSPort,
+		ServerName: p.DNSServerName, Path: p.DNSPath}
+	validated, err := applyDNSPolicyToProfile(common.RouterProfile{}, request)
 	if err != nil {
 		return fmt.Errorf("invalid saved DNS policy: %w", err)
 	}
-	p.DNSMode = mode
-	switch mode {
-	case "home", "fastest":
-		// These modes derive the concrete resolver from the linked node at runtime;
-		// never carry a concrete host/SNI/path from an older saved snapshot into
-		// the newly linked node.
-		p.DNSProtocol, p.DNSHost, p.DNSPort, p.DNSServerName, p.DNSPath = "udp", "", 53, "", ""
-	default:
-		p.DNSProtocol, p.DNSHost, p.DNSPort = validated.DNSProtocol, validated.DNSHost, validated.DNSPort
-		p.DNSServerName, p.DNSPath = validated.DNSServerName, validated.DNSPath
-	}
+	p.DNSMode, p.DNSProtocol, p.DNSHost, p.DNSPort = mode, validated.DNSProtocol, validated.DNSHost, validated.DNSPort
+	p.DNSServerName, p.DNSPath = validated.DNSServerName, validated.DNSPath
 	return nil
 }

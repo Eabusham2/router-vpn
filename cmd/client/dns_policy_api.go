@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -209,6 +210,25 @@ func writeDNSPolicy(w http.ResponseWriter, profile, entry common.RouterProfile) 
 	_ = json.NewEncoder(w).Encode(response)
 }
 
+// Prefer individual observations; a recorded failed batch supersedes a
+// winner saved by an older bundle. Legacy summaries must have a real RTT.
+func measuredFastestDNSHost(profile common.RouterProfile) string {
+	host := strings.TrimSpace(profile.FastestDNSHost)
+	if net.ParseIP(host) == nil {
+		return ""
+	}
+	measured := func(value float64) bool { return value > 0 && !math.IsInf(value, 0) }
+	for _, row := range profile.DNSResults {
+		if row.Working && strings.EqualFold(row.Address, host) && measured(row.LatencyMs) {
+			return host
+		}
+	}
+	if len(profile.DNSResults) == 0 && measured(profile.FastestDNSLatencyMs) {
+		return host
+	}
+	return ""
+}
+
 func applyDNSPolicyToProfile(profile common.RouterProfile, request dnsPolicyRequest) (common.RouterProfile, error) {
 	mode := strings.ToLower(strings.TrimSpace(request.Mode))
 	if mode == "" {
@@ -224,7 +244,7 @@ func applyDNSPolicyToProfile(profile common.RouterProfile, request dnsPolicyRequ
 	case "home":
 		return applyRouterHomeDNSPolicy(profile, request)
 	case "fastest":
-		host = strings.TrimSpace(profile.FastestDNSHost)
+		host = measuredFastestDNSHost(profile)
 		if host == "" {
 			return profile, errors.New("no measured fastest resolver is stored; connect this home node and run DNS Retest first")
 		}

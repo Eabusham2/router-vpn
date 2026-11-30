@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 import json
 import os
 import re
@@ -154,7 +155,18 @@ def settings() -> dict:
     path = str(p.get("dns_path") or "/dns-query")
 
     if mode == "fastest":
-        host, protocol, port, server_name, path = fastest, "udp", 53, "", ""
+        host = str(p.get("fastest_dns_host") or "").strip()
+        results = p.get("dns_results")
+        def measured(value):
+            return type(value) in (int, float) and math.isfinite(value) and value > 0
+        if isinstance(results, list) and results:
+            verified = any(isinstance(row, dict) and row.get("address") == host and row.get("working") is True
+                           and measured(row.get("latency_ms")) for row in results)
+        else:
+            verified = measured(p.get("fastest_dns_latency_ms"))
+        if not host or not verified:
+            raise RuntimeError("Fastest DNS requires a successful home-node resolver measurement")
+        protocol, port, server_name, path = "udp", 53, "", ""
     elif mode == "doh":
         protocol = "https"
         port = port or 443

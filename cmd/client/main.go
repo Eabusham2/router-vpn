@@ -666,7 +666,7 @@ func (a *app) importProfileBundle(w http.ResponseWriter, r *http.Request) {
 	if len(b.DNSBenchmark.Results) > 0 {
 		p.DNSResults = b.DNSBenchmark.Results
 	}
-	if b.DNSBenchmark.Winner.Address != "" {
+	if b.DNSBenchmark.Winner.Working && b.DNSBenchmark.Winner.LatencyMs > 0 {
 		p.FastestDNSHost = b.DNSBenchmark.Winner.Address
 		p.FastestDNSName = b.DNSBenchmark.Winner.Name
 		p.FastestDNSLatencyMs = b.DNSBenchmark.Winner.LatencyMs

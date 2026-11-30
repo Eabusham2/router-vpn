@@ -1,5 +1,8 @@
 package com.eabusham.routervpn;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.net.IDN;
 import java.util.Arrays;
 import java.util.Collections;
@@ -8,6 +11,28 @@ import java.util.regex.Pattern;
 
 final class AndroidDNSResolverCatalog {
     private AndroidDNSResolverCatalog() {}
+
+    static double measuredRtt(JSONObject profile, String host) {
+        JSONArray results = profile.optJSONArray("dns_results");
+        if (host.isEmpty()) return 0;
+        if (results != null && results.length() > 0) {
+            for (int i = 0; i < results.length(); i++) {
+                JSONObject row = results.optJSONObject(i);
+                if (row == null || !host.equalsIgnoreCase(row.optString("address"))) continue;
+                double latency = row.optDouble("latency_ms", 0);
+                return row.optBoolean("working") && Double.isFinite(latency) && latency > 0 ? latency : 0;
+            }
+            return 0;
+        }
+        double saved = profile.optDouble("fastest_dns_latency_ms", 0);
+        return host.equalsIgnoreCase(profile.optString("fastest_dns_host").trim())
+                && Double.isFinite(saved) && saved > 0 ? saved : 0;
+    }
+
+    static String measuredFastestHost(JSONObject profile) {
+        String host = profile.optString("fastest_dns_host", "").trim();
+        return measuredRtt(profile, host) > 0 ? host : "";
+    }
 
     static final class ResolverPreset {
         final String name, host, serverName;

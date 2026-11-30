@@ -1,4 +1,5 @@
 import Foundation
+import Libbox
 
 enum IOSRuntimeEngine: String, Codable, Hashable {
     case wireGuard = "wireguard"
@@ -161,6 +162,33 @@ enum IOSRuntimeSelector {
         return selection
     }
 
+    static func validateImportedFinal(bundle: ClientBundle, mode: String) throws {
+        guard let paired = IOSDNSRuntimePolicy.selectedProfile(in: bundle), paired.normalizedNodeKind == "router-vpn",
+              var profile = try JSONSerialization.jsonObject(with: JSONEncoder().encode(paired)) as? [String: Any] else {
+            throw IOSImportedEntryMultihop.issue()
+        }
+        // Older paired records have no explicit kind. Only normalize this
+        // compiler copy; the tunnel still binds the complete original source.
+        profile["node_kind"] = "router-vpn"
+        let source = try IOSImportedEntryMultihop.finalSource(mode: mode, profile: profile, profiles: bundle.profiles)
+        let capture = try JSONSerialization.data(withJSONObject: profile, options: [.sortedKeys])
+        var bootstrap = ""
+        if let original = profile["dns_bootstrap"] {
+            guard let resolver = original as? [String: Any], Set(resolver.keys) == ["server", "query"] else {
+                throw IOSImportedEntryMultihop.issue()
+            }
+            bootstrap = String(decoding: try JSONSerialization.data(withJSONObject: resolver, options: [.sortedKeys]), as: UTF8.self)
+        }
+        var failure: NSError?
+        let compiled: String? = LibboxRouterCompileImportedFinalProfile(mode, source.files, String(decoding: capture, as: UTF8.self), source.start, bootstrap, &failure)
+        guard let graph = compiled, failure == nil, !graph.isEmpty, graph.utf8.count <= 4 * 1024 * 1024 else {
+            throw IOSImportedEntryMultihop.issue()
+        }
+        let selection = IOSRuntimeSelection(engine: .libbox, logicalModeID: logicalModeID(for: mode, in: bundle),
+                                           rawProfileID: mode, files: ["sing-box.json": Data(graph.utf8)])
+        try IOSDNSRuntimePolicy.validate(selection: selection, in: bundle)
+    }
+
     static func selectMultihop(bundle: ClientBundle, rawProfileID: String?) throws -> IOSRuntimeSelection {
         if IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes != nil {
             throw IOSRuntimeSelectionError.unsupportedMode("An ordered graph must be selected with every original node source.")
@@ -175,17 +203,16 @@ enum IOSRuntimeSelector {
         let entryMode = profile.multihopEntryMode ?? "wg"
         // Imported packet labels are not paired raw profile IDs. The model
         // captures their independent entry bundle before provider startup.
-        let importedPacket = ["wireguard", "amneziawg"].contains(entryMode) &&
-            ["shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3"].contains(mode) &&
-            (profile.multihopExecution ?? "local") == "local"
-        let importedSOCKS = ((["socks5", "openvpn"].contains(entryMode) && ["shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong"].contains(mode)) ||
-            (["socks5", "openvpn"].contains(entryMode) && ["reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3"].contains(mode))) && (profile.multihopExecution ?? "local") == "local"
-        let importedCONNECT = ["http-connect", "https-connect"].contains(entryMode) &&
-            ["shadowsocks", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2"].contains(mode) && (profile.multihopExecution ?? "local") == "local"
-        guard multihopModeIDs.contains(entryMode) || importedPacket || importedSOCKS || importedCONNECT else {
+        let localImport = (profile.multihopExecution ?? "local") == "local" &&
+            IOSImportedEntryMultihop.supports(entry: entryMode, final: mode)
+        guard multihopModeIDs.contains(entryMode) || localImport else {
             throw IOSRuntimeSelectionError.unsupportedMode("Choose an exact native multihop entry transport.")
         }
-        _ = try selectRaw(bundle: bundle, rawProfileID: mode)
+        if localImport && (!multihopModeIDs.contains(entryMode) || IOSNativeCompositeMultihop.modeIDs.contains(mode)) {
+            try validateImportedFinal(bundle: bundle, mode: mode)
+        } else {
+            _ = try selectRaw(bundle: bundle, rawProfileID: mode)
+        }
         return IOSRuntimeSelection(engine: .multihop, logicalModeID: "multihop", rawProfileID: mode,
                                    files: [:], multihopEntryMode: entryMode)
     }

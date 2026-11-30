@@ -7,6 +7,7 @@ TCP/UDP composite. No installed system engine is overwritten or downloaded at
 connection time. A package may consume only a bundle with this exact receipt.
 """
 from collections import Counter
+from contextlib import ExitStack
 from pathlib import Path
 import argparse
 import base64
@@ -468,6 +469,100 @@ def prepare_native_sources(source, xray, env):
     POLICY.AMNEZIA.verify(source)
 
 
+def smoke_wireguard_hysteria_wireguard(binary, env):
+    def stop(process):
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+    with ExitStack() as scope:
+        work = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix='routervpn-three-hop-')))
+        sockets = []
+        for kind in (socket.SOCK_DGRAM,) * 3 + (socket.SOCK_STREAM,) * 2:
+            listener = scope.enter_context(socket.socket(type=kind))
+            listener.bind(('127.0.0.1', 0))
+            sockets.append(listener)
+        entry_port, middle_port, exit_port, client_port, target_port = [s.getsockname()[1] for s in sockets]
+        target = sockets[-1]
+        target.listen(1)
+        target.settimeout(15)
+        keys = [dict(line.split(': ', 1) for line in run([binary, 'generate', 'wg-keypair'], env=env, timeout=10).splitlines())
+                for _ in range(4)]
+        pem = run([binary, 'generate', 'tls-keypair', 'localhost'], env=env, timeout=10)
+        key, marker, body = pem.partition('-----BEGIN CERTIFICATE-----')
+        trust = {'enabled': True, 'certificate': marker + body}
+        password = os.urandom(32).hex()
+
+        def wireguard(tag, address, local, remote, allowed, *, listen=None, dial=None, lower=None):
+            peer = {'public_key': keys[remote]['PublicKey'], 'allowed_ips': [allowed]}
+            endpoint = {'type': 'wireguard', 'tag': tag, 'system': False, 'address': [address + '/32'],
+                        'mtu': 1420 if local < 2 else 1280, 'private_key': keys[local]['PrivateKey'], 'peers': [peer]}
+            if listen is not None:
+                endpoint['listen_port'] = listen
+            else:
+                peer.update(address=dial[0], port=dial[1])
+            if lower:
+                endpoint['detour'] = lower
+            return endpoint
+
+        # Each peer can reach exactly its next service. WireGuard delivers
+        # packets addressed to its own private interface as inner loopback.
+        def peer_route(tag, network, address, port, local_port):
+            return {'inbound': [tag], 'network': network, 'ip_cidr': [address + '/32'], 'port': [port],
+                    'action': 'route', 'outbound': 'local', 'override_address': '127.0.0.1', 'override_port': local_port}
+
+        entry, exit_ip = '198.18.1.1', '198.18.2.1'
+        peers = {'endpoints': [wireguard('first', entry, 0, 1, '198.18.1.2/32', listen=entry_port),
+                               wireguard('last', exit_ip, 2, 3, '198.18.2.2/32', listen=exit_port)],
+                 'inbounds': [{'type': 'hysteria2', 'tag': 'middle', 'listen': '127.0.0.1', 'listen_port': middle_port,
+                               'users': [{'password': password}], 'tls': {**trust, 'key': key}}],
+                 'outbounds': [{'type': 'direct', 'tag': 'local'}],
+                 'route': {'rules': [peer_route('first', 'udp', '127.0.0.1', middle_port, middle_port),
+                                     peer_route('middle', 'udp', exit_ip, exit_port, exit_port),
+                                     peer_route('last', 'tcp', '127.0.0.1', 8787, target_port), {'action': 'reject'}]}}
+        client = {'endpoints': [wireguard('entry', '198.18.1.2', 1, 0, entry + '/32', dial=('127.0.0.1', entry_port)),
+                                wireguard('exit', '198.18.2.2', 3, 2, exit_ip + '/32', dial=(exit_ip, exit_port), lower='via-hysteria')],
+                  'inbounds': [{'type': 'direct', 'tag': 'probe', 'listen': '127.0.0.1', 'listen_port': client_port,
+                                'network': 'tcp', 'override_address': exit_ip, 'override_port': 8787}],
+                  'outbounds': [{'type': 'hysteria2', 'tag': 'via-hysteria', 'detour': 'entry', 'server': entry,
+                                 'server_port': middle_port, 'password': password, 'tls': {**trust, 'server_name': 'localhost'}}],
+                  'route': {'final': 'exit'}}
+        for s in sockets[:-1]:
+            s.close()
+        processes = []
+        for name, config in (('peers', peers), ('client', client)):
+            path = work / (name + '.json')
+            path.write_text(json.dumps(config), encoding='utf-8')
+            child = subprocess.Popen([binary, 'run', '-c', path], env=env)
+            scope.callback(stop, child)
+            processes.append(child)
+        deadline = time.monotonic() + 10
+        while all(child.poll() is None for child in processes) and time.monotonic() < deadline:
+            try:
+                tunnel = scope.enter_context(socket.create_connection(('127.0.0.1', client_port), timeout=1))
+                break
+            except ConnectionRefusedError:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError('Three-hop native traffic probe could not open its client')
+        challenge, response = os.urandom(48), os.urandom(48)
+        tunnel.settimeout(15)
+        tunnel.sendall(challenge)
+        with target.accept()[0] as received:
+            received.settimeout(5)
+            with received.makefile('rb') as stream:
+                if stream.read(len(challenge)) != challenge:
+                    raise ValueError('Three-hop native upload payload changed')
+            received.sendall(response)
+        with tunnel.makefile('rb') as stream:
+            if stream.read(len(response)) != response:
+                raise ValueError('Three-hop native download payload changed')
+        print('Native WireGuard through Hysteria2 to WireGuard passed both payload directions', flush=True)
+
+
 def smoke_engine(binary, policy, env):
     output = run([binary, 'version'], env=env, timeout=20)
     if not output.startswith('sing-box version '+marker(policy)+'\n'):
@@ -475,6 +570,8 @@ def smoke_engine(binary, policy, env):
     help_text = run([binary, 'routervpn-external', '--help'], env=env, timeout=20)
     if '--runtime-dir' not in help_text or '--session' not in help_text:
         raise ValueError('Native engine omitted the external session command')
+    if sys.platform == 'linux' and platform.machine() in ('x86_64', 'amd64'):
+        smoke_wireguard_hysteria_wireguard(binary, env)
 
 
 def build(target, destination, *, source=None, xray=None, pq=None, cache=None, tor_compiled=None, dnssec_compiled=None):
@@ -822,81 +919,38 @@ class AndroidConnectionQualification:
         if self.original_settings != {'package': '', 'lockdown': False, 'allowlist': ''}:
             raise ValueError('The fresh original emulator already has a VPN policy owner')
         underlay_deadline = min(end, time.monotonic()+60)
-        # This new private emulator is a Wi-Fi fixture. The API35 telephony
-        # service owns eth0 and may otherwise raise it after boot completion.
-        # Let its ordinary data command persist/notify the disabled state;
-        # prewriting mobile_data would suppress that original notification.
-        # All preparation and stable readbacks share the original 60s budget.
+        # The disposable emulator is a Wi-Fi-only fixture. Use the Android
+        # radio policy rather than waiting for a default data subscription:
+        # API35 can finish loading its SIM with defaultDataSubId still -1.
+        # Both the radio policy and actual link/route state are read back below.
         preparation = {'completed':False,'steps':[]}
         self.result['android_underlay_preparation'] = preparation
         for step, args, expected in (
-                ('sim-configuration',('shell','getprop','persist.radio.multisim.config'), ''),
                 ('device-provisioned',('shell','settings','get','global','device_provisioned'), '1'),
-                ('telephony-data-owner',('shell','dumpsys','isub'), 'ready'),
-                ('disable-mobile-data',('shell','svc','data','disable'), '')):
+                ('disable-cellular-radio',('shell','cmd','connectivity','airplane-mode','enable'), ''),
+                ('enable-wifi',('shell','cmd','wifi','set-wifi-enabled','enabled'), '')):
             observation = {'step':step,'command_completed':False}
             preparation['steps'].append(observation)
             while True:
                 remaining = underlay_deadline-time.monotonic()
                 if remaining<=0:
-                    observation['failure']='deadline'
-                    raise ValueError('Original Wi-Fi emulator preparation exceeded its bound: '+step)
+                    raise ValueError('Wi-Fi emulator preparation exceeded its bound: '+step)
                 value = self.adb(*args,timeout=min(20,remaining))
-                encoded = value.encode()
-                observation.update(command_completed=True,bytes=len(encoded),sha256=hashlib.sha256(encoded).hexdigest(),
-                                   value='empty' if value=='' else value if value in
-                                   ('0','1','null','ss','ssss','dsds','dsda','tsts') else 'unrecognized',
-                                   matched=value==expected)
-                if step=='telephony-data-owner':
-                    # API35's data shell command discards the false return when
-                    # the default data subscription has no Phone. Read the
-                    # service's own slot mapping before the one data action;
-                    # a settings value alone does not establish that owner.
-                    header, separator, _ = value.partition('\nActive subscriptions:')
-                    _, mapping_separator, mapping_tail = header.partition('\nLogical SIM slot sub id mapping:\n')
-                    mapping, iccid_separator, _ = ('\n'+mapping_tail).partition('\nICCID:')
-                    modems = re.findall(r'(?m)^Active modem count=([0-9]{1,2})$',header)
-                    default = re.findall(r'(?m)^defaultDataSubId=(-1|0|[1-9][0-9]{0,9})$',header)
-                    loaded = re.findall(r'(?m)^areAllSubscriptionsLoaded=(true|false)$',header)
-                    state = re.findall(r'(?m)^mSimState\[0\]=(UNKNOWN|NOT_READY|READY|LOADED)$',header)
-                    rows = [row.strip() for row in mapping.splitlines() if row.strip()]
-                    if (not separator or not mapping_separator or not iccid_separator or
-                            not header.startswith('SubscriptionManagerService:\n') or
-                            header.count('\nLogical SIM slot sub id mapping:\n')!=1 or
-                            header.count('\nICCID:')!=1 or
-                            any(len(re.findall(r'(?m)^'+label,header))!=1 for label in
-                                (r'Active modem count=',r'defaultDataSubId=',r'areAllSubscriptionsLoaded=',r'mSimState\[0\]=')) or
-                            any(len(field)!=1 for field in (modems,default,loaded,state)) or
-                            modems!=['1'] or len(rows)>1):
-                        raise ValueError('Original Wi-Fi emulator telephony owner is not recognized')
-                    mapped = re.fullmatch(r'Logical SIM slot 0: subId=(0|[1-9][0-9]{0,9})',rows[0]) if rows else None
-                    if (rows and mapped is None) or int(default[0])>=2147483647 or (mapped and int(mapped[1])>=2147483647):
-                        raise ValueError('Original Wi-Fi emulator telephony owner is not recognized')
-                    owner = {'active_modems':1,'slot':0,'mapped_subscription':int(mapped[1]) if mapped else None,
-                             'default_data_subscription':int(default[0]),'subscriptions_loaded':loaded[0]=='true',
-                             'slot_state':state[0]}
-                    value = 'ready' if (mapped and owner['mapped_subscription']==owner['default_data_subscription']
-                                        and owner['subscriptions_loaded'] and owner['slot_state']=='LOADED') else 'pending'
-                    observation.update(value=value,matched=value==expected,owner=owner)
+                observation.update(command_completed=True,matched=value==expected)
                 if value==expected:
                     break
-                # Boot completion can precede the original SetupWizard's
-                # provisioning write. Retain its last completed read while
-                # waiting, before the one telephony action or any baseline.
-                if (step=='device-provisioned' and value=='0') or (step=='telephony-data-owner' and value=='pending'):
-                    observation['pending_observations']=observation.get('pending_observations',0)+1
-                    remaining = underlay_deadline-time.monotonic()
-                    if remaining>0:
-                        time.sleep(min(1,remaining))
+                if step=='device-provisioned' and value=='0':
+                    time.sleep(min(1,max(0,underlay_deadline-time.monotonic())))
                     continue
-                raise ValueError('Original Wi-Fi emulator preparation was not acknowledged: '+step)
+                raise ValueError('Wi-Fi emulator preparation was not acknowledged: '+step)
         preparation['completed']=True
         # A fully empty, administratively DOWN adapter remains in the complete
-        # stable baseline. Mobile data and every physical row must also return.
+        # stable baseline. Radio settings and every physical row must also return.
         underlay = previous = accepted = None
         stable = observations = 0
         stable_since = None
         startup_started = time.monotonic()
+        wifi_retries, next_wifi_retry = 0, startup_started + 2
         startup = {'snapshots': []}
         self.result['android_underlay_startup'] = startup
         while time.monotonic() < underlay_deadline:
@@ -957,11 +1011,11 @@ class AndroidConnectionQualification:
             observation.update(evaluated=True,observations=observations,interfaces=sorted(set(names)),
                                ready_interfaces=sorted({row['interface'] for row in ready}),
                                inactive_interfaces=inactive,
-                               mobile_data_disabled=observed['mobile_data']=='0',
+                               cellular_radio_disabled=observed['airplane_mode']=='1',
                                settings_equal=observed['settings']==self.original_settings,
                                topology_equal_previous=current==previous)
             if (len(ready)==1 and ready[0]['interface']=='wlan0' and len(ready)+len(inactive)==len(names)
-                    and observed['mobile_data']=='0' and observed['settings']==self.original_settings):
+                    and observed['airplane_mode']=='1' and observed['settings']==self.original_settings):
                 if current == previous:
                     stable += 1
                 else:
@@ -980,6 +1034,17 @@ class AndroidConnectionQualification:
             else:
                 previous, stable, stable_since = None, 0, None
                 observation.update(stable_observations=0,stable_seconds=0)
+                # Airplane-mode delivery is asynchronous and can turn Wi-Fi
+                # off after its first enable. Retry within the same deadline;
+                # only subsequent complete network readbacks grant readiness.
+                remaining = underlay_deadline-time.monotonic()
+                if (observed['airplane_mode']=='1' and not any(row['interface']=='wlan0' for row in ready)
+                        and wifi_retries<5 and time.monotonic()>=next_wifi_retry and remaining>0):
+                    wifi_retries += 1
+                    preparation['wifi_enable_retries'] = wifi_retries
+                    if self.adb('shell','cmd','wifi','set-wifi-enabled','enabled',timeout=min(10,remaining))!='':
+                        raise ValueError('Wi-Fi emulator enable retry was not acknowledged')
+                    next_wifi_retry = time.monotonic()+5
             if time.monotonic() < underlay_deadline:
                 time.sleep(min(1,underlay_deadline-time.monotonic()))
         if accepted is None:
@@ -1231,6 +1296,9 @@ class AndroidConnectionQualification:
         mobile_data = observe(('shell','settings','get','global','mobile_data'), 'mobile-data')
         if mobile_data not in ('null','0','1'):
             raise ValueError('Original emulator mobile-data state is not recognized')
+        airplane_mode = observe(('shell','settings','get','global','airplane_mode_on'), 'airplane-mode')
+        if airplane_mode not in ('0','1'):
+            raise ValueError('Emulator radio policy is not recognized')
         interfaces = []
         for line in links.splitlines():
             match = re.match(r'([0-9]+): ([^:@ ]+)(?:@[^: ]+)?:.*\bmtu ([0-9]+)', line)
@@ -1251,7 +1319,7 @@ class AndroidConnectionQualification:
                   'routes': sorted(prefixes,key=lambda row:row['prefix']),
                   'link_rows': sorted(links.splitlines()), 'address_rows': sorted(addresses.splitlines()),
                   'route4_rows': sorted(routes4.splitlines()), 'route6_rows': sorted(routes6.splitlines()),
-                  'mobile_data': mobile_data,
+                  'mobile_data': mobile_data, 'airplane_mode': airplane_mode,
                   'settings': self.settings(deadline)}
         if persist:
             self.publish(self.evidence/('android-network-'+phase+'.json'),result)
@@ -1831,13 +1899,14 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 'routes4': ['shell', 'ip', '-4', 'route', 'show', 'table', 'all'],
                 'routes6': ['shell', 'ip', '-6', 'route', 'show', 'table', 'all'],
                 'mobile-data': ['shell', 'settings', 'get', 'global', 'mobile_data'],
+                'airplane-mode': ['shell', 'settings', 'get', 'global', 'airplane_mode_on'],
                 'phase-publication': ['shell', 'run-as', AndroidConnectionQualification.package, 'sh'],
             }
             if (not android or inspection is not None or android_session is None or
                     not isinstance(android_inspection, tuple) or len(android_inspection) != 2):
                 raise ValueError('Unknown fixed Android inspection')
             phase, kind = android_inspection
-            network = phase in ('startup', 'before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6','mobile-data')
+            network = phase in ('startup', 'before', 'during', 'after', 'cleanup') and kind in ('links','addresses','routes4','routes6','mobile-data','airplane-mode')
             publication = (phase in ('fixture','peer-stopped','settings-restored','cancel') and
                            kind == 'phase-publication' and input_data is not None)
             if (not (network or publication) or kind not in fixed_android or
@@ -2332,7 +2401,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
             vpn=connected.get('vpn',{})
             validate_android_native_tun(connected,before,during,result['android_app_uid'],client_address,private)
             if (during['settings']!={'package':android_session.package,'lockdown':True,'allowlist':''}
-                    or during['mobile_data']!='0'):
+                    or during['mobile_data']!=before['mobile_data'] or during['airplane_mode']!='1'):
                 raise ValueError('Actual Android kernel or underlay policy changed while connected')
             android_session.traffic_probe('connected','private',True,network=vpn['network'])
             android_session.traffic_probe('connected','control',False,network=vpn['network'])

@@ -86,23 +86,26 @@ extension RouterVPNModel {
               let encoded = try? JSONEncoder().encode(profile),
               let original = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any] else { return [] }
         selected.selectedRouterID = exitID
-        return ["shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3"].filter { mode in
+        guard let first = entryProfile, first.normalizedNodeKind == "external",
+              first.external?.protocolName == entryMode, first.id != exitID,
+              first.external?.matchesStartLayer(first.startLayer) == true,
+              let entryData = try? JSONEncoder().encode(first),
+              let entry = try? JSONSerialization.jsonObject(with: entryData) as? [String: Any] else { return [] }
+        if first.external?.startLayer != nil {
+            do { try IOSExternalExecution.validateLayerDraft(first) } catch { return [] }
+        }
+        return selected.profiles.keys.sorted().filter { mode in
             guard IOSImportedEntryMultihop.supports(entry: entryMode, final: mode) else { return false }
-            if IOSImportedEntryMultihop.xrayFinal(mode) || ["naive-h2", "naive-h3"].contains(mode) {
-                guard let first = entryProfile, first.normalizedNodeKind == "external",
-                      ["socks5", "shadowsocks", "hysteria2", "http-connect", "https-connect", "wireguard", "amneziawg", "openvpn"].contains(first.external?.protocolName ?? ""), first.id != exitID,
-                      first.external?.matchesStartLayer(first.startLayer) == true,
-                      !["naive-h2", "naive-h3"].contains(mode) || first.external?.protocolName == entryMode else { return false }
-                if first.external?.startLayer != nil {
-                    do { try IOSExternalExecution.validateLayerDraft(first) }
-                    catch { return false }
-                }
-            }
             do {
-                if mode == "naive-h2" { try IOSImportedEntryMultihop.validateNaiveH2(final: original, profiles: selected.profiles, entry: entryMode) }
-                if mode == "naive-h3" { try IOSImportedEntryMultihop.validateNaiveH3(final: original, profiles: selected.profiles, entry: entryMode) }
-                _ = try IOSMultihopStartLayer.capture(profile: original, profiles: selected.profiles)
-                _ = try IOSRuntimeSelector.selectRaw(bundle: selected, rawProfileID: mode)
+                var candidate = original
+                candidate["multihop_enabled"] = true
+                candidate["multihop_entry_id"] = first.id
+                candidate["multihop_entry_mode"] = entryMode
+                candidate["multihop_exit_id"] = exitID
+                candidate["multihop_exit_mode"] = mode
+                candidate["multihop_execution"] = "local"
+                try IOSImportedEntryMultihop.validate(entry: entry, final: candidate, profiles: selected.profiles)
+                try IOSRuntimeSelector.validateImportedFinal(bundle: selected, mode: mode)
                 return true
             } catch { return false }
         }
@@ -139,8 +142,7 @@ extension RouterVPNModel {
             try IOSImportedEntryMultihop.validate(entry: original, final: final, profiles: exitBundle.profiles)
             guard imported.external?.matchesStartLayer(imported.startLayer) == true else { throw IOSImportedEntryMultihop.issue() }
             if imported.external?.startLayer != nil { try IOSExternalExecution.validateLayerDraft(imported) }
-            _ = try IOSMultihopStartLayer.capture(profile: final, profiles: exitBundle.profiles)
-            _ = try IOSRuntimeSelector.selectRaw(bundle: exitBundle, rawProfileID: exit.multihopExitMode ?? "")
+            try IOSRuntimeSelector.validateImportedFinal(bundle: exitBundle, mode: exit.multihopExitMode ?? "")
             entry.selectedRouterID = entryID
             entry.endpoint = imported.endpoint
             entry.nodeProofID = ""; entry.routerAPI = ""; entry.apiToken = ""
@@ -466,24 +468,34 @@ struct IOSMultihopView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                     if externalEntryProtocol != nil {
+                        let allowed = Set(importedFinalModes)
                         Picker("Exit transport", selection: $exitMode) {
-                            if !importedFinalModes.contains(exitMode) {
+                            if !allowed.contains(exitMode) {
                                 Text("Choose a supported final for this imported entry").tag(exitMode)
                             }
-                            if importedFinalModes.contains("shadowsocks") { Text("Shadowsocks 2022").tag("shadowsocks") }
-                            if importedFinalModes.contains("hysteria2") { Text("Hysteria2").tag("hysteria2") }
-                            if importedFinalModes.contains("reality-vision") { Text("REALITY Vision").tag("reality-vision") }
-                            if importedFinalModes.contains("reality-pq-vision") { Text("PQ REALITY Vision").tag("reality-pq-vision") }
-                            if importedFinalModes.contains("reality-xhttp") { Text("REALITY XHTTP").tag("reality-xhttp") }
-                            if importedFinalModes.contains("naive-h2") { Text("Naive HTTP/2").tag("naive-h2") }
-                            if importedFinalModes.contains("naive-h3") { Text("Naive HTTP/3").tag("naive-h3") }
-                            if importedFinalModes.contains("wg") { Text("WireGuard").tag("wg") }
-                            if importedFinalModes.contains("awg2-fast") { Text("AmneziaWG Fast").tag("awg2-fast") }
-                            if importedFinalModes.contains("awg2-strong") { Text("AmneziaWG Strong").tag("awg2-strong") }
+                            if allowed.contains("shadowsocks") { Text("Shadowsocks 2022").tag("shadowsocks") }
+                            if allowed.contains("hysteria2") { Text("Hysteria2").tag("hysteria2") }
+                            if allowed.contains("reality-vision") { Text("REALITY Vision").tag("reality-vision") }
+                            if allowed.contains("reality-pq-vision") { Text("PQ REALITY Vision").tag("reality-pq-vision") }
+                            if allowed.contains("reality-xhttp") { Text("REALITY XHTTP").tag("reality-xhttp") }
+                            if allowed.contains("naive-h2") { Text("Naive HTTP/2").tag("naive-h2") }
+                            if allowed.contains("naive-h3") { Text("Naive HTTP/3").tag("naive-h3") }
+                            if allowed.contains("wg") { Text("WireGuard").tag("wg") }
+                            if allowed.contains("awg2-fast") { Text("AmneziaWG Fast").tag("awg2-fast") }
+                            if allowed.contains("awg2-strong") { Text("AmneziaWG Strong").tag("awg2-strong") }
+                            if allowed.contains("wg-pq") { Text("WireGuard + Rosenpass PQ").tag("wg-pq") }
+                            if allowed.contains("awg2-pq") { Text("AmneziaWG + Rosenpass PQ").tag("awg2-pq") }
+                            if allowed.contains("ss-v2ray") { Text("Shadowsocks + WebSocket / Hysteria2").tag("ss-v2ray") }
+                            if allowed.contains("split") { Text("Split TLS / QUIC").tag("split") }
+                            if allowed.contains("max") { Text("MAX TLS / QUIC").tag("max") }
+                            if allowed.contains("max-tls-wg") { Text("MAX TLS — WG + PQ").tag("max-tls-wg") }
+                            if allowed.contains("max-tls-awg") { Text("MAX TLS — AWG + PQ").tag("max-tls-awg") }
+                            if allowed.contains("max-quic-wg") { Text("MAX QUIC — WG + PQ").tag("max-quic-wg") }
+                            if allowed.contains("max-quic-awg") { Text("MAX QUIC — AWG + PQ").tag("max-quic-awg") }
                         }
                         LabeledContent("Execution", value: "Local")
                         if ["http-connect", "https-connect"].contains(externalEntryProtocol ?? "") {
-                            Text("HTTP/HTTPS CONNECT can use SS2022 or REALITY with its independently provisioned entry Start Layer. REALITY carries TCP and UDP and keeps the final node's independent Start Layer; Vision requires its UDP 443 option for QUIC or DoH3 on port 443. With SS2022, a captured Router UoT-v2 service enables UDP and final AES or AES+XOR; otherwise SS2022 is TCP-only with the final layer Off and selected DNS must use TCP, DoT or DoH. Resolver hostnames retain their saved bootstrap through the same final. Saved DNS is never changed automatically.")
+                            Text("HTTP/HTTPS CONNECT can use SS2022, REALITY, Naive HTTP/2, or a complete MAX TLS final. MAX TLS carries the packet and Rosenpass exchange through its authenticated stream. REALITY carries TCP and UDP and keeps the final node's independent Start Layer; Vision requires its UDP 443 option for QUIC or DoH3 on port 443. With SS2022, a captured Router UoT-v2 service enables UDP and final AES or AES+XOR; otherwise SS2022 is TCP-only with the final layer Off and selected DNS must use TCP, DoT or DoH. Resolver hostnames retain their saved bootstrap through the same final. Saved DNS is never changed automatically.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Text("The imported entry keeps its own public-address proof and Start Layer. The paired final node keeps its private identity, DNS and independent Start Layer.")

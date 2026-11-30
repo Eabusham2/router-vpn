@@ -1,12 +1,12 @@
 package com.eabusham.routervpn;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /** Shared fail-closed interpretation of the selected router's Android kill-switch policy. */
 final class AndroidKillSwitchPolicy {
@@ -23,28 +23,31 @@ final class AndroidKillSwitchPolicy {
     }
 
     static boolean strictRequested(JSONObject bundle) {
-        JSONObject profile = selectedProfile(bundle);
-        if (profile == null) return false;
-        String policy = profile.optString("kill_switch_policy", "off").trim().toLowerCase();
-        return profile.optBoolean("kill_switch", false)
-                || "strict".equals(policy)
-                || "always".equals(policy)
-                || "lockdown".equals(policy);
+        return !"off".equals(savedPolicy(AndroidProfileSelection.selectedRouterProfile(bundle)));
+    }
+
+    static String savedPolicy(JSONObject profile) {
+        Object rawPolicy = profile.opt("kill_switch_policy");
+        Object rawFlag = profile.opt("kill_switch");
+        if ((rawPolicy != null && !(rawPolicy instanceof String)) ||
+                (rawFlag != null && !(rawFlag instanceof Boolean))) {
+            throw new IllegalArgumentException("The selected Router profile has an invalid kill-switch policy.");
+        }
+        String policy = rawPolicy == null ? "" : ((String) rawPolicy).trim().toLowerCase(Locale.US);
+        switch (policy) {
+            case "": case "off":
+                return Boolean.TRUE.equals(rawFlag) ? "always" : "off";
+            case "on-connect":
+                return "on-connect";
+            case "strict": case "always": case "lockdown": case "enabled": case "on":
+                return "always";
+            default:
+                throw new IllegalArgumentException("Unsupported Router kill-switch policy.");
+        }
     }
 
     static String requirementMessage() {
         return "Strict kill switch requires Android Always-on VPN plus ‘Block connections without VPN’ for Router VPN. Open Android VPN settings, enable both, then connect an embedded libbox or native Xray mode. Raw WG/AWG backends are not accepted as strict until Router VPN can prove their lockdown service state.";
-    }
-
-    private static JSONObject selectedProfile(JSONObject bundle) {
-        JSONArray profiles = bundle.optJSONArray("routerProfiles");
-        String wanted = bundle.optString("selectedRouterID", "").trim();
-        if (profiles == null) return null;
-        for (int i = 0; i < profiles.length(); i++) {
-            JSONObject profile = profiles.optJSONObject(i);
-            if (profile != null && wanted.equals(profile.optString("id", ""))) return profile;
-        }
-        return profiles.length() > 0 ? profiles.optJSONObject(0) : null;
     }
 
     private static byte[] readLimited(FileInputStream input) throws Exception {

@@ -85,6 +85,8 @@ public final class ProductActivity extends Activity {
     private AndroidOrderedPathPresentation orderedPresentation;
     private boolean orderedPresentationPending;
     private long orderedPresentationGeneration;
+    private long routerProtectionGeneration = -1;
+    private String routerProtectionID = "";
     private String externalProtectionID="",externalProtectionSource="";
     private final android.os.Handler telemetryHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable telemetryTick=new Runnable(){public void run(){if(!resumed||isFinishing()||isDestroyed())return;requestOrderedPresentation();refreshTelemetry(false);refreshLiveRoute();telemetryHandler.postDelayed(this,5000);}};
@@ -766,7 +768,7 @@ public final class ProductActivity extends Activity {
     }
 
     private AndroidUnifiedConnectionController.Callback callback(){return new AndroidUnifiedConnectionController.Callback(){public boolean recordsNodeUsage(){return true;}public void progress(String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.progress(message);statusView.setText(message);connectButton.setText("Disconnect");});}public void finished(boolean ok,String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.finished(ok,message);statusView.setText(message);String usageWarning=AndroidNodeUsage.saveWarning(message);if(!ok)toast(message);else if(!usageWarning.isEmpty())toast(usageWarning);refreshAll();refreshConnectionLater();});}};}
-    private void refreshConnectionState(){boolean active=connection!=null&&connection.isActiveOrTransitioning(),busy=mutationBusy(),candidate=AndroidNodeCandidatePreparation.busy()||AndroidViaEntryLatencyProbe.hasActiveOperation()||AndroidExternalNodeComparison.hasActiveOperation(),startup=startupCapturePending||connection!=null&&connection.isStartupPending(),permission=orderedConnectCapturePending||connection!=null&&connection.isPermissionPending();connectButton.setText(startup?"Cancel startup":candidate?"Cancel test":permission?"Cancel connection":active?"Disconnect":"Connect");nodeButton.setEnabled(!busy);fastestButton.setEnabled((!busy||connection.isConnected())&&!candidate&&!permission&&!startup&&!AndroidMTUMeasurementGate.held());killSwitch.setEnabled(!busy);multihopToggle.setEnabled(!busy);modeSpinner.setEnabled(!busy&&!isExternalSelected()&&!(prefs().getBoolean(MULTI_ON,false)&&!prefs().getString("multihop_nodes","").isEmpty()));dnsSpinner.setEnabled(!busy&&!isExternalSelected());if(startupCapturePending)statusView.setText("Checking saved startup settings…");else if(startup)statusView.setText("Waiting for Android permission for the captured startup path. Cancel startup keeps the app disconnected.");else if(AndroidNodeCandidatePreparation.busy())statusView.setText("Testing saved path. Cancel test waits for the temporary VPN and candidate connections to stop.");else if(permission)statusView.setText("Waiting for Android permission for the captured connection. Cancel connection keeps the app disconnected.");else if(!candidate)statusView.setText(AndroidHomeSummary.status(this,nodeStore,isExternalSelected()));else if(AndroidExternalNodeComparison.hasActiveOperation())statusView.setText("Comparing captured external paths. Cancel test waits for native cleanup and original restoration.");else if(!viaEntryProbe.isBusy())statusView.setText("A captured candidate test is draining. Cancel test retries only its temporary entry cleanup.");if(!connection.isConnected()){liveLatency.setText("-- ms");}}
+    private void refreshConnectionState(){boolean active=connection!=null&&connection.isActiveOrTransitioning(),busy=mutationBusy(),candidate=AndroidNodeCandidatePreparation.busy()||AndroidViaEntryLatencyProbe.hasActiveOperation()||AndroidExternalNodeComparison.hasActiveOperation(),startup=startupCapturePending||connection!=null&&connection.isStartupPending(),permission=orderedConnectCapturePending||connection!=null&&connection.isPermissionPending();connectButton.setText(startup?"Cancel startup":candidate?"Cancel test":permission?"Cancel connection":active?"Disconnect":"Connect");nodeButton.setEnabled(!busy);fastestButton.setEnabled((!busy||connection.isConnected())&&!candidate&&!permission&&!startup&&!AndroidMTUMeasurementGate.held());killSwitch.setEnabled(!busy && (!externalProtectionID.isEmpty() || !routerProtectionID.isEmpty()));multihopToggle.setEnabled(!busy);modeSpinner.setEnabled(!busy&&!isExternalSelected()&&!(prefs().getBoolean(MULTI_ON,false)&&!prefs().getString("multihop_nodes","").isEmpty()));dnsSpinner.setEnabled(!busy&&!isExternalSelected());if(startupCapturePending)statusView.setText("Checking saved startup settings…");else if(startup)statusView.setText("Waiting for Android permission for the captured startup path. Cancel startup keeps the app disconnected.");else if(AndroidNodeCandidatePreparation.busy())statusView.setText("Testing saved path. Cancel test waits for the temporary VPN and candidate connections to stop.");else if(permission)statusView.setText("Waiting for Android permission for the captured connection. Cancel connection keeps the app disconnected.");else if(!candidate)statusView.setText(AndroidHomeSummary.status(this,nodeStore,isExternalSelected()));else if(AndroidExternalNodeComparison.hasActiveOperation())statusView.setText("Comparing captured external paths. Cancel test waits for native cleanup and original restoration.");else if(!viaEntryProbe.isBusy())statusView.setText("A captured candidate test is draining. Cancel test retries only its temporary entry cleanup.");if(!connection.isConnected()){liveLatency.setText("-- ms");}}
 
     private void showConnectionDetails(){String truth=AndroidHomeSummary.format(this,nodeStore)+multihopExecutionSummary();new AlertDialog.Builder(this).setTitle("Connection details & proof").setMessage(truth+"\n\nConnected is not treated as a proved public exit until the current app-owned VPN network, frozen session node/path and current-session exit proof all agree.").setPositiveButton("Prove actual exit",(d,w)->{statusView.setText("Proving actual public VPN exit for this session…");AndroidHomeSummary.proveActualExit(this,nodeStore,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();}));}).setNeutralButton("Emergency disconnect",(d,w)->{statusView.setText("Emergency disconnect requested…");AndroidHomeSummary.emergencyDisconnect(this,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();refreshConnectionLater();}));}).setNegativeButton("Close",null).show();}
 
@@ -1571,7 +1573,7 @@ public final class ProductActivity extends Activity {
             List<String> labels=new ArrayList<>();
             for(AndroidNodeStore.Node node:nodes)labels.add("Router • "+node.name+(telemetry.cachedMedian(node.id)>0?String.format(Locale.US," • direct %.1f ms",telemetry.cachedMedian(node.id)):""));
             for(AndroidStandardExitStore.Entry entry:imports)labels.add("Custom • "+entry.name+" • "+entry.protocol);
-            choiceDialog("Multihop entry","Choose hop 1, then the final Router node. For a Router entry, Router VPN will then briefly establish and prove this entry, measure candidates through it, and disconnect. Imported entries use Local execution. HTTP/HTTPS CONNECT supports paired SS2022 or REALITY Vision. Both keep the entry's independently provisioned Off, AES-256-GCM or AES+XOR layer. REALITY carries TCP and UDP and keeps the final node's independently provisioned layer; QUIC or DNS-over-HTTP/3 on port 443 requires that final node's UDP 443 option. With SS2022, selected TCP, DNS-over-TLS and DNS-over-HTTPS are supported; UDP and final AES or AES+XOR additionally require that final node's UDP-over-TCP service configuration. Otherwise SS2022 is TCP-only with the final layer Off. If your DNS server uses a hostname, its saved lookup resolver must also use a supported transport. Saved DNS is never changed automatically. Imported Shadowsocks 2022, Hysteria2, WireGuard, AmneziaWG and OpenVPN entries can use a complete paired final transport. Packet finals require the captured entry capacity to fit their data and handshake envelope; Auto may reduce the final endpoint MTU, while Fixed overflow is refused. These configured bounds are not a measured path MTU. Save the path, then press Connect.")
+            choiceDialog("Multihop entry","Choose hop 1, then the final Router node. For a Router entry, Router VPN will then briefly establish and prove this entry, measure candidates through it, and disconnect. Imported entries use Local execution. HTTP/HTTPS CONNECT supports paired SS2022, REALITY, Naive HTTP/2 and complete MAX TLS finals. Both keep the entry's independently provisioned Off, AES-256-GCM or AES+XOR layer. REALITY carries TCP and UDP and keeps the final node's independently provisioned layer; QUIC or DNS-over-HTTP/3 on port 443 requires that final node's UDP 443 option. With SS2022, selected TCP, DNS-over-TLS and DNS-over-HTTPS are supported; UDP and final AES or AES+XOR additionally require that final node's UDP-over-TCP service configuration. Otherwise SS2022 is TCP-only with the final layer Off. If your DNS server uses a hostname, its saved lookup resolver must also use a supported transport. Saved DNS is never changed automatically. Imported Shadowsocks 2022, Hysteria2, WireGuard, AmneziaWG and OpenVPN entries can use a complete paired final transport. Packet finals require the captured entry capacity to fit their data and handshake envelope; Auto may reduce the final endpoint MTU, while Fixed overflow is refused. These configured bounds are not a measured path MTU. Save the path, then press Connect.")
                 .setItems(labels.toArray(new CharSequence[0]),(d,w)->{
                     if(w<nodes.size())prepareViaEntryExitMeasurement(nodes.get(w),nodes);
                     else chooseImportedRouterFinal(imports.get(w-nodes.size()),nodes);
@@ -1598,13 +1600,13 @@ public final class ProductActivity extends Activity {
             AndroidMultihopController.Source finalSource=AndroidMultihopController.captureSource(last.file,bytes);
             JSONObject bundle=AndroidImportedRouterPath.finalBundle(last.file);
             List<String> modes=new ArrayList<>();List<String> labels=new ArrayList<>();
-            for(String mode:new String[]{"shadowsocks","hysteria2","wg","awg2-fast","awg2-strong","reality-vision","reality-pq-vision","reality-xhttp","naive-h2","naive-h3"}){
-                try{AndroidImportedRouterPath.compile(first,bundle,mode,"local");modes.add(mode);labels.add(switch(mode){case "hysteria2"->"Hysteria2";case "wg"->"WireGuard";case "awg2-fast"->"AmneziaWG Fast";case "awg2-strong"->"AmneziaWG Strong";case "reality-vision"->"REALITY Vision";case "reality-pq-vision"->"PQ REALITY Vision";case "reality-xhttp"->"REALITY XHTTP";case "naive-h2"->"Naive HTTP/2";case "naive-h3"->"Naive HTTP/3";default->"Shadowsocks";});}
-                catch(Exception unavailable){/* Only complete captured transport assets are offered. */}
+            for (NativeSingBoxController.ModeInfo option : AndroidImportedRouterPath.finalModes(first, bundle)) {
+                modes.add(option.id);
+                labels.add(option.name);
             }
             original.require(null);finalSource.require(last.file);
             if(modes.isEmpty())throw new IllegalStateException("This paired node has no complete supported final transport for the selected entry and layers.");
-            choiceDialog("Final Router transport","Choose the final transport. WireGuard, AmneziaWG, OpenVPN, SOCKS5, Shadowsocks 2022, Hysteria2 and HTTP/HTTPS CONNECT entries can use a paired REALITY Vision final. Both hops keep their original credentials and Start Layers; the final node supplies the selected DNS policy. This imported path uses Local execution.")
+            choiceDialog("Final Router transport","Choose a transport that the imported entry can carry. Both hops keep their original credentials and Start Layers. The paired final supplies the selected DNS policy. This path uses Local execution.")
                 .setItems(labels.toArray(new CharSequence[0]),(d,w)->{
                     try{
                         original.require(null);finalSource.require(last.file);
@@ -1737,13 +1739,24 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
                 exitStore.saveIfUnchanged(next,source);
                 toast(enabled?"Saved exit requires Android Always-on VPN and Block connections without VPN.":"Saved exit requirement is Off. Android system lockdown and a strict entry remain independent.");
             }else{
-                JSONObject root=activeBundle(),p=selectedProfile(root);if(p==null)throw new IllegalStateException("Select a Router VPN node first.");
-                p.put("kill_switch",enabled);p.put("kill_switch_policy",enabled?"on-connect":"off");nodeStore.importBundle(root.toString().getBytes(StandardCharsets.UTF_8));toast(enabled?"Kill switch enabled":"Kill switch disabled");
+                AndroidNodeStore.SelectionSnapshot source = nodeStore.snapshotSelection();
+                if (routerProtectionID.isEmpty() || !routerProtectionID.equals(source.id)
+                        || source.generation != routerProtectionGeneration || source.activeBundle == null) {
+                    throw new IllegalStateException("The displayed Router node changed. Refresh before changing its protection.");
+                }
+                JSONObject root = new JSONObject(new String(source.activeBundle, StandardCharsets.UTF_8));
+                JSONObject profile = selectedProfile(root);
+                profile.put("kill_switch", enabled);
+                profile.put("kill_switch_policy", enabled ? "on-connect" : "off");
+                nodeStore.applySettings(source, root.toString().getBytes(StandardCharsets.UTF_8));
+                toast(enabled ? "Kill switch enabled" : "Kill switch disabled");
             }
         }catch(Exception error){toast(safe(error));}refreshSettingsState();
     }
     private void refreshSettingsState(){
         externalProtectionID="";externalProtectionSource="";
+        routerProtectionID = "";
+        routerProtectionGeneration = -1;
         if(isExternalSelected()){
             killSwitch.setText("Exit kill switch");
             try{
@@ -1762,7 +1775,25 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
             }catch(Exception invalid){killSwitch.setChecked(false);killSwitch.setEnabled(false);if(autoRequirementsHint!=null)autoRequirementsHint.setText("Choose this external node's valid path before changing its saved protection. Android system lockdown remains independent.");}
             return;
         }
-        killSwitch.setText("Kill switch");JSONObject p=activeRouterProfile();boolean enabled=p!=null&&(!"off".equalsIgnoreCase(p.optString("kill_switch_policy","off"))||p.optBoolean("kill_switch",false));killSwitch.setChecked(enabled);
+        killSwitch.setText("Kill switch");
+        JSONObject p = null;
+        try {
+            AndroidNodeStore.SelectionSnapshot source = nodeStore.snapshotSelection();
+            if (source.activeBundle != null) {
+                p = selectedProfile(new JSONObject(new String(source.activeBundle, StandardCharsets.UTF_8)));
+                boolean enabled = !"off".equals(AndroidKillSwitchPolicy.savedPolicy(p));
+                routerProtectionID = source.id;
+                routerProtectionGeneration = source.generation;
+                killSwitch.setChecked(enabled);
+            }
+        } catch (Exception invalid) {
+            if (autoRequirementsHint != null) autoRequirementsHint.setText(safe(invalid));
+        }
+        killSwitch.setEnabled(!routerProtectionID.isEmpty() && !mutationBusy());
+        if (routerProtectionID.isEmpty()) {
+            killSwitch.setChecked(false);
+            return;
+        }
         if(autoRequirementsHint!=null){boolean encrypted=p!=null&&p.optBoolean("auto_require_encrypted",false),obfuscated=p!=null&&p.optBoolean("auto_require_obfuscation",false);String value=encrypted&&obfuscated?"Encrypted + Obfuscation":encrypted?"Encrypted":obfuscated?"Obfuscation":"Off";autoRequirementsHint.setText("AUTO requirements: "+value+" • Off by default • SMART never simplifies below enabled requirements");}
     }
     private void showMtuHelp(){
@@ -1861,7 +1892,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
             if(source.activeBundle==null)throw new IllegalStateException("Select a Router VPN node first.");
             JSONObject root=new JSONObject(new String(source.activeBundle,StandardCharsets.UTF_8)),p=selectedProfile(root);
             if(p==null)throw new IllegalStateException("Select a Router VPN node first.");
-            if("fastest".equals(mode)&&p.optString("fastest_dns_host","").trim().isEmpty()){
+            if("fastest".equals(mode)&&AndroidDNSResolverCatalog.measuredFastestHost(p).isEmpty()){
                 AndroidProductParity.showDNS(this,nodeStore,mode,this::refreshDnsSelection);
                 return;
             }

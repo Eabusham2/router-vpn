@@ -93,10 +93,6 @@ func nodeMAXMTU(entry, exit *externalPredecessor, selection externalPolicyCaptur
 		predecessorText(selection.Profile, "node_proof_id"), layer, names, "entry-wg") != nil {
 		return bad
 	}
-	packetMTU, err := mtuNumber(exit.final["mtu"])
-	if err != nil {
-		return err
-	}
 	tunMTU, err := mtuNumber(exit.tun["mtu"])
 	if err != nil {
 		return err
@@ -128,10 +124,22 @@ func nodeMAXMTU(entry, exit *externalPredecessor, selection externalPolicyCaptur
 			fixed = entryFixed
 		}
 	}
+	tunMTU, err = nodeMAXExitPacketMTU(exit, mode, layer, entryMTU, fixed, tunMTU)
+	if err == nil {
+		exit.tun["mtu"] = float64(tunMTU)
+	}
+	return err
+}
+
+func nodeMAXExitPacketMTU(exit *externalPredecessor, mode, layer string, entryMTU, fixed, tunMTU int) (int, error) {
+	packetMTU, err := mtuNumber(exit.final["mtu"])
+	if err != nil {
+		return 0, err
+	}
 	if strings.HasPrefix(mode, "max-quic-") && entryMTU != 0 {
-		minimum, err := nodeMAXQUICMinimum(exit, names, layer)
+		minimum, err := nodeMAXQUICMinimum(exit, maxTags("proxy", false), layer)
 		if err != nil || entryMTU < minimum {
-			return errors.New("entry interface cannot carry the captured MAX QUIC datagram and Start Layer")
+			return 0, errors.New("entry interface cannot carry the captured MAX QUIC datagram and Start Layer")
 		}
 	}
 	if fixed != 0 {
@@ -139,8 +147,8 @@ func nodeMAXMTU(entry, exit *externalPredecessor, selection externalPolicyCaptur
 	} else if tunMTU > packetMTU {
 		tunMTU = packetMTU
 	}
-	exit.final["mtu"], exit.tun["mtu"] = float64(packetMTU), float64(tunMTU)
-	return nil
+	exit.final["mtu"] = float64(packetMTU)
+	return tunMTU, nil
 }
 
 func nodeMAXQUICMinimum(exit *externalPredecessor, names multihoprelay.MAXTags, layer string) (int, error) {

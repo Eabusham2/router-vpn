@@ -10,6 +10,22 @@ import (
 	"github.com/sagernet/sing-box/protocol/group"
 )
 
+// RouterImportedEntryFinalMode checks transport compatibility. The constructor
+// separately validates the two original sources, selected layers and DNS.
+func RouterImportedEntryFinalMode(entryProtocol, exitMode string) bool {
+	return mobilemultihop.ImportedEntryFinalMode(entryProtocol, exitMode)
+}
+
+// The app previews the same complete final that NewImportedEntry compiles
+// inside the tunnel. This constructor performs no network or device I/O.
+func RouterCompileImportedFinalProfile(mode, files, profile, start, bootstrap string) (string, error) {
+	node, err := mobilemultihop.NewNodeProfile(mode, files, profile, start, bootstrap)
+	if err != nil {
+		return "", err
+	}
+	return node.Config(), nil
+}
+
 func NewRouterImportedEntryMultihop(entryConfig, entryCapture, exitMode, exitFiles, exitProfile, exitStart, dnsBootstrap string) (*RouterMultihop, error) {
 	controller, err := mobilemultihop.NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfile, exitStart, dnsBootstrap)
 	if err != nil {

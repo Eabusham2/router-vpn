@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import pathlib
 import re
@@ -160,13 +161,16 @@ if ss_declaration is not None:
 dns_benchmark = read_optional_private_json(base / "config" / "dns-fastest.json")
 winner = dns_benchmark.get("winner") or {}
 dns_results = dns_benchmark.get("results") or []
-fastest_host = str(winner.get("address") or "1.1.1.1")
-fastest_name = str(winner.get("name") or "Cloudflare IPv4 fallback")
-fastest_latency = winner.get("latency_ms")
-try:
-    fastest_latency = float(fastest_latency) if fastest_latency is not None else 0.0
-except Exception:
-    fastest_latency = 0.0
+latency = winner.get("latency_ms")
+measured = (winner.get("working") is True and type(latency) in (float, int)
+            and math.isfinite(latency) and latency > 0 and bool(winner.get("address"))
+            and any(isinstance(row, dict) and row.get("address") == winner["address"]
+                    and row.get("working") is True and row.get("latency_ms") == latency for row in dns_results))
+fastest_host = winner["address"] if measured else ""
+fastest_name = winner.get("name", "") if measured else ""
+fastest_latency = latency if measured else 0.0
+if dns_benchmark and not measured:
+    dns_benchmark["winner"] = None
 
 setup_assets = read_optional_private_json(base / "client-bundle" / "setup-assets.json")
 

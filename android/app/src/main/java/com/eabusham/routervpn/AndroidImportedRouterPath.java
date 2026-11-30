@@ -7,7 +7,9 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.UUID;
 
 /** One imported entry and one independently paired final node in the owned VPN service. */
@@ -22,14 +24,35 @@ final class AndroidImportedRouterPath {
     }
 
     static boolean supports(String entryProtocol, String finalMode) {
-        entryProtocol = AndroidExternalPolicy.protocol(entryProtocol);
-        if (Arrays.asList("http-connect", "https-connect").contains(entryProtocol)) return "shadowsocks".equals(finalMode) || Arrays.asList("reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2").contains(finalMode);
-        if (Arrays.asList("socks5", "shadowsocks", "hysteria2", "wireguard", "amneziawg", "openvpn").contains(entryProtocol) && Arrays.asList("reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3").contains(finalMode)) return true;
-        if (Arrays.asList("socks5", "openvpn").contains(entryProtocol)) return Arrays.asList("shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong").contains(finalMode);
-        boolean proxyEntry = Arrays.asList("shadowsocks", "hysteria2").contains(entryProtocol);
-        return (proxyEntry || Arrays.asList("wireguard", "amneziawg").contains(entryProtocol))
-                && (Arrays.asList("shadowsocks", "hysteria2").contains(finalMode)
-                || Arrays.asList("wg", "awg2-fast", "awg2-strong").contains(finalMode));
+        return Libbox.routerImportedEntryFinalMode(AndroidExternalPolicy.protocol(entryProtocol), finalMode);
+    }
+
+    /** Only offer modes whose actual captured pair compiles. Keep original picker order and labels. */
+    static List<NativeSingBoxController.ModeInfo> finalModes(AndroidStandardExitStore.Entry entry, JSONObject bundle) {
+        String[][] choices = {
+                {"shadowsocks","Shadowsocks"}, {"hysteria2","Hysteria2"}, {"wg","WireGuard"},
+                {"awg2-fast","AmneziaWG Fast"}, {"awg2-strong","AmneziaWG Strong"},
+                {"reality-vision","REALITY Vision"}, {"reality-pq-vision","PQ REALITY Vision"},
+                {"reality-xhttp","REALITY XHTTP"}, {"naive-h2","Naive HTTP/2"}, {"naive-h3","Naive HTTP/3"},
+                {"ss-v2ray","Shadowsocks + WebSocket / Hysteria2"}, {"split","Split TLS / QUIC"}, {"max","MAX TLS / QUIC"},
+                {"wg-pq","WireGuard + Rosenpass PQ"}, {"awg2-pq","AmneziaWG + Rosenpass PQ"},
+                {"max-tls-wg","MAX TLS — WG + PQ"}, {"max-tls-awg","MAX TLS — AWG + PQ"},
+                {"max-quic-wg","MAX QUIC — WG + PQ"}, {"max-quic-awg","MAX QUIC — AWG + PQ"}
+        };
+        List<NativeSingBoxController.ModeInfo> result = new ArrayList<>();
+        if (bundle == null || entry == null) return result;
+        JSONObject profiles = bundle.optJSONObject("profiles");
+        if (profiles == null) return result;
+        for (String[] choice : choices) {
+            if (!profiles.has(choice[0]) || !supports(entry.protocol, choice[0])) continue;
+            try {
+                compile(entry, bundle, choice[0], "local");
+                result.add(new NativeSingBoxController.ModeInfo(choice[0], choice[1]));
+            } catch (Exception unavailable) {
+                // An incomplete source for one transport cannot certify or exclude another.
+            }
+        }
+        return result;
     }
 
     static void requireEntry(AndroidStandardExitStore.Entry entry) throws Exception {
@@ -110,6 +133,9 @@ final class AndroidImportedRouterPath {
                             throw new IllegalStateException("CONNECT lost its original REALITY transport authority.");
                         }
                         capability = "vless-stream";
+                    } else if (Arrays.asList("max-tls-wg", "max-tls-awg").contains(input.getString("exit_mode"))) {
+                        AndroidNativeMAXProfile.validateAssets(files, input.getString("exit_mode"));
+                        capability = "max-tls-stream";
                     } else if ("naive-h2".equals(input.getString("exit_mode"))) {
                         // This capability belongs to Naive's original authenticated
                         // H2/UoT transport, never a same-node SS declaration.
@@ -147,8 +173,10 @@ final class AndroidImportedRouterPath {
 
     static Compiled compile(AndroidStandardExitStore.Entry entry, JSONObject exit, String exitMode, String execution) throws Exception {
         requireEntry(entry);
-        if (!"local".equals(execution) || !supports(entry.protocol, exitMode)) {
-            throw new IllegalArgumentException("Choose a supported Local final transport for this imported entry.");
+        if (!"local".equals(execution)) throw new IllegalArgumentException("An imported entry requires Local execution.");
+        if (!supports(entry.protocol, exitMode)) {
+            throw new IllegalArgumentException("The imported " + AndroidExternalPolicy.protocol(entry.protocol)
+                    + " entry cannot carry the selected paired final transport.");
         }
         AndroidNodeStore.validateBundle(exit);
         JSONObject profile = new JSONObject(AndroidProfileSelection.selectedRouterProfile(exit).toString());
@@ -164,10 +192,8 @@ final class AndroidImportedRouterPath {
         // Non-SS finals take their outer Start Layer from this same paired
         // node's exact generated SS asset map, separately from the inner mode.
         String layer = AndroidStartLayer.selectedMode(exit);
-        if (xrayFinal(exitMode) && !Arrays.asList("socks5", "shadowsocks", "hysteria2", "http-connect", "https-connect", "wireguard", "amneziawg", "openvpn").contains(AndroidExternalPolicy.protocol(entry.protocol))) {
-            throw new IllegalArgumentException("REALITY requires a captured Local WireGuard, AmneziaWG, OpenVPN, SOCKS5, Shadowsocks 2022, Hysteria2 or HTTP/HTTPS CONNECT entry.");
-        }
-        String exitStart = !"shadowsocks".equals(exitMode) && !"off".equals(layer)
+        boolean embedded = AndroidNativeMAXProfile.isMode(exitMode);
+        String exitStart = !embedded && !"shadowsocks".equals(exitMode) && !"off".equals(layer)
                 ? exit.getJSONObject("profiles").getJSONObject("shadowsocks").toString() : "";
         AndroidExternalPolicy.Captured captured = AndroidExternalPolicy.captureImportedEntry(entry);
         JSONObject input = new JSONObject().put("schema", 1).put("entry_config", captured.source).put("entry_capture", captured.capture)
@@ -230,6 +256,9 @@ final class AndroidImportedRouterPath {
         JSONObject bundle = finalBundle(exitFile);
         AndroidStandardExitStore.Entry ordinary = entry(context, entrySource);
         Compiled compiled = compile(ordinary, bundle, exitMode, execution);
+        if (NativeSingBoxController.nativePQFamily(exitMode) || AndroidNativeMAXProfile.isMode(exitMode)) {
+            RouterPQNative.install();
+        }
         Libbox.checkConfig(compiled.config);
         entrySource.require(null); exitSource.require(exitFile);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Imported-entry preparation was cancelled.");

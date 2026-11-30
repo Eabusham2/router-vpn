@@ -94,7 +94,7 @@ final class AndroidProductParity {
         try {
             final AndroidNodeStore.SelectionSnapshot[] dnsSource={nodeStore.snapshotSelection()};
             nodeStore.requireDNSBenchmarkSource(dnsSource[0]);
-            JSONObject bundle=new JSONObject(new String(dnsSource[0].activeBundle,StandardCharsets.UTF_8)); JSONObject profile=selectedProfile(bundle);
+            JSONObject bundle=new JSONObject(new String(dnsSource[0].activeBundle,StandardCharsets.UTF_8)); JSONObject profile=AndroidProfileSelection.selectedRouterProfile(bundle);
             if(profile==null) throw new IllegalStateException("Choose/link a Router VPN node first.");
             final String openedProfileId=profile.optString("id","");
             final String openedNodeId=dnsSource[0].id;
@@ -143,21 +143,21 @@ final class AndroidProductParity {
                 benchmark.setText("Testing real A/AAAA DNS queries from the selected home node…");
                 try{final AndroidNodeStore.SelectionSnapshot captured=dnsSource[0];
                     JSONObject capturedBundle=new JSONObject(new String(captured.activeBundle,StandardCharsets.UTF_8));
-                    JSONObject capturedProfile=selectedProfile(capturedBundle);
+                    JSONObject capturedProfile=AndroidProfileSelection.selectedRouterProfile(capturedBundle);
                     measurement.start(nodeStore,captured,io->benchmarkDNS(capturedBundle,capturedProfile,io),(job,result,error)->activity.runOnUiThread(()->{
                     if(activity.isFinishing()){measurement.close();return;}
                     if(!measurement.visible(job))return;
                     try{if(error!=null)throw new IllegalStateException("The captured DNS request did not complete.",error);
                         measurement.adopt(job,()->dnsSource[0]=persistBenchmark(nodeStore,captured,openedProfileId,result));
                         JSONObject saved=new JSONObject(new String(resultBundle(captured,openedProfileId,result),StandardCharsets.UTF_8));
-                        benchmark.setText(dnsResultsText(selectedProfile(saved)));
+                        benchmark.setText(dnsResultsText(AndroidProfileSelection.selectedRouterProfile(saved)));
                     }catch(Exception failure){benchmark.setText((error==null&&!job.cancelled?"DNS queries completed, but results were not saved. ":"DNS Retest failed or cancelled; measurement was not persisted. ")+safe(failure));}
                     retest.setEnabled(true);cancel.setEnabled(false);
                 }));}catch(Exception failure){benchmark.setText("DNS Retest unavailable: "+safe(failure));retest.setEnabled(true);cancel.setEnabled(false);}
             });
             ScrollView scroll=new ScrollView(activity);scroll.addView(body);
             AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("DNS").setView(scroll).setPositiveButton("Save",null).setNeutralButton("Close",null).create();
-            dialog.setOnShowListener(x->{Button save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);save.setEnabled(!AndroidVpnMutationGuard.isBusy(activity));save.setOnClickListener(v->{if(AndroidVpnMutationGuard.isBusy(activity)){toast(activity,"VPN state changed; disconnect/finish before saving DNS policy.");return;}try{JSONObject fresh=activeBundle(nodeStore),freshProfile=selectedProfile(fresh);requireDNSOwner(nodeStore,openedNodeId,openedProfileId,freshProfile);String chosen=modeValues[mode.getSelectedItemPosition()];String proto=(String)protocol.getSelectedItem();applyDNS(nodeStore,dnsSource[0],fresh,chosen,proto,host.getText().toString(),parsePort(port.getText().toString()),server.getText().toString(),path.getText().toString());toast(activity,"DNS policy saved for the next connection: "+chosen.toUpperCase(Locale.US)+". Reconnect, then use runtime proof to confirm active DNS.");dialog.dismiss();onSaved.run();}catch(Exception error){toast(activity,"DNS policy failed: "+safe(error));}});});
+            dialog.setOnShowListener(x->{Button save=dialog.getButton(AlertDialog.BUTTON_POSITIVE);save.setEnabled(!AndroidVpnMutationGuard.isBusy(activity));save.setOnClickListener(v->{if(AndroidVpnMutationGuard.isBusy(activity)){toast(activity,"VPN state changed; disconnect/finish before saving DNS policy.");return;}try{JSONObject fresh=activeBundle(nodeStore),freshProfile=AndroidProfileSelection.selectedRouterProfile(fresh);requireDNSOwner(nodeStore,openedNodeId,openedProfileId,freshProfile);String chosen=modeValues[mode.getSelectedItemPosition()];String proto=(String)protocol.getSelectedItem();applyDNS(nodeStore,dnsSource[0],fresh,chosen,proto,host.getText().toString(),parsePort(port.getText().toString()),server.getText().toString(),path.getText().toString());toast(activity,"DNS policy saved for the next connection: "+chosen.toUpperCase(Locale.US)+". Reconnect, then use runtime proof to confirm active DNS.");dialog.dismiss();onSaved.run();}catch(Exception error){toast(activity,"DNS policy failed: "+safe(error));}});});
             dialog.setOnDismissListener(x->measurement.close());
             dialog.show();
         }catch(Exception error){toast(activity,"DNS settings unavailable: "+safe(error));}
@@ -182,11 +182,11 @@ final class AndroidProductParity {
     }
 
     private static void applyDNS(AndroidNodeStore store,AndroidNodeStore.SelectionSnapshot source,JSONObject bundle,String mode,String protocol,String host,int port,String serverName,String path)throws Exception{
-        JSONObject profile=selectedProfile(bundle);if(profile==null)throw new IllegalStateException("No selected Router VPN profile.");
+        JSONObject profile=AndroidProfileSelection.selectedRouterProfile(bundle);if(profile==null)throw new IllegalStateException("No selected Router VPN profile.");
         if("external".equalsIgnoreCase(profile.optString("node_kind","router-vpn")))throw new IllegalStateException("External nodes own their DNS runtime.");
         mode=mode.trim().toLowerCase(Locale.US);protocol=protocol.trim().toLowerCase(Locale.US);host=host.trim();serverName=serverName.trim();path=path.trim();
         if("home".equals(mode)){AndroidNativeProfilePolicy.HomeDNS home=AndroidNativeProfilePolicy.homeDNS(profile,protocol,host,port,serverName,path);host=home.host;protocol=home.protocol;port=home.port;serverName=home.serverName;path=home.path;}
-        else if("fastest".equals(mode)){host=profile.optString("fastest_dns_host","").trim();if(host.isEmpty())throw new IllegalStateException("Run DNS Retest before selecting Fastest.");protocol="udp";port=53;serverName="";path="";}
+        else if("fastest".equals(mode)){host=AndroidDNSResolverCatalog.measuredFastestHost(profile);if(host.isEmpty())throw new IllegalStateException("Run DNS Retest before selecting Fastest.");protocol="udp";port=53;serverName="";path="";}
         else if("custom".equals(mode)){if(!"udp".equals(protocol)&&!"tcp".equals(protocol))throw new IllegalArgumentException("Custom DNS must use UDP or TCP.");if(port==0)port=53;}
         else if("dot".equals(mode)){protocol="tls";if(port==0)port=853;}
         else if("doh".equals(mode)){protocol="https";if(port==0)port=443;if(path.isEmpty())path="/dns-query";}
@@ -226,20 +226,31 @@ final class AndroidProductParity {
     private static byte[] decodeChunked(byte[] data,int offset)throws Exception{ByteArrayOutputStream out=new ByteArrayOutputStream();int cursor=offset;while(true){int lineEnd=findCrlf(data,cursor);if(lineEnd<0)throw new IllegalStateException("DNS benchmark chunk header was truncated.");String line=new String(data,cursor,lineEnd-cursor,StandardCharsets.US_ASCII).trim();int semi=line.indexOf(';');if(semi>=0)line=line.substring(0,semi).trim();if(line.isEmpty())throw new IllegalStateException("DNS benchmark chunk size was empty.");long size=Long.parseLong(line,16);if(size<0||size>MAX_HTTP||out.size()+size>MAX_HTTP)throw new IllegalStateException("DNS benchmark chunked body exceeded safety limit.");cursor=lineEnd+2;if(size==0)return out.toByteArray();if(cursor+size+2>data.length)throw new IllegalStateException("DNS benchmark chunk body was truncated.");out.write(data,cursor,(int)size);cursor+=(int)size;if(data[cursor]!='\r'||data[cursor+1]!='\n')throw new IllegalStateException("DNS benchmark chunk framing was invalid.");cursor+=2;}}
 
     private static byte[] resultBundle(AndroidNodeStore.SelectionSnapshot source,String expectedProfileId,JSONObject result)throws Exception{
-        JSONObject bundle=new JSONObject(new String(source.activeBundle,StandardCharsets.UTF_8)),profile=selectedProfile(bundle);
+        JSONObject bundle=new JSONObject(new String(source.activeBundle,StandardCharsets.UTF_8)),profile=AndroidProfileSelection.selectedRouterProfile(bundle);
         if(profile==null||expectedProfileId==null||!expectedProfileId.equals(profile.optString("id","")))throw new IllegalStateException("Captured Router VPN profile changed during DNS Retest; measurement was not persisted.");
         JSONArray results=result.optJSONArray("results");JSONObject winner=result.optJSONObject("winner");
-        if(results!=null)profile.put("dns_results",results);
-        if(winner!=null&&!winner.optString("address","").isEmpty()){profile.put("fastest_dns_host",winner.optString("address"));profile.put("fastest_dns_name",winner.optString("name"));profile.put("fastest_dns_latency_ms",winner.optDouble("latency_ms",0));}
+        if (results == null) throw new IllegalStateException("Missing home-node DNS benchmark results.");
+        profile.put("dns_results", results);
+        profile.remove("fastest_dns_host");
+        profile.remove("fastest_dns_name");
+        profile.remove("fastest_dns_latency_ms");
+        if (winner != null && winner.optBoolean("working")) {
+            String host = winner.optString("address").trim();
+            double latency = AndroidDNSResolverCatalog.measuredRtt(profile, host);
+            if (latency > 0) {
+                profile.put("fastest_dns_host", host);
+                profile.put("fastest_dns_name", winner.optString("name"));
+                profile.put("fastest_dns_latency_ms", latency);
+            }
+        }
         return bundle.toString().getBytes(StandardCharsets.UTF_8);
     }
     private static AndroidNodeStore.SelectionSnapshot persistBenchmark(AndroidNodeStore store,AndroidNodeStore.SelectionSnapshot source,String expectedProfileId,JSONObject result)throws Exception{
         return store.applyDNSBenchmark(source,resultBundle(source,expectedProfileId,result));
     }
-    private static String dnsResultsText(JSONObject profile){if(profile==null)return "No Router VPN DNS profile.";StringBuilder out=new StringBuilder();out.append("Selected: ").append(profile.optString("dns_mode","home")).append(" • ").append(profile.optString("dns_host","profile/default"));String fastest=profile.optString("fastest_dns_host","");if(!fastest.isEmpty())out.append(String.format(Locale.US,"\nFastest measured: %s • %.2f ms • %s",profile.optString("fastest_dns_name",fastest),profile.optDouble("fastest_dns_latency_ms",0),fastest));JSONArray values=profile.optJSONArray("dns_results");if(values!=null){List<JSONObject> rows=new ArrayList<>();for(int i=0;i<values.length();i++){JSONObject r=values.optJSONObject(i);if(r!=null)rows.add(r);}rows.sort((a,b)->{boolean aw=a.optBoolean("working"),bw=b.optBoolean("working");if(aw!=bw)return aw?-1:1;return Double.compare(a.optDouble("latency_ms",Double.MAX_VALUE),b.optDouble("latency_ms",Double.MAX_VALUE));});for(JSONObject r:rows)out.append("\n").append(r.optString("name",r.optString("address"))).append(" • ").append(r.optString("address")).append(" • ").append(r.optBoolean("working")?String.format(Locale.US,"%.2f ms",r.optDouble("latency_ms",0)):"failed");}out.append("\n\nRTT = median real A/AAAA DNS query time from the selected home node, not ICMP ping. Saved policy applies on the next connection; runtime proof still decides active DNS.");return out.toString();}
+    private static String dnsResultsText(JSONObject profile){if(profile==null)return "No Router VPN DNS profile.";StringBuilder out=new StringBuilder();out.append("Selected: ").append(profile.optString("dns_mode","home")).append(" • ").append(profile.optString("dns_host","profile/default"));String fastest=AndroidDNSResolverCatalog.measuredFastestHost(profile);if(!fastest.isEmpty())out.append(String.format(Locale.US,"\nFastest measured: %s • %.2f ms • %s",profile.optString("fastest_dns_name",fastest),AndroidDNSResolverCatalog.measuredRtt(profile,fastest),fastest));JSONArray values=profile.optJSONArray("dns_results");if(values!=null){List<JSONObject> rows=new ArrayList<>();for(int i=0;i<values.length();i++){JSONObject r=values.optJSONObject(i);if(r!=null)rows.add(r);}rows.sort((a,b)->{boolean aw=a.optBoolean("working"),bw=b.optBoolean("working");if(aw!=bw)return aw?-1:1;return Double.compare(a.optDouble("latency_ms",Double.MAX_VALUE),b.optDouble("latency_ms",Double.MAX_VALUE));});for(JSONObject r:rows)out.append("\n").append(r.optString("name",r.optString("address"))).append(" • ").append(r.optString("address")).append(" • ").append(r.optBoolean("working")?String.format(Locale.US,"%.2f ms",r.optDouble("latency_ms",0)):"failed");}out.append("\n\nRTT = median real A/AAAA DNS query time from the selected home node, not ICMP ping. Saved policy applies on the next connection; runtime proof still decides active DNS.");return out.toString();}
 
     private static JSONObject activeBundle(AndroidNodeStore store)throws Exception{String id=store.activeId();if(id==null||id.isEmpty())throw new IllegalStateException("Pair/import and select a Router VPN node first.");return new JSONObject(new String(readLimited(store.file(id),MAX_BUNDLE),StandardCharsets.UTF_8));}
-    private static JSONObject selectedProfile(JSONObject bundle){JSONArray profiles=bundle.optJSONArray("routerProfiles");String wanted=bundle.optString("selectedRouterID","").trim();if(profiles==null)return null;for(int i=0;i<profiles.length();i++){JSONObject p=profiles.optJSONObject(i);if(p!=null&&wanted.equals(p.optString("id","")))return p;}return profiles.length()>0?profiles.optJSONObject(0):null;}
     private static boolean hasProfile(JSONObject profiles,String id,String file){JSONObject p=profiles==null?null:profiles.optJSONObject(id);return p!=null&&!p.optString(file,"").trim().isEmpty();}
     private static double min(List<JSONObject> values,String key){double v=Double.POSITIVE_INFINITY;for(JSONObject x:values){if(x.has(key))v=Math.min(v,x.optDouble(key,0));}return Double.isInfinite(v)?0:v;}
     private static double max(List<JSONObject> values,String key){double v=0;for(JSONObject x:values)v=Math.max(v,x.optDouble(key,0));return v;}

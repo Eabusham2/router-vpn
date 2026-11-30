@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -93,7 +94,7 @@ func captureDesktopLinuxImportedForApp(ctx context.Context, a *app, sel multihop
 func captureDesktopLinuxImportedForAppWith(parentContext context.Context, a *app, sel multihopSelection, modes []string,
 	verify func(context.Context, string) (string, error), lookup applexray.Lookup) (multihopSelection, error) {
 	if parentContext == nil || a == nil || verify == nil || !desktopLinuxImportedEligible(sel) || len(modes) != 1 || modes[0] != sel.ExitMode {
-		return sel, errors.New("Linux imported capture requires its original protected WG entry and paired SS or ordinary REALITY final")
+		return sel, errors.New("Linux imported capture requires one compatible protected entry and paired final")
 	}
 	ctx, cancel := context.WithTimeout(parentContext, 30*time.Second)
 	defer cancel()
@@ -221,6 +222,12 @@ func (capture *desktopLinuxImportedCapture) Prepare(ctx context.Context, a *app,
 	physicalCapture, err := policy.Capture()
 	if err != nil {
 		return nil, err
+	}
+	// The app's original preflight and the child replay must independently
+	// derive identical static physical tuples before staging any nft rule.
+	egress, err := original.ImportedPhysicalEgress()
+	if err != nil || !slices.Equal(egress, sel.Native.entryPhysical) {
+		return nil, errors.Join(err, errors.New("Linux imported replay changed its captured physical destinations"))
 	}
 	physical, err := captureDesktopLinuxRunningPath(physicalCapture.PhysicalRoots, physicalCapture.IPv6Mode)
 	if err != nil {

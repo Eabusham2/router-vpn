@@ -51,15 +51,7 @@ final class AndroidExternalProtection {
             }
             return requested(entry, true);
         }
-        // Preserve the predecessor's established strict policy independently.
-        if (entry.has("kill_switch") && !(entry.get("kill_switch") instanceof Boolean)) {
-            throw new IllegalArgumentException("The captured entry has an invalid kill switch.");
-        }
-        if (entry.has("kill_switch_policy") && !(entry.get("kill_switch_policy") instanceof String)) {
-            throw new IllegalArgumentException("The captured entry has an invalid protection policy.");
-        }
-        String policy = normalize(entry.optString("kill_switch_policy", "off"));
-        return entry.optBoolean("kill_switch", false) || Arrays.asList("always", "strict", "lockdown").contains(policy);
+        return !"off".equals(AndroidKillSwitchPolicy.savedPolicy(entry));
     }
 
     static boolean externalCapture(JSONObject capture) throws Exception {

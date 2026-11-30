@@ -664,10 +664,9 @@ func (a *app) retestDNS(w http.ResponseWriter, r *http.Request) {
 		if a.profiles.Profiles[i].ID == p.ID {
 			x := &a.profiles.Profiles[i]
 			x.DNSResults = payload.Results
-			if payload.Winner.Address != "" {
-				x.FastestDNSHost = payload.Winner.Address
-				x.FastestDNSName = payload.Winner.Name
-				x.FastestDNSLatencyMs = payload.Winner.LatencyMs
+			x.FastestDNSHost, x.FastestDNSName, x.FastestDNSLatencyMs = "", "", 0
+			if payload.Winner.Working && payload.Winner.LatencyMs > 0 && payload.Winner.Address != "" {
+				x.FastestDNSHost, x.FastestDNSName, x.FastestDNSLatencyMs = payload.Winner.Address, payload.Winner.Name, payload.Winner.LatencyMs
 			}
 			break
 		}

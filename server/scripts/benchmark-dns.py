@@ -119,13 +119,7 @@ def main() -> int:
 
     working = [r for r in results if r.get("working")]
     working.sort(key=lambda r: r["latency_ms"])
-    if working:
-        winner = working[0]
-    else:
-        # Home AdGuard remains the actual default policy. This fallback is only a
-        # measured-default candidate for fresh bundle generation; benchmark runs
-        # never rewrite an existing user's routers.json or active DNS policy.
-        winner = {"name": "Cloudflare IPv4 fallback", "address": "1.1.1.1", "family": "ipv4", "latency_ms": None, "working": False}
+    winner = working[0] if working else None
 
     payload = {
         "policy": "fastest-public",
@@ -136,6 +130,9 @@ def main() -> int:
         "measurement_only": True,
     }
     write_private_atomic(OUT, json.dumps(payload, indent=2) + "\n")
+    if not winner:
+        print("No resolver answered the DNS benchmark.", file=sys.stderr)
+        return 1
     print(winner["address"])
     return 0
 

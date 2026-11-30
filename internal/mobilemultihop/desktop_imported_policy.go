@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
 	"router-vpn/internal/mobilemtu"
+	"router-vpn/internal/multihoprelay"
 )
 
 const (
@@ -70,13 +72,31 @@ type DesktopImportedPolicy struct {
 
 var desktopImportedPolicyError = errors.New("protected desktop imported path requires its complete sealed entry and paired final")
 
-// DesktopLinuxImportedPair describes the transport family implemented by the
-// retained Linux imported lifecycle. This is selection eligibility only; the
-// original constructor, native physical owner and both path proofs still grant
-// admission. Ordinary Vision uses the same captured WG packet lower as SS2022.
+// The Linux imported owner uses a fixed physical socket inventory. OpenVPN
+// additionally requires observation of the original connected remote.
 func DesktopLinuxImportedPair(entry, final, entryLayer, finalLayer string) bool {
-	return entry == "wireguard" && (final == "shadowsocks" || final == "reality-vision") &&
-		(entryLayer == "" || entryLayer == "off") && (finalLayer == "" || finalLayer == "off")
+	return entry != "openvpn" && ImportedEntryFinalMode(entry, final) &&
+		(entryLayer == "" || entryLayer == "off" || multihoprelay.ValidLayerMode(entryLayer)) &&
+		(finalLayer == "" || finalLayer == "off" || multihoprelay.ValidLayerMode(finalLayer))
+}
+
+// Follow the source compiler's physical projection. A Start Layer replaces the
+// outer socket owner; neither a final lane nor a negotiated SOCKS UDP address
+// may acquire the Linux broker's fixed destination permissions.
+func desktopLinuxImportedStaticRoot(capture ImportedDesktopCapture) bool {
+	if !DesktopLinuxImportedPair(capture.EntryMode, capture.ExitMode, capture.EntryStartLayer, capture.ExitStartLayer) ||
+		len(capture.PhysicalRoots) != 1 {
+		return false
+	}
+	root := capture.PhysicalRoots[0]
+	if root.DynamicSOCKSUDP || root.SOCKSControl != nil || root.SOCKSVersion != "" {
+		return false
+	}
+	if multihoprelay.ValidLayerMode(capture.EntryStartLayer) {
+		return root.Tag == importedEntryPrefix+multihoprelay.ExitStartLayerTag && root.Family == "outbounds" &&
+			root.Type == desktopExternalLayerKind(capture.EntryStartLayer)
+	}
+	return root.Tag == capture.EntryTag
 }
 
 func NewDesktopImportedPolicy(original *Controller, sessionID, targetOS string) (*DesktopImportedPolicy, error) {
@@ -105,11 +125,7 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 		len(capture.PhysicalRoots) == 0 || len(capture.PhysicalRoots) > 32 {
 		return nil, desktopImportedPolicyError
 	}
-	// The application, sealed compiler and native child share one Linux family
-	// boundary. The final's TCP carrier remains inside the original WG endpoint;
-	// it never becomes a physical exception or an ambient DNS path.
-	if inputs.targetOS == "linux" && !DesktopLinuxImportedPair(capture.EntryMode, capture.ExitMode,
-		capture.EntryStartLayer, capture.ExitStartLayer) {
+	if inputs.targetOS == "linux" && !desktopLinuxImportedStaticRoot(capture) {
 		return nil, desktopImportedPolicyError
 	}
 	if inputs.deviceRevision != "" || inputs.deviceFixed != 0 {

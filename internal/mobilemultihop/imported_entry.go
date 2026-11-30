@@ -28,38 +28,38 @@ func importedNativeXrayFinal(mode string) bool {
 	return mode == "reality-vision" || mode == "reality-pq-vision" || mode == "reality-xhttp"
 }
 
-// NewImportedEntry composes a captured SOCKS5, SS2022, Hysteria2, WireGuard,
-// AmneziaWG, HTTP/HTTPS CONNECT or OpenVPN predecessor and a compatible paired
-// Shadowsocks, Hysteria2, WireGuard or AmneziaWG final. Each imported transport
-// also supports ordinary/PQ REALITY Vision, XHTTP and Naive H2 finals with
-// independently captured Start Layers. Packet and bounded OpenVPN entries
-// carry those final streams through their existing owned userspace endpoint,
-// within the same system VPN.
-// Packet-to-packet
-// composition requires the complete configured data/control envelope. SOCKS5's
-// SS/Hysteria2/WG/AWG/REALITY finals retain independently provisioned Start Layers.
-// HTTP/HTTPS CONNECT retains TCP-only SS2022 unless the captured final supplies
-// exact configured UoT-v2 authority. Its independently captured REALITY final
-// supplies VLESS datagrams over that stream without borrowing SS authority.
-// Compilation proves neither live identity.
+// ImportedEntryFinalMode checks the lower transport required by a paired final.
+// The constructor separately validates each owner's credentials, layers and DNS.
+func ImportedEntryFinalMode(protocol, mode string) bool {
+	switch protocol {
+	case "http-connect", "https-connect":
+		return mode == "shadowsocks" || importedNativeXrayFinal(mode) || mode == "naive-h2" ||
+			mode == "max-tls-wg" || mode == "max-tls-awg"
+	case "shadowsocks", "hysteria2", "wireguard", "amneziawg", "openvpn", "socks5":
+		return NodeMultihopExitMode(mode)
+	default:
+		return false
+	}
+}
+
+const importedEntryPrefix = "imported-entry-"
+
+// NewImportedEntry composes independent captured transports into one Local
+// VPN. The imported entry owns physical egress and its public identity. The
+// paired final retains its own layered transport, private proof and DNS.
 func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfile, exitStart, dnsBootstrap string) (*Controller, error) {
 	bad := errors.New("imported entry requires a captured standalone SOCKS5, SS2022, Hysteria2, WireGuard, AmneziaWG, OpenVPN or HTTP/HTTPS CONNECT source and a compatible paired final in Local execution")
 	var selection externalPolicyCapture
 	if exactJSON([]byte(entryCapture), &selection, 8<<20) != nil {
 		return nil, bad
 	}
-	socksXrayFinal := selection.Protocol == "socks5" && importedNativeXrayFinal(exitMode)
 	connectEntry := selection.Protocol == "http-connect" || selection.Protocol == "https-connect"
-	proxyXrayFinal := socksXrayFinal || (selection.Protocol == "shadowsocks" || selection.Protocol == "hysteria2" || connectEntry) && importedNativeXrayFinal(exitMode)
-	packetXrayFinal := (selection.Protocol == "wireguard" || selection.Protocol == "amneziawg" || selection.Protocol == "openvpn") && importedNativeXrayFinal(exitMode)
-	importedXrayFinal := proxyXrayFinal || packetXrayFinal
+	importedXrayFinal := importedNativeXrayFinal(exitMode)
 	naiveH2Final := exitMode == "naive-h2"
 	naiveH3Final := exitMode == "naive-h3"
 	naiveFinal := naiveH2Final || naiveH3Final
-	if naiveH3Final && !importedNaiveH3Entry(selection.Protocol) {
-		return nil, bad
-	}
-	if selection.Entry != nil || selection.EntryTag != "" || selection.PredecessorConfig != "" || selection.Execution != nil || (selection.Protocol != "shadowsocks" && selection.Protocol != "hysteria2" && selection.Protocol != "wireguard" && selection.Protocol != "amneziawg" && selection.Protocol != "socks5" && selection.Protocol != "http-connect" && selection.Protocol != "https-connect" && selection.Protocol != "openvpn") || selection.Profile["node_kind"] != "external" || (!importedXrayFinal && !naiveFinal && exitMode != "shadowsocks" && exitMode != "hysteria2" && exitMode != "wg" && exitMode != "awg2-fast" && exitMode != "awg2-strong") {
+	if !ImportedEntryFinalMode(selection.Protocol, exitMode) || selection.Entry != nil || selection.EntryTag != "" ||
+		selection.PredecessorConfig != "" || selection.Execution != nil || selection.Profile["node_kind"] != "external" {
 		return nil, bad
 	}
 
@@ -111,8 +111,8 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	if raw := exit.profile["multihop_execution"]; raw != nil && raw != "" && raw != "local" {
 		return nil, bad
 	}
-	var first, last map[string]any
-	if json.Unmarshal([]byte(entry.Config()), &first) != nil || json.Unmarshal([]byte(exit.Config()), &last) != nil {
+	var first map[string]any
+	if json.Unmarshal([]byte(entry.Config()), &first) != nil {
 		return nil, bad
 	}
 	if selection.Protocol == "openvpn" {
@@ -129,7 +129,7 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 			node := raw.(map[string]any)
 			tag := predecessorText(node, "tag")
 			if tag != ExternalFinalTag {
-				names[tag] = "imported-entry-" + tag
+				names[tag] = importedEntryPrefix + tag
 			}
 		}
 	}
@@ -167,25 +167,50 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	if original == nil || original["type"] != expectedType || selection.Protocol == "shadowsocks" && !importedSS2022Method(predecessorText(original, "method")) {
 		return nil, bad
 	}
-	if (proxyXrayFinal || naiveFinal) && selection.Protocol == "shadowsocks" && !importedSS2022Credentials(predecessorText(original, "method"), predecessorText(original, "password")) {
+	if selection.Protocol == "shadowsocks" && (importedXrayFinal || naiveFinal || CompositeMode(exitMode) || IsPQMode(exitMode) || MAXMode(exitMode)) && !importedSS2022Credentials(predecessorText(original, "method"), predecessorText(original, "password")) {
 		return nil, bad
 	}
 	// Each transport has its own authenticated layer. Attach the final's outer
 	// edge, preserving an inner detour if its compiler produced one.
-	var final map[string]any
-	byTag := map[string]map[string]any{}
-	for _, family := range []string{"endpoints", "outbounds"} {
-		rows, _ := last[family].([]any)
-		for _, raw := range rows {
-			n := raw.(map[string]any)
-			byTag[predecessorText(n, "tag")] = n
-			if n["tag"] == "proxy" {
-				final = n
+	var last, final, outer map[string]any
+	var layered *externalPredecessor
+	if MAXMode(exitMode) || CompositeMode(exitMode) {
+		layered, err = nodeMultihopPredecessor(exit)
+		if err != nil {
+			return nil, err
+		}
+		if MAXMode(exitMode) {
+			outer, err = nodeMAXExit(layered, exit)
+		} else {
+			outer, err = nodeCompositeExit(layered, exit)
+		}
+		if err != nil {
+			return nil, err
+		}
+		last, final = layered.graph, layered.final
+	} else {
+		if json.Unmarshal([]byte(exit.Config()), &last) != nil {
+			return nil, bad
+		}
+		byTag := map[string]map[string]any{}
+		for _, family := range []string{"endpoints", "outbounds"} {
+			rows, _ := last[family].([]any)
+			for _, raw := range rows {
+				node := raw.(map[string]any)
+				byTag[predecessorText(node, "tag")] = node
 			}
 		}
-	}
-	if final == nil {
-		return nil, bad
+		final = byTag["proxy"]
+		if final == nil {
+			return nil, bad
+		}
+		outer = final
+		for depth := 0; predecessorText(outer, "detour") != ""; depth++ {
+			outer = byTag[predecessorText(outer, "detour")]
+			if depth > 1 || outer == nil {
+				return nil, bad
+			}
+		}
 	}
 	if importedXrayFinal {
 		// The original paired-node compiler owns the complete VLESS/REALITY
@@ -219,26 +244,25 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 			return nil, err
 		}
 	}
-	outer := final
-	for i := 0; predecessorText(outer, "detour") != ""; i++ {
-		if i > 1 {
-			return nil, bad
-		}
-		outer = byTag[predecessorText(outer, "detour")]
-		if outer == nil {
-			return nil, bad
-		}
-	}
-	if (exitMode == "wg" || exitMode == "awg2-fast" || exitMode == "awg2-strong") && predecessorText(final, "detour") != "" && predecessorText(outer, "server") != predecessorText(exit.profile, "endpoint") {
+	if NodeMultihopPacketExitMode(exitMode) && predecessorText(final, "detour") != "" && predecessorText(outer, "server") != predecessorText(exit.profile, "endpoint") {
 		return nil, errors.New("paired packet final and Start Layer belong to different node endpoints")
 	}
+	// MTU arithmetic uses the validated base of a PQ endpoint. Only its
+	// resulting MTU is copied back to the original negotiating native owner.
+	packet := final
+	if IsPQMode(exitMode) {
+		packet, err = nodePQBase(final, exitMode)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var nested *awgpolicy.PacketEnvelope
-	if (selection.Protocol == "wireguard" || selection.Protocol == "amneziawg" || selection.Protocol == "openvpn") && awgpolicy.WireGuardFamily(exitMode) {
+	if (selection.Protocol == "wireguard" || selection.Protocol == "amneziawg" || selection.Protocol == "openvpn") && NodeMultihopPacketExitMode(exitMode) {
 		var layer map[string]any
 		if outer != nil && predecessorText(final, "detour") != "" {
 			layer = outer
 		}
-		envelope, failure := awgpolicy.EndpointEnvelope(final, layer)
+		envelope, failure := awgpolicy.EndpointEnvelope(packet, layer)
 		if failure != nil {
 			return nil, failure
 		}
@@ -254,6 +278,12 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	outer["detour"] = "entry-wg"
 	if naiveFinal {
 		attachImportedNaiveBootstrap(last)
+	} else if layered != nil {
+		for _, resolver := range layered.resolvers {
+			if resolver["detour"] == nil {
+				resolver["detour"] = "entry-wg"
+			}
+		}
 	}
 	for _, family := range []string{"endpoints", "outbounds"} {
 		rows, _ := first[family].([]any)
@@ -268,9 +298,22 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	if nested != nil {
 		envelope = nested.DataOverhead
 	}
-	mtu, entryMTU, policy, err := externalMTUPolicyWithPacketEnvelope(tun, final, original, exit.profile, selection.Profile, envelope)
+	mtu, entryMTU, policy, err := externalMTUPolicyWithPacketEnvelope(tun, packet, original, exit.profile, selection.Profile, envelope)
 	if err != nil {
 		return nil, err
+	}
+	if IsPQMode(exitMode) {
+		final["mtu"] = packet["mtu"]
+	}
+	if MAXMode(exitMode) {
+		fixed := 0
+		if policy == "fixed" {
+			fixed = mtu
+		}
+		mtu, err = nodeMAXExitPacketMTU(layered, exitMode, predecessorText(exit.profile, "start_layer"), entryMTU, fixed, mtu)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if nested != nil {
 		requested := requestedPacketMTU

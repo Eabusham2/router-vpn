@@ -68,7 +68,10 @@ final class AndroidNativeProfilePolicy {
     }
 
     static String selectedPlainUdpDns(JSONObject bundle) throws Exception {
-        JSONObject p = selectedProfile(bundle);
+        return selectedPlainUdpDnsForProfile(selectedProfile(bundle));
+    }
+
+    static String selectedPlainUdpDnsForProfile(JSONObject p) throws Exception {
         if (p == null) throw new IllegalStateException("Node bundle has no selected router profile.");
         String mode = p.optString("dns_mode", "home").trim().toLowerCase(Locale.ROOT);
         if (mode.isEmpty()) mode = "home";
@@ -80,7 +83,7 @@ final class AndroidNativeProfilePolicy {
             host=home.host;protocol=home.protocol;
             if(home.port!=53)throw new IllegalStateException("Home DNS port requires the transport-aware Libbox backend.");
         } else if ("fastest".equals(mode)) {
-            host = p.optString("fastest_dns_host", "").trim();
+            host = AndroidDNSResolverCatalog.measuredFastestHost(p);
             protocol = "udp";
         } else if ("custom".equals(mode)) {
             host = p.optString("dns_host", "").trim();

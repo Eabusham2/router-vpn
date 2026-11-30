@@ -730,7 +730,7 @@ jobs:
   production-approval:
     name: Approve production deployment
     needs: [existing-release, macos-live]
-    if: inputs.production_run != ''
+    if: "!cancelled() && inputs.production_run != '' && needs.existing-release.result == 'success' && needs.macos-live.result == 'success'"
     runs-on: [self-hosted, routervpn-release-evidence]
     timeout-minutes: 10
     steps:

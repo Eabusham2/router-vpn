@@ -22,21 +22,10 @@ func desktopImportedEntryProtocol(protocol string) bool {
 	return false
 }
 
-func desktopImportedFinalMode(mode string) bool {
-	switch mode {
-	case "shadowsocks", "hysteria2", "wg", "awg2-fast", "awg2-strong", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3":
-		return true
-	}
-	return false
-}
-
 // The final's own UoT payload does not provide UDP to its lower transport.
 // H3 needs a captured datagram-capable entry; ordinary CONNECT carries streams.
 func desktopImportedEntryFinalMode(protocol, mode string) bool {
-	if !desktopImportedEntryProtocol(protocol) || !desktopImportedFinalMode(mode) {
-		return false
-	}
-	return mode != "naive-h3" || protocol != "http-connect" && protocol != "https-connect"
+	return mobilemultihop.ImportedEntryFinalMode(protocol, mode)
 }
 
 func resolveDesktopImportedSelection(control, entry, exit common.RouterProfile, q multihopConnectRequest) (multihopSelection, error) {
@@ -163,7 +152,7 @@ func captureDesktopImportedMultihopWithHost(ctx context.Context, root string, se
 		return sel, err
 	}
 	var start map[string][]byte
-	if sel.Exit.StartLayer != "" && sel.Exit.StartLayer != "off" && sel.ExitMode != "shadowsocks" {
+	if sel.Exit.StartLayer != "" && sel.Exit.StartLayer != "off" && sel.ExitMode != "shadowsocks" && !mobilemultihop.MAXMode(sel.ExitMode) {
 		start, err = read("shadowsocks")
 		if err != nil {
 			return sel, err

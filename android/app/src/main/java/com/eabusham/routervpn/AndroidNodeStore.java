@@ -338,6 +338,10 @@ final class AndroidNodeStore {
                 .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
         io.nekohasekai.libbox.Libbox.routerValidatePrivateNodeJSON(source);
         JSONObject bundle = new JSONObject(source);
+        if (AndroidProfileSelection.recordDefaultForImport(bundle)) {
+            bytes = bundle.toString().getBytes(StandardCharsets.UTF_8);
+            if (bytes.length > MAX_BUNDLE) throw new IllegalArgumentException("Selected Router bundle exceeds its private storage limit.");
+        }
         validateBundle(bundle);
         ensureRoot();
         String id = deriveId(bundle, bytes);

@@ -248,10 +248,18 @@ enum IOSMAXSourceSelection {
                   let exitMode = selected["multihop_exit_mode"] as? String,
                   provider["rawProfileID"] as? String == exitMode,
                   let entryData = provider["entryBundle"] as? Data,
-                  try profile(object(entryData))["id"] as? String == entryID else { throw issue() }
+                  let entry = try? profile(object(entryData)),
+                  entry["id"] as? String == entryID else { throw issue() }
             let entryMode = selected["multihop_entry_mode"] as? String ?? "wg"
             if IOSNativeMAXProfile.modeIDs.contains(entryMode) { captures.append(("entryBundle", entryData, entryMode)) }
-            if IOSNativeMAXProfile.modeIDs.contains(exitMode) { captures.append(("bundle", data, exitMode)) }
+            if IOSNativeMAXProfile.modeIDs.contains(exitMode) {
+                if entry["node_kind"] as? String == "external" {
+                    // A final behind an imported entry must never be resolved on
+                    // the physical link. Its native compiler requires a literal.
+                    try IOSImportedEntryMultihop.requireLiteralMAXFinal(selected)
+                }
+                captures.append(("bundle", data, exitMode))
+            }
         } else if let entryValue = provider["tor_entry_bundle"] ?? provider["external_entry_bundle"] {
             let selected = try profile(root)
             let ordinary = provider["external_entry_bundle"] != nil

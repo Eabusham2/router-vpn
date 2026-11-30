@@ -454,7 +454,7 @@ final class NativeSingBoxController {
             s.host=rescue.host; s.protocol="https"; s.port=rescue.port; s.serverName=rescue.serverName; s.path=rescue.path;
             return s;
         }
-        String fastest = profile.optString("fastest_dns_host", "").trim();
+        String fastest = AndroidDNSResolverCatalog.measuredFastestHost(profile);
         s.protocol = profile.optString("dns_protocol", "udp").toLowerCase(Locale.ROOT);
         s.host = profile.optString("dns_host", fastest).trim();
         s.port = AndroidNativeProfilePolicy.exactInteger(profile, "dns_port", 0, 0, 65535);

@@ -70,7 +70,8 @@ extension RouterVPNModel {
     func setUnifiedRequirement(_ kind: String, enabled: Bool) {
         guard !profileMutationBlocked else { message = "Disconnect or let the active VPN transition finish before changing AUTO / SMART requirements."; return }
         guard var current = bundle,
-              let index = current.routerProfiles.firstIndex(where: { $0.id == current.selectedRouterID }) ?? current.routerProfiles.indices.first,
+              let selected = IOSDNSRuntimePolicy.selectedProfile(in: current),
+              let index = current.routerProfiles.firstIndex(where: { $0.id == selected.id }),
               current.routerProfiles[index].normalizedNodeKind == "router-vpn" else {
             message = "Select a Router VPN node before changing AUTO / SMART requirements."; return
         }

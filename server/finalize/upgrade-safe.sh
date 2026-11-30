@@ -150,7 +150,7 @@ else
 fi
 
 if ! python3 /src/server/scripts/benchmark-dns.py "$BASE" >/dev/null; then
-  echo 'Warning: DNS benchmark failed; preserving the prior/fallback DNS selection.' >&2
+  echo 'Warning: DNS benchmark failed; no new measured winner. Saved DNS policies are unchanged.' >&2
 fi
 
 # The Setup Center/QRs are a required user-facing feature. Existing installations
@@ -173,10 +173,11 @@ PY
 DNS_FASTEST=$(python3 - "$BASE/config/dns-fastest.json" <<'PY'
 import json,sys
 try:
-    w=json.load(open(sys.argv[1])).get('winner',{})
-    name=w.get('name','Fastest public DNS'); host=w.get('address','1.1.1.1'); lat=w.get('latency_ms')
-    print(f"{name}: {host}" + (f" ({float(lat):.2f} ms DNS query)" if lat is not None else ""))
-except Exception: print('public DNS fallback: 1.1.1.1')
+    w=json.load(open(sys.argv[1])).get('winner') or {}
+    if w.get('working') is not True or not w.get('address') or float(w.get('latency_ms') or 0) <= 0:
+        raise ValueError('No measured resolver')
+    print(f"{w.get('name', 'Measured public DNS')}: {w['address']} ({float(w['latency_ms']):.2f} ms DNS query)")
+except Exception: print('unavailable; no successful DNS measurement')
 PY
 )
 

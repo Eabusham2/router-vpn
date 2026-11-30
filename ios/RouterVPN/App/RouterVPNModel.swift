@@ -311,7 +311,7 @@ final class RouterVPNModel: ObservableObject {
         baseFallback = false
         homeLANAccess = true
         homeLANCIDRs = []
-        if let selected = decoded.routerProfiles.first(where: { $0.id == decoded.selectedRouterID }) ?? decoded.routerProfiles.first {
+        if let selected = IOSDNSRuntimePolicy.selectedProfile(in: decoded) {
             basePreference = selected.baseTunnel ?? "auto"
             baseFallback = selected.baseFallback ?? false
             homeLANAccess = selected.homeLANAccess ?? true

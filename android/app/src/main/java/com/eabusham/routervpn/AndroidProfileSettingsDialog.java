@@ -13,7 +13,6 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
@@ -27,14 +26,14 @@ final class AndroidProfileSettingsDialog {
             if(source.activeBundle==null)throw new IllegalStateException("Select a Router VPN node first.");
             final String originalNodeId=source.id;
             JSONObject bundle=new JSONObject(new String(source.activeBundle,StandardCharsets.UTF_8));
-            JSONObject profile = selectedProfile(bundle);
+            JSONObject profile = AndroidProfileSelection.selectedRouterProfile(bundle);
             if (profile == null) throw new IllegalStateException("Pair/import and select a Router VPN node first.");
             if ("external".equalsIgnoreCase(profile.optString("node_kind", "router-vpn"))) throw new IllegalStateException("External exits own their protocol settings.");
 
             LinearLayout body = new LinearLayout(activity); body.setOrientation(LinearLayout.VERTICAL); int p=dp(activity,16); body.setPadding(p,p,p,p);
             TextView note = new TextView(activity); note.setText("Persistent settings for the selected Router VPN node. SMART AUTO, IPv6 On and Auto measured MTU are the unified defaults. An active or transitioning VPN blocks mutation. Saved values are preferences for supported runtimes, not runtime proof."); body.addView(note);
             CheckBox lan=check(activity,"Allow home LAN access",profile.optBoolean("home_lan_access",true)); body.addView(lan);
-            Spinner kill=spinner(activity,new String[]{"Off","On connect","Always / strict"},index(new String[]{"off","on-connect","always"},profile.optString("kill_switch_policy","off"))); body.addView(label(activity,"Kill switch policy")); body.addView(kill);
+            Spinner kill=spinner(activity,new String[]{"Off","On connect","Always / strict"},index(new String[]{"off","on-connect","always"},AndroidKillSwitchPolicy.savedPolicy(profile))); body.addView(label(activity,"Kill switch policy")); body.addView(kill);
             Spinner ipv6=spinner(activity,new String[]{"On — default","Auto","Off"},index(new String[]{"on","auto","off"},profile.optString("ipv6_mode","on"))); body.addView(label(activity,"IPv6 policy")); body.addView(ipv6);
             Spinner base=spinner(activity,new String[]{"Auto","WireGuard","AmneziaWG"},index(new String[]{"auto","wg","awg"},profile.optString("base_tunnel","auto"))); body.addView(label(activity,"WG/AWG base preference")); body.addView(base);
             CheckBox fallback=check(activity,"Allow WG/AWG base fallback",profile.optBoolean("base_fallback",false)); body.addView(fallback);
@@ -105,7 +104,6 @@ final class AndroidProfileSettingsDialog {
         }
     }
 
-    private static JSONObject selectedProfile(JSONObject bundle){JSONArray a=bundle.optJSONArray("routerProfiles");String id=bundle.optString("selectedRouterID","");if(a==null)return null;for(int i=0;i<a.length();i++){JSONObject p=a.optJSONObject(i);if(p!=null&&id.equals(p.optString("id","")))return p;}return a.length()>0?a.optJSONObject(0):null;}
     private static Spinner spinner(Activity a,String[]items,int selected){Spinner s=new Spinner(a);s.setAdapter(new ArrayAdapter<>(a,android.R.layout.simple_spinner_dropdown_item,items));s.setSelection(Math.max(0,Math.min(selected,items.length-1)));return s;}
     private static CheckBox check(Activity a,String text,boolean value){CheckBox c=new CheckBox(a);c.setText(text);c.setChecked(value);return c;}
     private static TextView label(Activity a,String text){TextView v=new TextView(a);v.setText(text);v.setPadding(0,dp(a,8),0,0);return v;}

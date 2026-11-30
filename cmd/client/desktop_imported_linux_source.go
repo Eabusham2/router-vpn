@@ -10,13 +10,13 @@ import (
 	"router-vpn/internal/mobilemultihop"
 )
 
-// The initial Linux host contract is deliberately the same bounded graph as
-// the independently sealed native child. Eligibility is not public admission.
+// Capture the same saved protocol that the native child will independently
+// recompile and verify against its physical socket inventory.
 func desktopLinuxImportedEligible(selection multihopSelection) bool {
 	policy := desktopOwnedNodeProtectionPolicy(selection.Control)
 	return selection.Base == "native" && mobilemultihop.DesktopLinuxImportedPair(selection.EntryMode, selection.ExitMode,
 		selection.Entry.StartLayer, selection.Exit.StartLayer) &&
-		selection.Entry.NodeKind == "external" && selection.Entry.External != nil && selection.Entry.External.Protocol == "wireguard" &&
+		selection.Entry.NodeKind == "external" && selection.Entry.External != nil && selection.Entry.External.Protocol == selection.EntryMode &&
 		selection.Entry.ID != "" && selection.Entry.ID != selection.Exit.ID && selection.Control.ID == selection.Exit.ID &&
 		selection.Exit.External == nil && (selection.Exit.NodeKind == "" || selection.Exit.NodeKind == "router-vpn") &&
 		mtuProfileSnapshotToken(selection.Control) == mtuProfileSnapshotToken(selection.Exit) &&
@@ -38,7 +38,7 @@ type desktopLinuxImportedSources struct {
 
 func captureDesktopLinuxImportedSourcesLocked(ctx context.Context, a *app, selection multihopSelection) (*desktopLinuxImportedSources, error) {
 	if ctx == nil || ctx.Err() != nil || a == nil || !desktopLinuxImportedEligible(selection) {
-		return nil, errors.New("Linux imported source requires its original WG entry and paired SS or ordinary REALITY final with both Start Layers Off")
+		return nil, errors.New("Linux imported source requires the saved entry, compatible paired final and selected protection policy")
 	}
 	selection.Control, selection.Entry, selection.Exit = cloneRouterProfile(selection.Control), cloneRouterProfile(selection.Entry), cloneRouterProfile(selection.Exit)
 	s := &desktopLinuxImportedSources{selection: selection, selected: a.profiles.SelectedID, original: make(map[string]string),

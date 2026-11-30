@@ -27,6 +27,37 @@ the former `build-all.yml` identity. Updated controllers also require the explic
 production-approval job in the same source commit and workflow attempt. See
 [AUTO-UPDATES.md](AUTO-UPDATES.md) for the migration and approval contract.
 
+## Current source repairs
+
+- Removed the generated qualification framework, repeated native test compilers
+  and CPU-profile machinery. Routine CI retains 19 small Go/Python test files;
+  the release retains real native artifact and protection checks.
+- Repaired complete-route private measurements: Go's HTTP transport detached the
+  dial context from the request deadline, so every native hop rejected its first
+  measurement before transferring bytes. The private transport now retains the
+  originating request's deadline and cancellation through socket cleanup. The
+  existing behavioral test exercises three authenticated hops, distinct transfer
+  results, cancellation and late socket cleanup, including under the race detector.
+- Imported Local entries use the shared complete paired-final compiler, including
+  composite, PQ and MAX owners. Mobile pickers, connection, temporary Speed Lab
+  and PacketTunnel admission now consult that same capability and original assets.
+- Protected Linux imported paths now reuse the existing sealed physical broker
+  for compatible static entries and their independent layers. Parent preflight
+  and child replay must agree on the exact physical destinations before firewall
+  staging; negotiated SOCKS UDP and OpenVPN require their separate native owners.
+- Android settings preserve legacy strict kill-switch choices and bind edits to
+  the original selected node. Stale or ambiguous explicit IDs cannot edit another
+  profile; normal imports still select one eligible ordinary node by default.
+- DNS benchmark failures produce no winner. Home AdGuard remains the default;
+  Fastest requires an actual successful measurement. Mobile summaries show only
+  the selected resolver's measured transport, not a different resolver's RTT.
+
+The native Linux builder includes one bounded WireGuard → Hysteria2 → WireGuard
+bidirectional payload smoke using its newly compiled engine. The source workspace
+can validate its configurations but cannot create the required network sockets;
+the release runner owns the actual encrypted traffic result. Source tests do not
+replace that result or physical-device acceptance.
+
 ## Last completed native run
 
 The following results belong to source
@@ -68,8 +99,10 @@ distinct measurements.
 Selected-route measurement retains the complete node inventory and original Local
 or Server winner. Each private hop has its own authenticated response/transfer
 path. A missing metric has an unavailable reason, not invented zero throughput.
-The complete-route failure remains an implementation/verification task until its
-actual request lifecycle is corrected and checked.
+The request-lifecycle repair above addresses the retained failure. The subsequent
+[`76ddda67` diagnostic run](https://github.com/Eabusham2/router-vpn/actions/runs/46338686707)
+showed all three native dials losing their request deadline, with no download or
+upload attempted; that superseded run was stopped after retaining its evidence.
 
 ## Imported and layered paths
 
@@ -77,13 +110,19 @@ WireGuard, AmneziaWG, SOCKS5, HTTP/HTTPS CONNECT, Shadowsocks, Hysteria2 and the
 bounded inline OpenVPN family retain their platform-specific native owners and
 private profile storage. Start Layers, mixed entries/finals and Local/Server
 execution require a supported captured graph and its own selected DNS/exit proof.
-The [multihop execution guide](MULTIHOP-EXECUTION.md) records the implemented graph
-families and remaining combinations. Source presence and constructor checks do
-not establish that every cross-product combination works.
+SOCKS5, SS2022, Hysteria2, WireGuard, AmneziaWG and bounded OpenVPN entries can
+compile all 19 paired final transports through the shared Local owner. Plain
+HTTP/HTTPS CONNECT can carry the seven stream-compatible finals; it cannot carry
+a UDP-dependent outer transport without a real compatible carrier. Independent
+Start Layers, original credentials, DNS and MTU requirements are validated by the
+actual transport owner. Protected Linux additionally requires one sealed static
+physical carrier. The [multihop execution guide](MULTIHOP-EXECUTION.md)
+records these boundaries. Source presence and constructor checks do not establish
+that every cross-product combination works on every device.
 
-The accepted recursive candidate cases and a completed whole-route measurement
-are different results. Removing the redundant qualification framework does not
-convert its failed complete-route result into a pass.
+The accepted historical recursive cases, the repaired request lifecycle and a
+current native payload result are distinct evidence. Physical VPN acceptance
+still requires the exact packaged application on its intended operating system.
 
 ## Acceptance still requiring a real environment
 

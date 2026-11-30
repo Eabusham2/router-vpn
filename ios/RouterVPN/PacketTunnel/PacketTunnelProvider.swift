@@ -1399,7 +1399,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         } else { bootstrap = "" }
         guard entry.config.utf8.count <= 4 * 1024 * 1024,
               entry.capture.utf8.count <= 8 * 1024 * 1024,
-              filesJSON.utf8.count <= 8 * 1024 * 1024,
+              filesJSON.utf8.count <= 16 * 1024 * 1024,
               profileJSON.utf8.count <= 256 * 1024,
               bootstrap.utf8.count <= 16384 else { throw IOSImportedEntryMultihop.issue() }
         var failure: NSError?

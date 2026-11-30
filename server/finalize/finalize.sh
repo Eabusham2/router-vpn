@@ -168,8 +168,7 @@ else
 fi
 
 if ! python3 /src/server/scripts/benchmark-dns.py "$BASE" >/dev/null; then
-  echo 'Warning: public DNS benchmark failed; using bundle fallback until next upgrade/redeploy.' >&2
-  rm -f "$BASE/config/dns-fastest.json"
+  echo 'Warning: public DNS benchmark failed; Fastest measured is unavailable. Home AdGuard remains the default.' >&2
 fi
 
 # This is a required user-facing product feature: fail finalization if private
@@ -186,11 +185,12 @@ PY
 DNS_FASTEST=$(python3 - "$BASE/config/dns-fastest.json" <<'PY'
 import json,sys
 try:
-    x=json.load(open(sys.argv[1])).get('winner',{})
-    name=x.get('name','public DNS fallback'); addr=x.get('address','1.1.1.1'); lat=x.get('latency_ms')
-    print(f"{name}: {addr}" + (f" ({float(lat):.2f} ms DNS query)" if lat is not None else ""))
+    x=json.load(open(sys.argv[1])).get('winner') or {}
+    if x.get('working') is not True or not x.get('address') or float(x.get('latency_ms') or 0) <= 0:
+        raise ValueError('No measured resolver')
+    print(f"{x.get('name', 'Measured public DNS')}: {x['address']} ({float(x['latency_ms']):.2f} ms DNS query)")
 except Exception:
-    print('public DNS fallback: 1.1.1.1')
+    print('unavailable; no successful DNS measurement')
 PY
 )
 TLS_INFO=$(python3 - "$BASE/config/tls/generated.json" <<'PY'

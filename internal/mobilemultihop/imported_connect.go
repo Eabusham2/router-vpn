@@ -18,6 +18,14 @@ func importedCONNECTCapture(graph, final map[string]any, entryLayer, mode string
 	if !off(entryLayer) && entryLayer != "aes-256-gcm" && entryLayer != "aes-256-gcm+xor-whitening" {
 		return "", bad
 	}
+	if mode == "max-tls-wg" || mode == "max-tls-awg" {
+		// The complete MAX validator has already bound the packet and PQ
+		// owners through SS2022 and the XHTTP stream, including its Start Layer.
+		if err := importedCONNECTDNS(graph, true); err != nil {
+			return "", err
+		}
+		return "max-tls-stream", nil
+	}
 	if mode == "naive-h2" {
 		// This source already passed NewNodeProfile's exact Naive compiler.
 		// Its native UoT-v2 is not an SS service declaration or inline claim.

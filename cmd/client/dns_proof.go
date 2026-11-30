@@ -56,7 +56,11 @@ func expectedDNSSelection(p common.RouterProfile) (dnsSelection, error) {
 		}
 		return dnsSelection{Mode: mode, Protocol: selected.DNSProtocol, Host: selected.DNSHost, Port: selected.DNSPort, ServerName: selected.DNSServerName, Path: selected.DNSPath}, nil
 	case "fastest":
-		host, protocol, port, serverName, path = fastest, "udp", 53, "", ""
+		host = measuredFastestDNSHost(p)
+		if host == "" {
+			return dnsSelection{Mode: mode}, errors.New("Fastest DNS requires a measured working resolver for this node")
+		}
+		protocol, port, serverName, path = "udp", 53, "", ""
 	case "doh":
 		protocol = "https"
 		if port == 0 {

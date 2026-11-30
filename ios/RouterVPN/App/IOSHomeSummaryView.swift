@@ -14,19 +14,7 @@ struct IOSHomeSummaryView: View {
 
     private var profile: RouterProfile? {
         guard let bundle = model.bundle else { return nil }
-        return bundle.routerProfiles.first(where: { $0.id == bundle.selectedRouterID }) ?? bundle.routerProfiles.first
-    }
-
-    private var dnsMeasuredRTT: Double? {
-        guard let p = profile else { return nil }
-        let host = (p.dnsHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !host.isEmpty,
-           let result = p.dnsResults?.first(where: { $0.working && $0.address == host }),
-           let value = result.latencyMs {
-            return value
-        }
-        if let value = p.fastestDNSLatencyMs, value > 0 { return value }
-        return nil
+        return IOSDNSRuntimePolicy.selectedProfile(in: bundle)
     }
 
     private var actualBase: String {
@@ -85,8 +73,13 @@ struct IOSHomeSummaryView: View {
 
     private var dnsText: String {
         let mode = profile?.dnsMode ?? "home"
-        let host = profile?.dnsHost ?? profile?.adGuardIPv4 ?? "—"
-        let rtt = dnsMeasuredRTT.map { String(format: " • home query RTT %.2f ms", $0) } ?? " • query RTT not measured"
+        let resolver = profile.flatMap { try? IOSDNSRuntimePolicy.resolve($0) }
+        let host = resolver?.host ?? profile?.dnsHost ?? "—"
+        let latency = resolver.flatMap { resolved -> Double? in
+            guard let profile, resolved.type == "udp", resolved.port == 53 else { return nil }
+            return IOSDNSRuntimePolicy.measuredUDPLatency(profile, host: resolved.host)
+        }
+        let rtt = latency.map { String(format: " • home-node UDP/53 query RTT %.2f ms", $0) } ?? " • query RTT not measured"
         return "DNS: \(mode) • \(host)\(rtt)"
     }
 
