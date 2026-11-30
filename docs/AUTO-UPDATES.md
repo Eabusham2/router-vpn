@@ -4,7 +4,7 @@ Router VPN uses **exact-source identity**, not a moving `latest` branch or mutab
 
 ## Release identity
 
-The `release.yml` workflow publishes verified native packages in a GitHub prerelease named
+The `release.yml` workflow publishes verified native packages in a regular GitHub release named
 
 ```text
 router-vpn-sha-<40-character-source-SHA>
@@ -58,7 +58,7 @@ Desktop packages ship `router-vpn-update` (or `router-vpn-update.exe`). A native
 The helper:
 
 1. reads the package's exact `ROUTER-VPN-SOURCE.json` from one bounded regular non-symlink file;
-2. discovers the newest gated exact-SHA prerelease;
+2. discovers the newest published exact-SHA release;
 3. requires GitHub's compare result to prove that target is a strict descendant of the installed SHA;
 4. strictly parses `RouterVPN-RELEASE.json` and verifies repository/source/tag/producer identity;
 5. requires exactly one expected platform asset with matching release-API and manifest size;
@@ -68,7 +68,7 @@ The helper:
 9. writes private durable `app-update-state.json`; and
 10. shows one native notification for a newly staged target.
 
-The helper does **not** replace files underneath a running VPN app. The notification tells the user to close Router VPN and use the staged verified package. Windows uses a native dialog, macOS uses Notification Center, and Linux uses `notify-send` when available. If desktop notification delivery is unavailable, the durable state still records the staged package and exact digest.
+The helper does **not** replace files underneath a running VPN app. The notification tells the user to close Router VPN and use the staged verified package. Windows uses a nonblocking system-tray notification, macOS uses Notification Center, and Linux uses `notify-send` when available. If desktop notification delivery is unavailable, the durable state still records the staged package and exact digest.
 
 Installed and Portable Windows remain separate package types. Portable update staging never converts the product into PortableApps/PAF and must not leave a background process holding the portable folder after exit.
 

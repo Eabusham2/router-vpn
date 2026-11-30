@@ -123,7 +123,12 @@ $StagedItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Verified update
 $StagedItem.Enabled = $false
 $StagedItem.Visible = $false
 [void]$Menu.Items.Insert(0, $StagedItem)
-$UpdateReceipt = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RouterVPN\updates\app-update-state.json'
+$UpdateRoot = if ($env:HOMEVPN_PORTABLE -ceq '1') {
+    $env:HOMEVPN_ROOT
+} else {
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RouterVPN'
+}
+$UpdateReceipt = Join-Path $UpdateRoot 'updates\app-update-state.json'
 $script:LastUpdateNotice = ''
 $script:NextUpdateNotice = [DateTime]::MinValue
 function Show-StagedUpdateNotice {
@@ -131,7 +136,10 @@ function Show-StagedUpdateNotice {
     $script:NextUpdateNotice = [DateTime]::UtcNow.AddSeconds(15)
     try {
         $record = Get-Item -LiteralPath $UpdateReceipt -ErrorAction Stop
-        if ($record.Length -gt 32768 -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        if ($record.Length -gt 32768 -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            $StagedItem.Visible = $false
+            return
+        }
         $state = [IO.File]::ReadAllText($record.FullName) | ConvertFrom-Json -ErrorAction Stop
         $sha = [string]$state.available_sha
         if ($state.install_pending -isnot [bool] -or -not $state.install_pending -or $sha -cnotmatch '^[0-9a-f]{40}$') {
@@ -142,7 +150,7 @@ function Show-StagedUpdateNotice {
         $StagedItem.Visible = $true
         if ($sha -cne $script:LastUpdateNotice) {
             $script:LastUpdateNotice = $sha
-            $Notify.ShowBalloonTip(6000, 'Router VPN update', $StagedItem.Text + '. Close Router VPN to install the staged package.', [System.Windows.Forms.ToolTipIcon]::Info)
+            $Notify.ShowBalloonTip(6000, 'Router VPN update', $StagedItem.Text + '. Close Router VPN, then install the staged package.', [System.Windows.Forms.ToolTipIcon]::Info)
         }
     } catch { $StagedItem.Visible = $false }
 }

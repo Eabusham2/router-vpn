@@ -125,27 +125,35 @@ func (c *NodeChain) candidatePacketOptions(position int, input, identity string)
 	var config string
 	var proofs []NodeChainProof
 	var physical []PhysicalEgress
+	originalConfig := c.config
 	if c.connectedProxyPacketFinalCandidate(position) {
 		var prospective *NodeChain
 		prospective, err = c.connectedProxyPacketFinalGraph(position, input, identity, candidate)
 		if err == nil {
 			config, proofs, physical = prospective.config, prospective.proofs, prospective.physical
 		}
-	} else if c.importedNodes != nil {
-		// Keep the exact registry and every original imported policy. A paired
-		// successor is replaced; no imported source is decoded as a Router node.
-		if c.ConnectedPacketSuccessorCandidateMode(position) != candidate.mode {
-			return "", nodeChainCandidatePreparationError
-		}
-		config, proofs, _, physical, err = c.importedNodes.compile(nodes)
 	} else {
-		config, proofs, _, physical, err = compileNodeChain(nodes)
+		// These compilers return the graph before desktop physical policy is
+		// attached. Compare both prefixes at that same verified stage.
+		originalConfig, err = nodeChainProjectionBaseConfig(c.config, c.projection)
+		if err != nil {
+			return "", err
+		}
+		if c.importedNodes != nil {
+			// Keep the original registry and all unchanged imported members.
+			if c.ConnectedPacketSuccessorCandidateMode(position) != candidate.mode {
+				return "", nodeChainCandidatePreparationError
+			}
+			config, proofs, _, physical, err = c.importedNodes.compile(nodes)
+		} else {
+			config, proofs, _, physical, err = compileNodeChain(nodes)
+		}
 	}
 	if err != nil || !reflect.DeepEqual(physical, c.physical) || len(proofs) != len(c.proofs) ||
 		!reflect.DeepEqual(proofs[:successor], c.proofs[:successor]) {
 		return "", nodeChainCandidatePreparationError
 	}
-	original, err := candidatePrefixClosure(c.config, c.proofs[:successor])
+	original, err := candidatePrefixClosure(originalConfig, c.proofs[:successor])
 	if err != nil {
 		return "", err
 	}

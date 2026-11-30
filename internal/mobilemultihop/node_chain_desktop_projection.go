@@ -4,24 +4,32 @@ import "encoding/json"
 
 const nodeChainDesktopPhysicalKind = "desktop-physical"
 
-// Native physical owner objects carry no packet envelope. Remove only the
-// exact sealed projection for read-only MTU validation, then require every
-// original prefix as usual. The executable graph is never rewritten here.
 func nodeChainProjectedMTUPlan(config string, proofs []NodeChainProof, projection nodeChainProjection) (NodeChainMTUPlan, error) {
+	base, err := nodeChainProjectionBaseConfig(config, projection)
+	if err != nil {
+		return NodeChainMTUPlan{}, err
+	}
+	return nodeChainMTUPlan(base, proofs)
+}
+
+// Return the graph before the desktop physical broker was attached. Its sealed
+// digest must match after removing the broker edges. Callers use this copy for
+// MTU and candidate-prefix comparisons only.
+func nodeChainProjectionBaseConfig(config string, projection nodeChainProjection) (string, error) {
 	if projection.Kind == "" {
 		if projection.SessionID != "" || projection.PhysicalSourceSHA256 != "" || projection.BaseConfigSHA256 != "" {
-			return NodeChainMTUPlan{}, nodeChainError
+			return "", nodeChainError
 		}
-		return nodeChainMTUPlan(config, proofs)
+		return config, nil
 	}
 	if projection.Kind != nodeChainDesktopPhysicalKind || !desktopExternalSessionID.MatchString(projection.SessionID) ||
 		!proofID.MatchString(projection.PhysicalSourceSHA256) || !proofID.MatchString(projection.BaseConfigSHA256) ||
 		projection.TargetOS != "linux" && projection.TargetOS != "windows" && projection.TargetOS != "darwin" {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
 	var graph map[string]any
 	if exactJSON([]byte(config), &graph, 4<<20) != nil {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
 	ownerMatches := func(value map[string]any, kind, tag string) bool {
 		return len(value) == 4 && value["type"] == kind && value["tag"] == tag &&
@@ -29,28 +37,28 @@ func nodeChainProjectedMTUPlan(config string, proofs []NodeChainProof, projectio
 	}
 	services, ok := graph["services"].([]any)
 	if !ok || len(services) != 1 {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
 	service, ok := services[0].(map[string]any)
 	if !ok || !ownerMatches(service, DesktopNodeNetworkType, DesktopNodeNetworkTag) {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
 	delete(graph, "services")
 	physicalFound, roots := false, 0
 	for _, family := range []string{"outbounds", "endpoints"} {
 		rows, ok := graph[family].([]any)
 		if !ok {
-			return NodeChainMTUPlan{}, nodeChainError
+			return "", nodeChainError
 		}
 		kept := make([]any, 0, len(rows))
 		for _, raw := range rows {
 			value, ok := raw.(map[string]any)
 			if !ok {
-				return NodeChainMTUPlan{}, nodeChainError
+				return "", nodeChainError
 			}
 			if value["tag"] == DesktopNodePhysicalTag || value["type"] == DesktopNodePhysicalType {
 				if physicalFound || family != "outbounds" || !ownerMatches(value, DesktopNodePhysicalType, DesktopNodePhysicalTag) {
-					return NodeChainMTUPlan{}, nodeChainError
+					return "", nodeChainError
 				}
 				physicalFound = true
 				continue
@@ -65,16 +73,16 @@ func nodeChainProjectedMTUPlan(config string, proofs []NodeChainProof, projectio
 	}
 	dns, ok := graph["dns"].(map[string]any)
 	if !ok {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
 	servers, ok := dns["servers"].([]any)
 	if !ok {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
 	for _, raw := range servers {
 		server, ok := raw.(map[string]any)
 		if !ok {
-			return NodeChainMTUPlan{}, nodeChainError
+			return "", nodeChainError
 		}
 		if server["detour"] == DesktopNodePhysicalTag {
 			delete(server, "detour")
@@ -85,7 +93,7 @@ func nodeChainProjectedMTUPlan(config string, proofs []NodeChainProof, projectio
 	// target/restore. An injected physical edge on a middle node, application
 	// DNS or another object cannot disappear into this validation projection.
 	if err != nil || !physicalFound || roots == 0 || externalDigest(raw) != projection.BaseConfigSHA256 {
-		return NodeChainMTUPlan{}, nodeChainError
+		return "", nodeChainError
 	}
-	return nodeChainMTUPlan(string(raw), proofs)
+	return string(raw), nil
 }

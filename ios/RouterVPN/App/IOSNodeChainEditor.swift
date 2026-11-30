@@ -302,8 +302,11 @@ struct IOSNodeChainDraft {
     }
 
     mutating func chooseFinalMode(_ mode: String, execution: String = "local") throws {
+        let proposed = nodes.dropLast().map(\.mode) + [mode]
         guard !unfinished, !nodes.isEmpty, IOSMultihopNodeSelection.nativeFinalModes.contains(mode) || execution == "local" && IOSMultihopNodeSelection.supportsNativePrefix(mode),
-              mode == "shadowsocks" || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(nodes.dropLast().map(\.mode) + [mode], execution: execution) || IOSMultihopNodeSelection.pairedProxyEntryLocalModes(nodes.dropLast().map(\.mode) + [mode], execution: execution) || nodes.count <= IOSMultihopNodeSelection.maximumNodes && nodes.dropLast().allSatisfy({ IOSMultihopNodeSelection.supportsNativePrefix($0.mode) }) else {
+              mode == "shadowsocks" || IOSMultihopNodeSelection.pairedHysteriaLocalModes(proposed, execution: execution) ||
+              IOSMultihopNodeSelection.pairedProxyEntryLocalModes(proposed, execution: execution) ||
+              nodes.count <= IOSMultihopNodeSelection.maximumNodes && nodes.dropLast().allSatisfy({ IOSMultihopNodeSelection.supportsNativePrefix($0.mode) }) else {
             throw IOSMultihopNodeSelection.issue("Choose a final transport supported by the selected execution and paired packet prefix.")
         }
         nodes[nodes.count - 1].mode = mode
