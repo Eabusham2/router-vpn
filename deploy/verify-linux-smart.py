@@ -208,7 +208,9 @@ def api(path, *, method="GET", headers, timeout=20, body=None):
             except ValueError:
                 pass
             detail = diagnostic_error(body.decode("utf-8", errors="replace"))
-            raise RuntimeError(f"{path} returned HTTP {response.status}, attempts={attempts}, error={detail}")
+            error = RuntimeError(f"{path} returned HTTP {response.status}, attempts={attempts}, error={detail}")
+            error.http_diagnostic = {'status': response.status, 'detail': detail}
+            raise error
         return json.loads(body)
     finally:
         connection.close()
@@ -2004,28 +2006,32 @@ def ordered_profile_tokens(catalog, ids):
     return result
 
 
-def ordered_measure_next(request, peers, prefix, candidate, device, tokens):
+def ordered_measure_next(request, peers, prefix, candidate, device, tokens, evidence):
     base = '/api/multihop/draft-candidates'
     scope, metric = 'draft-prefix-append', 'routed-candidate-response'
     position, revision = len(prefix) - 1, secrets.token_hex(16)
     draft = {'schema': 1, 'purpose': scope, 'execution': 'local', 'draft_revision': revision,
              'nodes': prefix, 'append_position': len(prefix), 'next_mode': candidate['mode'],
              'expected_selected_node_id': device, 'expected_profile_tokens': tokens}
-    view = request(f'{base}/catalog?scope={scope}&prefix_position={position}', draft)
     path = prefix + [candidate]
-    ordered_require(view['draft_revision'] == revision and view['measurement'] == metric and
-                    any(row['id'] == candidate['id'] and row.get('draft_path') == path
-                        for row in view['candidates']), 'Draft omitted its original prospective candidate')
-    job = {'scope': scope, 'view_token': view['view_token'], 'request_id': secrets.token_hex(16)}
-    before = peers.observation()
+    job, status = None, {}
     try:
+        evidence['phase'] = 'counters'
+        before = evidence['encrypted_before'] = peers.observation()
+        evidence['phase'] = 'catalog'
+        view = request(f'{base}/catalog?scope={scope}&prefix_position={position}', draft)
+        ordered_require(view['draft_revision'] == revision and view['measurement'] == metric and
+                        any(row['id'] == candidate['id'] and row.get('draft_path') == path
+                            for row in view['candidates']), 'Draft omitted its original prospective candidate')
+        job = {'scope': scope, 'view_token': view['view_token'], 'request_id': secrets.token_hex(16)}
+        evidence['phase'] = 'start'
         status = request(base, {**job, 'prefix_position': position, 'candidate_ids': [candidate['id']], 'samples': 50})
+        evidence['phase'] = 'poll'
         while status['running']:
             time.sleep(0.25)
             status = request(base + '?request_id=' + job['request_id'])
-        if not status['accepted']:
-            detail = diagnostic_error(status['failure'] or status['cleanup_error'])
-            raise RuntimeError(f"Draft {candidate['mode']} measurement failed: {detail}")
+        ordered_require(status['accepted'], 'Original draft worker returned no accepted result')
+        evidence['phase'] = 'validate'
         ordered_require(status['request_id'] == job['request_id'] and status['view_token'] == job['view_token'] and
                         status['native_down'] and not status['cleanup_pending'] and
                         not status['application_open'] and not status['dns_open'] and not status['errors'] and
@@ -2040,25 +2046,41 @@ def ordered_measure_next(request, peers, prefix, candidate, device, tokens):
                         row['kind'] == 'private-agent-response' and benchmark['measurement'] == metric and
                         benchmark['attempts'] == benchmark['distribution']['samples'] == 50 and not benchmark['failed'],
                         'Draft candidate lacks fifty authenticated responses through its captured prefix')
-        after = peers.observation()
+        evidence['phase'] = 'counters'
+        after = evidence['encrypted_after'] = peers.observation()
         lanes = ['hy2-in', 'hy2-out']
         if candidate['mode'] == 'shadowsocks':
             lanes += ['ss-tcp-in', 'ss-tcp-out']
         ordered_require(all(after['wg'][key] > before['wg'][key] for key in ('received', 'sent')) and
                         all(after[lane]['packets'] > before[lane]['packets'] for lane in lanes),
                         'Draft measurement did not traverse every original encrypted peer')
+        evidence['phase'] = 'choose'
         chosen = request(base + '/choose', {**job, 'candidate_id': candidate['id'], 'proposed_path': path})
+        ordered_require(chosen['chosen'] and chosen['drained'] and chosen['native_down'] and chosen['proposed_path'] == path and
+                        chosen['draft_action'] == 'append-measured-hop' and chosen['expected_selected_node_id'] == device and
+                        not chosen['active_path_changed'], 'Adoption lost the measured draft or its retirement')
+        job = None  # This delivered choice proved its original request retired.
     except BaseException as failure:
+        if hasattr(failure, 'http_diagnostic'):
+            evidence['http_error'] = failure.http_diagnostic
+        if not isinstance(status, dict):
+            status = {}
+        evidence['worker'] = {key: status[key] for key in ('running', 'accepted', 'native_down', 'drained', 'cleanup_pending')
+                              if isinstance(status.get(key), bool)}
+        evidence['worker_errors'] = [diagnostic_error(message) for message in
+                                     (status.get('failure'), status.get('cleanup_error')) if message]
         try:
-            request(base + '/cancel', job)
-        except BaseException as cleanup:
-            failure.add_note('Original draft cancellation also failed: ' + type(cleanup).__name__)
+            evidence['encrypted_at_failure'] = peers.observation()
+        except Exception as observation:
+            evidence['counter_error'] = diagnostic_error(str(observation))
+        if job is not None:
+            try:
+                request(base + '/cancel', job)
+            except BaseException as cleanup:
+                failure.add_note('Original draft cancellation also failed: ' + type(cleanup).__name__)
         raise
-    ordered_require(chosen['chosen'] and chosen['drained'] and chosen['native_down'] and chosen['proposed_path'] == path and
-                    chosen['draft_action'] == 'append-measured-hop' and chosen['expected_selected_node_id'] == device and
-                    not chosen['active_path_changed'], 'Adoption lost the measured draft or its retirement')
-    return chosen, {'mode': candidate['mode'], 'receipt': receipt, 'encrypted_before': before,
-                    'encrypted_after': after, 'native_down': chosen['native_down'], 'drained': chosen['drained']}
+    evidence.update(phase='complete', receipt=receipt, native_down=chosen['native_down'], drained=chosen['drained'])
+    return chosen
 
 
 def ordered_load(headers, saved, device, tokens, nodes, request):
@@ -2542,8 +2564,10 @@ def qualify_ordered(work,user,password,topology_file):
                     result['draft_measurements'] = []
                     for candidate in nodes[1:]:
                         result['stage'] = 'measure-draft-' + candidate['mode']
-                        chosen, receipt = ordered_measure_next(request, peers, prefix, candidate, device, prefix_tokens)
-                        result['draft_measurements'].append(receipt)
+                        evidence = {'mode': candidate['mode'], 'prefix_position': len(prefix) - 1}
+                        result['draft_failure'] = evidence
+                        chosen = ordered_measure_next(request, peers, prefix, candidate, device, prefix_tokens, evidence)
+                        result['draft_measurements'].append(result.pop('draft_failure'))
                         prefix, prefix_tokens = chosen['proposed_path'], chosen['expected_profile_tokens']
                     ordered_require(prefix == nodes and prefix_tokens == tokens and ordered_host_snapshot() == baseline,
                                     'Growing the unsaved draft changed its sources or original host networking')
@@ -2689,7 +2713,8 @@ def qualify_ordered(work,user,password,topology_file):
         elif error is not primary:
             primary.add_note('Another original installed owner failed during retirement: '+type(error).__name__)
         result.update(status='failed',cleanup_proved=False,
-                      failure_type=type(primary).__name__,failure_stage=result.get('failure_stage',result.get('stage','setup')))
+                      failure_type=type(primary).__name__,failure_stage=result.get('failure_stage',result.get('stage','setup')),
+                      failure_detail=diagnostic_error(str(primary)))
         raise primary
     finally:
         signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGINT,signal.SIGTERM})
