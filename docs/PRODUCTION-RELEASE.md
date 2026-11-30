@@ -78,7 +78,7 @@ Router VPN uses one immutable source identity from CI through the private Setup 
 commit to main
 → successful routine CI and manual release gates for the same commit
 → native packages and server images prove the same full exact source SHA
-→ CI publishes the native packages to a prerelease tagged router-vpn-sha-<40-hex SHA>
+→ CI publishes the native packages to an exact-SHA release tagged router-vpn-sha-<40-hex SHA>
 → the private Setup Center downloads only that exact-SHA GitHub Release asset
 → validates GitHub's SHA-256 digest and embedded package provenance
 → validates and temporarily repacks only the requested generic package
@@ -87,7 +87,7 @@ commit to main
 → removes them at expiry, or immediately on Cancel, Delete now, or shutdown
 ```
 
-The release is not `latest`, does not follow a moving branch, and is rejected unless both its tag and `target_commitish` resolve directly to the requested full exact source SHA.
+The regular release may be marked `latest` for discovery. Setup Center delivery selects the requested full source SHA and requires both the release tag and `target_commitish` to resolve directly to that exact commit.
 
 ## Ordered delivery sources
 
@@ -109,7 +109,7 @@ Android and iOS remain GitHub-only because the Linux home node cannot truthfully
 
 ## Release contents
 
-Every exact-SHA prerelease contains these ten native package assets plus `RouterVPN-RELEASE.json` and `SHA256SUMS`:
+Every exact-SHA release contains these ten native package assets plus `RouterVPN-RELEASE.json` and `SHA256SUMS`:
 
 ```text
 RouterVPN-Windows-amd64.zip
@@ -123,6 +123,8 @@ RouterVPN-linux-arm64.tar.gz
 app-debug.apk
 RouterVPN-native-unsigned-resignable.ipa
 ```
+
+The release manifest records `production_ready: false`. Protected VPN qualification and operator-held predeployment approval remain separate same-SHA requirements for production deployment.
 
 Generic release assets contain no private Router VPN node, WireGuard private key, API token, Setup Center credential, SOCKS password, or home-specific endpoint secret. Private linking remains a separate authenticated bundle/pairing operation.
 
@@ -149,7 +151,7 @@ Router VPN accepts GitHub/release completion only when one exact public `main` c
 - Android APK and real iOS `xcodebuild`/IPA;
 - ARM64 production images and Portainer preflight;
 - one generated image-only production compose whose broker and custom images share the exact SHA;
-- immutable exact-SHA prerelease assets, release manifest and SHA-256 checksums.
+- immutable exact-SHA release assets, release manifest and SHA-256 checksums.
 
 Setup Center package delivery is exact-SHA GitHub Release first, matching exact-SHA Actions artifact second, and a bounded supported desktop/Portable local build only when GitHub delivery is unavailable. Android and iOS remain artifact-only. A completed package and its owned build workspace remain retryable for 30 minutes from READY; downloading does not extend the deadline; Cancel/Delete/Shutdown removes it immediately.
 

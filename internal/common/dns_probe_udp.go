@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -84,6 +85,27 @@ func ProbeDNSUDP(parent context.Context, endpoint string, qtype uint16, timeout 
 		return 0, err
 	}
 	return time.Since(started), nil
+}
+
+// AfterDNSCancellation registers cancel on the original context. Its returned
+// function stops a pending callback or joins that same callback if it started.
+// DNS owners call it before retiring their admitted work; repeated and concurrent
+// calls all observe the completion of the one original callback registration.
+func AfterDNSCancellation(ctx context.Context, cancel context.CancelFunc) func() {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(done)
+		cancel()
+	})
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if stop() {
+				close(done)
+			}
+		})
+		<-done
+	}
 }
 
 func dnsProbeIOError(ctx context.Context, err error) error {

@@ -302,9 +302,21 @@ static int linux_responsive_check_labels_v15(App *app, const char *scenario, con
 }
 
 static int linux_responsive_self_test_v15(App *app) {
+    LinuxUnifiedV8 *base = g_object_get_data(G_OBJECT(app->window), "linux-unified-v8");
+    GtkWidget *options = base && base->mode ? gtk_widget_get_ancestor(base->mode, GTK_TYPE_EXPANDER) : NULL;
+    if (options == NULL || gtk_expander_get_expanded(GTK_EXPANDER(options)) ||
+        g_strcmp0(gtk_expander_get_label(GTK_EXPANDER(options)), "Connection options") != 0 ||
+        !gtk_widget_is_visible(options) || !gtk_widget_is_sensitive(options)) {
+        g_printerr("Collapsed connection options control unavailable\n");
+        return 7;
+    }
+    /* Activate the real expander, including its normal child visibility change. */
+    if (!gtk_widget_activate(options) || !gtk_expander_get_expanded(GTK_EXPANDER(options))) {
+        g_printerr("Connection options did not expand\n");
+        return 7;
+    }
     int result = linux_responsive_check_labels_v15(app, "normal", "long mode label");
     if (result != 0) return result;
-    LinuxUnifiedV8 *base = g_object_get_data(G_OBJECT(app->window), "linux-unified-v8");
     GtkWidget *label = gtk_bin_get_child(GTK_BIN(base->connect));
     if (!GTK_IS_LABEL(label)) return 11;
     int original_height = 0;

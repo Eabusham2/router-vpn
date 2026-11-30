@@ -1108,6 +1108,18 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         print("macOS native local map: renderer=\(rendererReady) callback=\(observation) viewport=\(Int(owner.map.bounds.width))x\(Int(owner.map.bounds.height))")
         return rendererReady
     }
+    // Open the same collapsed options control used by the map-first UI.
+    guard let options = owner.findUnifiedView("connection-sheet-options"), options.isHidden,
+          let toggle = owner.findUnifiedView("connection-sheet-toggle") as? NSButton,
+          !toggle.isHidden, toggle.isEnabled, toggle.target === owner,
+          toggle.action == NSSelectorFromString("toggleConnectionSheet:") else {
+        print("macOS layout self-test: collapsed connection options control unavailable"); return 2
+    }
+    toggle.performClick(nil)
+    content.layoutSubtreeIfNeeded()
+    guard !options.isHidden else {
+        print("macOS layout self-test: connection options did not expand"); return 2
+    }
     let primary = ["unified-connection-profiles", "unified-connect", "unified-kill-switch", "unified-forward-master",
                    "unified-multihop-toggle", "unified-settings", "unified-mode-popup", "unified-dns-popup"]
     for size in [NSSize(width: 720, height: 560), NSSize(width: 1050, height: 720)] {

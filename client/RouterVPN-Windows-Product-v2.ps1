@@ -41,6 +41,19 @@ if($SelfTest-and$env:ROUTERVPN_CONNECTION_SELF_TEST-cne'1'){
   $Primary=@('UnifiedConnectButton','UnifiedKillSwitch','UnifiedForwardButton','UnifiedMultihop','UnifiedSettingsButton','UnifiedModeCombo','UnifiedDnsCombo')
   try{
    $Window.Show()
+   # Expand the original options control before checking its reachable children.
+   $Window.UpdateLayout()
+   $Options=Control 'UnifiedControlsExpander'
+   if($Options -isnot [Windows.Controls.Expander] -or -not $Options.IsVisible -or -not $Options.IsEnabled -or $Options.IsExpanded){throw 'Windows layout collapsed connection options unavailable'}
+   $OptionsPeer=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($Options)
+   if($null -eq $OptionsPeer -or -not [Object]::ReferenceEquals($OptionsPeer.Owner,$Options)){throw 'Windows layout connection options owner unavailable'}
+   $OptionsProvider=$OptionsPeer.GetPattern([Windows.Automation.Peers.PatternInterface]::ExpandCollapse)
+   if($OptionsProvider -isnot [Windows.Automation.Provider.IExpandCollapseProvider] -or -not [Object]::ReferenceEquals($OptionsProvider,$OptionsPeer)){throw 'Windows layout connection options action unavailable'}
+   # WPF implements this public provider method explicitly.
+   $ExpandMethod=[Windows.Automation.Provider.IExpandCollapseProvider].GetMethod('Expand')
+   [void]$ExpandMethod.Invoke($OptionsProvider,[object[]]@())
+   $Window.UpdateLayout()
+   if(-not $Options.IsExpanded){throw 'Windows layout connection options did not expand'}
    foreach($Size in @(@(640,480),@(1040,720))){
     $Window.Width=$Size[0];$Window.Height=$Size[1];$Window.UpdateLayout()
     foreach($Name in $Primary){

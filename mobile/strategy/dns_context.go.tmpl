@@ -10,6 +10,7 @@ import (
 	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
+	routervpncommon "github.com/sagernet/sing-box/routervpn/common"
 	"github.com/sagernet/sing/service"
 )
 
@@ -144,8 +145,8 @@ func (d *routerVPNParallel) exchange(ctx context.Context, query *mDNS.Msg, upstr
 		return nil, errors.New("invalid parallel DNS question")
 	}
 	call, cancel := context.WithTimeout(ctx, 10*time.Second)
-	stop := context.AfterFunc(d.ctx, cancel)
-	defer stop()
+	joinCancellation := routervpncommon.AfterDNSCancellation(d.ctx, cancel)
+	defer joinCancellation()
 	defer cancel()
 	type answer struct {
 		message *mDNS.Msg

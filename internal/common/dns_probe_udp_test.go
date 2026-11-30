@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -106,6 +107,107 @@ func TestDNSUDPProbeCancellationClosesTheOwnedSocket(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatal("pre-cancelled probe issued traffic")
+	}
+
+	// Every DNS owner must retire its original cancellation callback, including
+	// when multiple callers join an already-stopped registration.
+	t.Run("DNS callback stopped before cancellation", func(t *testing.T) {
+		owner, cancelOwner := context.WithCancel(context.Background())
+		defer cancelOwner()
+		called := make(chan struct{}, 1)
+		join := AfterDNSCancellation(owner, func() { called <- struct{}{} })
+		joined := make(chan struct{}, 2)
+		for i := 0; i < 2; i++ {
+			go func() { join(); joined <- struct{}{} }()
+		}
+		for i := 0; i < 2; i++ {
+			select {
+			case <-joined:
+			case <-time.After(time.Second):
+				t.Fatal("repeated stop waited for a callback that cannot start")
+			}
+		}
+		join()
+		cancelOwner()
+		select {
+		case <-called:
+			t.Fatal("stopped DNS callback ran after retirement")
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
+	for _, alreadyCancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("DNS callback joined after cancellation/already=%t", alreadyCancelled), func(t *testing.T) {
+			owner, cancelOwner := context.WithCancel(context.Background())
+			defer cancelOwner()
+			entered, callbackDone, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			var releaseOnce sync.Once
+			releaseCallback := func() { releaseOnce.Do(func() { close(release) }) }
+			defer releaseCallback()
+			if alreadyCancelled {
+				cancelOwner()
+			}
+			join := AfterDNSCancellation(owner, func() {
+				defer close(callbackDone)
+				calls.Add(1)
+				close(entered)
+				<-release
+			})
+			cancelOwner()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				t.Fatal("original DNS cancellation callback did not start")
+			}
+			joining, joined := make(chan struct{}, 2), make(chan struct{}, 2)
+			completed := 0
+			defer func() {
+				releaseCallback()
+				for completed < 2 {
+					select {
+					case <-joined:
+						completed++
+					case <-time.After(time.Second):
+						t.Error("DNS callback join worker did not retire")
+						return
+					}
+				}
+			}()
+			for i := 0; i < 2; i++ {
+				go func() { joining <- struct{}{}; join(); joined <- struct{}{} }()
+			}
+			for i := 0; i < 2; i++ {
+				select {
+				case <-joining:
+				case <-time.After(time.Second):
+					t.Fatal("DNS callback join worker did not start")
+				}
+			}
+			select {
+			case <-joined:
+				completed++
+				t.Fatal("DNS retirement returned while the original callback was still blocked")
+			case <-time.After(50 * time.Millisecond):
+			}
+			releaseCallback()
+			for completed < 2 {
+				select {
+				case <-joined:
+					completed++
+				case <-time.After(time.Second):
+					t.Fatal("DNS retirement did not join the released original callback")
+				}
+			}
+			join()
+			select {
+			case <-callbackDone:
+			default:
+				t.Fatal("DNS retirement lost original callback completion")
+			}
+			if calls.Load() != 1 {
+				t.Fatal("DNS retirement registered another callback")
+			}
+		})
 	}
 
 	// Cancellation may close a socket before its original owner drains it.
