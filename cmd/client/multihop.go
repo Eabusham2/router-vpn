@@ -313,7 +313,7 @@ func resolveMultihopSelection(control common.RouterProfile, profiles []common.Ro
 	if exitMode != "shadowsocks" && exitMode != "hysteria2" {
 		return multihopSelection{}, errors.New("first native multihop runtime supports only Shadowsocks or Hysteria2 as the exit transport")
 	}
-	return multihopSelection{Control: control, Entry: entry, Exit: exit, Base: base, EntryMode: entryMode, ExitMode: exitMode}, nil
+	return validateDesktopMultihopTransport(multihopSelection{Control: control, Entry: entry, Exit: exit, Base: base, EntryMode: entryMode, ExitMode: exitMode}, nil)
 }
 
 func (a *app) multihopStatus(w http.ResponseWriter, r *http.Request) {

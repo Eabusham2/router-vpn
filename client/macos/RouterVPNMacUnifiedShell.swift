@@ -363,21 +363,27 @@ extension ProductWindowController {
         root.addSubview(sheet)
         NSLayoutConstraint.activate([
             sheet.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), sheet.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), sheet.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
-            sheet.heightAnchor.constraint(greaterThanOrEqualToConstant: 285), sheet.heightAnchor.constraint(lessThanOrEqualToConstant: 390)
+            sheet.heightAnchor.constraint(lessThanOrEqualToConstant: 390)
         ])
 
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false; scroll.translatesAutoresizingMaskIntoConstraints = false
         sheet.addSubview(scroll)
         NSLayoutConstraint.activate([scroll.leadingAnchor.constraint(equalTo: sheet.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: sheet.trailingAnchor), scroll.topAnchor.constraint(equalTo: sheet.topAnchor), scroll.bottomAnchor.constraint(equalTo: sheet.bottomAnchor)])
-        let controls = NSStackView(); controls.orientation = .vertical; controls.spacing = 9; controls.edgeInsets = NSEdgeInsets(top: 8, left: 18, bottom: 16, right: 18); controls.alignment = .leading; controls.translatesAutoresizingMaskIntoConstraints = false
+        let controls = NSStackView(); controls.detachesHiddenViews = false; controls.orientation = .vertical; controls.spacing = 9; controls.edgeInsets = NSEdgeInsets(top: 8, left: 18, bottom: 16, right: 18); controls.alignment = .leading; controls.translatesAutoresizingMaskIntoConstraints = false
         let document = NSView(); document.translatesAutoresizingMaskIntoConstraints = false; document.addSubview(controls); scroll.documentView = document
         NSLayoutConstraint.activate([
             controls.leadingAnchor.constraint(equalTo: document.leadingAnchor), controls.trailingAnchor.constraint(equalTo: document.trailingAnchor), controls.topAnchor.constraint(equalTo: document.topAnchor), controls.bottomAnchor.constraint(equalTo: document.bottomAnchor),
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
         ])
 
-        let handle = NSBox(); handle.boxType = .custom; handle.fillColor = .separatorColor; handle.borderWidth = 0; handle.wantsLayer = true; handle.layer?.cornerRadius = 2; handle.translatesAutoresizingMaskIntoConstraints = false; handle.widthAnchor.constraint(equalToConstant: 44).isActive = true; handle.heightAnchor.constraint(equalToConstant: 4).isActive = true
-        let handleWrap = NSStackView(); handleWrap.orientation = .horizontal; handleWrap.addArrangedSubview(NSView()); handleWrap.addArrangedSubview(handle); handleWrap.addArrangedSubview(NSView()); controls.addArrangedSubview(handleWrap)
+        let sheetHeight = sheet.heightAnchor.constraint(equalToConstant: 100)
+        sheetHeight.identifier = "connection-sheet-height"
+        sheetHeight.isActive = true
+        let handle = NSButton(title: "Show connection options", target: self, action: #selector(toggleConnectionSheet(_:)))
+        handle.identifier = NSUserInterfaceItemIdentifier("connection-sheet-toggle")
+        controls.addArrangedSubview(handle)
+        let pan = NSPanGestureRecognizer(target: self, action: #selector(panConnectionSheet(_:)))
+        handle.addGestureRecognizer(pan)
 
         let connectRow = NSStackView(); connectRow.orientation = .horizontal; connectRow.spacing = 9
         let connect = MacUnifiedConnectButton(title: "Connect", target: self, action: #selector(connectUnified)); connect.identifier = NSUserInterfaceItemIdentifier("unified-connect"); connect.bezelStyle = .rounded; connect.controlSize = .large; connect.keyEquivalent = "\r"; connect.contentTintColor = .controlAccentColor; connect.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -385,48 +391,72 @@ extension ProductWindowController {
         connectRow.addArrangedSubview(kill); connectRow.addArrangedSubview(connect); controls.addArrangedSubview(connectRow); connect.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
 
         if multihopExitModePopup.numberOfItems == 0 { multihopExitModePopup.addItems(withTitles: RouterVPNNodeExitModes.choices.map { $0.title }); multihopExitModePopup.selectItem(at: 0) }
+        let extra = NSStackView()
+        extra.orientation = .vertical; extra.alignment = .leading; extra.spacing = controls.spacing
+        extra.identifier = NSUserInterfaceItemIdentifier("connection-sheet-options")
+        controls.addArrangedSubview(extra); extra.isHidden = true
         let multihopRow = NSStackView(); multihopRow.orientation = .horizontal; multihopRow.spacing = 7
         let multihopToggle = NSButton(checkboxWithTitle: "Multihop", target: self, action: #selector(unifiedMultihopChanged(_:))); multihopToggle.identifier = NSUserInterfaceItemIdentifier("unified-multihop-toggle"); multihopToggle.state = UserDefaults.standard.bool(forKey: unifiedMultihopEnabledKey) ? .on : .off
         multihopRow.addArrangedSubview(multihopToggle); multihopRow.addArrangedSubview(multihopEntryPopup); multihopRow.addArrangedSubview(NSTextField(labelWithString: "→")); multihopRow.addArrangedSubview(multihopExitPopup); multihopRow.addArrangedSubview(multihopExitModePopup)
-        let editHops = NSButton(title: "Details", target: self, action: #selector(openUnifiedMultihop)); editHops.bezelStyle = .rounded; multihopRow.addArrangedSubview(editHops); controls.addArrangedSubview(multihopRow)
+        let editHops = NSButton(title: "Details", target: self, action: #selector(openUnifiedMultihop)); editHops.bezelStyle = .rounded; multihopRow.addArrangedSubview(editHops); extra.addArrangedSubview(multihopRow)
 
         let orderedRow = unifiedLabeledRow(title: "Order")
         orderedRow.addArrangedSubview(NSButton(title: "Edit ordered path…", target: self, action: #selector(openOrderedNodeEditor)))
         orderedRow.addArrangedSubview(NSButton(title: "Use entry / exit pair", target: self, action: #selector(useOrderedNodePair)))
-        controls.addArrangedSubview(orderedRow)
-        let orderedSummary = NSTextField(wrappingLabelWithString: "Entry / exit pair"); orderedSummary.identifier = NSUserInterfaceItemIdentifier("unified-ordered-summary"); orderedSummary.textColor = .secondaryLabelColor; controls.addArrangedSubview(orderedSummary)
+        extra.addArrangedSubview(orderedRow)
+        let orderedSummary = NSTextField(wrappingLabelWithString: "Entry / exit pair"); orderedSummary.identifier = NSUserInterfaceItemIdentifier("unified-ordered-summary"); orderedSummary.textColor = .secondaryLabelColor; extra.addArrangedSubview(orderedSummary)
 
         configureMultihopExecution()
         let entryModeRow = unifiedLabeledRow(title: "Entry mode")
-        entryModeRow.addArrangedSubview(multihopEntryModePopup); controls.addArrangedSubview(entryModeRow)
+        entryModeRow.addArrangedSubview(multihopEntryModePopup); extra.addArrangedSubview(entryModeRow)
         let baseRow = unifiedLabeledRow(title: "Entry base")
         basePopup.toolTip = "Auto follows the selected entry node's saved base. AmneziaWG retains its exact saved Fast or Strong configuration."
-        baseRow.addArrangedSubview(basePopup); controls.addArrangedSubview(baseRow)
+        baseRow.addArrangedSubview(basePopup); extra.addArrangedSubview(baseRow)
         let executionRow = unifiedLabeledRow(title: "Execution")
-        executionRow.addArrangedSubview(multihopExecutionPopup); controls.addArrangedSubview(executionRow)
-        controls.addArrangedSubview(multihopComparisonLabel)
+        executionRow.addArrangedSubview(multihopExecutionPopup); extra.addArrangedSubview(executionRow)
+        extra.addArrangedSubview(multihopComparisonLabel)
         let externalRow = unifiedLabeledRow(title: "External path")
         externalRow.addArrangedSubview(button("Direct / entry · Local / Server / Compare…", #selector(openExternalPath)))
-        controls.addArrangedSubview(externalRow)
+        extra.addArrangedSubview(externalRow)
 
         let settingsRow = unifiedLabeledRow(title: "Settings")
         let settingsButton = NSButton(title: "Open settings", target: self, action: #selector(openUnifiedSettings)); settingsButton.identifier = NSUserInterfaceItemIdentifier("unified-settings"); settingsButton.bezelStyle = .rounded; settingsRow.addArrangedSubview(settingsButton)
         let requirementsSummary = NSTextField(labelWithString: "AUTO requirements: Off"); requirementsSummary.identifier = NSUserInterfaceItemIdentifier("unified-auto-requirements"); requirementsSummary.textColor = .secondaryLabelColor; requirementsSummary.lineBreakMode = .byTruncatingTail; settingsRow.addArrangedSubview(requirementsSummary)
         let mtu = NSButton(title: "Retest MTU", target: self, action: #selector(retestMTU)); mtu.bezelStyle = .rounded; settingsRow.addArrangedSubview(mtu)
-        let mtuStatus = NSButton(title: "Auto MTU status", target: self, action: #selector(observeMTU)); mtuStatus.bezelStyle = .rounded; settingsRow.addArrangedSubview(mtuStatus); controls.addArrangedSubview(settingsRow)
+        let mtuStatus = NSButton(title: "Auto MTU status", target: self, action: #selector(observeMTU)); mtuStatus.bezelStyle = .rounded; settingsRow.addArrangedSubview(mtuStatus); extra.addArrangedSubview(settingsRow)
 
         let compactMode = NSPopUpButton(frame: .zero, pullsDown: false); compactMode.identifier = NSUserInterfaceItemIdentifier("unified-mode-popup"); compactMode.target = self; compactMode.action = #selector(unifiedModeChanged(_:))
         let modeRow = unifiedLabeledRow(title: "Mode"); modeRow.addArrangedSubview(compactMode)
-        let modeDetails = NSButton(title: "Presets", target: self, action: #selector(openUnifiedModes)); modeDetails.identifier = NSUserInterfaceItemIdentifier("unified-mode-details"); modeDetails.bezelStyle = .rounded; modeRow.addArrangedSubview(modeDetails); controls.addArrangedSubview(modeRow)
+        let modeDetails = NSButton(title: "Presets", target: self, action: #selector(openUnifiedModes)); modeDetails.identifier = NSUserInterfaceItemIdentifier("unified-mode-details"); modeDetails.bezelStyle = .rounded; modeRow.addArrangedSubview(modeDetails); extra.addArrangedSubview(modeRow)
 
         let compactDNS = NSPopUpButton(frame: .zero, pullsDown: false); compactDNS.identifier = NSUserInterfaceItemIdentifier("unified-dns-popup"); compactDNS.addItems(withTitles: ["Home AdGuard", "Fastest measured", "Custom", "DoT", "DoH", "DoH3", "Rescue"]); compactDNS.target = self; compactDNS.action = #selector(unifiedDNSChanged(_:))
         let dnsRow = unifiedLabeledRow(title: "DNS"); dnsRow.addArrangedSubview(compactDNS)
-        let dnsDetails = NSButton(title: "DNS details", target: self, action: #selector(openUnifiedDNS)); dnsDetails.bezelStyle = .rounded; dnsRow.addArrangedSubview(dnsDetails); controls.addArrangedSubview(dnsRow)
+        let dnsDetails = NSButton(title: "DNS details", target: self, action: #selector(openUnifiedDNS)); dnsDetails.bezelStyle = .rounded; dnsRow.addArrangedSubview(dnsDetails); extra.addArrangedSubview(dnsRow)
 
         errorLabel.textColor = .systemRed; errorLabel.font = .systemFont(ofSize: 11); errorLabel.maximumNumberOfLines = 2; controls.addArrangedSubview(errorLabel)
 
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.refreshUnifiedChrome() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.refreshUnifiedModeMenu(); self?.refreshUnifiedChrome() }
+    }
+
+    private func setConnectionSheet(_ expanded: Bool) {
+        guard let sheet = findUnifiedView("unified-sheet"), let options = findUnifiedView("connection-sheet-options"),
+              let toggle = findUnifiedView("connection-sheet-toggle") as? NSButton,
+              let height = sheet.constraints.first(where: { $0.identifier == "connection-sheet-height" }) else { return }
+        options.isHidden = !expanded
+        height.constant = expanded ? 350 : 100
+        toggle.title = expanded ? "Hide connection options" : "Show connection options"
+    }
+
+    @objc private func toggleConnectionSheet(_ sender: NSButton) {
+        setConnectionSheet(findUnifiedView("connection-sheet-options")?.isHidden == true)
+    }
+
+    @objc private func panConnectionSheet(_ sender: NSPanGestureRecognizer) {
+        guard sender.state == .ended else { return }
+        let delta = sender.translation(in: nil)
+        guard abs(delta.y) > 24 && abs(delta.y) > abs(delta.x) else { return }
+        setConnectionSheet(delta.y > 0)
     }
 
     private func unifiedGlassCard() -> NSVisualEffectView {

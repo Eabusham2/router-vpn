@@ -52,6 +52,7 @@ enum IOSDNSQuickSelection {
             profile.dnsProtocol = "https"; profile.dnsHost = https.host; profile.dnsPort = https.port
             profile.dnsServerName = https.serverName; profile.dnsPath = https.path
         }
+        if profile.dnsParallel == true { profile.dnsParallel = false }
         profile.dnsMode = mode
         if tor {
             var failure: NSError?

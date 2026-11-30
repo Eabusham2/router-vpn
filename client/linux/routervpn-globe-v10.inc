@@ -48,6 +48,17 @@ static void linux_globe_load_route(LinuxGlobeV10 *g, JsonObject *status, JsonObj
             g_hash_table_add(g->external_ids, g_strdup(obj_string(node, "id")));
     }
     if (!linux_ordered_flag_v1(status, "connected")) {
+        LinuxTelemetryV9 *t = g_object_get_data(G_OBJECT(g->app->window), "linux-telemetry-v9");
+        if (t && linux_ec_bool(t->controller_status, "connected") &&
+            !routervpn_phase_busy(linux_ec_string(t->controller_status, "phase"))) {
+            const char *id = linux_ec_string(t->controller_status, "router_id");
+            if (*id) {
+                g_ptr_array_add(g->route_ids, g_strdup(id));
+                g->route_owner = json_object_ref(t->controller_status);
+                g->connected = TRUE;
+            }
+            return;
+        }
         LinuxUnifiedV8 *base = g_object_get_data(G_OBJECT(g->app->window), "linux-unified-v8");
         if (!base || !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(base->multihop))) return;
         LinuxOrderedStateV1 *state = linux_ordered_state_v1(base);
@@ -111,7 +122,10 @@ static gboolean linux_globe_frame_current_v10(LinuxGlobeV10 *g) {
         json_node_get_value_type(connected) == G_TYPE_BOOLEAN && !json_node_get_boolean(connected);
     if (t && g->route_owner && !controller_off && !atomic_load(&controller_exit_pending) &&
         !linux_async_stopping_v16(g->app) && !linux_async_connecting_v16(g->app) &&
-        (g->route_owner == t->map_status || linux_telemetry_same_route_v9(g->route_owner, t->map_status))) {
+        (g->route_ids->len == 1 ? (linux_ec_bool(t->controller_status, "connected") &&
+          !strcmp(linux_ec_string(t->controller_status, "router_id"), g_ptr_array_index(g->route_ids, 0)) &&
+          !linux_ec_bool(t->map_status, "connected")) :
+          (g->route_owner == t->map_status || linux_telemetry_same_route_v9(g->route_owner, t->map_status)))) {
         if (!t->map_latency || t->map_latency_expires != g->path_expires) g->path_ms = 0;
         return TRUE;
     }
@@ -193,23 +207,25 @@ static void linux_globe_paint_v10(App *app, cairo_t *cr, double width, double he
         int position = linux_globe_position(g, node->id);
         if (node->has_coordinates && position >= 0 && (guint)position < count) hops[position] = node;
     }
-    for (guint i = 1; i < count; i++) {
-        if (!hops[i-1] || !hops[i]) continue;
-        LinuxGlobeLeg leg = linux_globe_leg_v10(hops[i-1]->latitude, hops[i-1]->longitude,
+    gboolean origin = g && g->location_expires > g_get_monotonic_time();
+    for (guint i = origin ? 0 : 1; i < count; i++) {
+        if (!hops[i] || (i && !hops[i-1])) continue;
+        LinuxGlobeLeg leg = linux_globe_leg_v10(i ? hops[i-1]->latitude : g->device_lat, i ? hops[i-1]->longitude : g->device_lon,
             hops[i]->latitude, hops[i]->longitude, width, height);
         double r, green, b;
         linux_globe_hop_color((int)i, (int)count, &r, &green, &b);
         cairo_set_source_rgba(cr,r,green,b,.92); cairo_set_line_width(cr,3);
         linux_globe_leg_path_v10(cr, leg); cairo_stroke(cr);
-        double step = g->phase * (count - 1);
-        if (live && (guint)step == i-1) {
-            LinuxGlobePoint packet = linux_globe_packet_v10(leg, step - (i-1));
+        guint segment = origin ? i : i - 1;
+        double step = g->phase * (origin ? count : count - 1);
+        if (live && (guint)step == segment) {
+            LinuxGlobePoint packet = linux_globe_packet_v10(leg, step - segment);
             cairo_set_source_rgb(cr,1,1,1);
             cairo_arc(cr,packet.x,packet.y,4,0,2*G_PI); cairo_fill(cr);
         }
     }
     if (live) {
-        g_autofree char *path = g->path_ms > 0 && g_get_monotonic_time() < g->path_expires ? g_strdup_printf("PATH %.1f ms", g->path_ms) : g_strdup("LIVE MULTIHOP");
+        g_autofree char *path = g->path_ms > 0 && g_get_monotonic_time() < g->path_expires ? g_strdup_printf("PATH %.1f ms", g->path_ms) : g_strdup("Connected route • direction");
         cairo_set_source_rgb(cr,.86,.94,1); cairo_move_to(cr,20,42); cairo_show_text(cr,path);
     }
     guint plotted = 0;

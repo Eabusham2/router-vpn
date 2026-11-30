@@ -308,6 +308,7 @@ struct IOSNodeChainCapture {
                 profile = try Self.object(Data(profileJSON.utf8), maximum: 256 * 1024)
                 guard profile["node_kind"] as? String == "router-vpn", profile["external"] == nil else { throw Self.issue("An ordered member is not the captured paired Router node.") }
             }
+            try RouterProfile.requireMultihopPolicy(profile, mode: mode)
             guard let id = profile["id"] as? String else { throw Self.issue("The ordered source lost its original profile identity.") }
             let policy = profile["kill_switch_policy"] as? String ?? (profile["kill_switch"] as? Bool == true ? "on-connect" : "off")
             guard ["off", "on-connect", "always"].contains(policy) else { throw Self.issue("A chain member has an unsupported protection policy.") }

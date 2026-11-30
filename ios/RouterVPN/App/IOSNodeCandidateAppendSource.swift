@@ -203,6 +203,7 @@ struct IOSNodeCandidateAppendSource {
         var protect = false, lan = true
         for member in [device] + members {
             let profile = member.profile
+            try RouterProfile.requireMultihopPolicy(profile, mode: member.mode)
             let policy = profile["kill_switch_policy"] as? String ?? (profile["kill_switch"] as? Bool == true ? "on-connect" : "off")
             guard ["off", "on-connect", "always"].contains(policy) else { throw Self.issue() }
             protect = protect || policy != "off" || (profile["kill_switch"] as? Bool == true)

@@ -20,6 +20,7 @@ type connectionProfilePreferencesWire connectionProfilePreferences
 var connectionProfilePreferenceKeys = map[string]struct{}{
 	"home_lan_access": {}, "kill_switch_policy": {}, "ipv6_mode": {},
 	"home_lan_cidrs": {}, "startup_mode": {}, "auto_connect": {},
+	"auto_require_pq": {}, "dns_parallel": {}, "dns_upstreams": {}, "split_tunnel_mode": {}, "split_tunnel_apps": {},
 	"auto_require_encrypted": {}, "auto_require_obfuscation": {},
 	"base_tunnel": {}, "base_fallback": {}, "start_layer": {}, "mtu_policy": {}, "manual_mtu": {},
 	"daita_enabled": {}, "daita_rate_kbps": {}, "jumbo_tun": {}, "socks_enabled": {},
@@ -42,7 +43,7 @@ func (p *connectionProfilePreferences) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("connection profile preferences contain unsupported field %q", key)
 		}
 	}
-	for _, key := range []string{"home_lan_cidrs", "startup_mode", "auto_connect", "home_dns_captured", "multihop_entry_mode", "daita_rate_kbps", "multihop_nodes", "multihop_execution"} {
+	for _, key := range []string{"auto_require_pq", "dns_parallel", "dns_upstreams", "split_tunnel_mode", "split_tunnel_apps", "home_lan_cidrs", "startup_mode", "auto_connect", "home_dns_captured", "multihop_entry_mode", "daita_rate_kbps", "multihop_nodes", "multihop_execution"} {
 		if value, ok := raw[key]; ok && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return errors.New("saved connection policy cannot be null")
 		}
@@ -90,6 +91,7 @@ func (p *connectionProfilePreferences) UnmarshalJSON(data []byte) error {
 		MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU,
 		DAITAEnabled: p.DAITAEnabled, JumboTUN: p.JumboTUN, SocksEnabled: p.SocksEnabled,
 	}
+	p.savedConnectionOptions.restore(&seed)
 	if p.DAITARateKbps != nil {
 		seed.DAITARateKbps = *p.DAITARateKbps
 	}

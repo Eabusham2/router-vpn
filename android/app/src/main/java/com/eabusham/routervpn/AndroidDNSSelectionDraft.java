@@ -63,6 +63,7 @@ final class AndroidDNSSelectionDraft {
         boolean tor=AndroidTorProfile.isTor(draft.protocol);JSONObject policy=new JSONObject((tor?draft.torPolicy:draft.policy).toString());
         for(String key:new String[]{"dns_protocol","dns_host","dns_port","dns_server_name","dns_path","dns_bootstrap"})policy.remove(key);
         String protocol=tor?("tls".equals(transport)?"dot":"https".equals(transport)?"doh":transport):transport;
+        policy.remove("dns_parallel");
         policy.put("dns_mode","custom").put("dns_protocol",protocol).put("dns_host",selected.getString("address")).put("dns_port",selected.getInt("port"));
         if(!"tcp".equals(transport))policy.put("dns_server_name",selected.getString("server_name"));
         if("https".equals(transport))policy.put("dns_path",selected.getString("path"));

@@ -163,6 +163,9 @@ enum IOSRuntimeSelector {
     }
 
     static func validateImportedFinal(bundle: ClientBundle, mode: String) throws {
+        if IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.autoRequirePQ == true && !RouterProfile.hasPQ(mode) {
+            throw IOSRuntimeSelectionError.unsupportedMode("The imported entry's final node requires post-quantum key exchange.")
+        }
         guard let paired = IOSDNSRuntimePolicy.selectedProfile(in: bundle), paired.normalizedNodeKind == "router-vpn",
               var profile = try JSONSerialization.jsonObject(with: JSONEncoder().encode(paired)) as? [String: Any] else {
             throw IOSImportedEntryMultihop.issue()
@@ -223,6 +226,9 @@ enum IOSRuntimeSelector {
 
     private static func selectRawCore(bundle: ClientBundle, rawProfileID: String, logicalModeID: String) throws -> IOSRuntimeSelection {
         guard isSafe(rawProfileID, pattern: rawProfilePattern) else { throw IOSRuntimeSelectionError.invalidProfileName(rawProfileID) }
+        if IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.autoRequirePQ == true && !RouterProfile.hasPQ(rawProfileID) {
+            throw IOSRuntimeSelectionError.unsupportedMode("The selected node requires post-quantum key exchange.")
+        }
         try validateStartLayer(bundle: bundle, rawProfileID: rawProfileID)
         if IOSNativeMAXProfile.modeIDs.contains(rawProfileID) {
             guard let encoded = bundle.profiles[rawProfileID] else { throw IOSRuntimeSelectionError.unsupportedMode("Complete MAX assets are missing.") }

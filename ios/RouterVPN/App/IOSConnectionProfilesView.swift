@@ -31,6 +31,11 @@ private struct IOSConnectionSafePreferences: Codable, Hashable {
     var startLayer: String
     var autoRequireEncrypted: Bool
     var autoRequireObfuscation: Bool
+    var autoRequirePQ: Bool? = nil
+    var splitTunnelMode: String? = nil
+    var splitTunnelApps: [String]? = nil
+    var dnsUpstreams: [IOSDNSUpstream]? = nil
+    var dnsParallel: Bool? = nil
     var mtuPolicy: String
     var manualMTU: Int
     var daitaEnabled: Bool = false
@@ -58,6 +63,7 @@ private struct IOSConnectionSafePreferences: Codable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case homeLANAccess, homeLANCIDRs, killSwitch, killSwitchPolicy, ipv6Mode, baseTunnel, baseFallback, startLayer
+        case autoRequirePQ, splitTunnelMode, splitTunnelApps, dnsUpstreams, dnsParallel
         case autoRequireEncrypted, autoRequireObfuscation, mtuPolicy, manualMTU, startupMode, autoConnect, daitaEnabled, daitaRateKbps, jumboTUN
         case dnsMode, dnsProtocol, dnsHost, dnsPort, dnsServerName, dnsPath, dnsBootstrap, homeDNSCaptured
         case multihopEnabled, multihopEntryMode, multihopEntryID, multihopExitID, multihopExitMode, multihopExecution, multihopNodes
@@ -75,6 +81,11 @@ private extension IOSConnectionSafePreferences {
         baseTunnel = try c.decodeIfPresent(String.self, forKey: .baseTunnel) ?? "auto"
         baseFallback = try c.decodeIfPresent(Bool.self, forKey: .baseFallback) ?? false
         startLayer = try c.decodeIfPresent(String.self, forKey: .startLayer) ?? "off"
+        autoRequirePQ = try c.decodeIfPresent(Bool.self, forKey: .autoRequirePQ)
+        splitTunnelMode = try c.decodeIfPresent(String.self, forKey: .splitTunnelMode)
+        splitTunnelApps = try c.decodeIfPresent([String].self, forKey: .splitTunnelApps)
+        dnsUpstreams = try c.decodeIfPresent([IOSDNSUpstream].self, forKey: .dnsUpstreams)
+        dnsParallel = try c.decodeIfPresent(Bool.self, forKey: .dnsParallel)
         autoRequireEncrypted = try c.decodeIfPresent(Bool.self, forKey: .autoRequireEncrypted) ?? false
         autoRequireObfuscation = try c.decodeIfPresent(Bool.self, forKey: .autoRequireObfuscation) ?? false
         mtuPolicy = try c.decodeIfPresent(String.self, forKey: .mtuPolicy) ?? "auto"
@@ -142,6 +153,10 @@ private struct IOSConnectionProfileRecord: Identifiable, Codable, Hashable {
 
     var autoRequirementsSummary: String {
         guard let preferences else { return "AUTO n/a" }
+        if preferences.autoRequirePQ == true {
+            return (["Post-quantum"] + (preferences.autoRequireEncrypted ? ["encrypted AUTO"] : []) +
+                (preferences.autoRequireObfuscation ? ["obfuscated AUTO"] : [])).joined(separator: " · ")
+        }
         if preferences.autoRequireEncrypted && preferences.autoRequireObfuscation { return "AUTO Encrypted+Obfuscation" }
         if preferences.autoRequireEncrypted { return "AUTO Encrypted" }
         if preferences.autoRequireObfuscation { return "AUTO Obfuscation" }
@@ -279,6 +294,9 @@ private enum IOSConnectionProfileStore {
                 startLayer: startLayer.isEmpty ? "off" : startLayer,
                 autoRequireEncrypted: selected.autoRequireEncrypted ?? false,
                 autoRequireObfuscation: selected.autoRequireObfuscation ?? false,
+                autoRequirePQ: selected.autoRequirePQ ?? false,
+                splitTunnelMode: selected.splitTunnelMode ?? "off", splitTunnelApps: selected.splitTunnelApps ?? [],
+                dnsUpstreams: selected.dnsUpstreams ?? [], dnsParallel: selected.dnsParallel ?? false,
                 mtuPolicy: (selected.mtuPolicy ?? "auto").lowercased(),
                 manualMTU: selected.manualMTU ?? 0,
                 daitaEnabled: selected.daitaEnabled ?? false,
@@ -541,6 +559,9 @@ private enum IOSConnectionProfileStore {
         profile.startLayer = prefs.startLayer
         profile.autoRequireEncrypted = prefs.autoRequireEncrypted
         profile.autoRequireObfuscation = prefs.autoRequireObfuscation
+        if let pq = prefs.autoRequirePQ { profile.autoRequirePQ = pq }
+        if let split = prefs.splitTunnelMode { profile.splitTunnelMode = split; profile.splitTunnelApps = prefs.splitTunnelApps }
+        if let upstreams = prefs.dnsUpstreams { profile.dnsUpstreams = upstreams; profile.dnsParallel = prefs.dnsParallel }
         profile.mtuPolicy = prefs.mtuPolicy
         profile.manualMTU = prefs.manualMTU
         profile.daitaEnabled = prefs.daitaEnabled
@@ -758,6 +779,14 @@ private enum IOSConnectionProfileStore {
         let invalidDNSScalar: (Unicode.Scalar) -> Bool = { $0.value < 0x21 || $0.value == 0x7f }
         guard !p.dnsHost.unicodeScalars.contains(where: invalidDNSScalar), !p.dnsServerName.unicodeScalars.contains(where: invalidDNSScalar) else {
             throw issue("Connection profile DNS host/server name contains invalid characters.")
+        }
+        try IOSDNSUpstream.validate(p.dnsUpstreams ?? [], parallel: p.dnsParallel == true)
+        if p.dnsParallel == true, let first = p.dnsUpstreams?.first {
+            guard !external, p.dnsMode == "custom", p.dnsProtocol == first.transport, p.dnsHost == first.host,
+                  p.dnsPort == first.port, p.dnsServerName == (first.serverName ?? ""), p.dnsPath == (first.path ?? "") else {
+                throw issue("Saved parallel DNS does not match its primary resolver.")
+            }
+            return p
         }
         if external {
             guard ["", "udp", "tcp", "tls", "https", "h3", "dot", "doh", "doh3"].contains(p.dnsProtocol),

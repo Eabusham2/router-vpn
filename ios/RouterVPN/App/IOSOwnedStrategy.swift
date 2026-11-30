@@ -170,6 +170,7 @@ import Libbox
             }
             guard managers.count <= 1 else { throw IOSStrategyWire.failure("Multiple Router VPN managers make strategy ownership ambiguous.") }
             let manager = managers.first ?? NETunnelProviderManager()
+            try IOSManagedAppRouting.requireAppLaunch(profile: profile, manager: manager)
             try requireIOSStrategyPreparation(generation, source: source, manager: manager, disconnected: false)
             let configuration: [String: Any]
             let data: Data, catalog: [IOSStrategyCandidate]

@@ -179,6 +179,7 @@ final class AndroidProductParity {
                     ?AndroidNativeProfilePolicy.rescueDNS(profile):AndroidNativeProfilePolicy.rescuePreset;
             rescue.apply(profile);
         }else profile.put("dns_mode",mode);
+        profile.remove("dns_parallel");
     }
 
     private static void applyDNS(AndroidNodeStore store,AndroidNodeStore.SelectionSnapshot source,JSONObject bundle,String mode,String protocol,String host,int port,String serverName,String path)throws Exception{
@@ -201,7 +202,7 @@ final class AndroidProductParity {
             serverName = AndroidDNSResolverCatalog.tlsServerName(host, serverName);
         }
         if(!path.isEmpty()&&!path.startsWith("/"))throw new IllegalArgumentException("DNS HTTPS path must start with /.");
-        profile.put("dns_mode",mode);profile.put("dns_protocol",protocol);profile.put("dns_host",host);profile.put("dns_port",port);profile.put("dns_server_name",serverName);profile.put("dns_path",path);
+        profile.remove("dns_parallel");profile.put("dns_mode",mode);profile.put("dns_protocol",protocol);profile.put("dns_host",host);profile.put("dns_port",port);profile.put("dns_server_name",serverName);profile.put("dns_path",path);
         store.applySettings(source,bundle.toString().getBytes(StandardCharsets.UTF_8));
     }
 

@@ -119,6 +119,33 @@ $ExitItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Exit Router VPN'
 [void]$Menu.Items.Add($EmergencyItem)
 [void]$Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 [void]$Menu.Items.Add($ExitItem)
+$StagedItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Verified update staged'
+$StagedItem.Enabled = $false
+$StagedItem.Visible = $false
+[void]$Menu.Items.Insert(0, $StagedItem)
+$UpdateReceipt = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'RouterVPN\updates\app-update-state.json'
+$script:LastUpdateNotice = ''
+$script:NextUpdateNotice = [DateTime]::MinValue
+function Show-StagedUpdateNotice {
+    if ([DateTime]::UtcNow -lt $script:NextUpdateNotice) { return }
+    $script:NextUpdateNotice = [DateTime]::UtcNow.AddSeconds(15)
+    try {
+        $record = Get-Item -LiteralPath $UpdateReceipt -ErrorAction Stop
+        if ($record.Length -gt 32768 -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        $state = [IO.File]::ReadAllText($record.FullName) | ConvertFrom-Json -ErrorAction Stop
+        $sha = [string]$state.available_sha
+        if ($state.install_pending -isnot [bool] -or -not $state.install_pending -or $sha -cnotmatch '^[0-9a-f]{40}$') {
+            $StagedItem.Visible = $false
+            return
+        }
+        $StagedItem.Text = 'Verified update staged · ' + $sha.Substring(0,12)
+        $StagedItem.Visible = $true
+        if ($sha -cne $script:LastUpdateNotice) {
+            $script:LastUpdateNotice = $sha
+            $Notify.ShowBalloonTip(6000, 'Router VPN update', $StagedItem.Text + '. Close Router VPN to install the staged package.', [System.Windows.Forms.ToolTipIcon]::Info)
+        }
+    } catch { $StagedItem.Visible = $false }
+}
 $Notify.ContextMenuStrip = $Menu
 $Notify.Visible = $true
 
@@ -140,6 +167,7 @@ $ExitItem.Add_Click({
 $Timer = New-Object System.Windows.Forms.Timer
 $Timer.Interval = 500
 $Timer.Add_Tick({
+    Show-StagedUpdateNotice
     $p = Get-UiProcess
     if (-not $p) {
         [System.Windows.Forms.Application]::ExitThread()

@@ -5,6 +5,25 @@ private let macConnectionModeKey = "routervpn.unified.selected-mode.v1"
 private let macConnectionCustomPresetsKey = "routervpn.unified.custom-presets.v1"
 private let macConnectionMultihopEnabledKey = "routervpn.unified.multihop-enabled.v1"
 
+private struct MacDNSUpstream: Codable {
+    var protocolName: String
+    var host: String
+    var port: Int
+    var serverName: String?
+    var path: String?
+    enum CodingKeys: String, CodingKey {
+        case protocolName = "protocol", host, port, serverName = "server_name", path
+    }
+    var line: String { [protocolName, host, String(port), serverName, path].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
+    static func parse(_ line: String) throws -> Self {
+        let fields = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard (3...5).contains(fields.count), let port = Int(fields[2]) else {
+            throw MacProfileDeviceSettings.issue("Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.")
+        }
+        return Self(protocolName: fields[0], host: fields[1], port: port, serverName: fields.count > 3 ? fields[3] : nil, path: fields.count > 4 ? fields[4] : nil)
+    }
+}
+
 private struct RouterVPNProfileSettingsPayloadV2: Codable {
     var profileID: String
     var profileToken: String
@@ -15,6 +34,11 @@ private struct RouterVPNProfileSettingsPayloadV2: Codable {
     var autoConnect: Bool
     var autoRequireEncrypted: Bool
     var autoRequireObfuscation: Bool
+    var autoRequirePQ: Bool?
+    var dnsParallel: Bool?
+    var dnsUpstreams: [MacDNSUpstream]?
+    var splitMode: String?
+    var splitApps: [String]?
     var baseTunnel: String
     var baseFallback: Bool
     var startLayer: String
@@ -42,6 +66,8 @@ private struct RouterVPNProfileSettingsPayloadV2: Codable {
         case autoConnect = "auto_connect"
         case autoRequireEncrypted = "auto_require_encrypted"
         case autoRequireObfuscation = "auto_require_obfuscation"
+        case autoRequirePQ = "auto_require_pq", dnsParallel = "dns_parallel", dnsUpstreams = "dns_upstreams"
+        case splitMode = "split_tunnel_mode", splitApps = "split_tunnel_apps"
         case baseTunnel = "base_tunnel"
         case baseFallback = "base_fallback"
         case startLayer = "start_layer"
@@ -375,6 +401,9 @@ extension ProductWindowController {
             // cannot turn an external edit into the Router-only settings path.
             let data: Data? = displayedNodeKind == "router-vpn" ? (try? self.api.request("/api/profile/settings", timeout: 5)) : nil
             let decoded = data.flatMap { try? JSONDecoder().decode(RouterVPNProfileSettingsPayloadV2.self, from: $0) }
+            let capabilities = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            let supportsDNS = capabilities?["dns_parallel_supported"] as? Bool == true
+            let supportsSplit = capabilities?["split_tunnel_supported"] as? Bool == true
             let supportsNodeSettings = !displayedProfileID.isEmpty && decoded?.profileID == displayedProfileID &&
                 MacProfileDeviceSettings.validToken(decoded?.profileToken ?? "")
             let deviceData: Data? = displayedNodeKind == "external" ? (try? self.api.request("/api/profile/device", timeout: 5)) : nil
@@ -461,6 +490,27 @@ extension ProductWindowController {
                 let fallback = check("Allow compatible WG / AWG base fallback", value: settings.baseFallback)
                 let autoEncrypted = check("Require encrypted AUTO candidates", value: settings.autoRequireEncrypted)
                 let autoObfuscated = check("Require obfuscation for AUTO candidates", value: settings.autoRequireObfuscation)
+                let pq = check("Require quantum resistance", value: settings.autoRequirePQ == true)
+                let parallel = check("Query multiple DNS upstreams in parallel", value: settings.dnsParallel == true)
+                func listEditor(_ title: String, rows: [String], editable: Bool) -> NSTextView {
+                    let heading = NSTextField(wrappingLabelWithString: title); form.addArrangedSubview(heading)
+                    let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+                    let text = NSTextView(frame: .zero); text.isRichText = false; text.isAutomaticQuoteSubstitutionEnabled = false
+                    text.isEditable = editable && supportsNodeSettings && !settingsMutationBusy; text.string = rows.joined(separator: "\n")
+                    text.isVerticallyResizable = true; text.autoresizingMask = [.width]
+                    scroll.documentView = text; form.addArrangedSubview(scroll)
+                    scroll.widthAnchor.constraint(equalToConstant: 545).isActive = true
+                    scroll.heightAnchor.constraint(equalToConstant: 58).isActive = true
+                    return text
+                }
+                let resolvers = listEditor("One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query", rows: (settings.dnsUpstreams ?? []).map(\.line), editable: supportsDNS)
+                let split = popup("Per-app split tunneling", values: [("Off", "off"), ("Only these apps use VPN", "include"), ("These apps bypass VPN", "exclude")], selected: settings.splitMode ?? "off")
+                let apps = listEditor("One executable path or name per line", rows: settings.splitApps ?? [], editable: supportsSplit)
+                parallel.isEnabled = supportsNodeSettings && !settingsMutationBusy && (supportsDNS || settings.dnsParallel == true)
+                split.isEnabled = supportsNodeSettings && !settingsMutationBusy && (supportsSplit || settings.splitMode.map { $0 != "off" } == true)
+                for key in ["dns_parallel_reason", "split_tunnel_reason"] {
+                    if let reason = capabilities?[key] as? String, !reason.isEmpty { form.addArrangedSubview(NSTextField(wrappingLabelWithString: reason)) }
+                }
                 let autoNote = NSTextField(wrappingLabelWithString: "Both AUTO requirements are Off by default. When enabled, candidates are filtered before connection attempts; SMART simplification cannot drop below the requirement.")
                 autoNote.textColor = .secondaryLabelColor; autoNote.font = .systemFont(ofSize: 11); form.addArrangedSubview(autoNote)
                 let startLayer = popup("Start layer", values: [("Off — default","off"),("AES-256-GCM — authenticated","aes-256-gcm"),("AES-256-GCM + XOR whitening","aes-256-gcm+xor-whitening")], selected: settings.startLayer)
@@ -495,7 +545,7 @@ extension ProductWindowController {
 
                 let connectionProfiles = MacConnectionProfileControls(api: self.api, owner: self)
                 form.addArrangedSubview(connectionProfiles.root)
-                let routerPreferenceViews: [NSControl] = [base, fallback, autoEncrypted, autoObfuscated, startLayer, daita, socks, forwarding]
+                let routerPreferenceViews: [NSControl] = [base, fallback, autoEncrypted, autoObfuscated, pq, startLayer, daita, socks, forwarding]
                 routerPreferenceViews.forEach { $0.isEnabled = supportsNodeSettings && !settingsMutationBusy }
                 if torCoverKnown { daita.isEnabled = supportsDeviceSettings && capturedDevice?.torCoverSupported == true && !settingsMutationBusy }
                 torCoverRate.isEnabled = torCoverKnown && daita.isEnabled
@@ -509,7 +559,10 @@ extension ProductWindowController {
                     startupEditable: supportsStartupSettings && !settingsMutationBusy)
                 if supportsStartupSettings && settingsMutationBusy { alert.buttons.first?.isEnabled = false }
 
-                alert.accessoryView = form
+                let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 580, height: min(570, (NSScreen.main?.visibleFrame.height ?? 800) * 0.62)))
+                scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+                form.frame.size = NSSize(width: 560, height: max(800, form.fittingSize.height))
+                scroll.documentView = form; form.scroll(NSPoint(x: 0, y: form.frame.height)); alert.accessoryView = scroll
                 let response = withExtendedLifetime((connectionProfiles, policyControls)) { alert.runModal() }
                 if response == .alertFirstButtonReturn && supportsStartupSettings && !settingsMutationBusy {
                     guard (self.routerPopup.selectedItem?.representedObject as? String ?? "") == displayedProfileID else {
@@ -522,6 +575,14 @@ extension ProductWindowController {
                     settings.baseFallback = fallback.state == .on
                     settings.autoRequireEncrypted = autoEncrypted.state == .on
                     settings.autoRequireObfuscation = autoObfuscated.state == .on
+                    if supportsNodeSettings {
+                        settings.autoRequirePQ = pq.state == .on
+                        settings.dnsParallel = parallel.state == .on
+                        do { settings.dnsUpstreams = try resolvers.string.split(whereSeparator: \.isNewline).map { try MacDNSUpstream.parse(String($0)) } }
+                        catch { validationError = error.localizedDescription; return }
+                        settings.splitMode = split.selectedItem?.representedObject as? String ?? "off"
+                        settings.splitApps = apps.string.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    }
                     settings.startLayer = (startLayer.selectedItem?.representedObject as? String) ?? "off"
                     settings.mtuPolicy = (mtu.selectedItem?.representedObject as? String) ?? "auto"
                     let manualValue = Int(manual.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0

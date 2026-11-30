@@ -113,6 +113,12 @@ func externalRuntimePolicy(profile common.RouterProfile) (common.RouterProfile, 
 	if err := common.NormalizeRouterProfile(&policy); err != nil {
 		return common.RouterProfile{}, err
 	}
+	if err := desktopRequiredTransport(policy, "external"); err != nil {
+		return common.RouterProfile{}, err
+	}
+	if policy.DNSParallel {
+		return common.RouterProfile{}, errors.New("parallel DNS requires a single paired native Router VPN node")
+	}
 	if policy.NodeKind != "external" {
 		return common.RouterProfile{}, errors.New("selected profile is not an external node")
 	}

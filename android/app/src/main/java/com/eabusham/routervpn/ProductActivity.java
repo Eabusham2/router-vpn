@@ -56,8 +56,15 @@ public final class ProductActivity extends Activity {
     private TextView sheetHandle,nodeButton,statusView,modeHint,dnsHint,multihopHint,liveLatency,autoRequirementsHint;
     private Button connectButton,fastestButton,performanceButton,forwardButton,hopsButton;
     private static final String CREATE_CUSTOM_ACTION="action:create-custom";
-    private static final String[] DNS_MODES={"home","fastest","custom","dot","doh","doh3","rescue"};
+    private static final String[] DNS_MODES={"home","fastest","custom","dot","doh","doh3","rescue","parallel"};
     private int displayedDnsIndex=-1;
+    private TextView updateNotice;
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener updateListener=(preferences,key)->{
+        if("available_sha".equals(key)||"verified_at_ms".equals(key))runOnUiThread(this::refreshUpdateNotice);
+    };
+    private void refreshUpdateNotice(){
+        if(updateNotice!=null)updateNotice.setVisibility(RouterVpnUpdateProvider.availableUpdate(this)==null?View.GONE:View.VISIBLE);
+    }
     private CheckBox killSwitch,multihopToggle; private Spinner modeSpinner,dnsSpinner; private List<ModeChoice> modeChoices=new ArrayList<>();
     private float sheetTouchY; private boolean sheetExpanded,telemetryBusy,forwardingBusy; private long lastTelemetryAt;
     private String pendingProbeEntryId=""; private ArrayList<String> pendingProbeCandidateIds=new ArrayList<>();
@@ -599,8 +606,8 @@ public final class ProductActivity extends Activity {
     private static final class CustomPreset { String name; List<String> layers; CustomPreset(String name,List<String>layers){this.name=name;this.layers=layers;} }
 
     @Override protected void onCreate(Bundle state){super.onCreate(state);nodeStore=new AndroidNodeStore(this);exitStore=new AndroidStandardExitStore(this);catalog=new AndroidUnifiedNodeCatalog(nodeStore,exitStore);connection=new AndroidUnifiedConnectionController(this,nodeStore);telemetry=new AndroidTelemetry(this,nodeStore);externalTelemetry=new AndroidExternalLiveTelemetry(this,AndroidRuntimeRegistry.get(this).standardExit);forwardingMaster=new AndroidForwardingMaster(this,nodeStore);viaEntryProbe=new AndroidViaEntryLatencyProbe(this,AndroidRuntimeRegistry.get(this),telemetry);if(state!=null){importDecision=state.getString(STATE_IMPORT_DECISION,"");pendingProbeEntryId=state.getString(STATE_PROBE_ENTRY,"");ArrayList<String> ids=state.getStringArrayList(STATE_PROBE_CANDIDATES);if(ids!=null)pendingProbeCandidateIds=ids;}setContentView(buildUi());refreshAll();if(state!=null&&!AndroidExternalNodeComparison.hasActiveOperation())connection.restorePending(state,callback());applyStartupPolicy(state!=null);AndroidProductOnboarding.showIfNeeded(this);try{connectionQualification=ConnectionQualification.arm(this);}catch(Exception unavailable){android.util.Log.e("RouterVPN-Connect","Actual connection qualification prerequisites failed.");}}
-    @Override protected void onResume(){super.onResume();resumed=true;if(connection!=null)connection.resumePending();resumeCandidatePreparation();telemetryHandler.removeCallbacks(telemetryTick);telemetryHandler.post(telemetryTick);refreshAll();if(viaEntryProbe!=null&&viaEntryProbe.isBusy()&&!pendingProbeEntryId.isEmpty())statusView.setText("Measuring live via-entry multihop candidate RTT…");}
-    @Override protected void onPause(){fastestCatalogTicket++;fastestCatalogKey="";if(orderedPicker!=null)orderedPicker.pause();closeOrderedLatency();closeRoutedHopMeasurement();closeCandidateMeasurement();detachCandidatePreparation();resumed=false;telemetryGeneration++;telemetryHandler.removeCallbacks(telemetryTick);if(externalTelemetry!=null)externalTelemetry.cancel();clearCurrentTelemetry();if(telemetry!=null){telemetry.cancelCurrent();telemetry.cancelFastest();}if(currentSpeedDialog!=null){currentSpeedDialog.dismiss();currentSpeedDialog=null;}if(externalBenchmarkDialog!=null){externalBenchmarkDialog.close();externalBenchmarkDialog=null;}super.onPause();}
+    @Override protected void onResume(){super.onResume();getSharedPreferences("router_vpn_updates",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(updateListener);resumed=true;if(connection!=null)connection.resumePending();resumeCandidatePreparation();telemetryHandler.removeCallbacks(telemetryTick);telemetryHandler.post(telemetryTick);refreshAll();if(viaEntryProbe!=null&&viaEntryProbe.isBusy()&&!pendingProbeEntryId.isEmpty())statusView.setText("Measuring live via-entry multihop candidate RTT…");}
+    @Override protected void onPause(){getSharedPreferences("router_vpn_updates",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(updateListener);fastestCatalogTicket++;fastestCatalogKey="";if(orderedPicker!=null)orderedPicker.pause();closeOrderedLatency();closeRoutedHopMeasurement();closeCandidateMeasurement();detachCandidatePreparation();resumed=false;telemetryGeneration++;telemetryHandler.removeCallbacks(telemetryTick);if(externalTelemetry!=null)externalTelemetry.cancel();clearCurrentTelemetry();if(telemetry!=null){telemetry.cancelCurrent();telemetry.cancelFastest();}if(currentSpeedDialog!=null){currentSpeedDialog.dismiss();currentSpeedDialog=null;}if(externalBenchmarkDialog!=null){externalBenchmarkDialog.close();externalBenchmarkDialog=null;}super.onPause();}
     @Override protected void onSaveInstanceState(Bundle out){if(!importDecision.isEmpty())out.putString(STATE_IMPORT_DECISION,importDecision);if(connection!=null)connection.savePending(out);if(viaEntryProbe==null||!viaEntryProbe.isBusy()){if(!pendingProbeEntryId.isEmpty())out.putString(STATE_PROBE_ENTRY,pendingProbeEntryId);if(!pendingProbeCandidateIds.isEmpty())out.putStringArrayList(STATE_PROBE_CANDIDATES,new ArrayList<>(pendingProbeCandidateIds));}super.onSaveInstanceState(out);}
     @Override protected void onDestroy(){if(connectionQualification!=null&&connectionQualification.completed==null)connectionQualification.destroyed();closeOrderedPicker();if(liveRouteDialog!=null)liveRouteDialog.dismiss();closeOrderedLatency();closeRoutedHopMeasurement();closeCandidateMeasurement();detachCandidatePreparation();importGeneration++;telemetryGeneration++;telemetryHandler.removeCallbacks(telemetryTick);if(externalTelemetry!=null)externalTelemetry.cancel();if(telemetry!=null)telemetry.close();if(fastestProgressDialog!=null){fastestProgressDialog.dismiss();fastestProgressDialog=null;}if(externalBenchmarkDialog!=null){externalBenchmarkDialog.close();externalBenchmarkDialog=null;}viaEntryGeneration++;if(viaEntryProbe!=null)viaEntryProbe.cancel();if(viaEntryDialog!=null){viaEntryDialog.dismiss();viaEntryDialog=null;}if(externalComparisonDialog!=null){externalComparisonDialog.close();externalComparisonDialog=null;}if(isFinishing())AndroidStartupPolicy.cancelPending();if(connection!=null)connection.close();super.onDestroy();}
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){if(AndroidOrderedCandidatePicker.isPermissionRequest(requestCode)){if(orderedPicker!=null)orderedPicker.permission(requestCode,resultCode==RESULT_OK);return;}if(requestCode==IMPORT_ROUTER_BUNDLE){receiveRouterBundle(resultCode,data);return;}if(requestCode==PREPARE_VIA_ENTRY_RTT){if(resultCode==RESULT_OK)runPendingViaEntryProbe();else{AndroidNodeStore.Node entry=quietNode(pendingProbeEntryId);List<AndroidNodeStore.Node> exits=quietNodes(pendingProbeCandidateIds);clearPendingProbe();try{showViaEntryExitPicker(viaEntryProbe.unmeasured(entry,exits),new IllegalStateException("Android VPN permission was not granted; via-entry RTT is unavailable."));}catch(Exception error){toast(safe(error));}}return;}if(connection!=null&&connection.onActivityResult(requestCode,resultCode)){refreshConnectionLater();return;}super.onActivityResult(requestCode,resultCode,data);}
@@ -670,9 +677,9 @@ public final class ProductActivity extends Activity {
         liveLatency=text("-- ms",11,true);liveLatency.setTextColor(Color.rgb(173,190,214));liveLatency.setGravity(Gravity.CENTER);
         liveLatency.setPadding(dp(6),0,dp(6),0);liveLatency.setContentDescription("Current path response; tap for measurement details");
         liveLatency.setOnClickListener(v->showLiveTelemetry());primaryAction.addView(liveLatency);
-        fastestButton=smallButton("Fastest ▾");fastestButton.setVisibility(View.GONE);fastestButton.setSingleLine(false);
+        fastestButton=smallButton("Fastest");fastestButton.setVisibility(View.GONE);fastestButton.setSingleLine(false);
         fastestButton.setContentDescription("Compare Router nodes by direct TCP, or compare external paths using 50 routed HTTPS responses.");
-        fastestButton.setOnClickListener(v->showFastConnectMenu());
+        fastestButton.setOnClickListener(v->{if(isExternalSelected())showExternalComparison(true);else runRouterNodeComparison(true);});
         connectRow.addView(fastestButton);
         forwardButton=smallButton("Forward");forwardButton.setContentDescription("Server port-forwarding master");forwardButton.setSingleLine(false);
         forwardButton.setOnClickListener(v->showForwarding());
@@ -686,9 +693,12 @@ public final class ProductActivity extends Activity {
         multiRow.addView(multihopToggle);multihopHint=text("Off",11,false);multihopHint.setTextColor(Color.rgb(173,190,214));multiRow.addView(multihopHint,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));hopsButton=smallButton("Edit hops");hopsButton.setOnClickListener(v->{if(connection.isConnected())showLiveRoute();else configureMultihop();});multiRow.addView(hopsButton);sheet.addView(multiRow,margins(0,dp(8),0,0));
         multihopTotal=text("",12,true);multihopTotal.setOnClickListener(v->showLiveRoute());sheet.addView(multihopTotal);
 
+        updateNotice=text("Router VPN update available • View",13,true);
+        updateNotice.setOnClickListener(v->AndroidUpdateDialog.show(this));sheet.addView(updateNotice);
+        updateNotice.setVisibility(View.GONE);
         LinearLayout settingsRow=controlRow("Settings");Button settings=smallButton("Open settings");settings.setOnClickListener(v->showSettings());settingsRow.addView(settings);Button connectionProfiles=smallButton("Profiles");connectionProfiles.setContentDescription("Add, load, update or delete a whole non-secret connection profile");connectionProfiles.setOnClickListener(v->showConnectionProfiles());settingsRow.addView(connectionProfiles);performanceButton=smallButton("Performance");performanceButton.setOnClickListener(v->showPerformance());settingsRow.addView(performanceButton);Button mtu=smallButton("MTU");mtu.setOnClickListener(v->showMtuHelp());settingsRow.addView(mtu);sheet.addView(settingsRow,margins(0,dp(7),0,0));autoRequirementsHint=text("AUTO requirements: Off",11,false);autoRequirementsHint.setTextColor(Color.rgb(145,160,184));autoRequirementsHint.setPadding(dp(72),0,0,0);sheet.addView(autoRequirementsHint);
         LinearLayout modeRow=controlRow("Mode");modeSpinner=homeSpinner();modeRow.addView(modeSpinner,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));Button modeDetails=smallButton("Presets");modeDetails.setOnClickListener(v->showCustomPresetManager());modeRow.addView(modeDetails);sheet.addView(modeRow,margins(0,dp(7),0,0));modeHint=text("SMART AUTO is the default.",11,false);modeHint.setTextColor(Color.rgb(145,160,184));sheet.addView(modeHint);
-        LinearLayout dnsRow=controlRow("DNS");dnsSpinner=homeSpinner();dnsSpinner.setAdapter(homeChoices(dnsSpinner,java.util.Arrays.asList("Home AdGuard","Fastest measured","Custom","DoT","DoH","DoH3","Rescue")));dnsRow.addView(dnsSpinner,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));Button dnsDetails=smallButton("Details");dnsDetails.setOnClickListener(v->{if(!openSelectedExternal(false))AndroidProductParity.showDNS(this,nodeStore,null,this::refreshDnsSelection);});dnsRow.addView(dnsDetails);sheet.addView(dnsRow,margins(0,dp(7),0,0));dnsHint=text("DNS changes the next tunnel resolver path; Connected still requires runtime DNS/path proof.",11,false);dnsHint.setTextColor(Color.rgb(145,160,184));sheet.addView(dnsHint);dnsSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+        LinearLayout dnsRow=controlRow("DNS");dnsSpinner=homeSpinner();dnsSpinner.setAdapter(homeChoices(dnsSpinner,java.util.Arrays.asList("Home AdGuard","Fastest measured","Custom","DoT","DoH","DoH3","Rescue","Parallel resolvers")));dnsRow.addView(dnsSpinner,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));Button dnsDetails=smallButton("Details");dnsDetails.setOnClickListener(v->{if(!openSelectedExternal(false))AndroidProductParity.showDNS(this,nodeStore,null,this::refreshDnsSelection);});dnsRow.addView(dnsDetails);sheet.addView(dnsRow,margins(0,dp(7),0,0));dnsHint=text("DNS changes the next tunnel resolver path; Connected still requires runtime DNS/path proof.",11,false);dnsHint.setTextColor(Color.rgb(145,160,184));sheet.addView(dnsHint);dnsSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(android.widget.AdapterView<?> parent){}
             public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){selectHomeDns(position);}
         });
@@ -697,7 +707,7 @@ public final class ProductActivity extends Activity {
     }
 
     private void applySheetWeight(){sheetHandle.setContentDescription(sheetExpanded?"Collapse connection controls":"Expand connection controls");((View)sheetScroll.getParent()).requestLayout();}
-    private void refreshAll(){requestOrderedPresentation();refreshNodes();refreshFastestAvailability();refreshModeChoices();refreshConnectionState();refreshSettingsState();refreshDnsSelection();refreshMultihopSummary();refreshTelemetry(false);refreshLiveRoute();refreshForwardingState();}
+    private void refreshAll(){refreshUpdateNotice();requestOrderedPresentation();refreshNodes();refreshFastestAvailability();refreshModeChoices();refreshConnectionState();refreshSettingsState();refreshDnsSelection();refreshMultihopSummary();refreshTelemetry(false);refreshLiveRoute();refreshForwardingState();}
     private boolean orderedPathEnabled(){AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(this);return home.connected&&"node-chain".equals(home.logicalMode)||AndroidOrderedPathPresentation.configured(this);}
     private AndroidOrderedPathPresentation currentOrderedPresentation(){return orderedPresentation!=null&&orderedPresentation.current(this)?orderedPresentation:null;}
     private void requestOrderedPresentation(){
@@ -772,17 +782,12 @@ public final class ProductActivity extends Activity {
 
     private void showConnectionDetails(){String truth=AndroidHomeSummary.format(this,nodeStore)+multihopExecutionSummary();new AlertDialog.Builder(this).setTitle("Connection details & proof").setMessage(truth+"\n\nConnected is not treated as a proved public exit until the current app-owned VPN network, frozen session node/path and current-session exit proof all agree.").setPositiveButton("Prove actual exit",(d,w)->{statusView.setText("Proving actual public VPN exit for this session…");AndroidHomeSummary.proveActualExit(this,nodeStore,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();}));}).setNeutralButton("Emergency disconnect",(d,w)->{statusView.setText("Emergency disconnect requested…");AndroidHomeSummary.emergencyDisconnect(this,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();refreshConnectionLater();}));}).setNegativeButton("Close",null).show();}
 
-    private void showFastConnectMenu(){
-        if(AndroidExternalNodeComparison.hasActiveOperation()||AndroidMTUMeasurementGate.held()||connection.isPermissionPending()||AndroidViaEntryLatencyProbe.hasActiveOperation()){toast("Finish or cancel the active measurement or permission request first.");return;}
-        new AlertDialog.Builder(this).setTitle("Fastest / compare nodes").setItems(new String[]{"Router nodes • 50 TCP responses","Compare external exits • 50 routed HTTPS","Compare and connect fastest external path"},(dialog,which)->{if(which==0)showRouterFastConnectMenu();else showExternalComparison(which==2);}).setNegativeButton("Close",null).show();
-    }
     private void showExternalComparison(boolean connectFastest){
         if(externalComparisonDialog!=null)externalComparisonDialog.close();
         externalComparisonDialog=new AndroidExternalComparisonDialog(this,nodeStore,exitStore,connection,this::refreshAll);
         externalComparisonDialog.show(connectFastest);
     }
 
-    private void showRouterFastConnectMenu(){runRouterNodeComparison(true);}
 
     private void runRouterNodeComparison(boolean chooseNode){
         if(mutationBusy()||fastestProgressDialog!=null){toast("Disconnect/finish the current VPN operation before changing the selected fastest node.");return;}
@@ -796,7 +801,7 @@ public final class ProductActivity extends Activity {
         progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{telemetry.cancelFastest();progress.setMessage("Cancelling; waiting for the captured sockets to drain…");progress.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);});
         telemetry.measureFastest((values,error)->runOnUiThread(()->{
             if(fastestProgressDialog!=progress||isFinishing()||isDestroyed())return;
-            fastestProgressDialog=null;progress.dismiss();fastestButton.setEnabled(true);fastestButton.setText("Fastest ▾");refreshNodes();
+            fastestProgressDialog=null;progress.dismiss();fastestButton.setEnabled(true);fastestButton.setText("Fastest");refreshNodes();
             if(error!=null){toast("Fastest-node test failed: "+safe(error));return;}
             if(values==null||values.isEmpty()){toast("No Router node completed all 50 TCP responses.");return;}
             if(!chooseNode){
@@ -804,14 +809,18 @@ public final class ProductActivity extends Activity {
                 catch(Exception stale){toast(safe(stale));}
                 return;
             }
-            String[]labels=new String[values.size()+1];
-            labels[0]="⚡ Fastest — "+values.get(0).name+String.format(Locale.US," • %.1f ms trimmed mean",values.get(0).trimmedMeanMs);
-            for(int i=0;i<values.size();i++)labels[i+1]=values.get(i).name+String.format(Locale.US," • %.1f ms trimmed mean",values.get(i).trimmedMeanMs);
-            choiceDialog("Select node","Each ranked node completed 50 TCP responses. Ranking uses the 10% trimmed mean, excluding five samples at each end. Selecting a Router target does not connect; use Connect when ready. Saved benchmark statistics are unchanged.").setItems(labels,(d,w)->{
-                if(mutationBusy()){toast("VPN state changed while Fastest was measuring; disconnect/finish before selecting another node.");return;}
-                AndroidTelemetry.Result pick=values.get(w==0?0:w-1);
-                try{synchronized(prefs()){pick.requireCurrent();nodeStore.select(pick.id);AndroidConnectionProfileStore.applySelection(prefs(),prefs().edit().putString(SELECTED_KIND,"router-vpn").putString(SELECTED_ID,pick.id));}refreshAll();toast("Selected "+pick.name+". Press Connect when ready.");}catch(Exception e){toast(safe(e));}
-            }).setNegativeButton("Cancel",(d,w)->telemetry.cancelFastest()).show();
+            AndroidTelemetry.Result winner=values.get(0);
+            try {
+                if(!resumed || mutationBusy())throw new IllegalStateException("The connection changed while measuring the fastest node.");
+                synchronized(prefs()) {
+                    winner.requireCurrent();
+                    nodeStore.select(winner.id);
+                    AndroidConnectionProfileStore.applySelection(prefs(),prefs().edit().putString(SELECTED_KIND,"router-vpn")
+                        .putString(SELECTED_ID,winner.id).putBoolean(MULTI_ON,false));
+                }
+                refreshAll();
+                connectOrDisconnect();
+            } catch(Exception changed){toast(safe(changed));}
         }));
     }
 
@@ -1168,6 +1177,15 @@ public final class ProductActivity extends Activity {
                     }
                 }
             }
+            if(mapOrder.isEmpty()) {
+                AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(this);
+                boolean proved=home.connected&&AndroidHomeStateStore.ownsPairFrame(this,home);
+                String node=home.activeExternalId.isEmpty()?home.activeNodeId:home.activeExternalId;
+                if(proved&&!node.isEmpty()){
+                    mapOrder.add((home.activeExternalId.isEmpty()?"router-vpn:":"external:")+node);
+                    live=true;frameOwner=()->AndroidHomeStateStore.ownsPairFrame(this,home);
+                } else if(!selectedId.isEmpty())mapOrder.add(selectedKind+":"+selectedId);
+            }
             List<RouterVpnNodeMapView.Marker> markers=new ArrayList<>();AndroidUnifiedNodeCatalog.Item chosen=null;
             for(AndroidUnifiedNodeCatalog.Item item:items) {
                 if(item.kind.equals(selectedKind)&&item.id.equals(selectedId))chosen=item;
@@ -1228,12 +1246,13 @@ public final class ProductActivity extends Activity {
         return AndroidNodeStore.publicationGeneration()+"/"+AndroidStandardExitStore.publicationGeneration()+"/"+AndroidConnectionSelection.digest(this,nodeStore);
     }
     private boolean hasFastestComparison(List<AndroidUnifiedNodeCatalog.Item> items) throws Exception {
+        boolean externalSelected=isExternalSelected();
         int routers=0,external=0;
         for(AndroidUnifiedNodeCatalog.Item item:items) {
-            if(item.isRouterVpn()){if(!item.endpoint.trim().isEmpty()&&++routers>=2)return true;}
+            if(item.isRouterVpn()){if(!externalSelected&&!item.endpoint.trim().isEmpty()&&++routers>=2)return true;}
             else external++;
         }
-        if(external<2)return false;
+        if(!externalSelected||external<2)return false;
         // A comparison uses one entry context and a single measurement type.
         // A Router TCP sample and an external HTTPS response cannot compete.
         AndroidConnectionProfileStore.ExternalSelection path=null;
@@ -1244,7 +1263,7 @@ public final class ProductActivity extends Activity {
             catch(Exception unavailable){}
             if(path!=null&&!path.direct())try{AndroidConnectionProfileStore.validateExternalGraph(exit,path.entry,path.ordinaryEntry,path.entryMode,path.execution);via++;}
             catch(Exception unavailable){}
-            if(direct>=2||via>=2)return true;
+            if(path!=null&&!path.direct()?via>=2:direct>=2)return true;
         }
         return false;
     }
@@ -1880,6 +1899,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         dnsSpinner.setSelection(displayedDnsIndex,false);
         if(mutationBusy()){toast("Disconnect/finish the current VPN operation before changing DNS.");return;}
         String mode=DNS_MODES[position];
+        if("parallel".equals(mode)){showSettings();return;}
         if("home".equals(mode)||"fastest".equals(mode)||"rescue".equals(mode))setQuickDns(mode);
         else AndroidProductParity.showDNS(this,nodeStore,mode,this::refreshDnsSelection);
     }
@@ -1903,7 +1923,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         refreshDnsSelection();
     }
 
-    private void refreshDnsSelection(){JSONObject p=activeRouterProfile();if(isExternalSelected()){try{AndroidStandardExitStore.Entry exit=exitStore.get(prefs().getString(SELECTED_ID,""));p=AndroidTorProfile.isTor(exit.protocol)?exit.torPolicy:exit.policy;if(p==null)p=new JSONObject();}catch(Exception invalid){dnsHint.setText("Saved external DNS unavailable; check Settings before connecting.");return;}dnsHint.setText("Saved external DNS; Details opens its complete policy. Connected requires the captured path and DNS proof.");}else dnsHint.setText("DNS changes the next tunnel resolver path; Connected still requires runtime DNS/path proof.");String mode=p==null?"home":p.optString("dns_mode","home").trim().toLowerCase(Locale.US);int index=0;for(int i=0;i<DNS_MODES.length;i++)if(DNS_MODES[i].equals(mode)){index=i;break;}displayedDnsIndex=index;dnsSpinner.setSelection(index,false);}
+    private void refreshDnsSelection(){JSONObject p=activeRouterProfile();if(isExternalSelected()){try{AndroidStandardExitStore.Entry exit=exitStore.get(prefs().getString(SELECTED_ID,""));p=AndroidTorProfile.isTor(exit.protocol)?exit.torPolicy:exit.policy;if(p==null)p=new JSONObject();}catch(Exception invalid){dnsHint.setText("Saved external DNS unavailable; check Settings before connecting.");return;}dnsHint.setText("Saved external DNS; Details opens its complete policy. Connected requires the captured path and DNS proof.");}else dnsHint.setText("DNS changes the next tunnel resolver path; Connected still requires runtime DNS/path proof.");String mode=p==null?"home":p.optBoolean("dns_parallel")?"parallel":p.optString("dns_mode","home").trim().toLowerCase(Locale.US);int index=0;for(int i=0;i<DNS_MODES.length;i++)if(DNS_MODES[i].equals(mode)){index=i;break;}displayedDnsIndex=index;dnsSpinner.setSelection(index,false);}
 
     private void showAddRouter(){
         if(mutationBusy()){toast("Disconnect/finish before adding or updating Router profiles.");return;}

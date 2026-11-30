@@ -10,46 +10,60 @@ import (
 )
 
 type profileSettingsRequest struct {
-	ProfileID              *string `json:"profile_id,omitempty"`
-	ProfileToken           *string `json:"profile_token,omitempty"`
-	HomeLANAccess          *bool   `json:"home_lan_access,omitempty"`
-	KillSwitchPolicy       *string `json:"kill_switch_policy,omitempty"`
-	IPv6Mode               *string `json:"ipv6_mode,omitempty"`
-	StartupMode            *string `json:"startup_mode,omitempty"`
-	AutoConnect            *bool   `json:"auto_connect,omitempty"`
-	AutoRequireEncrypted   *bool   `json:"auto_require_encrypted,omitempty"`
-	AutoRequireObfuscation *bool   `json:"auto_require_obfuscation,omitempty"`
-	BaseTunnel             *string `json:"base_tunnel,omitempty"`
-	BaseFallback           *bool   `json:"base_fallback,omitempty"`
-	StartLayer             *string `json:"start_layer,omitempty"`
-	MTUPolicy              *string `json:"mtu_policy,omitempty"`
-	ManualMTU              *int    `json:"manual_mtu,omitempty"`
-	DAITAEnabled           *bool   `json:"daita_enabled,omitempty"`
-	JumboTUN               *bool   `json:"jumbo_tun,omitempty"`
-	SocksEnabled           *bool   `json:"socks_enabled,omitempty"`
+	AutoRequirePQ          *bool                 `json:"auto_require_pq,omitempty"`
+	DNSParallel            *bool                 `json:"dns_parallel,omitempty"`
+	DNSUpstreams           *[]common.DNSUpstream `json:"dns_upstreams,omitempty"`
+	SplitTunnelMode        *string               `json:"split_tunnel_mode,omitempty"`
+	SplitTunnelApps        *[]string             `json:"split_tunnel_apps,omitempty"`
+	ProfileID              *string               `json:"profile_id,omitempty"`
+	ProfileToken           *string               `json:"profile_token,omitempty"`
+	HomeLANAccess          *bool                 `json:"home_lan_access,omitempty"`
+	KillSwitchPolicy       *string               `json:"kill_switch_policy,omitempty"`
+	IPv6Mode               *string               `json:"ipv6_mode,omitempty"`
+	StartupMode            *string               `json:"startup_mode,omitempty"`
+	AutoConnect            *bool                 `json:"auto_connect,omitempty"`
+	AutoRequireEncrypted   *bool                 `json:"auto_require_encrypted,omitempty"`
+	AutoRequireObfuscation *bool                 `json:"auto_require_obfuscation,omitempty"`
+	BaseTunnel             *string               `json:"base_tunnel,omitempty"`
+	BaseFallback           *bool                 `json:"base_fallback,omitempty"`
+	StartLayer             *string               `json:"start_layer,omitempty"`
+	MTUPolicy              *string               `json:"mtu_policy,omitempty"`
+	ManualMTU              *int                  `json:"manual_mtu,omitempty"`
+	DAITAEnabled           *bool                 `json:"daita_enabled,omitempty"`
+	JumboTUN               *bool                 `json:"jumbo_tun,omitempty"`
+	SocksEnabled           *bool                 `json:"socks_enabled,omitempty"`
 }
 
 type profileSettingsResponse struct {
-	ProfileToken           string `json:"profile_token"`
-	ProfileID              string `json:"profile_id"`
-	HomeLANAccess          bool   `json:"home_lan_access"`
-	KillSwitchPolicy       string `json:"kill_switch_policy"`
-	IPv6Mode               string `json:"ipv6_mode"`
-	StartupMode            string `json:"startup_mode"`
-	AutoConnect            bool   `json:"auto_connect"`
-	AutoRequireEncrypted   bool   `json:"auto_require_encrypted"`
-	AutoRequireObfuscation bool   `json:"auto_require_obfuscation"`
-	BaseTunnel             string `json:"base_tunnel"`
-	BaseFallback           bool   `json:"base_fallback"`
-	StartLayer             string `json:"start_layer"`
-	MTUPolicy              string `json:"mtu_policy"`
-	ManualMTU              int    `json:"manual_mtu,omitempty"`
-	EffectiveMTU           int    `json:"effective_mtu,omitempty"`
-	EffectiveMTUSource     string `json:"effective_mtu_source,omitempty"`
-	DAITAEnabled           bool   `json:"daita_enabled"`
-	JumboTUN               bool   `json:"jumbo_tun"`
-	SocksEnabled           bool   `json:"socks_enabled"`
-	Note                   string `json:"note"`
+	AutoRequirePQ          bool                 `json:"auto_require_pq"`
+	DNSParallel            bool                 `json:"dns_parallel"`
+	DNSUpstreams           []common.DNSUpstream `json:"dns_upstreams"`
+	DNSParallelSupported   bool                 `json:"dns_parallel_supported"`
+	DNSParallelReason      string               `json:"dns_parallel_reason,omitempty"`
+	SplitTunnelMode        string               `json:"split_tunnel_mode"`
+	SplitTunnelApps        []string             `json:"split_tunnel_apps"`
+	SplitTunnelSupported   bool                 `json:"split_tunnel_supported"`
+	SplitTunnelReason      string               `json:"split_tunnel_reason,omitempty"`
+	ProfileToken           string               `json:"profile_token"`
+	ProfileID              string               `json:"profile_id"`
+	HomeLANAccess          bool                 `json:"home_lan_access"`
+	KillSwitchPolicy       string               `json:"kill_switch_policy"`
+	IPv6Mode               string               `json:"ipv6_mode"`
+	StartupMode            string               `json:"startup_mode"`
+	AutoConnect            bool                 `json:"auto_connect"`
+	AutoRequireEncrypted   bool                 `json:"auto_require_encrypted"`
+	AutoRequireObfuscation bool                 `json:"auto_require_obfuscation"`
+	BaseTunnel             string               `json:"base_tunnel"`
+	BaseFallback           bool                 `json:"base_fallback"`
+	StartLayer             string               `json:"start_layer"`
+	MTUPolicy              string               `json:"mtu_policy"`
+	ManualMTU              int                  `json:"manual_mtu,omitempty"`
+	EffectiveMTU           int                  `json:"effective_mtu,omitempty"`
+	EffectiveMTUSource     string               `json:"effective_mtu_source,omitempty"`
+	DAITAEnabled           bool                 `json:"daita_enabled"`
+	JumboTUN               bool                 `json:"jumbo_tun"`
+	SocksEnabled           bool                 `json:"socks_enabled"`
+	Note                   string               `json:"note"`
 }
 
 func profileSettingsBusy(connected bool, phase string) bool {
@@ -196,6 +210,21 @@ func (a *app) profileSettings(w http.ResponseWriter, r *http.Request) {
 
 func applyProfileSettings(profile common.RouterProfile, q profileSettingsRequest) (common.RouterProfile, error) {
 	updated := profile
+	if q.AutoRequirePQ != nil {
+		updated.AutoRequirePQ = *q.AutoRequirePQ
+	}
+	if q.DNSParallel != nil {
+		updated.DNSParallel = *q.DNSParallel
+	}
+	if q.DNSUpstreams != nil {
+		updated.DNSUpstreams = append([]common.DNSUpstream(nil), (*q.DNSUpstreams)...)
+	}
+	if q.SplitTunnelMode != nil {
+		updated.SplitTunnelMode = *q.SplitTunnelMode
+	}
+	if q.SplitTunnelApps != nil {
+		updated.SplitTunnelApps = append([]string(nil), (*q.SplitTunnelApps)...)
+	}
 	if q.HomeLANAccess != nil {
 		updated.HomeLANAccess = *q.HomeLANAccess
 	}
@@ -260,6 +289,12 @@ func applyProfileSettings(profile common.RouterProfile, q profileSettingsRequest
 	if err := common.NormalizeRouterProfile(&updated); err != nil {
 		return profile, err
 	}
+	if updated.SplitTunnelMode != "off" {
+		return profile, errors.New("app split tunneling is not available in this desktop connection engine; turn it off before loading this profile")
+	}
+	if updated.DNSParallel && (updated.MultihopEnabled || len(updated.MultihopNodes) > 1) {
+		return profile, errors.New("parallel DNS currently requires a single Router node; turn it off for a multi-hop profile")
+	}
 	if updated.AutoConnect && updated.StartupMode == "manual" {
 		return profile, errors.New("auto_connect requires startup_mode auto, smart-auto, or last; Manual intentionally leaves Router VPN disconnected")
 	}
@@ -272,6 +307,12 @@ func writeProfileSettings(w http.ResponseWriter, p common.RouterProfile) {
 		startLayer = common.StartLayerOff
 	}
 	response := profileSettingsResponse{
+		AutoRequirePQ: p.AutoRequirePQ, DNSParallel: p.DNSParallel,
+		DNSUpstreams:         append([]common.DNSUpstream{}, p.DNSUpstreams...),
+		DNSParallelSupported: !p.MultihopEnabled && len(p.MultihopNodes) < 2,
+		DNSParallelReason:    "Available through the native engine for a single Router node. All selected resolvers use that same VPN path.",
+		SplitTunnelMode:      p.SplitTunnelMode, SplitTunnelApps: append([]string{}, p.SplitTunnelApps...),
+		SplitTunnelSupported: false, SplitTunnelReason: "This desktop connection engine cannot yet bind app bypass rules to its protected physical connection. Android supports app selection; managed iOS uses assigned per-app VPN rules.",
 		ProfileID: p.ID, ProfileToken: publicProfileToken(p),
 		HomeLANAccess: p.HomeLANAccess, KillSwitchPolicy: p.KillSwitchPolicy,
 		IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect,

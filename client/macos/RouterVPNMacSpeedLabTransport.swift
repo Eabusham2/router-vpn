@@ -144,8 +144,18 @@ final class RouterVPNMacSpeedLabTransport: NSObject, URLSessionDataDelegate, @un
             throw NSError(domain: "RouterVPNSpeedLab", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid local Speed Lab endpoint."])
         }
         if url.path == "/api/profile/fastest" {
-            guard timeout.isFinite, timeout > 0, timeout <= 185, let body,
-                  Set(body.keys) == Set(["samples", "select"]),
+            let keys = Set(body?.keys.map { $0 } ?? [])
+            let legacySelection = keys == Set(["samples", "select"])
+            let mode = body?["mode"] as? String ?? ""
+            let layers = body?["layers"] as? [String] ?? []
+            let connect = body?["connect_fastest"] as? NSNumber
+            let validConnect = keys == Set(["samples", "select", "connect_fastest", "mode", "layers"]) &&
+                connect.map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } == true &&
+                mode.range(of: "^[a-z0-9-]{1,64}$", options: .regularExpression) != nil &&
+                body?["layers"] is [String] && layers.count <= 64 && (mode == "custom") == !layers.isEmpty &&
+                layers.allSatisfy { $0.range(of: "^[a-z0-9-]{1,64}$", options: .regularExpression) != nil }
+            guard timeout.isFinite, timeout > 0, timeout <= (legacySelection ? 185 : 435), let body,
+                  legacySelection || validConnect,
                   (body["samples"] as? NSNumber)?.doubleValue == 50,
                   let selected = body["select"] as? NSNumber,
                   CFGetTypeID(selected) == CFBooleanGetTypeID(), selected.boolValue else {

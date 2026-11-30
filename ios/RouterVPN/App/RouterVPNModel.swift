@@ -132,9 +132,7 @@ final class RouterVPNModel: ObservableObject {
 
     private var strictKillSwitchEnabled: Bool {
         guard let profile = selectedRouterProfile else { return false }
-        if profile.killSwitch == true { return true }
-        let policy = (profile.killSwitchPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["strict", "always", "enabled", "on", "lockdown"].contains(policy)
+        return profile.requestsRouteLockdown
     }
 
     func importBundle(_ data: Data) throws {
@@ -468,6 +466,8 @@ final class RouterVPNModel: ObservableObject {
 
     private func start(manager: NETunnelProviderManager, bundle: ClientBundle, selection: IOSRuntimeSelection, candidateDraft: IOSNodeCandidateDraftExecution? = nil) async throws -> Bool {
         let generation = iosConnectGeneration
+        guard let sourceProfile = IOSDNSRuntimePolicy.selectedProfile(in: bundle) else { throw CancellationError() }
+        try IOSManagedAppRouting.requireAppLaunch(profile: sourceProfile, manager: manager)
         var launchBundle = bundle
         if selection.engine == .libbox && selection.files["xray.json"] != nil {
             // Carry the exact compiled wrapper, including legacy XHTTP imports,
@@ -567,7 +567,7 @@ final class RouterVPNModel: ObservableObject {
                 configuration["entryBundle"] = try encoder.encode(entry)
                 if let profile = entry.routerProfiles.first(where: { $0.id == entry.selectedRouterID }) {
                     entryAllowsLAN = profile.homeLANAccess ?? true
-                    entryStrict = profile.killSwitch == true || ["always", "strict", "on", "enabled", "lockdown"].contains(profile.killSwitchPolicy ?? "off")
+                    entryStrict = profile.requestsRouteLockdown
                 }
             }
         }

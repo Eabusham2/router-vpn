@@ -16,6 +16,10 @@ func RouterImportedEntryFinalMode(entryProtocol, exitMode string) bool {
 	return mobilemultihop.ImportedEntryFinalMode(entryProtocol, exitMode)
 }
 
+func RouterApplyDNSPolicy(config, profile string) (string, error) {
+	return mobilemultihop.ApplyDNSPolicy(config, profile)
+}
+
 // The app previews the same complete final that NewImportedEntry compiles
 // inside the tunnel. This constructor performs no network or device I/O.
 func RouterCompileImportedFinalProfile(mode, files, profile, start, bootstrap string) (string, error) {

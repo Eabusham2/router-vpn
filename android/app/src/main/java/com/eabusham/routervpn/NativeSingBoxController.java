@@ -142,6 +142,7 @@ final class NativeSingBoxController {
             profile = new JSONObject().put("sing-box.json", "native-wireguard-graph");
         }
         if (!isDirectFullDeviceConfig(rawConfigText)) throw new IllegalStateException("This mode still depends on another local engine and is not a direct embedded libbox mode.");
+        AndroidNativeProfilePolicy.requireQuantum(AndroidProfileSelection.selectedRouterProfile(root),modeId);
         JSONObject patchedConfig = new JSONObject(rawConfigText);
         applySelectedDns(root, patchedConfig);
         if (AndroidStartLayer.nativeXray(modeId)) AndroidXrayLibboxPolicy.normalizeDnsRoutes(patchedConfig);
@@ -431,6 +432,11 @@ final class NativeSingBoxController {
 
     static void applySelectedDns(JSONObject bundle, JSONObject config) throws Exception {
         config.put("dns", selectedDnsConfig(bundle, chooseDnsDetour(config)));
+        JSONObject source=AndroidProfileSelection.selectedRouterProfile(bundle);
+        if(AndroidNativeProfilePolicy.booleanPolicy(source,"dns_parallel",false)){
+            JSONObject projected=new JSONObject(Libbox.routerApplyDNSPolicy(config.toString(),source.toString()));
+            config.put("dns",projected.getJSONObject("dns"));
+        }
         JSONObject route = config.optJSONObject("route"); if (route == null) { route = new JSONObject(); config.put("route", route); }
         JSONArray rules = route.optJSONArray("rules"); if (rules == null) rules = new JSONArray();
         boolean hasDnsRule = false;

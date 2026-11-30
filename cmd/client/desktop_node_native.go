@@ -224,6 +224,9 @@ func compileDesktopNode(ctx context.Context, p common.RouterProfile, mode string
 	if ctx == nil || ctx.Err() != nil {
 		return nil, "", errors.New("native node preparation was cancelled")
 	}
+	if err := desktopRequiredTransport(p, mode); err != nil {
+		return nil, "", err
+	}
 	if p.NodeKind == "" {
 		p.NodeKind = "router-vpn"
 	}

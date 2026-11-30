@@ -79,7 +79,7 @@ static void linux_telemetry_apply_fastest_v9(LinuxTelemetryV9 *t, JsonObject *ob
     gboolean external = eligible_external >= 2 && externals <= 128;
     if (external) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(t->fastest),"external-comparison","External paths · 50 responses…");
     if (eligible > 1) {
-        gtk_combo_box_text_prepend(GTK_COMBO_BOX_TEXT(t->fastest), "fastest", "⚡ Fastest Router · 50 TCP samples");
+        gtk_combo_box_text_prepend(GTK_COMBO_BOX_TEXT(t->fastest), "fastest", "⚡ Connect fastest Router");
         if (active_id == NULL) active_id = "fastest";
     }
     if (!active_id && external) active_id = "external-comparison";
@@ -92,10 +92,33 @@ static void linux_telemetry_fastest_changed_v9(GtkComboBox *combo, gpointer data
     LinuxTelemetryV9 *t=data; if(t==NULL||t->syncing)return; const char *id=gtk_combo_box_get_active_id(combo); if(id==NULL||id[0]=='\0')return;
     if(strcmp(id,"external-comparison")==0){linux_external_comparison_open(t->app);linux_telemetry_refresh_fastest_v9(t);return;}
     if(!routervpn_require_mutation_idle(t->app,"selecting a Router VPN node")){linux_telemetry_refresh_fastest_v9(t);return;}
-    char *body = strcmp(id,"fastest")==0 ? g_strdup("{\"samples\":50,\"select\":true}") : json_string_body("id",id);
-    guint64 request = linux_async_request_v17(t->app, strcmp(id,"fastest")==0 ? "/api/profile/fastest" : "/api/profile/select", body, strcmp(id,"fastest")==0 ? 185000 : 12000, strcmp(id,"fastest")==0 ? "Fastest: 50 TCP samples per node, ranked by trimmed mean. Cancel stops this round." : "Node selection; Press Connect when ready.", FALSE);
+    char *body = NULL;
+    if (!strcmp(id, "fastest")) {
+        LinuxUnifiedV8 *base = g_object_get_data(G_OBJECT(t->app->window), "linux-unified-v8");
+        if (!base || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(base->multihop))) {
+            append_diag(t->app, "Turn off Multihop before choosing a single fastest Router."); return;
+        }
+        const char *mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(base->mode));
+        if (!mode || !*mode) mode = "smart-auto";
+        JsonObject *request = json_object_new();
+        if (g_str_has_prefix(mode, "custom:")) {
+            g_autofree char *layers = linux_unified_custom_layers_for_mode_v8(mode);
+            if (!layers || !*layers) { json_object_unref(request); append_diag(t->app, "Restore the selected CUSTOM preset before connecting."); return; }
+            g_auto(GStrv) parts = g_strsplit(layers, ",", -1);
+            JsonArray *list = json_array_new();
+            for (guint i=0; parts[i]; i++) if (*g_strstrip(parts[i])) json_array_add_string_element(list,parts[i]);
+            json_object_set_array_member(request, "layers", list); mode = "custom";
+        }
+        json_object_set_string_member(request, "mode", mode);
+        json_object_set_int_member(request, "samples", 50);
+        json_object_set_boolean_member(request, "select", TRUE);
+        json_object_set_boolean_member(request, "connect_fastest", TRUE);
+        JsonNode *node=json_node_new(JSON_NODE_OBJECT); json_node_take_object(node,request);
+        body=json_to_string(node,FALSE); json_node_free(node);
+    } else { body=json_string_body("id",id); }
+    guint64 request = linux_async_request_v17(t->app, strcmp(id,"fastest")==0 ? "/api/profile/fastest" : "/api/profile/select", body, strcmp(id,"fastest")==0 ? 435000 : 12000, strcmp(id,"fastest")==0 ? "Measuring 50 samples per node and connecting the fastest eligible Router." : "Node selection; Press Connect when ready.", FALSE);
     g_free(body);
-    if(request != 0) {gtk_widget_set_sensitive(GTK_WIDGET(combo),FALSE);append_diag(t->app,"Measuring/selecting node; selection is not complete until the controller confirms it. Press Connect when ready.");}
+    if(request != 0) {gtk_widget_set_sensitive(GTK_WIDGET(combo),FALSE);append_diag(t->app,!strcmp(id,"fastest") ? "Measuring candidates before connecting the winner." : "Selecting node. Press Connect when ready.");}
 
 }
 

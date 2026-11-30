@@ -75,6 +75,14 @@ def run_command(parts: list[str], *, quiet: bool = False, extra_env: dict[str, s
 
 
 def available(mode: dict) -> bool:
+    profile = selected_profile()
+    if profile.get("split_tunnel_mode", "off") != "off" or profile.get("dns_parallel", False):
+        return False
+    if profile.get("auto_require_pq", False) and mode["id"] not in {
+        "wg-pq", "awg2-pq", "reality-pq-vision", "reality-xhttp",
+        "max-tls-wg", "max-tls-awg", "max-quic-wg", "max-quic-awg",
+    }:
+        return False
     if WANT_JUMBO and not mode.get("jumbo_supported", False): return False
     if WANT_DAITA and not mode.get("daita_supported", False): return False
     cmd = mode.get("check_command") or []

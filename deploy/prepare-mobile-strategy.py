@@ -162,6 +162,14 @@ def prepare(vendor, *, mobile=True):
     if subprocess.check_output(['git', '-C', str(vendor), 'rev-parse', 'HEAD'], text=True).strip() != PIN:
         raise ValueError('provider strategy requires the exact pinned native core')
     prepare_udp(vendor)
+    registry = vendor / 'include/registry.go'
+    registry_source = registry.read_text()
+    registry_anchor = 'func DNSTransportRegistry() *dns.TransportRegistry {\n\tregistry := dns.NewTransportRegistry()'
+    parallel_registration = '\n\tdns.RegisterRouterVPNParallel(registry)'
+    if parallel_registration not in registry_source:
+        if registry_source.count(registry_anchor) != 1:
+            raise ValueError('native DNS registry boundary changed')
+        registry.write_text(registry_source.replace(registry_anchor, registry_anchor + parallel_registration, 1))
     # The pinned managers already accumulate every close error but discard the
     # result. Preserve their close order, locking and retained-TUN changes; only
     # return the existing error so a strategy can quarantine failed teardown.

@@ -54,7 +54,7 @@ final class IOSUpdateChecker: ObservableObject {
 
             let manifestData = try await fetchReleaseAsset(manifestURLValue, maximum: maxMetadata, session: session)
             guard let manifest = try Self.exactObject(manifestData),
-                  Set(manifest.keys) == Set(["schema_version", "repository", "source_sha", "tag", "producer_workflow", "assets"]),
+                  Set(manifest.keys) == Set(["schema_version", "repository", "source_sha", "tag", "producer_workflow", "assets", "production_ready", "android_delivery"]),
                   (manifest["schema_version"] as? NSNumber)?.intValue == 1,
                   manifest["repository"] as? String == repository,
                   (manifest["source_sha"] as? String)?.lowercased() == target,

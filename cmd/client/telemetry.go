@@ -19,12 +19,15 @@ import (
 )
 
 type liveLatencyRequest struct {
-	ID              string `json:"id"`
-	EntryID         string `json:"entry_id"`
-	ExitID          string `json:"exit_id"`
-	Samples         int    `json:"samples"`
-	Select          *bool  `json:"select,omitempty"`
-	IncludeExternal bool   `json:"include_external,omitempty"`
+	ConnectFastest  bool     `json:"connect_fastest,omitempty"`
+	Mode            string   `json:"mode,omitempty"`
+	Layers          []string `json:"layers,omitempty"`
+	ID              string   `json:"id"`
+	EntryID         string   `json:"entry_id"`
+	ExitID          string   `json:"exit_id"`
+	Samples         int      `json:"samples"`
+	Select          *bool    `json:"select,omitempty"`
+	IncludeExternal bool     `json:"include_external,omitempty"`
 }
 
 type connectionSpeedRequest struct {
@@ -304,6 +307,30 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "use the external-path comparison for measured external candidates", http.StatusBadRequest)
 		return
 	}
+	if q.ConnectFastest && q.Select != nil && !*q.Select {
+		http.Error(w, "Fastest Connect must select its measured winner", http.StatusBadRequest)
+		return
+	}
+	if q.ConnectFastest {
+		switch q.Mode {
+		case "", "smart-auto", "auto":
+		case "custom":
+			if len(q.Layers) == 0 {
+				http.Error(w, "Fastest CUSTOM needs the selected preset's layers", http.StatusBadRequest)
+				return
+			}
+		default:
+			if _, ok := a.logicalModeByID(q.Mode); !ok {
+				http.Error(w, "unknown Fastest logical mode", http.StatusBadRequest)
+				return
+			}
+		}
+		if q.Mode != "custom" && len(q.Layers) != 0 {
+			http.Error(w, "only CUSTOM accepts layers", http.StatusBadRequest)
+			return
+		}
+	}
+	caller := r.Context()
 	q.Samples = fastestProfileSamples
 	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
 	defer cancel()
@@ -431,13 +458,19 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 	// adoption. Inverting app -> tracker can deadlock against the observer.
 	// Measurements remain outside these locks. Read-only results need the same
 	// atomic session/app freshness check, but never acquire mutation ownership.
+	var releaseMutation func()
+	defer func() {
+		if releaseMutation != nil {
+			releaseMutation()
+		}
+	}()
 	if selectWinner {
 		release, err := a.beginMutationOperation(r)
 		if err != nil {
 			rejectObservation(err)
 			return
 		}
-		defer release()
+		releaseMutation = release
 	}
 	if err := networkCurrent(ctx); err != nil {
 		rejectObservation(err)
@@ -447,7 +480,12 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		rejectObservation(err)
 		return
 	}
-	defer tracker.mu.Unlock()
+	trackerLocked := true
+	defer func() {
+		if trackerLocked {
+			tracker.mu.Unlock()
+		}
+	}()
 	currentSessionID := ""
 	if tracker.session != nil {
 		currentSessionID = tracker.session.ID
@@ -502,9 +540,74 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, persistErr.Error(), http.StatusInternalServerError)
 		return
 	}
+	tracker.mu.Unlock()
+	trackerLocked = false
+	connected := false
+	if q.ConnectFastest {
+		// Transfer the existing mutation lock directly to normal connection
+		// admission. No other selection or settings edit can slip between them.
+		connectCtx, stopConnect := context.WithTimeout(caller, 240*time.Second)
+		defer stopConnect()
+		cancelPendingStartupPolicy(a)
+		releaseMutation = nil
+		_, finish, err := a.beginOwnedConnectionTransaction(connectCtx)
+		if err != nil {
+			rejectObservation(err)
+			return
+		}
+		defer finish()
+		if err := networkCurrent(connectCtx); err != nil {
+			rejectObservation(err)
+			return
+		}
+		switch q.Mode {
+		case "", "smart-auto":
+			_, err = a.runSmartStrategy()
+		case "auto":
+			_, err = a.runAutoStrategy("auto")
+		case "custom":
+			_, err = a.runCustomStrategy(q.Layers)
+		default:
+			// Keep the measured node's configured base and normal logical fallbacks.
+			tracker.declareRequest(q.Mode, "auto")
+			var used runtimeCandidate
+			used, err = a.startLogicalMode(q.Mode, "auto")
+			if err == nil {
+				a.mu.Lock()
+				a.state.LogicalMode, a.state.RuntimeMode, a.state.Base = q.Mode, used.RuntimeID, used.Base
+				a.mu.Unlock()
+			} else {
+				tracker.markRequestFailure(err.Error())
+			}
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		// The ordinary tracker refreshes every 100 ms. Observe the actual running
+		// owner now so the HTTP result cannot race that first connected tick.
+		observed, proofErr := tracker.captureContext(connectCtx)
+		if proofErr != nil {
+			stopErr := a.stopMode()
+			http.Error(w, errors.Join(proofErr, stopErr).Error(), http.StatusConflict)
+			return
+		}
+		tracker.observe(observed)
+		session := tracker.snapshot(0)
+		a.mu.Lock()
+		connected = a.state.Connected && a.state.Phase == "connected" && a.state.RouterID == winner.ID
+		a.mu.Unlock()
+		connected = connected && session.Connected && session.Phase == "connected" && session.PathProof == "passed" && session.RouterID == winner.ID
+		if !connected || connectCtx.Err() != nil {
+			// We still own operationMu; only this attempt's launch can be retired.
+			stopErr := a.stopMode()
+			http.Error(w, errors.Join(errors.New("Fastest connection lost the measured Router's path proof"), connectCtx.Err(), stopErr).Error(), http.StatusConflict)
+			return
+		}
+	}
 	w.Header().Set("content-type", "application/json")
 	w.Header().Set("cache-control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{"winner": winner, "results": results, "disqualified": disqualified, "selected_id": selectedID, "selected": selectWinner, "note": "Fastest ranks complete 50-sample TCP-handshake measurements by their 10% trimmed mean and does not overwrite the durable 50-sample node benchmark; use Connect separately"})
+	_ = json.NewEncoder(w).Encode(map[string]any{"winner": winner, "results": results, "disqualified": disqualified, "selected_id": selectedID, "selected": selectWinner, "connected": connected, "note": "Fastest ranks complete 50-sample TCP-handshake measurements by their 10% trimmed mean. Fastest Connect uses the selected mode and the ordinary verified connection path."})
 }
 
 func activeLatencyTarget(a *app) (common.RouterProfile, state, error) {

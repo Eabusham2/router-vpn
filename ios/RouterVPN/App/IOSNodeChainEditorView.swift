@@ -375,8 +375,10 @@ struct IOSNodeChainEditorView: View {
                 let source = try model.iosNodeChainMeasurementBundle(draft, through: request.position, owner: owner, execution: execution)
                 try candidates.startEditorPrefix(model: model, bundle: source, nodes: draft.nodes, position: request.position)
             } catch {
-                self.request = nil
-                detail = error.localizedDescription
+                if self.request == request && !Task.isCancelled {
+                    self.request = nil
+                    detail = error.localizedDescription
+                }
             }
         }
         .task(id: finalChoiceRequest) {
@@ -412,12 +414,14 @@ struct IOSNodeChainEditorView: View {
                request.nodes == draft.nodes, request.draftRevision == draft.revision,
                request.position == draft.nodes.count - 1 { return }
             candidates.cancel(); firstHop.cancel(); request = nil; finalChoiceRequest = nil; completedDraft = nil
+            if owner != nil { schedule(after: draft.unfinished ? draft.nodes.count - 1 : 0) }
         }
         .onChange(of: appendChoice) { _, _ in
             if draft.unfinished, execution == "local", let request, request.nextMode == appendMode, request.nextKind == appendKind, request.requestedExecution == appendExecution,
                request.nodes == draft.nodes, request.draftRevision == draft.revision, request.position == draft.nodes.count - 1,
                IOSNodeCandidateAppendSource.permitsExecution(nodes: draft.nodes, profiles: available, choice: appendChoice) { return }
-            candidates.cancel(); request = nil; finalChoiceRequest = nil; completedDraft = nil
+            candidates.cancel(); firstHop.cancel(); request = nil; finalChoiceRequest = nil; completedDraft = nil
+            if draft.unfinished, execution == "local", owner != nil { schedule(after: draft.nodes.count - 1) }
         }
         .onDisappear { candidates.cancel(); firstHop.cancel(); finalChoiceRequest = nil }
         .navigationTitle("Ordered nodes")
@@ -425,7 +429,11 @@ struct IOSNodeChainEditorView: View {
             let selected = model.selectedNodeProfile
             execution = selected?.multihopExecution ?? "local"
             draft = IOSNodeChainDraft(saved: selected?.multihopNodes, finalID: selected?.normalizedNodeKind == "router-vpn" ? selected?.id ?? "" : "")
-            do { owner = try model.captureIOSNodeChainEditorOwner(); detail = "" }
+            do {
+                owner = try model.captureIOSNodeChainEditorOwner()
+                detail = ""
+                if !draft.nodes.isEmpty && !model.profileMutationBlocked { schedule(after: 0) }
+            }
             catch { owner = nil; detail = error.localizedDescription }
         }
     }
@@ -450,6 +458,7 @@ struct IOSNodeChainEditorView: View {
     }
 
     private func schedule(after position: Int) {
+        guard position >= 0, position < draft.nodes.count, owner != nil else { return }
         finalChoiceRequest = nil; completedDraft = nil
         if draft.unfinished {
             guard position == draft.nodes.count - 1 else { return }

@@ -82,6 +82,9 @@ func capturedTorProfileValues(profileJSON string) (map[string]any, []string, err
 	if err != nil || profile["node_kind"] != "external" || !profileIdentifier.MatchString(profileString(profile, "id")) {
 		return nil, nil, errors.New("Tor requires one frozen external node profile")
 	}
+	if profile["auto_require_pq"] == true || profile["dns_parallel"] == true {
+		return nil, nil, errors.New("Tor does not provide a quantum-resistant transport or a parallel DNS owner")
+	}
 	if _, _, err := capturedTorPaddingPolicy(profile); err != nil {
 		return nil, nil, err
 	}

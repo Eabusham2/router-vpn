@@ -997,7 +997,77 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
     }
 }
 
+struct IOSDNSUpstream: Codable, Hashable {
+    var transport: String
+    var host: String
+    var port: Int
+    var serverName: String?
+    var path: String?
+
+    static func validate(_ values: [Self], parallel: Bool) throws {
+        guard values.count <= 4, !parallel || values.count >= 2, Set(values).count == values.count else {
+            throw invalid("Choose two to four distinct resolvers for parallel DNS.")
+        }
+        for value in values {
+            var v4 = in_addr(), v6 = in6_addr()
+            let secured = ["tls", "https", "h3"].contains(value.transport)
+            let http = ["https", "h3"].contains(value.transport)
+            let sni = value.serverName ?? "", path = value.path ?? ""
+            guard ["udp", "tcp", "tls", "https", "h3"].contains(value.transport),
+                  (1...65535).contains(value.port), !value.host.utf8.contains(0),
+                  inet_pton(AF_INET, value.host, &v4) == 1 || inet_pton(AF_INET6, value.host, &v6) == 1,
+                  secured ? (!sni.isEmpty && sni.utf8.count <= 253 &&
+                    sni.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 46 })) : sni.isEmpty,
+                  http ? (path.hasPrefix("/") && path.utf8.count <= 2048 &&
+                    path.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 && $0 != 35 && $0 != 63 })) : path.isEmpty else {
+                throw invalid("Each resolver needs a literal IP and valid port. TLS requires a server name and HTTPS/HTTP3 requires a DNS path.")
+            }
+        }
+    }
+    static func invalid(_ text: String) -> NSError {
+        NSError(domain: "RouterVPN.DNSPolicy", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case transport = "protocol"
+        case host, port, path
+        case serverName = "server_name"
+    }
+}
+
 struct RouterProfile: Identifiable, Codable, Hashable {
+    static func requireAppRouting(mode: String?, apps: [String]?, installed: [String]?) throws {
+        let requested = mode ?? "off"
+        let wanted = apps ?? []
+        if requested == "off", wanted.isEmpty, installed == nil { return }
+        guard requested == "include", !wanted.isEmpty, wanted.count <= 64, let installed,
+              wanted.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 255 }),
+              Set(wanted).count == wanted.count, Set(installed) == Set(wanted) else {
+            throw NSError(domain: "RouterVPN.ManagedApps", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "Per-app VPN requires a matching device-management assignment for the selected apps. This iOS tunnel cannot create app exclusions."])
+        }
+    }
+
+    static func requireMultihopPolicy(_ profile: [String: Any], mode: String) throws {
+        guard profile["dns_parallel"] as? Bool != true else {
+            throw IOSMultihopNodeSelection.issue("Parallel DNS requires a single Router node.")
+        }
+        guard profile["auto_require_pq"] as? Bool != true || hasPQ(mode) else {
+            throw IOSMultihopNodeSelection.issue("A selected node requires a transport with post-quantum key exchange.")
+        }
+    }
+
+    static func hasPQ(_ raw: String) -> Bool {
+        ["wg-pq", "awg2-pq", "reality-pq-vision", "reality-xhttp", "max-quic-wg", "max-quic-awg", "max-tls-wg", "max-tls-awg"].contains(raw)
+    }
+
+    static func requestsRouteLockdown(flag: Bool?, policy: String?) -> Bool {
+        flag == true || ["on-connect", "strict", "always", "enabled", "on", "lockdown"].contains(
+            (policy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    var requestsRouteLockdown: Bool { Self.requestsRouteLockdown(flag: killSwitch, policy: killSwitchPolicy) }
+
     var schemaVersion: Int?
     var id: String
     var name: String
@@ -1031,6 +1101,11 @@ struct RouterProfile: Identifiable, Codable, Hashable {
     var autoConnect: Bool?
     var autoRequireEncrypted: Bool?
     var autoRequireObfuscation: Bool?
+    var autoRequirePQ: Bool?
+    var splitTunnelMode: String?
+    var splitTunnelApps: [String]?
+    var dnsUpstreams: [IOSDNSUpstream]?
+    var dnsParallel: Bool?
     var multihopEnabled: Bool?
     var multihopEntryID: String?
     var multihopEntryMode: String?
@@ -1118,6 +1193,11 @@ struct RouterProfile: Identifiable, Codable, Hashable {
         case autoConnect = "auto_connect"
         case autoRequireEncrypted = "auto_require_encrypted"
         case autoRequireObfuscation = "auto_require_obfuscation"
+        case autoRequirePQ = "auto_require_pq"
+        case splitTunnelMode = "split_tunnel_mode"
+        case splitTunnelApps = "split_tunnel_apps"
+        case dnsUpstreams = "dns_upstreams"
+        case dnsParallel = "dns_parallel"
         case multihopEnabled = "multihop_enabled"
         case multihopEntryID = "multihop_entry_id"
         case multihopEntryMode = "multihop_entry_mode"

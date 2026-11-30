@@ -13,7 +13,15 @@ import (
 // independent live probes do not invalidate one another when either persists.
 // Hash the canonical JSON rather than returning tokens/passwords to callers.
 func liveMeasurementProfileToken(p common.RouterProfile) string {
+	// "off" is the normalized spelling of the old absent split setting.
+	// Omitting that default keeps existing saved ordered-source tokens valid.
+	splitMode := p.SplitTunnelMode
+	if splitMode == "off" {
+		splitMode = ""
+	}
 	identity := common.RouterProfile{
+		AutoRequirePQ: p.AutoRequirePQ, DNSParallel: p.DNSParallel, DNSUpstreams: p.DNSUpstreams,
+		SplitTunnelMode: splitMode, SplitTunnelApps: p.SplitTunnelApps,
 		ID: p.ID, NodeKind: p.NodeKind, External: p.External, NodeProofID: p.NodeProofID,
 		Endpoint: p.Endpoint, RouterAPI: p.RouterAPI, APIToken: p.APIToken, PathProbeURL: p.PathProbeURL,
 		AdGuardIPv4: p.AdGuardIPv4, AdGuardIPv6: p.AdGuardIPv6,

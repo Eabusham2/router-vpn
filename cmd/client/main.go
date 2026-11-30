@@ -1072,6 +1072,9 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 	if err != nil {
 		return err
 	}
+	if err := desktopRequiredTransport(p, m.ID); err != nil {
+		return err
+	}
 	if ok, reason := a.checkMode(m); !ok {
 		return fmt.Errorf("mode unavailable: %s", reason)
 	}
@@ -1094,6 +1097,9 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 		return err
 	}
 	var native *desktopNodeLaunch
+	if p.DNSParallel && !a.desktopNodeConnectionSelected(id) {
+		return errors.New("parallel DNS requires a captured native Router VPN node")
+	}
 	if a.desktopNodeConnectionSelected(id) {
 		p.DAITAEnabled, p.JumboTUN, p.SocksEnabled = daita, jumbo, socks
 		native, err = a.prepareDesktopNodeConnection(p, id)

@@ -11,8 +11,10 @@ shared Go behavior, VPN policy, router and Setup Center security, and source syn
 both optional inputs empty for a hosted build. It requires successful push CI
 for the same commit. It produces ten client packages, builds nine ARM64 images,
 runs the init/finalize preflight, and generates image-only Portainer Compose.
-The published exact-SHA prerelease contains the packages, release manifest and
-checksums. The generated Compose is a separate artifact in the package run.
+It publishes a regular GitHub release tagged with the full source SHA. The release
+contains the packages, manifest and checksums. The manifest records the Android
+signing identity and the iOS IPA requires signing and provisioning. The generated
+Compose is a separate artifact in the package run.
 
 Hosted macOS launches the extracted Intel and Apple Silicon applications on
 their native architectures and verifies the app signatures. Whole-device PF

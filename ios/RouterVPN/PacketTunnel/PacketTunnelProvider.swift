@@ -589,6 +589,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let bundleData = provider["bundle"] as? Data, !bundleData.isEmpty, bundleData.count <= Self.maxBundleBytes else { throw tunnelError(2, "Router VPN private bundle is missing or exceeds the 32 MiB safety limit.") }
             guard let root = try JSONSerialization.jsonObject(with: bundleData) as? [String: Any] else { throw tunnelError(3, "Router VPN private bundle is invalid JSON.") }
             let selectedProfile = try selectedRouterProfile(root)
+            let rules: [NEAppRule]? = routingMethod == .sourceApplication ? (appRules ?? []) : nil
+            if let rules, rules.contains(where: { $0.matchDomains?.isEmpty == false }) {
+                throw tunnelError(58, "The installed app assignment restricts domains and cannot satisfy a whole-app routing request.")
+            }
+            try RouterProfile.requireAppRouting(mode: selectedProfile["split_tunnel_mode"] as? String,
+                apps: selectedProfile["split_tunnel_apps"] as? [String], installed: rules?.map(\.matchSigningIdentifier))
+            if selectedProfile["auto_require_pq"] as? Bool == true {
+                let raw = provider["rawProfileID"] as? String ?? ""
+                guard RouterProfile.hasPQ(raw), selectedProfile["node_kind"] as? String != "external" else {
+                    throw tunnelError(58, "The selected runtime cannot satisfy the required post-quantum key exchange.")
+                }
+            }
+            if selectedProfile["dns_parallel"] as? Bool == true {
+                guard provider["engine"] as? String == "libbox", selectedProfile["node_kind"] as? String != "external",
+                      selectedProfile["multihop_enabled"] as? Bool != true, selectedProfile["multihop_nodes"] == nil else {
+                    throw tunnelError(58, "The selected runtime cannot capture the complete parallel DNS policy.")
+                }
+            }
             let strict = strictKillSwitchRequested(selectedProfile)
             if strict {
                 guard tunnelProtocol.includeAllNetworks, tunnelProtocol.enforceRoutes else { throw tunnelError(4, "strict Apple kill switch requested but NetworkExtension route lockdown is not enabled") }
@@ -888,6 +906,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var entryProfile = try selectedRouterProfile(entryRoot)
         var exitProfile = selectedProfile
         guard entryProfile["id"] as? String == entryID else { throw tunnelError(51, "The captured entry bundle belongs to another node.") }
+        try RouterProfile.requireMultihopPolicy(entryProfile, mode: selectedProfile["multihop_entry_mode"] as? String ?? "wg")
+        try RouterProfile.requireMultihopPolicy(exitProfile, mode: exitMode)
         if entryProfile["node_kind"] as? String == "external" {
             try startImportedEntryMultihop(provider: provider, root: root, entryProfile: entryProfile,
                                           finalProfile: selectedProfile, completionHandler: completionHandler)
@@ -1694,7 +1714,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let compiled: String? = LibboxRouterApplyPerformancePolicy(text, String(decoding: profiles, as: UTF8.self), &failure)
         if let failure { throw failure }
         guard let compiled, !compiled.isEmpty, compiled.utf8.count <= Self.maxProfileBytes else { throw tunnelError(58,"Native performance graph is invalid.") }
-        var result = files; result["sing-box.json"] = Data(compiled.utf8); return result
+        var result = files
+        if exitProfile["dns_parallel"] as? Bool == true {
+            let encoded = try JSONSerialization.data(withJSONObject: exitProfile, options: [.sortedKeys])
+            let group: String? = LibboxRouterApplyDNSPolicy(compiled, String(decoding: encoded, as: UTF8.self), &failure)
+            if let failure { throw failure }
+            guard let group, !group.isEmpty, group.utf8.count <= Self.maxProfileBytes else {
+                throw tunnelError(58, "The captured parallel DNS graph could not be compiled.")
+            }
+            result["sing-box.json"] = Data(group.utf8)
+        } else { result["sing-box.json"] = Data(compiled.utf8) }
+        return result
     }
 
     private struct ExternalLibboxInputs {
@@ -1717,6 +1747,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                   let mode = provider["tor_entry_mode"] as? String,
                   mode == (selectedProfile["multihop_entry_mode"] as? String ?? "wg") else { throw tunnelError(58, "Tor lost its captured entry bundle or transport.") }
             let entry = try selectedRouterProfile(entryRoot)
+            try RouterProfile.requireMultihopPolicy(entry, mode: mode)
             guard entry["id"] as? String == selectedProfile["multihop_entry_id"] as? String else { throw tunnelError(58, "Tor entry bundle selected another node.") }
             if entry["node_kind"] as? String == "external" {
                 guard RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode),
@@ -1745,6 +1776,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                   let mode = provider["external_entry_mode"] as? String,
                   mode == selectedProfile["multihop_entry_mode"] as? String else { throw tunnelError(58, "External startup lost its captured entry bundle or transport.") }
             let entry = try selectedRouterProfile(entryRoot)
+            try RouterProfile.requireMultihopPolicy(entry, mode: mode)
             guard entry["id"] as? String == selectedProfile["multihop_entry_id"] as? String else { throw tunnelError(58, "External entry bundle selected another node.") }
             if entry["node_kind"] as? String == "external" {
                 guard RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode),
@@ -2290,8 +2322,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return result
     }
     private func strictKillSwitchRequested(_ profile: [String: Any]) -> Bool {
-        if profile["kill_switch"] as? Bool == true { return true }
-        let value = (profile["kill_switch_policy"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); return ["strict", "always", "enabled", "on", "lockdown"].contains(value)
+        RouterProfile.requestsRouteLockdown(flag: profile["kill_switch"] as? Bool, policy: profile["kill_switch_policy"] as? String)
     }
     private func suppliedNodeProof(root: [String: Any], selectedProfile: [String: Any]) throws -> String {
         let top = (root["nodeProofId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), nested = (selectedProfile["node_proof_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

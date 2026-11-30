@@ -314,7 +314,8 @@ enum RouterVPNMultihopGraph {
             host = try setting(profile, "dns_host", "")
             type = try setting(profile, "dns_protocol", "udp").lowercased()
             if type.isEmpty { type = "udp" }
-            guard ["udp", "tcp"].contains(type) else { throw issue("Custom DNS requires explicit UDP or TCP.") }
+            let allowed = profile["dns_parallel"] as? Bool == true ? ["udp", "tcp", "tls", "https", "h3"] : ["udp", "tcp"]
+            guard allowed.contains(type) else { throw issue("Unsupported custom DNS transport.") }
             port = requestedPort ?? 53
         case "dot", "doh", "doh3":
             host = try setting(profile, "dns_host", "")

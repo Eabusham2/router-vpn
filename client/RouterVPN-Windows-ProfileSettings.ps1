@@ -17,7 +17,7 @@ function global:Get-RouterVPNProfileSettings {
 
 function global:Save-RouterVPNProfileSettings {
     param([string]$BaseUrl,$Body)
-    Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/profile/settings') -Method Post -ContentType 'application/json' -Body ($Body | ConvertTo-Json -Compress) -TimeoutSec 8
+    Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/profile/settings') -Method Post -ContentType 'application/json' -Body ($Body | ConvertTo-Json -Depth 6 -Compress) -TimeoutSec 8
 }
 
 function global:Get-RouterVPNProfileStartup {
@@ -1376,7 +1376,15 @@ function global:Show-RouterVPNProfileSettingsDialog {
 <TextBlock Text="IPv6 policy"/><ComboBox Name="IPv6" Margin="0,3,0,10"><ComboBoxItem Content="On — default" Tag="on"/><ComboBoxItem Content="Auto" Tag="auto"/><ComboBoxItem Content="Off" Tag="off"/></ComboBox>
 <StackPanel Name="RouterTransportSettings">
 <TextBlock Text="WG / AWG base preference"/><ComboBox Name="Base" Margin="0,3,0,5"><ComboBoxItem Content="Auto" Tag="auto"/><ComboBoxItem Content="WireGuard" Tag="wg"/><ComboBoxItem Content="AmneziaWG" Tag="awg"/></ComboBox><CheckBox Name="Fallback" Content="Allow compatible WG/AWG base fallback" Margin="0,0,0,10"/>
-<TextBlock Text="AUTO / SMART AUTO filters" FontWeight="SemiBold" Margin="0,8,0,2"/><CheckBox Name="RequireEncrypted" Content="Require encrypted AUTO candidates" Margin="0,3"/><CheckBox Name="RequireObfuscation" Content="Require obfuscation for AUTO candidates" Margin="0,3"/><TextBlock Text="Both are Off by default. Enabled filters remove non-matching candidates before AUTO tries them; SMART cannot simplify below the selected requirements." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
+<TextBlock Text="AUTO / SMART AUTO filters" FontWeight="SemiBold" Margin="0,8,0,2"/><CheckBox Name="RequireEncrypted" Content="Require encrypted AUTO candidates" Margin="0,3"/><CheckBox Name="RequireObfuscation" Content="Require obfuscation for AUTO candidates" Margin="0,3"/><TextBlock Text="These filters default to Off. Enabled filters remove non-matching candidates before AUTO tries them; SMART cannot simplify below the selected requirements." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
+<CheckBox Name="RequirePQ" Content="Require quantum resistance" Margin="0,3"/>
+<CheckBox Name="ParallelDNS" Content="Query multiple DNS upstreams in parallel" Margin="0,3"/>
+<TextBlock Text="One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query" TextWrapping="Wrap"/>
+<TextBox Name="DnsUpstreams" AcceptsReturn="True" Height="58" VerticalScrollBarVisibility="Auto"/>
+<TextBlock Name="DnsSupport" TextWrapping="Wrap" Foreground="#A8B6D5"/>
+<TextBlock Text="Per-app split tunneling" Margin="0,6,0,2"/><ComboBox Name="SplitMode"><ComboBoxItem Content="Off" Tag="off"/><ComboBoxItem Content="Only these apps use VPN" Tag="include"/><ComboBoxItem Content="These apps bypass VPN" Tag="exclude"/></ComboBox>
+<TextBlock Text="One executable path or name per line"/><TextBox Name="SplitApps" AcceptsReturn="True" Height="48" VerticalScrollBarVisibility="Auto"/>
+<TextBlock Name="SplitSupport" TextWrapping="Wrap" Foreground="#A8B6D5"/>
 <TextBlock Text="Start encryption / obfuscation layer" FontWeight="SemiBold"/><ComboBox Name="StartLayer" Margin="0,3,0,4"><ComboBoxItem Content="Off — default" Tag="off"/><ComboBoxItem Content="AES-256-GCM — authenticated" Tag="aes-256-gcm"/><ComboBoxItem Content="AES-256-GCM + XOR whitening" Tag="aes-256-gcm+xor-whitening"/></ComboBox><TextBlock Name="StartLayerTruth" Text="AES uses vetted Shadowsocks 2022 AES-256-GCM. XOR is reversible whitening of already-authenticated ciphertext only; it is never counted as encryption. Unsupported runtime graphs fail closed." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
 </StackPanel>
 <TextBlock Text="MTU policy"/><ComboBox Name="MTUPolicy" Margin="0,3,0,5"><ComboBoxItem Content="Auto — default" Tag="auto"/><ComboBoxItem Content="Fixed / manual" Tag="manual"/><ComboBoxItem Content="Runtime default" Tag="default"/></ComboBox><TextBox Name="ManualMTU" Margin="0,0,0,5" ToolTip="Fixed MTU 576–9000; ignored for Auto/Runtime default"/><TextBlock Name="Effective" TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
@@ -1412,6 +1420,22 @@ function global:Show-RouterVPNProfileSettingsDialog {
     $nodeSettings=$dialog.FindName('NodeSettings');$settingsNote=$dialog.FindName('SettingsNote');$settingsSave=$dialog.FindName('Save');$lan=$dialog.FindName('LAN');$kill=$dialog.FindName('Kill');$ipv6=$dialog.FindName('IPv6');$base=$dialog.FindName('Base');$fallback=$dialog.FindName('Fallback');$requireEncrypted=$dialog.FindName('RequireEncrypted');$requireObfuscation=$dialog.FindName('RequireObfuscation');$startLayer=$dialog.FindName('StartLayer');$startLayerTruth=$dialog.FindName('StartLayerTruth');$mtuPolicy=$dialog.FindName('MTUPolicy');$manual=$dialog.FindName('ManualMTU');$effective=$dialog.FindName('Effective');$daita=$dialog.FindName('DAITA');$jumbo=$dialog.FindName('Jumbo');$socks=$dialog.FindName('Socks');$startup=$dialog.FindName('Startup');$autoConnect=$dialog.FindName('AutoConnect');$profileName=$dialog.FindName('ConnectionProfileName');$profileCombo=$dialog.FindName('ConnectionProfiles');$profileStatus=$dialog.FindName('ProfileStatus');$profileAdd=$dialog.FindName('ProfileAdd');$profileLoad=$dialog.FindName('ProfileLoad');$profileUpdate=$dialog.FindName('ProfileUpdate');$profileDelete=$dialog.FindName('ProfileDelete')
     if($null -ne $current){
         $lan.IsChecked=[bool]$current.home_lan_access;SetTag $kill ([string]$current.kill_switch_policy);SetTag $ipv6 $(if([string]::IsNullOrWhiteSpace([string]$current.ipv6_mode)){'on'}else{[string]$current.ipv6_mode});SetTag $base ([string]$current.base_tunnel);$fallback.IsChecked=[bool]$current.base_fallback;$requireEncrypted.IsChecked=[bool]$current.auto_require_encrypted;$requireObfuscation.IsChecked=[bool]$current.auto_require_obfuscation;SetTag $startLayer $(if([string]::IsNullOrWhiteSpace([string]$current.start_layer)){'off'}else{[string]$current.start_layer});SetTag $mtuPolicy $(if([string]::IsNullOrWhiteSpace([string]$current.mtu_policy)){'auto'}else{[string]$current.mtu_policy});$manual.Text=if([int]$current.manual_mtu-gt0){[string]$current.manual_mtu}else{''};$daita.IsChecked=[bool]$current.daita_enabled;$jumbo.IsChecked=[bool]$current.jumbo_tun;$socks.IsChecked=[bool]$current.socks_enabled;SetTag $startup $(if([string]::IsNullOrWhiteSpace([string]$current.startup_mode)){'smart-auto'}else{[string]$current.startup_mode});$autoConnect.IsChecked=[bool]$current.auto_connect;$effective.Text="Current effective MTU: $(if([int]$current.effective_mtu-gt0){$current.effective_mtu}else{'not measured yet'}) • $(if([string]::IsNullOrWhiteSpace([string]$current.effective_mtu_source)){'Auto will use a valid path/config-specific value'}else{$current.effective_mtu_source})"
+        $dialog.FindName('RequirePQ').IsChecked=[bool](Get-RouterVPNOrderedValue $current 'auto_require_pq' $false)
+        $dnsParallel=$dialog.FindName('ParallelDNS');$dnsRows=$dialog.FindName('DnsUpstreams')
+        $dnsOn=[bool](Get-RouterVPNOrderedValue $current 'dns_parallel' $false)
+        $dnsSupported=[bool](Get-RouterVPNOrderedValue $current 'dns_parallel_supported' $false)
+        $dnsParallel.IsChecked=$dnsOn;$dnsParallel.IsEnabled=$dnsSupported -or $dnsOn
+        $dnsRows.IsEnabled=$dnsSupported
+        $dnsRows.Text=(@(foreach($u in @(Get-RouterVPNOrderedValue $current 'dns_upstreams' @())){if($u){(@($u.protocol,$u.host,$u.port,(Get-RouterVPNOrderedValue $u 'server_name' ''),(Get-RouterVPNOrderedValue $u 'path' '')) -join ' ').Trim()}}) -join [Environment]::NewLine)
+        $dialog.FindName('DnsSupport').Text=[string](Get-RouterVPNOrderedValue $current 'dns_parallel_reason' '')
+        $splitMode=$dialog.FindName('SplitMode');$appRows=$dialog.FindName('SplitApps')
+        $split=[string](Get-RouterVPNOrderedValue $current 'split_tunnel_mode' 'off');if(-not $split){$split='off'}
+        $splitSupported=[bool](Get-RouterVPNOrderedValue $current 'split_tunnel_supported' $false)
+        SetTag $splitMode $split
+        $splitMode.IsEnabled=$splitSupported -or $split -cne 'off'
+        $appRows.IsEnabled=$splitSupported
+        $appRows.Text=(@(Get-RouterVPNOrderedValue $current 'split_tunnel_apps' @()) -join [Environment]::NewLine)
+        $dialog.FindName('SplitSupport').Text=[string](Get-RouterVPNOrderedValue $current 'split_tunnel_reason' '')
         if($null -eq $startCaps){$startLayer.IsEnabled=$false;$startLayerTruth.Text='Start Layer capability check failed closed: '+$startCapsError}
         elseif(-not[bool]$startCaps.selected_node_supported){$startLayer.IsEnabled=$false;$startLayerTruth.Text=[string]$startCaps.selected_node_reason}
         else{$startLayer.IsEnabled=$true;$startLayer.ToolTip='Proved raw-mode composition: '+(@($startCaps.supported_raw_modes)-join ', ')}
@@ -1526,6 +1550,20 @@ function global:Show-RouterVPNProfileSettingsDialog {
     $freshStartCaps=Get-RouterVPNStartLayerCapabilities -BaseUrl $BaseUrl
     if([string]$startLayer.SelectedItem.Tag-ne'off'-and-not[bool]$freshStartCaps.selected_node_supported){$reason=[string]$freshStartCaps.selected_node_reason;if([string]::IsNullOrWhiteSpace($reason)){$reason='Selected node does not support Start Layer.'};throw $reason}
     $body=@{home_lan_access=[bool]$lan.IsChecked;kill_switch_policy=[string]$kill.SelectedItem.Tag;ipv6_mode=[string]$ipv6.SelectedItem.Tag;base_tunnel=[string]$base.SelectedItem.Tag;base_fallback=[bool]$fallback.IsChecked;auto_require_encrypted=[bool]$requireEncrypted.IsChecked;auto_require_obfuscation=[bool]$requireObfuscation.IsChecked;start_layer=[string]$startLayer.SelectedItem.Tag;mtu_policy=[string]$mtuPolicy.SelectedItem.Tag;manual_mtu=$manualValue;daita_enabled=[bool]$daita.IsChecked;jumbo_tun=[bool]$jumbo.IsChecked;socks_enabled=[bool]$socks.IsChecked;startup_mode=[string]$startup.SelectedItem.Tag;auto_connect=[bool]$autoConnect.IsChecked}
+    $body.auto_require_pq=[bool]$dialog.FindName('RequirePQ').IsChecked
+    $body.dns_parallel=[bool]$dnsParallel.IsChecked
+    $body.dns_upstreams=@(foreach($line in ($dnsRows.Text -split '\r?\n')){
+        if(-not $line.Trim()){continue}
+        $fields=$line.Trim() -split '\s+'
+        $port=0
+        if($fields.Count -lt 3 -or $fields.Count -gt 5 -or -not [int]::TryParse($fields[2],[ref]$port)){throw 'Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.'}
+        $up=@{protocol=$fields[0];host=$fields[1];port=$port}
+        if($fields.Count -gt 3){$up.server_name=$fields[3]}
+        if($fields.Count -gt 4){$up.path=$fields[4]}
+        $up
+    })
+    $body.split_tunnel_mode=[string]$splitMode.SelectedItem.Tag
+    $body.split_tunnel_apps=@($appRows.Text -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_})
     $body.profile_id=$DisplayedProfileID
     $body.profile_token=[string]$current.profile_token
     Save-RouterVPNProfileSettings -BaseUrl $BaseUrl -Body $body

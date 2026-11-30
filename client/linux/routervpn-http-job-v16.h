@@ -110,7 +110,7 @@ static RVHttpJobV16 *rv_http_start_bounded_v25(const char *path, const char *bod
     job->response_limit = response_limit;
     const char *action = strrchr(path, '/');
     job->get = get != 0;
-    job->connecting = !job->get && (strcmp(action, "/connect") == 0 || strcmp(action, "/connect-logical") == 0 || strncmp(path, "/api/strategy/", 14) == 0 || strcmp(path, "/api/auto") == 0);
+    job->connecting = !job->get && (strcmp(action, "/connect") == 0 || strcmp(action, "/connect-logical") == 0 || strncmp(path, "/api/strategy/", 14) == 0 || strcmp(path, "/api/auto") == 0 || strcmp(path, "/api/profile/fastest") == 0);
     if (job->url != NULL) (void)snprintf(job->url, sizeof(base) + strlen(path), "%s%s", base, path);
     if (job->url != NULL && job->body != NULL && job->label != NULL && pthread_create(&job->thread, NULL, rv_http_work_v16, job) == 0)
         return job;
@@ -122,7 +122,7 @@ static RVHttpJobV16 *rv_http_start_bounded_v25(const char *path, const char *bod
  * comparisons use their separate captured-request helpers; this generic
  * entry point never acquires either extended budget. */
 static RVHttpJobV16 *rv_http_start_method_v17(const char *path, const char *body, long timeout_ms, const char *label, int get) {
-    return rv_http_start_bounded_v25(path, body, timeout_ms, 300000L, RV_HTTP_LIMIT_V16, label, get);
+    return rv_http_start_bounded_v25(path, body, timeout_ms, !get && path && !strcmp(path, "/api/profile/fastest") ? 435000L : 300000L, RV_HTTP_LIMIT_V16, label, get);
 }
 
 static inline RVHttpJobV16 *rv_http_start_tor_comparison_v25(const char *body, const char *label) {

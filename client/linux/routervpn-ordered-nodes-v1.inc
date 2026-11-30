@@ -1043,6 +1043,7 @@ static gboolean linux_ordered_append_current_v1(LinuxOrderedEditorV1 *editor, Js
 static gboolean linux_ordered_adopt_append_v1(LinuxOrderedEditorV1 *editor, const char *captured, int position, JsonObject *response);
 static gboolean linux_ordered_continue_measured_v1(gpointer data);
 static void linux_ordered_measure_next_v1(GtkButton *button, gpointer data);
+static LinuxOrderedSelectionV1 *linux_ordered_editor_selection_v1(LinuxOrderedEditorV1 *editor);
 
 static gboolean linux_ordered_editor_proxy_entry_v1(const LinuxOrderedEditorV1 *editor) {
     return editor->ids->len > 0 && editor->ids->len == editor->modes->len &&
@@ -1341,7 +1342,12 @@ static void linux_ordered_add_v1(GtkButton *button, gpointer data) {
     if (editor->ids->len >= 7 && !strcmp(mode, "wg") && linux_ordered_editor_stream_v1(editor, editor->ids->len, id))
         mode = "shadowsocks";
     g_ptr_array_add(editor->ids, g_strdup(id)); g_ptr_array_add(editor->modes, g_strdup(mode));
-    linux_ordered_render_v1(editor, (int)editor->ids->len - 1);
+    int added = (int)editor->ids->len - 1;
+    linux_ordered_render_v1(editor, added);
+    LinuxOrderedSelectionV1 *selection = linux_ordered_editor_selection_v1(editor);
+    if (selection && linux_ordered_measurement_prefix_v1(selection, json_node_get_object(editor->catalog), added))
+        linux_ordered_measure_next_v1(NULL, editor);
+    linux_ordered_selection_free_v1(selection);
 }
 
 static void linux_ordered_remove_v1(GtkButton *button, gpointer data) {

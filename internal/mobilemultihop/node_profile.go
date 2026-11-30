@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"router-vpn/internal/applexray"
+	"router-vpn/internal/common"
 	"router-vpn/internal/mobileperf"
 	"router-vpn/internal/multihoprelay"
 	"router-vpn/internal/nativecomposite"
@@ -49,6 +50,23 @@ func NodeProfileMode(mode string) bool {
 		IsPQMode(mode) || MAXMode(mode) || CompositeMode(mode) || ProxyEntryMode(mode)
 }
 
+// requireCapturedQuantum rejects unknown or partial-lane coverage before using
+// assets for a saved node. Older captures omit the preference.
+func requireCapturedQuantum(profile map[string]any, mode string) error {
+	value, present := profile["auto_require_pq"]
+	if !present {
+		return nil
+	}
+	required, ok := value.(bool)
+	if !ok {
+		return errors.New("quantum-resistance policy must be boolean")
+	}
+	if required && !common.ModeHasQuantumResistance(mode) {
+		return errors.New("captured mode does not provide quantum resistance on every traffic lane")
+	}
+	return nil
+}
+
 // NewNodeProfile consumes the exact selected node, its generated base64 asset
 // map, and (when selected) that same node's AES asset map. Endpoint bootstrap
 // must already have frozen the outer addresses; application/DNS hostnames are
@@ -60,6 +78,9 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 	var profile map[string]any
 	if exactJSON([]byte(profileJSON), &profile, 256<<10) != nil || profile == nil || profile["node_kind"] != "router-vpn" {
 		return nil, errors.New("native node profile requires the complete captured Router VPN node")
+	}
+	if err := requireCapturedQuantum(profile, mode); err != nil {
+		return nil, err
 	}
 	if _, err := externalProfileIdentity(profile); err != nil {
 		return nil, err

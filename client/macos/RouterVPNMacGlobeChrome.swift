@@ -41,7 +41,7 @@ private final class RouterVPNMacRouteChromeView: NSView {
         self.activeIDs = ids
         self.coordinates = coordinates
         self.pathMs = pathMs.isFinite ? max(0, pathMs) : 0
-        routeConnected = coordinates.count >= 2 && !routeID.isEmpty
+        routeConnected = !coordinates.isEmpty && !routeID.isEmpty
         needsDisplay = true
     }
 
@@ -100,7 +100,7 @@ private final class RouterVPNMacRouteChromeView: NSView {
 
         guard routeConnected else { return }
         let mid = NSPoint(x: bounds.midX, y: bounds.minY + 34)
-        let label = (pathMs > 0 && ProcessInfo.processInfo.systemUptime < latencyDeadline ? String(format: "PATH %.1f ms", pathMs) : "LIVE MULTIHOP") as NSString
+        let label = (pathMs > 0 && ProcessInfo.processInfo.systemUptime < latencyDeadline ? String(format: "PATH %.1f ms", pathMs) : "Connected route • direction") as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
             .foregroundColor: NSColor.white,
@@ -109,9 +109,25 @@ private final class RouterVPNMacRouteChromeView: NSView {
         let size = label.size(withAttributes: attrs)
         label.draw(at: NSPoint(x: mid.x - size.width / 2, y: mid.y - size.height / 2), withAttributes: attrs)
 
-        let step = Double(phase) * Double(coordinates.count - 1)
-        let index = min(Int(step), coordinates.count - 2)
-        guard let from = coordinates[index], let to = coordinates[index + 1],
+        var vertices = coordinates
+        if let origin = userLocation {
+            if let first = vertices.first ?? nil {
+                for leg in RouterVPNVectorMap.routes(from: origin, to: first) {
+                    let points = leg.points()
+                    let path = NSBezierPath()
+                    for index in 0..<leg.pointCount {
+                        let p = mapView.convert(points[index].coordinate, toPointTo: self)
+                        if index == 0 { path.move(to: p) } else { path.line(to: p) }
+                    }
+                    NSColor.systemBlue.setStroke(); path.lineWidth = 3; path.stroke()
+                }
+            }
+            vertices.insert(origin, at: 0)
+        }
+        guard vertices.count >= 2 else { return }
+        let step = Double(phase) * Double(vertices.count - 1)
+        let index = min(Int(step), vertices.count - 2)
+        guard let from = vertices[index], let to = vertices[index + 1],
               let a = RouterVPNMapGeometry.project(latitude: from.latitude, longitude: from.longitude),
               let b = RouterVPNMapGeometry.project(latitude: to.latitude, longitude: to.longitude) else { return }
         // Follow the same projected segment (including the dateline split) as
@@ -328,6 +344,8 @@ extension ProductWindowController {
             let current = valid ? (try? self.api.json("/api/multihop/status", timeout: 4) as? [String: Any]) : nil
             let retained = valid && current?["connected"] as? Bool == true &&
                 current?["active_route_id"] as? String == token && current?["active_node_ids"] as? [String] == ids
+            let direct = connected == false ? (try? self.api.json("/api/status", timeout: 4) as? [String: Any]) : nil
+            let directID = direct?["connected"] as? Bool == true ? direct?["router_id"] as? String : nil
             let captured = receipt
             DispatchQueue.main.async {
                 guard chrome.refreshID == id else { return }
@@ -336,8 +354,12 @@ extension ProductWindowController {
                 let live = retained && !self.liveHTTPSPaused() && self.window?.isVisible == true &&
                     (captured?.deadline ?? 0) > ProcessInfo.processInfo.systemUptime ? captured : nil
                 self.displayUnifiedLiveRoute(live)
-                chrome.update(ids: retained ? ids : (connected == false ? nil : []),
-                              coordinates: retained ? coordinates : [], routeID: retained ? token : "", pathMs: live?.exit ?? 0, deadline: live?.deadline ?? 0)
+                if let directID, !directID.isEmpty, let profile = self.profiles.first(where: { $0["id"] as? String == directID }) {
+                    chrome.update(ids: [directID], coordinates: [Self.unifiedMapCoordinate(profile)], routeID: "direct:" + directID, pathMs: 0, deadline: 0)
+                } else {
+                    chrome.update(ids: retained ? ids : (connected == false ? nil : []), coordinates: retained ? coordinates : [],
+                                  routeID: retained ? token : "", pathMs: live?.exit ?? 0, deadline: live?.deadline ?? 0)
+                }
                 self.refreshUnifiedHopOverlay()
             }
         }

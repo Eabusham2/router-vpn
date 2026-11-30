@@ -30,7 +30,7 @@ final class AndroidConnectionProfileStore {
     private static final SecureRandom RANDOM=new SecureRandom();
     private static final String[] POLICY_KEYS={
             "home_lan_access","home_lan_cidrs","kill_switch","kill_switch_policy","ipv6_mode","base_tunnel","base_fallback","start_layer",
-            "auto_require_encrypted","auto_require_obfuscation","mtu_policy","manual_mtu",
+            "auto_require_encrypted","auto_require_obfuscation","auto_require_pq","dns_parallel","dns_upstreams","split_tunnel_mode","split_tunnel_apps","mtu_policy","manual_mtu",
             "daita_enabled","daita_rate_kbps","jumbo_tun","socks_enabled","startup_mode","auto_connect","dns_mode","dns_protocol","dns_host",
             "dns_port","dns_server_name","dns_path","fastest_dns_host","fastest_dns_name","fastest_dns_latency_ms","dns_results","dns_bootstrap"
     };

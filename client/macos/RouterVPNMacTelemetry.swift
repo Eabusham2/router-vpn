@@ -214,7 +214,7 @@ extension ProductWindowController {
         fast.controlSize = .small
         fast.target = self
         fast.action = #selector(unifiedFastConnectChanged(_:))
-        fast.toolTip = "Select the fastest measured Router VPN node or choose a specific node. Use Connect separately."
+        fast.toolTip = "Connect to the fastest measured Router, or select a specific node."
         telemetryFastPopup = fast
         connectRow.insertArrangedSubview(fast, at: min(2, connectRow.arrangedSubviews.count))
 
@@ -290,7 +290,7 @@ extension ProductWindowController {
                 popup.removeAllItems()
                 popup.isHidden = routers.count < 2 && !externalEligible
                 if routers.count > 1 {
-                    popup.addItem(withTitle: "⚡ Fastest Router · 50 TCP samples")
+                    popup.addItem(withTitle: "⚡ Connect fastest Router")
                     popup.lastItem?.representedObject = "fastest"
                 }
                 if externalEligible {
@@ -318,8 +318,15 @@ extension ProductWindowController {
         if id == "external-comparison" { openExternalComparison(); refreshUnifiedFastNodeMenu(); return }
         sender.isEnabled = false
         if id == "fastest" {
+            guard !MacProfileLoadTransaction.Store.standard.pending,
+                  (telemetryFind("unified-multihop-toggle") as? NSButton)?.state != .on else {
+                sender.isEnabled = true; errorLabel.stringValue = "Finish loading the profile and turn off Multihop before choosing a single fastest Router."; return
+            }
+            let mode: (mode: String, layers: [String])
+            do { mode = try macCurrentConnectionModeSnapshot() }
+            catch { sender.isEnabled = true; errorLabel.stringValue = error.localizedDescription; return }
             telemetryFastestController?.close()
-            let owned = RouterVPNMacFastestController { [weak self, weak sender] message in
+            let owned = RouterVPNMacFastestController(mode: mode) { [weak self, weak sender] message in
                 guard let self else { return }
                 sender?.isEnabled = true
                 self.refreshAll(); self.refreshUnifiedChrome(); self.refreshUnifiedFastNodeMenu()
@@ -1045,7 +1052,9 @@ private final class RouterVPNMacFastestController: NSWindowController, NSWindowD
     private var closeWanted = false
     private(set) var isRunning = false
 
-    init(completed: @escaping (String) -> Void) {
+    private let mode: (mode: String, layers: [String])
+    init(mode: (mode: String, layers: [String]), completed: @escaping (String) -> Void) {
+        self.mode = mode
         self.completed = completed
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 190), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = "Find fastest Router node"
@@ -1078,7 +1087,7 @@ private final class RouterVPNMacFastestController: NSWindowController, NSWindowD
             guard let url = URL(string: "/api/profile/fastest", relativeTo: routerVPNProductBaseURL)?.absoluteURL else {
                 throw NSError(domain: "RouterVPNMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "The local controller endpoint is unavailable."])
             }
-            let owned = try RouterVPNMacSpeedLabTransport(url: url, body: ["samples": 50, "select": true], timeout: 185) { [weak self] result in
+            let owned = try RouterVPNMacSpeedLabTransport(url: url, body: ["samples": 50, "select": true, "connect_fastest": true, "mode": mode.layers.isEmpty ? mode.mode : "custom", "layers": mode.layers], timeout: 435) { [weak self] result in
                 DispatchQueue.main.async { [weak self] in self?.finish(result) }
             }
             request = owned; owned.start()
@@ -1113,6 +1122,7 @@ private final class RouterVPNMacFastestController: NSWindowController, NSWindowD
                 return value.doubleValue
             }
             if let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let connected = root["connected"] as? NSNumber, CFGetTypeID(connected) == CFBooleanGetTypeID(), connected.boolValue,
                let selected = root["selected"] as? NSNumber,
                CFGetTypeID(selected) == CFBooleanGetTypeID(), selected.boolValue,
                let winner = root["winner"] as? [String: Any],
@@ -1120,7 +1130,7 @@ private final class RouterVPNMacFastestController: NSWindowController, NSWindowD
                number(winner["samples"]) == 50, number(winner["failed"]) == 0,
                let ms = number(winner["trimmed_mean_ms"]), ms > 0 {
                 let name = winner["name"] as? String ?? id
-                message = String(format: "Selected %@ · %.1f ms trimmed mean from 50 TCP samples. Press Connect when ready.", name, ms)
+                message = String(format: "Connected to %@ · %.1f ms trimmed mean from 50 TCP samples.", name, ms)
             } else { message = "The controller did not confirm a complete 50-sample winner. Refresh the current selection and retest." }
         case .failure(let error):
             message = "Fastest selection did not complete: \(error.localizedDescription) Current selection refreshed."

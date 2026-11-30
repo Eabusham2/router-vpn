@@ -180,6 +180,8 @@ final class AndroidImportedRouterPath {
         }
         AndroidNodeStore.validateBundle(exit);
         JSONObject profile = new JSONObject(AndroidProfileSelection.selectedRouterProfile(exit).toString());
+        if(profile.optBoolean("dns_parallel"))throw new IllegalStateException("Parallel DNS requires a single Router VPN node with the Libbox TUN.");
+        AndroidNativeProfilePolicy.requireQuantum(profile,exitMode);
         String identity = AndroidNodeStore.stableNodeIdentity(exit);
         if (!identity.matches("[0-9a-f]{64}") || !identity.equals(profile.optString("node_proof_id"))
                 || !pairedKind(profile) || entry.id.equals(profile.getString("id"))) {
@@ -272,7 +274,9 @@ final class AndroidImportedRouterPath {
         try {
             AndroidPrivateFileStore.write(new File(folder, "sing-box.json"), compiled.config.getBytes(StandardCharsets.UTF_8), 4 * 1024 * 1024);
             AndroidPrivateFileStore.write(new File(folder, "routervpn-multihop.json"), compiled.metadata.getBytes(StandardCharsets.UTF_8), 16384);
-            AndroidPrivateFileStore.write(new File(folder, "routervpn-mtu.json"), compiled.mtu.getBytes(StandardCharsets.UTF_8), 256 * 1024);
+            JSONObject tunnelProfile=new JSONObject(compiled.mtu);
+            AndroidNativeProfilePolicy.copySplitPolicy(AndroidProfileSelection.selectedRouterProfile(bundle),tunnelProfile);
+            AndroidPrivateFileStore.write(new File(folder, "routervpn-mtu.json"), tunnelProfile.toString().getBytes(StandardCharsets.UTF_8), 256 * 1024);
             AndroidPrivateFileStore.write(new File(folder, SESSION_FILE), compiled.input.getBytes(StandardCharsets.UTF_8), MAX_INPUT);
             if (AndroidKillSwitchPolicy.strictRequested(bundle) || AndroidExternalProtection.requested(ordinary.policy, true)) {
                 AndroidPrivateFileStore.write(new File(folder, AndroidKillSwitchPolicy.SESSION_MARKER), new byte[]{'1', '\n'}, 2);

@@ -35,6 +35,9 @@ func NodeMultihopConfig(entry, exit *NodeProfile) (string, error) {
 		entry.profile["id"] == exit.profile["id"] || entry.profile["node_proof_id"] == exit.profile["node_proof_id"] {
 		return "", bad
 	}
+	if entry.profile["dns_parallel"] == true || exit.profile["dns_parallel"] == true {
+		return "", errors.New("parallel DNS currently requires a single Router node")
+	}
 	predecessor, err := nodeMultihopPredecessor(entry)
 	if err != nil {
 		return "", err

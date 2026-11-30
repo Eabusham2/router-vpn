@@ -60,6 +60,9 @@ enum IOSStrategyCatalog {
 
     static func autoRequirementFailure(rawID: String, profile: RouterProfile) -> String? {
         let modeLayers = layers[rawID] ?? []
+        if profile.autoRequirePQ == true && !RouterProfile.hasPQ(rawID) {
+            return "\(rawID) filtered: this candidate has no post-quantum key exchange."
+        }
         if profile.autoRequireEncrypted == true && modeLayers.isDisjoint(with: encryptedLayers) {
             return "\(rawID) filtered: Require encrypted is enabled and this runtime has no recognized encrypted tunnel/transport layer"
         }
@@ -100,9 +103,7 @@ extension RouterVPNModel {
 
     var iosStrategyStrictLockdown: Bool {
         guard let profile = iosStrategyProfile else { return false }
-        if profile.killSwitch == true { return true }
-        let policy = (profile.killSwitchPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["strict", "always", "enabled", "on", "lockdown"].contains(policy)
+        return profile.requestsRouteLockdown
     }
 
     func iosAvailableCustomLayers() -> [String] {

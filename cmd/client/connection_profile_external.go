@@ -15,6 +15,7 @@ import (
 // strings and historical path measurements remain in their linked node stores.
 // A separate field preserves schema-v4 external records that were selection-only.
 type connectionProfileExternalCapture struct {
+	savedConnectionOptions
 	Protocol          string   `json:"protocol"`
 	StartLayer        string   `json:"start_layer,omitempty"`
 	ExpectedPublicIP  string   `json:"expected_public_ip"`
@@ -61,8 +62,10 @@ func (p *connectionProfileExternalCapture) UnmarshalJSON(data []byte) error {
 			return errors.New("saved external policy is incomplete")
 		}
 	}
-	if value, exists := fields["daita_rate_kbps"]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-		return errors.New("saved cover rate cannot be null")
+	for _, key := range []string{"daita_rate_kbps", "auto_require_pq", "dns_parallel", "dns_upstreams", "split_tunnel_mode", "split_tunnel_apps"} {
+		if value, exists := fields[key]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return errors.New("saved external policy cannot contain null options")
+		}
 	}
 	var decoded connectionProfileExternalWire
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -115,6 +118,7 @@ func (p connectionProfileExternalCapture) validate() error {
 		}
 	}
 	seed := common.RouterProfile{NodeKind: "router-vpn", KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect, MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU}
+	p.savedConnectionOptions.restore(&seed)
 	if err := common.NormalizeRouterProfile(&seed); err != nil {
 		return errors.New("saved external device policy is invalid")
 	}
@@ -155,7 +159,9 @@ func (p connectionProfileExternalCapture) validate() error {
 }
 
 func (p connectionProfileExternalCapture) policy() common.RouterProfile {
-	return common.RouterProfile{HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: cloneStrings(p.HomeLANCIDRs), KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect, MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU, DAITAEnabled: p.DAITAEnabled, JumboTUN: p.JumboTUN, SocksEnabled: p.SocksEnabled, DNSMode: p.DNSMode, DNSProtocol: p.DNSProtocol, DNSHost: p.DNSHost, DNSPort: p.DNSPort, DNSServerName: p.DNSServerName, DNSPath: p.DNSPath, FastestDNSHost: p.FastestDNSHost, MultihopEnabled: p.MultihopEnabled, MultihopEntryID: p.MultihopEntryID, MultihopExitID: p.MultihopExitID, MultihopExecution: p.MultihopExecution, MultihopEntryMode: p.MultihopEntryMode}
+	policy := common.RouterProfile{HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: cloneStrings(p.HomeLANCIDRs), KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect, MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU, DAITAEnabled: p.DAITAEnabled, JumboTUN: p.JumboTUN, SocksEnabled: p.SocksEnabled, DNSMode: p.DNSMode, DNSProtocol: p.DNSProtocol, DNSHost: p.DNSHost, DNSPort: p.DNSPort, DNSServerName: p.DNSServerName, DNSPath: p.DNSPath, FastestDNSHost: p.FastestDNSHost, MultihopEnabled: p.MultihopEnabled, MultihopEntryID: p.MultihopEntryID, MultihopExitID: p.MultihopExitID, MultihopExecution: p.MultihopExecution, MultihopEntryMode: p.MultihopEntryMode}
+	p.savedConnectionOptions.restore(&policy)
+	return policy
 }
 
 func snapshotExternalConnectionPolicy(node common.RouterProfile) (*connectionProfileExternalCapture, error) {
@@ -168,6 +174,7 @@ func snapshotExternalConnectionPolicy(node common.RouterProfile) (*connectionPro
 		p.MultihopEntryMode = ""
 	}
 	c := &connectionProfileExternalCapture{Protocol: p.External.Protocol, ExpectedPublicIP: p.External.ExpectedPublicIP, HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: cloneStrings(p.HomeLANCIDRs), KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect, MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU, DAITAEnabled: p.DAITAEnabled, DAITARateKbps: &p.DAITARateKbps, JumboTUN: p.JumboTUN, SocksEnabled: p.SocksEnabled, DNSMode: p.DNSMode, DNSProtocol: p.DNSProtocol, DNSHost: p.DNSHost, DNSPort: p.DNSPort, DNSServerName: p.DNSServerName, DNSPath: p.DNSPath, FastestDNSHost: p.FastestDNSHost, MultihopEnabled: p.MultihopEnabled, MultihopEntryID: p.MultihopEntryID, MultihopExitID: p.MultihopExitID, MultihopExecution: p.MultihopExecution, MultihopEntryMode: p.MultihopEntryMode}
+	c.savedConnectionOptions = captureConnectionOptions(p)
 	c.StartLayer = p.StartLayer
 	c.MultihopExecution = p.MultihopExecution
 	c.MultihopEntryMode = p.MultihopEntryMode
@@ -189,6 +196,7 @@ func (p connectionProfileExternalCapture) apply(node common.RouterProfile) (comm
 		return node, errors.New("linked external protocol or public identity changed; update the saved connection profile")
 	}
 	c := p.policy()
+	p.savedConnectionOptions.restore(&updated)
 	updated.MultihopExecution = p.MultihopExecution
 	updated.MultihopEntryMode = p.MultihopEntryMode
 	if updated.MultihopExecution == "" {
@@ -311,6 +319,7 @@ func (a *app) snapshotConnectionPathLocked(node common.RouterProfile) (*connecti
 
 func applySavedRouterConnectionPolicy(node common.RouterProfile, p *connectionProfilePreferences) (common.RouterProfile, error) {
 	seed := cloneRouterProfile(node)
+	p.savedConnectionOptions.restore(&seed)
 	if p.DAITARateKbps != nil {
 		seed.DAITARateKbps = *p.DAITARateKbps
 	}
@@ -331,6 +340,7 @@ func applySavedRouterConnectionPolicy(node common.RouterProfile, p *connectionPr
 			updated.DNSMode, updated.DNSProtocol, updated.DNSHost, updated.DNSPort, updated.DNSServerName, updated.DNSPath = p.DNSMode, p.DNSProtocol, p.DNSHost, p.DNSPort, p.DNSServerName, p.DNSPath
 		}
 	}
+	p.savedConnectionOptions.restore(&updated)
 	if p.HomeLANCIDRs != nil {
 		updated.HomeLANCIDRs = cloneStrings(*p.HomeLANCIDRs)
 	}

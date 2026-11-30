@@ -577,6 +577,44 @@ func (p *nodeEgressProjection) dns(tag string, bootstrap bool) error {
 	if server == nil || p.active[key] || len(p.active) > hopmeasure.PhysicalTraversalDepth {
 		return nodePhysicalEgressError
 	}
+	if server["type"] == ParallelDNSType {
+		members, err := parallelDNSMembers(server)
+		if err != nil {
+			return err
+		}
+		p.active[key] = true
+		defer delete(p.active, key)
+		for _, member := range members {
+			if p.resolvers[member] == nil || p.resolvers[member]["type"] == ParallelDNSType {
+				return nodePhysicalEgressError
+			}
+			if err := p.dns(member, bootstrap); err != nil {
+				return err
+			}
+		}
+		if p.desktop != nil {
+			primary := p.resolvers[members[0]]
+			if !externalPort(primary["server_port"]) {
+				return nodePhysicalEgressError
+			}
+			// A group owns no socket. Physical bootstrap members above retain
+			// their individual captures and are adapted individually.
+			if err := p.desktop.dns(tag, primary, bootstrap, false, int(primary["server_port"].(float64))); err != nil {
+				return err
+			}
+			// The display retains the primary resolver; identity binds the group
+			// object and the enclosing config binds every explicit member.
+			if bootstrap {
+				saved := p.desktop.bootstrap[tag]
+				saved.ConfigSHA256 = desktopExternalObjectDigest(server)
+				p.desktop.bootstrap[tag] = saved
+			} else if tag == ExternalDNSTag {
+				p.desktop.selected.ConfigSHA256 = desktopExternalObjectDigest(server)
+			}
+		}
+		p.visited[key] = true
+		return nil
+	}
 	// Check this before the visited shortcut so a direct bootstrap resolver
 	// cannot later be adopted as the application's selected DNS route.
 	detour := predecessorText(server, "detour")

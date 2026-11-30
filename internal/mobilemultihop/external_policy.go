@@ -112,6 +112,19 @@ func NewExternalPolicy(config, capture string) (*ExternalPolicy, error) {
 		!exactID.MatchString(selection.ExitID) || selection.Profile == nil {
 		return nil, errors.New("external policy requires one bounded exact saved selection")
 	}
+	if err := requireCapturedQuantum(selection.Profile, selection.Protocol); err != nil {
+		return nil, err
+	}
+	if selection.Profile["dns_parallel"] == true || selection.Entry["dns_parallel"] == true {
+		return nil, errors.New("parallel DNS requires a single paired native Router VPN node")
+	}
+	entryMode := predecessorText(selection.Profile, "multihop_entry_mode")
+	if selection.PredecessorConfig == "" || selection.Entry["node_kind"] == "external" {
+		entryMode = "" // An ordinary entry has no captured quantum-resistant owner.
+	}
+	if err := requireCapturedQuantum(selection.Entry, entryMode); err != nil {
+		return nil, err
+	}
 	profileID, err := externalProfileIdentity(selection.Profile)
 	if err != nil {
 		return nil, err

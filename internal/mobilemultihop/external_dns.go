@@ -238,6 +238,12 @@ func externalDNSSelection(selection externalPolicyCapture, ipv6 string, udp bool
 	if ipv6 == "off" {
 		dns["strategy"] = "ipv4_only"
 	}
+	if profile["dns_parallel"] == true && scope != pairedDNSRuntime {
+		return nil, result, errors.New("parallel DNS currently requires a single Router node")
+	}
+	if err := ApplyParallelDNS(dns, profile, udp); err != nil {
+		return nil, result, err
+	}
 	return dns, result, nil
 }
 

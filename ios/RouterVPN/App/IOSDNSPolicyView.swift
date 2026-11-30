@@ -17,6 +17,8 @@ struct IOSDNSPolicyView: View {
     @State private var mode = "home"
     @State private var protocolName = "udp"
     @State private var host = ""
+    @State private var parallel = false
+    @State private var upstreams: [IOSDNSUpstream] = []
     @State private var port = "53"
     @State private var serverName = ""
     @State private var path = "/dns-query"
@@ -65,6 +67,10 @@ struct IOSDNSPolicyView: View {
         return profile.normalizedNodeKind == "external" && ["tor", "tor-bridge"].contains(profile.external?.protocolName ?? "")
     }
     private var nativeExternal: Bool { ordinaryExternal || torExternal }
+    private var canUseParallel: Bool {
+        guard let p = selectedProfile() else { return false }
+        return p.normalizedNodeKind == "router-vpn" && p.multihopEnabled != true && p.multihopNodes == nil
+    }
     private var externalDNSFields: [String] { [mode, protocolName, host, port, serverName, path] }
     private var encryptedDNS: Bool {
         ["dot", "doh", "doh3"].contains(mode) || ((mode == "home" || nativeExternal && mode == "custom") && ["tls", "https", "h3"].contains(protocolName))
@@ -105,6 +111,23 @@ struct IOSDNSPolicyView: View {
                     if httpDNS {
                         TextField("DNS HTTP path", text: $path)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    if canUseParallel || parallel {
+                        Toggle("Query selected resolvers in parallel", isOn: $parallel)
+                        ForEach(upstreams, id: \.self) { item in
+                            HStack {
+                                Text("\(item.transport.uppercased())  \(item.host) · \(item.port)")
+                                    .font(.caption.monospacedDigit())
+                                Spacer()
+                                Button("Remove") { upstreams.removeAll { $0 == item } }.buttonStyle(.borderless)
+                            }
+                        }
+                        Button("Add resolver from fields above") { appendUpstream() }
+                            .disabled(upstreams.count >= 4 || !["custom", "dot", "doh", "doh3"].contains(mode))
+                        if parallel { Text("Each query goes to every listed resolver through the VPN. The first valid answer wins.").font(.caption) }
+                    }
+                    if !canUseParallel {
+                        Text("Parallel DNS is available on single Router nodes. This path uses one selected resolver.").font(.caption)
                     }
                     Button("Save DNS for next connection") { savePolicy() }
                         .disabled(model.profileMutationBlocked)
@@ -281,11 +304,16 @@ struct IOSDNSPolicyView: View {
         loadedDNSProfile = nil
         loadedExternalDNS = nil
         guard let p = selectedProfile(), p.normalizedNodeKind == "router-vpn" || nativeExternal else { status = "Select a linked node with native DNS policy."; return }
+        parallel = p.dnsParallel == true
+        upstreams = p.dnsUpstreams ?? []
         let savedMode = (p.dnsMode ?? "").lowercased()
         mode = savedMode.isEmpty ? "home" : savedMode
         let savedProtocol = (p.dnsProtocol ?? "").lowercased()
         protocolName = savedProtocol.isEmpty ? (mode == "dot" ? "tls" : mode == "doh" ? "https" : mode == "doh3" ? "h3" : "udp") : savedProtocol
         if let transport = ["dot": "tls", "doh": "https", "doh3": "h3"][protocolName] { protocolName = transport }
+        if parallel, let first = upstreams.first {
+            mode = ["tls": "dot", "https": "doh", "h3": "doh3"][first.transport] ?? "custom"
+        }
         host = p.dnsHost ?? ""
         port = String(p.dnsPort ?? defaultPort(["home", "custom"].contains(mode) ? protocolName : mode))
         serverName = p.dnsServerName ?? ""
@@ -294,6 +322,19 @@ struct IOSDNSPolicyView: View {
         bootstrap = p.dnsBootstrap ?? ExternalDNSBootstrap(server: .init(type: "tcp", server: "", serverPort: 53))
         loadedExternalDNS = nativeExternal ? externalDNSFields : nil
         loadedDNSProfile = p
+    }
+
+    private func appendUpstream() {
+        let transport = ["dot": "tls", "doh": "https", "doh3": "h3"][mode] ?? protocolName
+        let encrypted = ["tls", "https", "h3"].contains(transport)
+        let item = IOSDNSUpstream(transport: transport, host: host.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  port: Int(port) ?? 0, serverName: encrypted ? serverName : nil,
+                                  path: ["https", "h3"].contains(transport) ? path : nil)
+        do {
+            try IOSDNSUpstream.validate(upstreams + [item], parallel: false)
+            upstreams.append(item)
+            status = ""
+        } catch { status = error.localizedDescription }
     }
 
     private func savePolicy() {
@@ -320,6 +361,18 @@ struct IOSDNSPolicyView: View {
             p.dnsPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         do {
+            if !nativeExternal || loadedDNSProfile?.dnsParallel == true {
+                guard !parallel || canUseParallel else {
+                    throw IOSDNSUpstream.invalid("Parallel DNS requires a single Router node. Multihop and external paths currently use one selected resolver.")
+                }
+                try IOSDNSUpstream.validate(upstreams, parallel: parallel)
+                p.dnsUpstreams = upstreams; p.dnsParallel = parallel
+                if parallel, let first = upstreams.first {
+                    p.dnsMode = "custom"; p.dnsProtocol = first.transport; p.dnsHost = first.host
+                    p.dnsPort = first.port; p.dnsServerName = first.serverName; p.dnsPath = first.path
+                    p.dnsBootstrap = nil
+                }
+            }
             if torExternal {
                 var failure: NSError?
                 let valid = LibboxRouterValidateTorProfile(String(decoding: try JSONEncoder().encode(p), as: UTF8.self), &failure)

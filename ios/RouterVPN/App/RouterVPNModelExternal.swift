@@ -143,6 +143,10 @@ extension RouterVPNModel {
                 throw IOSRuntimeSelectionError.unsupportedMode("Multiple Router VPN tunnel configurations make external connection ownership ambiguous.")
             }
             let manager = managers.first ?? NETunnelProviderManager()
+            try IOSManagedAppRouting.requireAppLaunch(profile: profile, manager: manager)
+            guard profile.autoRequirePQ != true else {
+                throw IOSRuntimeSelectionError.unsupportedMode("This external node cannot prove the requested post-quantum key exchange.")
+            }
             try requireExternalPreparation(generation, source: bundle, entry: capturedEntry, manager: manager)
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = "com.eabusham.routervpn.PacketTunnel"
@@ -369,9 +373,7 @@ extension RouterVPNModel {
     }
 
     private func externalStrict(_ profile: RouterProfile) -> Bool {
-        if profile.killSwitch == true { return true }
-        let value = (profile.killSwitchPolicy ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["strict", "always", "enabled", "on", "lockdown"].contains(value)
+        return profile.requestsRouteLockdown
     }
 
     private func waitExternalConnection(_ manager: NETunnelProviderManager, attempts: Int, generation: UUID) async -> Bool {

@@ -23,6 +23,7 @@ struct RouterVPNStrategyPolicy: Sendable {
     private let customLayers: Set<String>
     private let requireEncrypted: Bool
     private let requireObfuscation: Bool
+    private let requirePQ: Bool
 
     static func error(_ message: String) -> NSError {
         NSError(domain: "RouterVPN.Strategy", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -144,6 +145,7 @@ struct RouterVPNStrategyPolicy: Sendable {
             guard normalized.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 96 }) else { throw Self.error("The captured CUSTOM layer list is invalid.") }
             customLayers = Set(normalized)
         } else { customLayers = [] }
+        requirePQ = try Self.boolean(profile, "auto_require_pq")
         requireEncrypted = try Self.boolean(profile, "auto_require_encrypted")
         requireObfuscation = try Self.boolean(profile, "auto_require_obfuscation")
     }
@@ -161,6 +163,9 @@ struct RouterVPNStrategyPolicy: Sendable {
         let refs = try Self.references(value["candidates"])
         let allowed = Set(candidates)
         guard refs.allSatisfy(allowed.contains) else { throw Self.error("A strategy request refers to assets outside its captured catalog.") }
+        guard !requirePQ || refs.allSatisfy({ RouterProfile.hasPQ($0.raw) }) else {
+            throw Self.error("The selected candidate lacks the required post-quantum key exchange.")
+        }
         if kind == .manual, refs.count != 1 { throw Self.error("Manual selection must name exactly one raw runtime.") }
         if kind == .logical {
             guard let logical = refs.first?.logical, refs.allSatisfy({ $0.logical == logical }),

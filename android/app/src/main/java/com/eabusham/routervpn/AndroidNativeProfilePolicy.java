@@ -73,6 +73,7 @@ final class AndroidNativeProfilePolicy {
 
     static String selectedPlainUdpDnsForProfile(JSONObject p) throws Exception {
         if (p == null) throw new IllegalStateException("Node bundle has no selected router profile.");
+        if(booleanPolicy(p,"dns_parallel",false)||!splitPackages(p).isEmpty())throw new IllegalStateException("The selected DNS or app routing policy requires the Libbox TUN.");
         String mode = p.optString("dns_mode", "home").trim().toLowerCase(Locale.ROOT);
         if (mode.isEmpty()) mode = "home";
         String protocol = p.optString("dns_protocol", "udp").trim().toLowerCase(Locale.ROOT);
@@ -149,7 +150,7 @@ final class AndroidNativeProfilePolicy {
         return new HomeDNS(protocol,host,port,serverName,path);
     }
 
-    private static boolean dnsHostname(String serverName) {
+    static boolean dnsHostname(String serverName) {
         return serverName.length()<=253 && serverName.matches("(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?") && serverName.matches(".*[A-Za-z].*");
     }
 
@@ -231,8 +232,39 @@ final class AndroidNativeProfilePolicy {
         return AndroidProfileSelection.selectedRouterProfile(bundle);
     }
 
+    static boolean quantumMode(String mode) {
+        return java.util.Arrays.asList("wg-pq","awg2-pq","reality-pq-vision","reality-xhttp",
+            "max-quic-wg","max-quic-awg","max-tls-wg","max-tls-awg").contains(mode);
+    }
+
+    static void requireQuantum(JSONObject profile,String mode) {
+        if(booleanPolicy(profile,"auto_require_pq",false)&&!quantumMode(mode))
+            throw new IllegalStateException("This node requires a quantum-resistant transport on every traffic lane.");
+    }
+
+    static java.util.List<String> splitPackages(JSONObject profile) throws Exception {
+        String mode=stringPolicy(profile,"split_tunnel_mode","off");
+        if("off".equals(mode))return java.util.Collections.emptyList();
+        if(!"include".equals(mode)&&!"exclude".equals(mode))throw new IllegalArgumentException("Unknown per-app routing policy.");
+        org.json.JSONArray apps=profile.getJSONArray("split_tunnel_apps");
+        if(apps.length()==0||apps.length()>64)throw new IllegalArgumentException("Select between 1 and 64 apps.");
+        java.util.LinkedHashSet<String> names=new java.util.LinkedHashSet<>();
+        for(int i=0;i<apps.length();i++){
+            String name=apps.getString(i);
+            if(name.length()>255||!name.matches("[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+")||!names.add(name))
+                throw new IllegalArgumentException("Invalid or duplicate selected app.");
+        }
+        return new java.util.ArrayList<>(names);
+    }
+
+    static void copySplitPolicy(JSONObject source,JSONObject destination) throws Exception {
+        for(String key:new String[]{"split_tunnel_mode","split_tunnel_apps"})
+            if(source.has(key))destination.put(key,source.get(key));
+    }
+
     static boolean requiresLibbox(JSONObject bundle) throws Exception {
         JSONObject profile = selectedProfile(bundle);
+        if(booleanPolicy(profile,"dns_parallel",false)||booleanPolicy(profile,"auto_require_pq",false)||!splitPackages(profile).isEmpty())return true;
         if (!AndroidStartLayer.OFF.equals(AndroidStartLayer.selectedMode(bundle))) return true;
         String mtu=stringPolicy(profile,"mtu_policy","auto");
         if ((mtu.isEmpty()||"auto".equals(mtu))&&!booleanPolicy(profile,"jumbo_tun",false)) return true;

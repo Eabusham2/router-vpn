@@ -207,6 +207,8 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
      $Status.phase -notmatch '^(candidate:|disconnecting|stopping)'){
    $route=GetUnifiedGlobeActiveRoute $MH
    if($null -ne $route){$IDs=$route.IDs;$routeID=$route.RouteID}
+  } elseif($MH.connected -is [bool] -and -not $MH.connected -and $Status.connected -is [bool] -and $Status.connected -and $Status.phase -notmatch '^(candidate:|disconnecting|stopping)' -and $Status.router_id){
+   $IDs=@([string]$Status.router_id);$routeID='direct:'+[string]$Status.router_id
   } elseif($MH.connected -is [bool] -and -not $MH.connected -and (Control 'UnifiedMultihop').IsChecked){
    if((Control 'UnifiedOrdered').IsChecked){$draft=Get-RouterVPNOrderedConnectionSnapshot $Window;$IDs=@($draft.multihop_nodes | ForEach-Object {$_.id})}
    else{$in=[string]$MultihopEntryCombo.SelectedValue;$out=[string]$MultihopExitCombo.SelectedValue;if($in -and $out -and $in -cne $out){$IDs=@($in,$out)}}
@@ -230,10 +232,18 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
   $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){'{0}  {1:N1} ms HTTPS'-f [string]$Profile.name,$Https}elseif($Ms -gt 0){'{0}  {1:N1} ms'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
  }
  $segments=@{}
- for($i=0;$i -lt $IDs.Count-1;$i++){
-  if(-not $Points.ContainsKey($IDs[$i]) -or -not $Points.ContainsKey($IDs[$i+1])){continue}
-  $a=$Points[$IDs[$i]];$b=$Points[$IDs[$i+1]]
-  $color=GetUnifiedGlobeHopColor ($i+1) $IDs.Count
+ $vertices=@(foreach($id in $IDs){if($Points.ContainsKey($id)){,$Points[$id]}else{,$null}})
+ $fix=if($null -ne $script:UnifiedLocationWatcher){$script:UnifiedLocationWatcher.Position}
+ $origin=$false
+ if($fix -and $script:UnifiedLocationWatcher.Permission -eq 'Granted' -and $script:UnifiedLocationWatcher.Status -eq 'Ready' -and -not $fix.Location.IsUnknown){
+  $age=([DateTimeOffset]::UtcNow-$fix.Timestamp).TotalSeconds
+  if($age -ge 0 -and $age -lt 30 -and $fix.Location.HorizontalAccuracy -ge 0 -and $fix.Location.HorizontalAccuracy -le 10000){
+   $vertices=,@($fix.Location.Latitude,$fix.Location.Longitude)+$vertices;$origin=$true
+  }
+ }
+ for($i=0;$i -lt $vertices.Count-1;$i++){
+  $a=$vertices[$i];$b=$vertices[$i+1];if($null -eq $a -or $null -eq $b){continue}
+  $color=GetUnifiedGlobeHopColor ($i+1-[int]$origin) $IDs.Count
   $leg=GetUnifiedGlobeLeg $a $b $Width $Height
   $segments[$i]=$leg
   $spans=if($leg.ContainsKey('cross')){@($leg.start,$leg.before,$leg.after,$leg.end)}else{@($leg.start,$leg.end)}
@@ -243,11 +253,11 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
   }
  }
  if($routeID -and $segments.Count){
-  $script:UnifiedRoute=@{segments=$segments;count=$IDs.Count-1}
+  $script:UnifiedRoute=@{segments=$segments;count=$vertices.Count-1}
   $Packet=New-Object Windows.Shapes.Ellipse;$Packet.Width=8;$Packet.Height=8;$Packet.Fill='White';$Packet.IsHitTestVisible=$false;$Packet.Visibility='Collapsed'
   [Windows.Controls.Panel]::SetZIndex($Packet,3);[void]$MapCanvas.Children.Add($Packet);$script:UnifiedRoutePacket=$Packet
   $PathLabel=New-Object Windows.Controls.TextBlock;$latency=$script:UnifiedMapLatency
-  $PathLabel.Text=if($latency -and $latency.token -ceq $routeID -and [DateTimeOffset]::UtcNow -lt $latency.expires){'PATH {0:N1} ms' -f $latency.ms}else{'LIVE MULTIHOP'}
+  $PathLabel.Text=if($latency -and $latency.token -ceq $routeID -and [DateTimeOffset]::UtcNow -lt $latency.expires){'PATH {0:N1} ms' -f $latency.ms}else{'Connected route • direction'}
   $PathLabel.Foreground='#CBE7FF';[Windows.Controls.Canvas]::SetLeft($PathLabel,18);[Windows.Controls.Canvas]::SetTop($PathLabel,30);[void]$MapCanvas.Children.Add($PathLabel);$script:UnifiedRoute.label=$PathLabel
  }
  $button=New-Object Windows.Controls.Button;$button.Content='Show my location';$button.ToolTip='Show a current position from Windows location services.';$button.Add_Click({ToggleUnifiedLocation});[Windows.Controls.Canvas]::SetRight($button,18);[Windows.Controls.Canvas]::SetTop($button,10);[Windows.Controls.Panel]::SetZIndex($button,4);[void]$MapCanvas.Children.Add($button)
@@ -308,7 +318,7 @@ function ApplyUnifiedFastestStore($Store){
  $ExternalEligible=$ExternalCount-ge2-and@($Store.profiles|Where-Object{[string]$_.node_kind-ceq'external'}).Count-le128
  if($ExternalEligible){[void]$Values.Add([pscustomobject]@{id='external-comparison';display='External paths · 50 responses…'})}
  $Routers=@($Store.profiles|Where-Object{([string]$_.id) -and (([string]$_.node_kind).Trim().ToLowerInvariant() -in @('','router-vpn'))}|Sort-Object @{Expression={$Mean=ExternalComparisonValue $_ 'latency_trimmed_mean_ms';if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}else{[double]::PositiveInfinity}}},name)
- if($Routers.Count -gt 1){[void]$Values.Insert(0,[pscustomobject]@{id='fastest';display='⚡ Fastest Router · 50 TCP samples'})}
+ if($Routers.Count -gt 1){[void]$Values.Insert(0,[pscustomobject]@{id='fastest';display='⚡ Connect fastest Router'})}
  (Control 'UnifiedFastestNode').Visibility=if($Routers.Count -gt 1 -or $ExternalEligible){'Visible'}else{'Collapsed'}
  foreach($P in $Routers){$Ms=ExternalComparisonValue $P 'latency_trimmed_mean_ms';$Label=if($null-ne$Ms-and[double]$Ms -gt 0){'{0}  {1:N1} ms'-f [string]$P.name,[double]$Ms}else{[string]$P.name};[void]$Values.Add([pscustomobject]@{id=[string]$P.id;display=$Label})}
  $Preferred=[string]$Store.selected_id;$Known=@($Values|Where-Object{[string]$_.id -eq $Preferred}).Count -gt 0;if(-not $Preferred -or -not $Known){$Preferred=if($Routers.Count -gt 1){'fastest'}else{'external-comparison'}}
@@ -2095,7 +2105,18 @@ function ShowUnifiedPerformance{
   if(UnifiedAsyncBusy){throw 'Another Router VPN action is still running.'}
   if($ID-eq'external-comparison'){ShowExternalComparison;return}
   if($ID-eq'fastest'){
-   [void](StartUnifiedApiAsync 'Selecting fastest node…' '/api/profile/fastest' 'POST' @{samples=50;select=$true} 185 {param($R)Log ('Selected the fastest Router VPN node from 50 complete TCP samples per candidate, ranked by trimmed mean. Press Connect when ready. '+[string]$R.note)} {param($E)Log ('Fastest selection failed: '+$E)} {RefreshProduct;RefreshUnifiedTelemetry})
+   if((Control 'UnifiedMultihop').IsChecked){throw 'Turn off Multihop before choosing a single fastest Router.'}
+   $mode=[string]$ModeCombo.SelectedValue;if(-not $mode){$mode='smart-auto'}
+   $request=@{samples=50;select=$true;connect_fastest=$true;mode=$mode}
+   if($mode.StartsWith('custom:')){
+    $preset=@(GetUnifiedPresets | Where-Object {$_.name -ceq $mode.Substring(7)} | Select-Object -First 1)
+    if(-not $preset -or -not $preset.layers){throw 'Restore the selected CUSTOM preset before connecting.'}
+    $request.mode='custom';$request.layers=@($preset.layers)
+   }
+   [void](StartUnifiedApiAsync 'Connecting fastest Router…' '/api/profile/fastest' 'POST' $request 435 {param($R)
+    if((ExternalComparisonValue $R 'connected') -eq $true -and $R.selected -eq $true -and $R.selected_id -ceq $R.winner.id){Log ('Connected to '+$R.winner.name+' after 50 samples per candidate.')}
+    else{Log 'The controller did not confirm a connected winner. Check connection status.'}
+   } {param($E)Log ('Fastest selection failed: '+$E)} {RefreshProduct;RefreshUnifiedTelemetry})
   }else{
    $Success={param($R)Log ('Selected Router VPN node '+$ID)}.GetNewClosure()
    [void](StartUnifiedApiAsync 'Selecting node…' '/api/profile/select' 'POST' @{id=$ID} 10 $Success {param($E)Log ('Node selection failed: '+$E)} {RefreshProduct;RefreshUnifiedTelemetry})

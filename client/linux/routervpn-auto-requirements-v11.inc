@@ -2,6 +2,57 @@
  * Kept separate from the mature profile-settings include so the product can
  * add schema-v4 candidate/start-layer policy without duplicating or rewriting node secrets.
  */
+static GtkWidget *linux_policy_lines(GtkWidget *box, const char *title, const char *initial, gboolean editable) {
+    GtkWidget *label = gtk_label_new(title);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+    GtkWidget *view = gtk_text_view_new();
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), initial, -1);
+    gtk_text_view_set_editable(GTK_TEXT_VIEW(view), editable);
+    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    gtk_widget_set_size_request(scroll, -1, 58);
+    gtk_container_add(GTK_CONTAINER(scroll), view);
+    gtk_box_pack_start(GTK_BOX(box), scroll, FALSE, FALSE, 0);
+    return view;
+}
+
+static char **linux_policy_read_lines(GtkWidget *view) {
+    GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+    GtkTextIter start, end;
+    gtk_text_buffer_get_bounds(buffer, &start, &end);
+    g_autofree char *value = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
+    return g_strsplit(value, "\n", -1);
+}
+
+static gboolean linux_policy_write_upstreams(JsonBuilder *builder, char **lines) {
+    json_builder_set_member_name(builder, "dns_upstreams"); json_builder_begin_array(builder);
+    for (guint i = 0; lines[i]; i++) {
+        if (!*g_strstrip(lines[i])) continue;
+        g_auto(GStrv) tokens = g_strsplit_set(lines[i], " \t", -1);
+        const char *fields[5]; guint last = 0;
+        for (guint j = 0; tokens[j]; j++) {
+            if (!*tokens[j]) continue;
+            if (last == G_N_ELEMENTS(fields)) return FALSE;
+            fields[last++] = tokens[j];
+        }
+        if (last < 3) return FALSE;
+        gchar *end = NULL;
+        gint64 port = g_ascii_strtoll(fields[2], &end, 10);
+        if (!end || *end || port < 1 || port > 65535) return FALSE;
+        json_builder_begin_object(builder);
+        const char *names[] = { "protocol", "host", "port", "server_name", "path" };
+        for (guint j = 0; j < last; j++) {
+            json_builder_set_member_name(builder, names[j]);
+            if (j == 2) json_builder_add_int_value(builder, port);
+            else json_builder_add_string_value(builder, fields[j]);
+        }
+        json_builder_end_object(builder);
+    }
+    json_builder_end_array(builder);
+    return TRUE;
+}
+
 static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
     (void)button;
     App *app = data;
@@ -54,6 +105,58 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
     gtk_box_pack_start(GTK_BOX(box), encrypted, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(box), obfuscated, FALSE, FALSE, 0);
 
+    gboolean needs_pq = FALSE, parallel = FALSE, dns_supported = FALSE, split_supported = FALSE;
+    linux_device_bool_v1(settings, "auto_require_pq", &needs_pq);
+    linux_device_bool_v1(settings, "dns_parallel", &parallel);
+    linux_device_bool_v1(settings, "dns_parallel_supported", &dns_supported);
+    linux_device_bool_v1(settings, "split_tunnel_supported", &split_supported);
+    GtkWidget *pq = gtk_check_button_new_with_label("Require quantum resistance");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pq), needs_pq);
+    gtk_box_pack_start(GTK_BOX(box), pq, FALSE, FALSE, 0);
+    GtkWidget *parallel_dns = gtk_check_button_new_with_label("Query multiple DNS upstreams in parallel");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(parallel_dns), parallel);
+    gtk_widget_set_sensitive(parallel_dns, dns_supported || parallel);
+    gtk_box_pack_start(GTK_BOX(box), parallel_dns, FALSE, FALSE, 0);
+    g_autoptr(GString) rows = g_string_new(NULL);
+    JsonArray *upstreams = json_object_has_member(settings, "dns_upstreams") ? json_object_get_array_member(settings, "dns_upstreams") : NULL;
+    for (guint i = 0; upstreams && i < json_array_get_length(upstreams); i++) {
+        JsonObject *u = json_array_get_object_element(upstreams, i);
+        const char *protocol = linux_device_string_v1(u,"protocol"), *host = linux_device_string_v1(u,"host");
+        if (!protocol || !host || !json_object_has_member(u, "port")) continue;
+        if (rows->len) g_string_append_c(rows, '\n');
+        g_string_append_printf(rows, "%s %s %" G_GINT64_FORMAT, protocol, host, json_object_get_int_member(u, "port"));
+        const char *tls = linux_device_string_v1(u,"server_name"), *path = linux_device_string_v1(u,"path");
+        if (tls && *tls) g_string_append_printf(rows, " %s", tls);
+        if (path && *path) g_string_append_printf(rows, " %s", path);
+    }
+    GtkWidget *dns_rows = linux_policy_lines(box, "One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query", rows->str, dns_supported);
+    GtkWidget *split = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "off", "Per-app split tunneling: Off");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "include", "Only these apps use VPN");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "exclude", "These apps bypass VPN");
+    const char *mode = linux_device_string_v1(settings, "split_tunnel_mode");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(split), mode && *mode ? mode : "off");
+    gtk_widget_set_sensitive(split, split_supported || (mode && *mode && strcmp(mode,"off")));
+    gtk_box_pack_start(GTK_BOX(box), split, FALSE, FALSE, 0);
+    g_string_truncate(rows, 0);
+    JsonArray *apps = json_object_has_member(settings, "split_tunnel_apps") ? json_object_get_array_member(settings, "split_tunnel_apps") : NULL;
+    for (guint i = 0; apps && i < json_array_get_length(apps); i++) {
+        const char *app_name = json_array_get_string_element(apps, i);
+        if (!app_name) continue;
+        if (rows->len) g_string_append_c(rows, '\n');
+        g_string_append(rows, app_name);
+    }
+    GtkWidget *app_rows = linux_policy_lines(box, "One executable path or name per line", rows->str, split_supported);
+    const char *reason_keys[] = { "dns_parallel_reason", "split_tunnel_reason" };
+    for (guint i = 0; i < G_N_ELEMENTS(reason_keys); i++) {
+        const char *reason = linux_device_string_v1(settings, reason_keys[i]);
+        if (reason && *reason) {
+            GtkWidget *label = gtk_label_new(reason);
+            gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+            gtk_label_set_xalign(GTK_LABEL(label), 0);
+            gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+        }
+    }
     GtkWidget *start_label = gtk_label_new("Start encryption / obfuscation layer");
     gtk_label_set_xalign(GTK_LABEL(start_label), 0.0f);
     gtk_box_pack_start(GTK_BOX(box), start_label, FALSE, FALSE, 2);
@@ -71,10 +174,13 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
     gtk_label_set_line_wrap(GTK_LABEL(start_note), TRUE);
     gtk_box_pack_start(GTK_BOX(box), start_note, FALSE, FALSE, 0);
 
-    gtk_box_pack_start(GTK_BOX(content), box, TRUE, TRUE, 0);
+    GtkWidget *pane = gtk_scrolled_window_new(NULL, NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(pane), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_container_add(GTK_CONTAINER(pane), box);
+    gtk_box_pack_start(GTK_BOX(content), pane, TRUE, TRUE, 0);
     gtk_widget_show_all(dialog);
 
-    if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
+    while (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_OK) {
         JsonBuilder *builder = json_builder_new();
         json_builder_begin_object(builder);
         json_builder_set_member_name(builder, "profile_id");
@@ -85,6 +191,23 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
         json_builder_add_boolean_value(builder, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(encrypted)));
         json_builder_set_member_name(builder, "auto_require_obfuscation");
         json_builder_add_boolean_value(builder, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(obfuscated)));
+        json_builder_set_member_name(builder, "auto_require_pq");
+        json_builder_add_boolean_value(builder, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(pq)));
+        json_builder_set_member_name(builder, "dns_parallel");
+        json_builder_add_boolean_value(builder, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(parallel_dns)));
+        g_auto(GStrv) resolver_lines = linux_policy_read_lines(dns_rows);
+        if (!linux_policy_write_upstreams(builder, resolver_lines)) {
+            gtk_label_set_text(GTK_LABEL(note), "Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.");
+            g_object_unref(builder);
+            continue;
+        }
+        json_builder_set_member_name(builder, "split_tunnel_mode");
+        json_builder_add_string_value(builder, gtk_combo_box_get_active_id(GTK_COMBO_BOX(split)));
+        json_builder_set_member_name(builder, "split_tunnel_apps"); json_builder_begin_array(builder);
+        g_auto(GStrv) app_lines = linux_policy_read_lines(app_rows);
+        for (guint i = 0; app_lines[i]; i++)
+            if (*g_strstrip(app_lines[i])) json_builder_add_string_value(builder, app_lines[i]);
+        json_builder_end_array(builder);
         json_builder_set_member_name(builder, "start_layer");
         json_builder_add_string_value(builder, gtk_combo_box_get_active_id(GTK_COMBO_BOX(start_layer)));
         json_builder_end_object(builder);
@@ -100,6 +223,7 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
         }
         free(saved.data); g_free(save_err); g_free(payload);
         json_node_free(payload_root); g_object_unref(gen); g_object_unref(builder);
+        break;
     }
     gtk_widget_destroy(dialog);
     json_node_free(root); g_free(err); free(out.data);

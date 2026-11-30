@@ -86,6 +86,11 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	fail := func(err error) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 		return "", nil, NodeChainDNSCapture{}, nil, err
 	}
+	for _, node := range nodes {
+		if node.profile["dns_parallel"] == true {
+			return fail(errors.New("parallel DNS currently requires a single Router node"))
+		}
+	}
 	// A literal imported intermediate has no application resolver. A closed
 	// test may keep the original entry resolver attached to its own outbound.
 	// Only the separately owned closed-ingress constructor can request this.

@@ -206,7 +206,7 @@ function Test-RouterVPNProfileLoadPending([string]$LegacyDirectory){
     return Test-RouterVPNIntentAt (Get-RouterVPNStateDirectory $LegacyDirectory $false)
 }
 function Assert-RouterVPNProfileAdmission([string]$LegacyDirectory,[string]$Path,[string]$Method){
-    if($Method -ieq 'POST' -and $Path -cin @('/api/auto','/api/connect-logical','/api/external-profile/connect','/api/multihop/connect','/api/strategy/smart-auto','/api/strategy/auto','/api/strategy/custom') -and (Test-RouterVPNProfileLoadPending $LegacyDirectory)){
+    if($Method -ieq 'POST' -and $Path -cin @('/api/auto','/api/profile/fastest','/api/connect-logical','/api/external-profile/connect','/api/multihop/connect','/api/strategy/smart-auto','/api/strategy/auto','/api/strategy/custom') -and (Test-RouterVPNProfileLoadPending $LegacyDirectory)){
         throw 'Recover the pending connection profile in Settings before connecting.'
     }
 }

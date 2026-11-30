@@ -40,9 +40,7 @@ extension RouterVPNModel {
 
     var unifiedQuickKillSwitch: Bool {
         guard let p = unifiedSelectedProfile else { return false }
-        if p.killSwitch == true { return true }
-        let policy = (p.killSwitchPolicy ?? "off").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["strict", "always", "enabled", "on", "lockdown"].contains(policy)
+        return p.requestsRouteLockdown
     }
 
     func setUnifiedQuickKillSwitch(_ enabled: Bool) {
@@ -64,7 +62,11 @@ extension RouterVPNModel {
 
     func unifiedRequirement(_ kind: String) -> Bool {
         guard let profile = unifiedSelectedProfile else { return false }
-        return kind == "obfuscation" ? (profile.autoRequireObfuscation ?? false) : (profile.autoRequireEncrypted ?? false)
+        switch kind {
+        case "pq": return profile.autoRequirePQ == true
+        case "obfuscation": return profile.autoRequireObfuscation == true
+        default: return profile.autoRequireEncrypted == true
+        }
     }
 
     func setUnifiedRequirement(_ kind: String, enabled: Bool) {
@@ -75,12 +77,13 @@ extension RouterVPNModel {
               current.routerProfiles[index].normalizedNodeKind == "router-vpn" else {
             message = "Select a Router VPN node before changing AUTO / SMART requirements."; return
         }
-        if kind == "obfuscation" { current.routerProfiles[index].autoRequireObfuscation = enabled }
+        if kind == "pq" { current.routerProfiles[index].autoRequirePQ = enabled }
+        else if kind == "obfuscation" { current.routerProfiles[index].autoRequireObfuscation = enabled }
         else { current.routerProfiles[index].autoRequireEncrypted = enabled }
         current.profileSchemaVersion = max(current.profileSchemaVersion, 4)
         do {
             try importBundle(JSONEncoder().encode(current))
-            let label = kind == "obfuscation" ? "Require obfuscation" : "Require encrypted"
+            let label = kind == "pq" ? "Post-quantum key exchange" : kind == "obfuscation" ? "Require obfuscation" : "Require encrypted"
             message = "\(label) \(enabled ? "enabled" : "disabled") for AUTO / SMART on the selected Router VPN node."
         } catch { message = "AUTO requirement update failed: \(error.localizedDescription)" }
     }
@@ -160,12 +163,14 @@ struct IOSUnifiedMap: UIViewRepresentable {
         let entryID = ordered?.first?.id ?? (!hasOrderedSource && selected?.multihopEnabled == true ? selected?.multihopEntryID : nil)
         let exitID = ordered?.last?.id ?? (!hasOrderedSource && selected?.multihopEnabled == true ? selected?.multihopExitID : nil)
         let middleIDs = Set(ordered?.dropFirst().dropLast().map(\.id) ?? [])
-        let routeIDs = ordered?.map(\.id) ?? ([entryID, exitID].compactMap { $0 })
+        let pairedIDs = [entryID, exitID].compactMap { $0 }
+        let routeIDs = ordered?.map(\.id) ?? (!pairedIDs.isEmpty ? pairedIDs :
+            selected?.multihopEnabled != true && !selectedID.isEmpty ? [selectedID] : [])
         let proofs = model.currentOrderedMapProofs
         let owner = model.connected && !model.tunnelTransitioning && !model.iosCandidateTesting ? model.activeSessionIdentity : nil
         let publicFinal = IOSExternalLiveTelemetry.supported(model)
         var pathMS: Double?
-        if owner != nil, ordered?.last != nil {
+        if owner != nil, !routeIDs.isEmpty {
             pathMS = publicFinal ? IOSExternalLiveTelemetry.shared.currentMilliseconds(model: model)
                 : IOSUnifiedTelemetry.shared.currentMilliseconds(model: model)
         }
@@ -184,7 +189,7 @@ struct IOSUnifiedMap: UIViewRepresentable {
             annotation.title = profile.name.isEmpty ? profile.id : profile.name
             let kind = profile.kind == "external" ? "Custom / external" : "Router node"
             var detail = [String]()
-            if profile.id == ordered?.last?.id, let ms = pathMS {
+            if profile.id == routeIDs.last, let ms = pathMS {
                 detail.append(String(format: "%.1f ms live route total (%@)", ms, publicFinal ? "public HTTPS" : "final node HTTP"))
             }
             if let ms = proofs?[profile.id] {
@@ -203,21 +208,26 @@ struct IOSUnifiedMap: UIViewRepresentable {
             map.addAnnotation(annotation)
             coordinatesByID[profile.id] = annotation.coordinate
         }
-        for (position, edge) in zip(routeIDs, routeIDs.dropFirst()).enumerated() {
-            guard let a = coordinatesByID[edge.0], let b = coordinatesByID[edge.1] else { continue }
-            let segments = RouterVPNVectorMap.routes(from: a, to: b)
-            for segment in segments { segment.title = position == routeIDs.count - 2 ? "exit" : position == 0 ? "entry" : "hop" }
-            map.addOverlays(segments, level: .aboveLabels)
-        }
-        context.coordinator.updatePacket(on: map, owner: owner, coordinates: routeIDs.map { coordinatesByID[$0] })
-        let regular = map.annotations.filter { $0 !== context.coordinator.packet }
+        var path = routeIDs.map { coordinatesByID[$0] }
         if let deviceLocation {
             let marker = IOSUnifiedMapAnnotation(profileID: "", role: "device")
             marker.coordinate = deviceLocation
             marker.title = "You • real device fix"
             map.addAnnotation(marker)
+            path.insert(deviceLocation, at: 0)
         }
-        let geometryID = coordinatesByID.keys.sorted().map { id in
+        for (position, edge) in zip(path, path.dropFirst()).enumerated() {
+            guard let from = edge.0, let to = edge.1 else { continue }
+            let segments = RouterVPNVectorMap.routes(from: from, to: to)
+            let origin = deviceLocation != nil && position == 0
+            for segment in segments {
+                segment.title = origin ? "device" : position == path.count - 2 ? "exit" : position == 0 ? "entry" : "hop"
+            }
+            map.addOverlays(segments, level: .aboveLabels)
+        }
+        context.coordinator.updatePacket(on: map, owner: owner, coordinates: path)
+        let regular = map.annotations.filter { $0 !== context.coordinator.packet }
+        let geometryID = (deviceLocation == nil ? "nodes|" : "device|") + coordinatesByID.keys.sorted().map { id in
             let p = coordinatesByID[id]!
             return "\(id):\(p.latitude):\(p.longitude)"
         }.joined(separator: "|")
@@ -327,7 +337,7 @@ struct IOSUnifiedMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let base = overlay as? RouterVPNVectorMapOverlay { return RouterVPNVectorMapRenderer(overlay: base) }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
-            let renderer = MKPolylineRenderer(polyline: line); renderer.strokeColor = line.title == "exit" ? .systemOrange : line.title == "hop" ? .systemCyan : .systemBlue; renderer.lineWidth = 4; renderer.lineCap = .round; renderer.lineJoin = .round
+            let renderer = MKPolylineRenderer(polyline: line); renderer.strokeColor = line.title == "device" ? .systemGreen : line.title == "exit" ? .systemOrange : line.title == "hop" ? .systemCyan : .systemBlue; renderer.lineWidth = 4; renderer.lineCap = .round; renderer.lineJoin = .round
             renderer.lineDashPattern = parent.model.connected && !parent.model.iosCandidateTesting ? nil : [6, 5]
             return renderer
         }
@@ -546,6 +556,7 @@ struct IOSUnifiedProductView: View {
         return model.logicalModes.first(where: { $0.id == selectedMode })?.name ?? selectedMode
     }
     private var dnsTitle: String {
+        if selectedProfile?.dnsParallel == true { return "Parallel DNS" }
         switch (selectedProfile?.dnsMode ?? "home").lowercased() {
         case "fastest": return "Fastest measured"
         case "custom": return "Custom"
@@ -574,7 +585,11 @@ struct IOSUnifiedProductView: View {
                         if canRankRouters || canRankExternal {
                             Menu {
                                 if canRankRouters {
-                                    Button { Task { await selectFastest() } } label: { Label(telemetry.isTestingFastest ? "Testing Router TCP…" : "Fastest Router · 50 TCP samples", systemImage: "bolt.fill") }
+                                    Button { Task { await selectFastest(connect: true) } } label: { Label(telemetry.isTestingFastest ? "Testing Router TCP…" : "Connect to fastest Router · 50 TCP samples", systemImage: "bolt.fill") }
+                                        .disabled(telemetry.isTestingFastest || model.profileMutationBlocked || externalComparison.running || externalBenchmark.running)
+                                }
+                                if canRankRouters {
+                                    Button("Measure & select fastest Router") { Task { await selectFastest(connect: false) } }
                                         .disabled(telemetry.isTestingFastest || model.profileMutationBlocked || externalComparison.running || externalBenchmark.running)
                                 }
                                 if canRankExternal {
@@ -714,9 +729,9 @@ struct IOSUnifiedProductView: View {
         externalComparison.start(model: model, connectFastest: connectFastest)
         showingPerformance = true
     }
-    private func selectFastest() async {
+    @MainActor private func selectFastest(connect: Bool) async {
         guard canRankRouters, !model.profileMutationBlocked, !externalComparison.running, !externalBenchmark.running else { return }
-        showingPerformance = true
+        let mode = selectedMode
         let results = await telemetry.measureFastest(routerProfiles, model: model)
         guard !model.profileMutationBlocked, !externalComparison.running, !externalBenchmark.running else {
             model.message = "VPN state changed while Fastest was measuring; the result was not selected."
@@ -725,18 +740,28 @@ struct IOSUnifiedProductView: View {
         guard let winner = results.first else { model.message = telemetry.lastError; return }
         do { try telemetry.requireDirectResultCurrent(model: model) }
         catch { model.message = "The selected source or network changed after Fastest measured; retest before selecting its result."; return }
-        guard model.selectNode(winner.id) else { return }
+        guard selectedMode == mode, model.selectNode(winner.id), model.unifiedSelectedProfile?.id == winner.id else { return }
+        if connect {
+            guard !model.connected, !model.tunnelTransitioning, !model.profileMutationBlocked else { return }
+            await connectSelected(mode: mode, nodeID: winner.id)
+            return
+        }
         model.message = "Selected fastest Router: \(winner.name) • \(String(format: "%.1f", winner.trimmedMeanMs)) ms, 50 TCP samples, 10% trimmed mean. Press Connect when ready with \(selectedModeTitle)."
     }
     private func connectOrDisconnect() {
         if model.iosCandidateTesting { model.cancelCandidateTesting(); return }
         if model.tunnelTransitioning || model.connected { model.disconnect(); return }
-        if !model.connected, selectedProfile?.multihopEnabled == true { Task { await model.connect() }; return }
-        if model.connected { model.disconnect(); return }
         guard let profile = selectedProfile else { showingNodes = true; return }
-        if profile.normalizedNodeKind == "external" { Task { await model.connectSelectedExternal(nodeID: profile.id) }; return }
-        if selectedMode == IOSUnifiedModeSelection.smart { Task { await model.runUnifiedIOSSmartAuto() }; return }
-        if selectedMode == IOSUnifiedModeSelection.auto { Task { await model.runUnifiedIOSAuto() }; return }
+        let mode = selectedMode
+        Task { await connectSelected(mode: mode, nodeID: profile.id) }
+    }
+    @MainActor private func connectSelected(mode: String, nodeID: String) async {
+        guard !model.connected, !model.profileMutationBlocked, mode == selectedMode,
+              let profile = selectedProfile, profile.id == nodeID else { return }
+        if profile.multihopEnabled == true { await model.connect(); return }
+        if profile.normalizedNodeKind == "external" { await model.connectSelectedExternal(nodeID: profile.id); return }
+        if selectedMode == IOSUnifiedModeSelection.smart { await model.runUnifiedIOSSmartAuto(); return }
+        if selectedMode == IOSUnifiedModeSelection.auto { await model.runUnifiedIOSAuto(); return }
         if let name = IOSCustomPresetName.suffix(in: selectedMode) {
             guard let preset = try? IOSUnifiedPresetStore.selected(name) else {
                 model.message = "The selected CUSTOM preset is unavailable. Restore it or choose another mode."
@@ -744,7 +769,7 @@ struct IOSUnifiedProductView: View {
             }
             model.connectNamedCustom(preset); return
         }
-        model.auto = false; model.selectedLogicalMode = selectedMode; Task { await model.connect(); if model.connected { model.recordIOSLastRuntime() } }
+        model.auto = false; model.selectedLogicalMode = mode; await model.connect(); if model.connected { model.recordIOSLastRuntime() }
     }
 }
 
@@ -916,6 +941,9 @@ private struct IOSUnifiedSettingsView: View {
                 Section("Quick settings") {
                     Toggle("Kill switch", isOn: Binding(get: { model.unifiedQuickKillSwitch }, set: { model.setUnifiedQuickKillSwitch($0) }))
                         .disabled(model.profileMutationBlocked)
+                    Toggle("Require post-quantum key exchange", isOn: Binding(get: { model.unifiedRequirement("pq") },
+                        set: { model.setUnifiedRequirement("pq", enabled: $0) }))
+                        .disabled(model.profileMutationBlocked || model.unifiedSelectedProfile?.normalizedNodeKind != "router-vpn")
                     Toggle("Require encrypted AUTO candidates", isOn: $requireEncrypted).disabled(model.profileMutationBlocked)
                     Toggle("Require obfuscation for AUTO candidates", isOn: $requireObfuscation).disabled(model.profileMutationBlocked)
                     Text("Both AUTO requirements are Off by default. They are stored in the selected schema-v4 Router VPN profile, shared with Advanced Settings, and filter candidates before the proof attempt; SMART cannot simplify into a candidate that violates them.").font(.caption).foregroundStyle(.secondary)

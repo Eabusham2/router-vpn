@@ -1866,7 +1866,11 @@ final class RouterVPNOrderedNodeEditor: NSWindowController, NSMenuDelegate {
         catch { status.stringValue = error.localizedDescription }
     }
     @objc private func addHop() {
-        do { guard let id = candidates.selectedItem?.representedObject as? String else { throw RouterVPNOrderedNodes.issue("Link another router node first.") }; try draft.add(id); render(selected: draft.prefixes.count - 1); if draft.prefixOnly { queueAppendMeasurement() } }
+        do { guard let id = candidates.selectedItem?.representedObject as? String else { throw RouterVPNOrderedNodes.issue("Link another router node first.") }; try draft.add(id)
+            let position = draft.prefixes.count - 1
+            render(selected: position)
+            if draft.prefixOnly { queueAppendMeasurement() }
+            else if draft.canMeasure(after: position) { openedRevision = revision; measureNext() } }
         catch { status.stringValue = error.localizedDescription }
     }
     private func move(_ offset: Int) {

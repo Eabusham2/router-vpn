@@ -12,6 +12,7 @@ struct IOSProfileSettingsView: View {
     @State private var startLayer = "off"
     @State private var autoRequireEncrypted = false
     @State private var autoRequireObfuscation = false
+    @State private var autoRequirePQ = false
     @State private var mtuPolicy = "auto"
     @State private var manualMTU = ""
     @State private var deviceMTU: IOSDeviceMTUPreference?
@@ -97,10 +98,11 @@ struct IOSProfileSettingsView: View {
                     Text("AES uses Shadowsocks 2022 BLAKE3 AES-256-GCM. Compatible native WG/AWG, PQ, proxy, Xray and complete MAX paths preserve the selected Start Layer, including entry and exit layers in multihop. AES+XOR uses an owned native outbound in the same VPN interface. XOR adds obfuscation and always accompanies authenticated AES.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Section("AUTO / SMART AUTO requirements") {
+                Section("Transport requirements") {
                     Toggle("Require encrypted AUTO candidates", isOn: $autoRequireEncrypted)
+                    Toggle("Require post-quantum key exchange", isOn: $autoRequirePQ)
                     Toggle("Require obfuscation for AUTO candidates", isOn: $autoRequireObfuscation)
-                    Text("Both are off by default. When enabled they filter AUTO and SMART AUTO before a candidate is attempted; manual modes and CUSTOM stay explicit user choices. If no iOS-runnable candidate satisfies the requested requirements, AUTO fails closed instead of silently relaxing them.")
+                    Text("Encryption and obfuscation filter AUTO and SMART AUTO. Requiring post-quantum key exchange also applies to explicit modes. All three settings default to Off.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("MTU") {
@@ -118,6 +120,7 @@ struct IOSProfileSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 }
+                IOSManagedAppRoutingView()
                 Section("Device-wide MTU") {
                     Toggle("Use a fixed MTU for all connections", isOn: $fixedForAll)
                     if fixedForAll {
@@ -220,6 +223,7 @@ struct IOSProfileSettingsView: View {
         baseFallback = p.baseFallback ?? false
         startLayer = (p.startLayer ?? "off").lowercased()
         autoRequireEncrypted = p.autoRequireEncrypted ?? false
+        autoRequirePQ = p.autoRequirePQ ?? false
         autoRequireObfuscation = p.autoRequireObfuscation ?? false
         mtuPolicy = (p.mtuPolicy ?? "auto").lowercased()
         manualMTU = (p.manualMTU ?? 0) > 0 ? String(p.manualMTU!) : ""
@@ -297,6 +301,7 @@ struct IOSProfileSettingsView: View {
         p.baseFallback = baseFallback
         p.startLayer = startLayer
         p.autoRequireEncrypted = autoRequireEncrypted
+        p.autoRequirePQ = autoRequirePQ
         p.autoRequireObfuscation = autoRequireObfuscation
         p.mtuPolicy = mtuPolicy
         p.manualMTU = mtuPolicy == "manual" ? manual : 0

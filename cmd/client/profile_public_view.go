@@ -27,6 +27,11 @@ type publicExternalNode struct {
 }
 
 type publicProfile struct {
+	AutoRequirePQ            bool                           `json:"auto_require_pq"`
+	DNSParallel              bool                           `json:"dns_parallel"`
+	DNSUpstreams             []common.DNSUpstream           `json:"dns_upstreams,omitempty"`
+	SplitTunnelMode          string                         `json:"split_tunnel_mode,omitempty"`
+	SplitTunnelApps          []string                       `json:"split_tunnel_apps,omitempty"`
 	SchemaVersion            int                            `json:"schema_version"`
 	ID                       string                         `json:"id"`
 	ProfileToken             string                         `json:"profile_token"`
@@ -144,6 +149,8 @@ func publicProfileForCapabilities(p common.RouterProfile, caps []standardExitCap
 		SocksHost: p.SocksHost, SocksPort: p.SocksPort, BaseTunnel: p.BaseTunnel, BaseFallback: p.BaseFallback,
 		CustomLayers: append([]string(nil), p.CustomLayers...), HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: append([]string(nil), p.HomeLANCIDRs...),
 		KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect,
+		AutoRequirePQ: p.AutoRequirePQ, DNSParallel: p.DNSParallel, DNSUpstreams: append([]common.DNSUpstream(nil), p.DNSUpstreams...),
+		SplitTunnelMode: p.SplitTunnelMode, SplitTunnelApps: cloneStrings(p.SplitTunnelApps),
 		AutoRequireEncrypted: p.AutoRequireEncrypted, AutoRequireObfuscation: p.AutoRequireObfuscation,
 		MultihopEnabled: p.MultihopEnabled, MultihopEntryID: p.MultihopEntryID, MultihopExitID: p.MultihopExitID,
 		MultihopExecution: p.MultihopExecution, MultihopEntryMode: p.MultihopEntryMode, StartLayer: p.StartLayer,

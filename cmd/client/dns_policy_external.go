@@ -55,11 +55,15 @@ func dnsPolicySelectionToken(p, entry common.RouterProfile) string {
 }
 
 func copyDNSPolicy(target *common.RouterProfile, source common.RouterProfile) {
+	target.DNSParallel = source.DNSParallel
+	target.DNSUpstreams = append([]common.DNSUpstream(nil), source.DNSUpstreams...)
 	target.DNSMode, target.DNSProtocol, target.DNSHost = source.DNSMode, source.DNSProtocol, source.DNSHost
 	target.DNSPort, target.DNSServerName, target.DNSPath = source.DNSPort, source.DNSServerName, source.DNSPath
 }
 
 func applyCapturedDNSPolicy(profile, entry common.RouterProfile, request dnsPolicyRequest) (common.RouterProfile, error) {
+	// Choosing a single resolver explicitly leaves the parallel resolver group.
+	profile.DNSParallel = false
 	if !externalDNSProfile(profile) {
 		return applyDNSPolicyToProfile(profile, request)
 	}

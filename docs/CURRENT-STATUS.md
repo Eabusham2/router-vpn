@@ -15,11 +15,10 @@ the ten native application packages and matching ARM64 server images and Compose
 It retains platform and package smoke checks without the former generated native
 qualification framework, repeated independent compilers or CPU-profiling system.
 
-Hosted macOS runners compile, package, verify and launch both native applications.
-Protected full-device VPN testing requires a separately controlled isolated host;
-that acceptance is optional for downloadable preview packages and mandatory before
-claiming that physical networking passed. Runtime PF, route, DNS and kill-switch
-protection are unchanged.
+Hosted macOS runners compile, package, verify and launch the Intel and Apple
+Silicon applications. The workflow publishes a regular exact-SHA release.
+Protected full-device VPN testing requires a separately controlled isolated Mac
+for PF, routing, DNS and kill-switch checks.
 
 A successful package run is not automatic server deployment approval. The renamed
 workflow prevents older controllers from accepting a new package-only run through
@@ -52,35 +51,31 @@ production-approval job in the same source commit and workflow attempt. See
   Fastest requires an actual successful measurement. Mobile summaries show only
   the selected resolver's measured transport, not a different resolver's RTT.
 
-The native Linux builder includes one bounded WireGuard → Hysteria2 → WireGuard
-bidirectional payload smoke using its newly compiled engine. The source workspace
-can validate its configurations but cannot create the required network sockets;
-the release runner owns the actual encrypted traffic result. Source tests do not
-replace that result or physical-device acceptance.
-
 ## Last completed native run
 
-The following results belong to source
-[`02a42053`](https://github.com/Eabusham2/router-vpn/commit/02a42053d3cabde81fff16621268cb2ca97fc6e3)
-and [run 46331347758](https://github.com/Eabusham2/router-vpn/actions/runs/46331347758).
-They do not certify later changes.
+The package run for `243f01cff8fe175eb117768dcdbfc529bef78240` succeeded on
+attempt 2. It published ten client packages and nine matching ARM64 server
+images. The Linux amd64 engine transferred payloads in both directions through
+WireGuard → Hysteria2 → WireGuard. The Android emulator VPN and OS-lockdown
+checks failed on the first attempt and passed with the same APK on retry.
+Hosted macOS package launches and the unsigned iOS/iPadOS app and PacketTunnel
+build passed. Physical acceptance remains open on both platforms.
+[Release run 46345307495, attempt 2](https://github.com/Eabusham2/router-vpn/actions/runs/46345307495/attempts/2)
 
-| Component | Observed result |
-| --- | --- |
-| Native engines | All six Windows/macOS/Linux architecture builds passed. |
-| Windows | Installed and Portable packages, launch and native checks passed on x64 and ARM64. |
-| Linux | Native GTK package and connection checks passed on x64 and ARM64. |
-| Android | APK build and API35 emulator VPN/OS-lockdown checks passed. |
-| iOS/iPadOS | App and PacketTunnel builds, unsigned IPA and simulator launches passed. |
-| macOS | Intel/Apple Silicon package and launch checks passed; protected connections refused the unsuitable hosted environment. |
-| Recursive candidate measurements | All 24 cases passed, with 2,400 authenticated responses. |
-| Complete-route measurements | The first Local WireGuard → Hysteria2 → WireGuard case failed final validation; subsequent complete/MAX/PQ groups did not run. |
-| Published release | None from this run; aggregate acceptance failed. |
+## Source changes since that run
 
-The old qualifier's full receipts, failure analysis and implementation journal are
-[retained in Git history](https://github.com/Eabusham2/router-vpn/blob/76ddda679022308e5db051597e1dac8a6b3f3df7/docs/CURRENT-STATUS.md).
-Current results are available in [Actions](https://github.com/Eabusham2/router-vpn/actions)
-and [Releases](https://github.com/Eabusham2/router-vpn/releases).
+The native map can show the device-to-first-node leg when both coordinates are
+available, including on a single-node route. Fastest uses measured node results
+and starts the selected connection. Update notices are nonblocking. Settings
+include an optional quantum-resistance requirement that also applies to manual
+mode selection.
+
+Parallel DNS supports two to four explicitly configured resolvers on a supported
+single paired Router node. Queries follow the selected tunnel and the first
+valid reply wins. Multihop and imported paths refuse this option. Android can
+include or exclude installed apps with its system VPN service. Personal iOS
+installs use device-wide routing. Apple per-app routing requires an
+administrator-managed VPN configuration. Desktop per-app selection is unavailable.
 
 ## Product behavior retained
 

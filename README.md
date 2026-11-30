@@ -10,7 +10,7 @@ Router VPN is MIT-licensed open-source software. See [LICENSE](LICENSE) and [thi
 
 ## Downloads and project status
 
-- [Releases](https://github.com/Eabusham2/router-vpn/releases) contain versioned client packages, `RouterVPN-RELEASE.json`, and `SHA256SUMS`. Releases are identified by the complete source commit; a prerelease label means testing and deployment acceptance are still required.
+- Each regular release contains client packages, `RouterVPN-RELEASE.json`, and `SHA256SUMS` for one exact source commit. The manifest identifies Android signing, and server deployment requires separate approval. [Releases](https://github.com/Eabusham2/router-vpn/releases)
 - [Router VPN Release](https://github.com/Eabusham2/router-vpn/actions/workflows/release.yml) is the manual publishing workflow and requires successful CI for the same commit. A failed or incomplete run does not provide a new validated release.
 - [Installation guide](docs/INSTALL-PORTAINER.md), [full user guide](docs/CURRENT-GUIDE.md), and [current platform status](docs/CURRENT-STATUS.md) explain deployment, operation, and remaining limitations.
 

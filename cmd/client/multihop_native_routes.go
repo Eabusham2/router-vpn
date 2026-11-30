@@ -52,7 +52,7 @@ func resolveNativeMultihopSelection(control common.RouterProfile, profiles []com
 		if err == nil && q.ExternalFinal != desktopNodeChainHasExternalFinal(selection.Nodes) {
 			return multihopSelection{}, errors.New("ordered external-final intent differs from its original linked members")
 		}
-		return selection, err
+		return validateDesktopMultihopTransport(selection, err)
 	}
 	if err := guardLegacyOrderedNodeDispatch(control); err != nil {
 		return multihopSelection{}, err
@@ -83,7 +83,7 @@ func resolveNativeMultihopSelection(control common.RouterProfile, profiles []com
 		return multihopSelection{}, fmt.Errorf("exit node %q is not linked", exitID)
 	}
 	if entry.NodeKind == "external" {
-		return resolveDesktopImportedSelection(control, entry, exit, q)
+		return validateDesktopMultihopTransport(resolveDesktopImportedSelection(control, entry, exit, q))
 	}
 	// A layer belongs to its saved node. Both selected nodes are fully compiled
 	// below; a third control profile cannot supply a substitute layer.
@@ -112,7 +112,7 @@ func resolveNativeMultihopSelection(control common.RouterProfile, profiles []com
 	if !nativeMultihopExitMode(exitMode) {
 		return multihopSelection{}, errors.New("native desktop multihop requires a supported complete exit transport")
 	}
-	return multihopSelection{Control: control, Entry: entry, Exit: exit, Base: base, EntryMode: entryMode, ExitMode: exitMode}, nil
+	return validateDesktopMultihopTransport(multihopSelection{Control: control, Entry: entry, Exit: exit, Base: base, EntryMode: entryMode, ExitMode: exitMode}, nil)
 }
 
 func (a *app) nativeMultihopStatus(w http.ResponseWriter, r *http.Request) {

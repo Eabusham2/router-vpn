@@ -358,6 +358,9 @@ final class AndroidMultihopController {
         makeMultihopConfig(config, wg, entryPrivate, constructionExit, packetEntry);
         JSONObject a=selectedRouterProfile(entry),b=selectedRouterProfile(exit);
         if(a==null||b==null)throw new IllegalArgumentException("Both paired node profiles are required.");
+        if(a.optBoolean("dns_parallel")||b.optBoolean("dns_parallel"))throw new IllegalStateException("Parallel DNS requires a single Router VPN node with the Libbox TUN.");
+        AndroidNativeProfilePolicy.requireQuantum(a,entryMode);
+        AndroidNativeProfilePolicy.requireQuantum(b,exitMode);
         JSONObject metadata=new JSONObject().put("entry_id",a.getString("id")).put("exit_id",b.getString("id"))
             .put("entry_node_id",entryIdentity).put("entry_mode",entryMode)
             .put("exit_node_id",exitIdentity)
@@ -450,6 +453,7 @@ final class AndroidMultihopController {
                 JSONObject mtuProfile=new JSONObject(io.nekohasekai.libbox.Libbox.routerMultihopMTUProfile(
                         config.toString(), lanProfiles.toString()));
                 mtuProfile.put("node_proof_id",exitIdentity);
+                AndroidNativeProfilePolicy.copySplitPolicy(lanProfiles.getJSONObject("exit"),mtuProfile);
                 byte[] mtuBytes=mtuProfile.toString().getBytes(StandardCharsets.UTF_8);
                 if(mtuBytes.length>256*1024)throw new IllegalStateException("Captured MTU metadata exceeds its bound.");
                 total += mtuBytes.length;

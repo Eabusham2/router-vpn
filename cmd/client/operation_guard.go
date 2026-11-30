@@ -166,6 +166,12 @@ func (a *app) beginConnectionTransactionContext(caller context.Context) (context
 	if !a.operationMu.TryLock() {
 		return nil, nil, errors.New("another Router VPN connection or settings transaction is already in progress")
 	}
+	return a.beginOwnedConnectionTransaction(caller)
+}
+
+// The caller transfers operationMu ownership; every failure releases it and
+// success returns the ordinary connection finish function.
+func (a *app) beginOwnedConnectionTransaction(caller context.Context) (context.Context, func(), error) {
 	if err := a.guardProfileLoadPendingContext(caller); err != nil {
 		a.operationMu.Unlock()
 		return nil, nil, err

@@ -33,6 +33,16 @@ func (p *externalPredecessor) captureDNS(route map[string]any) error {
 	for _, raw := range servers {
 		server, ok := raw.(map[string]any)
 		tag := predecessorText(server, "tag")
+		if ok && server["type"] == ParallelDNSType {
+			if !exactID.MatchString(tag) || p.resolvers[tag] != nil || !maxFields(server, "type", "tag", "servers") {
+				return bad
+			}
+			if _, err := parallelDNSMembers(server); err != nil {
+				return err
+			}
+			p.resolvers[tag] = server
+			continue
+		}
 		if !ok || !exactID.MatchString(tag) || p.resolvers[tag] != nil ||
 			!maxFields(server, "type", "tag", "server", "server_port", "domain_resolver", "detour", "tls", "path", "client_subnet", "connect_timeout") {
 			return bad
@@ -78,6 +88,22 @@ func (p *externalPredecessor) captureDNS(route map[string]any) error {
 			return "", bad
 		}
 		copy["tag"] = tag
+		if copy["type"] == ParallelDNSType {
+			members, err := parallelDNSMembers(server)
+			if err != nil {
+				return "", err
+			}
+			for i, member := range members {
+				members[i], err = bootstrap(member, node, visiting)
+				if err != nil {
+					return "", err
+				}
+			}
+			copy["servers"] = members
+			p.resolvers[tag] = copy
+			servers = append(servers, copy)
+			return tag, nil
+		}
 		delete(copy, "detour")
 		if detour, exists := node["detour"]; exists {
 			copy["detour"] = detour
@@ -162,6 +188,19 @@ func predecessorResolverSelection(value any) (map[string]any, error) {
 }
 
 func predecessorRelabelResolver(value map[string]any, names map[string]string) error {
+	if value["type"] == ParallelDNSType {
+		members, err := parallelDNSMembers(value)
+		if err != nil {
+			return err
+		}
+		for i, tag := range members {
+			if names[tag] == "" {
+				return externalPredecessorError
+			}
+			members[i] = names[tag]
+		}
+		value["servers"] = members
+	}
 	if selection, exists := value["domain_resolver"]; exists {
 		query, err := predecessorResolverSelection(selection)
 		if err != nil {
@@ -232,6 +271,20 @@ func (p *externalPredecessor) validateDependencies() error {
 		}
 		active[key], reachable[key] = true, true
 		defer delete(active, key)
+		if dns && value["type"] == ParallelDNSType {
+			members, err := parallelDNSMembers(value)
+			if err != nil {
+				return err
+			}
+			for _, member := range members {
+				if p.resolvers[member] == nil || p.resolvers[member]["type"] == ParallelDNSType {
+					return bad
+				}
+				if err := visit(member, true); err != nil {
+					return err
+				}
+			}
+		}
 		if detour, exists := value["detour"]; exists {
 			text, ok := detour.(string)
 			if !ok || text == tag || p.nodes[text] == nil || p.nodes[text]["type"] == "block" || !dns && p.nodes[text]["type"] == "direct" {

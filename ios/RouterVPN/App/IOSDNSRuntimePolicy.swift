@@ -30,6 +30,17 @@ enum IOSDNSRuntimePolicy {
     }
 
     static func resolve(_ profile: RouterProfile) throws -> IOSResolvedDNSPolicy? {
+        let values = profile.dnsUpstreams ?? []
+        try IOSDNSUpstream.validate(values, parallel: profile.dnsParallel == true)
+        if profile.dnsParallel == true, let first = values.first {
+            guard profile.dnsMode == "custom", profile.dnsProtocol == first.transport, profile.dnsHost == first.host,
+                  profile.dnsPort == first.port, (profile.dnsServerName ?? "") == (first.serverName ?? ""),
+                  (profile.dnsPath ?? "") == (first.path ?? "") else {
+                throw error("The selected resolver no longer matches the parallel DNS list. Save the DNS list again.")
+            }
+            return IOSResolvedDNSPolicy(mode: "custom", type: first.transport, host: first.host, port: first.port,
+                                        serverName: first.serverName ?? "", path: first.path ?? "")
+        }
         let mode = clean(profile.dnsMode).lowercased()
         guard !mode.isEmpty else { return nil }
         guard modeIDs.contains(mode) else { throw error("Unsupported iOS DNS policy \(mode).") }
@@ -83,13 +94,13 @@ enum IOSDNSRuntimePolicy {
         // IOSRuntimeSelector validates aliases and refuses standalone XOR first.
         let start = clean(profile.startLayer).lowercased()
         let layeredBase = !["", "off", "none", "disabled"].contains(start)
-        return layeredBase || adaptiveMTU || dns?.wireGuardCompatible == false || profile.homeLANAccess == false || ipv6 == "off" || profile.daitaEnabled == true || profile.jumboTUN == true
+        return profile.dnsParallel == true || layeredBase || adaptiveMTU || dns?.wireGuardCompatible == false || profile.homeLANAccess == false || ipv6 == "off" || profile.daitaEnabled == true || profile.jumboTUN == true
     }
 
     static func validate(selection: IOSRuntimeSelection, in bundle: ClientBundle) throws {
         guard let profile = selectedProfile(in: bundle) else { throw error("The selected Router VPN profile is missing or ambiguous; another node's DNS policy was not substituted.") }
         guard profile.normalizedNodeKind == "router-vpn", let policy = try resolve(profile) else { return }
-        if selection.engine == .wireGuard && !policy.wireGuardCompatible {
+        if selection.engine == .wireGuard && (profile.dnsParallel == true || !policy.wireGuardCompatible) {
             throw error("\(policy.mode.uppercased()) DNS requires Libbox on iOS. The native WireGuard/AmneziaWG engine can only enforce plain IP DNS without pretending to provide TCP/DoT/DoH/DoH3 transport.")
         }
     }

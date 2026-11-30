@@ -259,6 +259,12 @@ static void linux_unified_retry_stop_v26(LinuxUnifiedV8 *state, const char *toke
     post_and_log(state->app,"/api/disconnect/retry",body,30000,"Retry Disconnect");
     g_free(body);
 }
+static void linux_unified_swipe_options(GtkGestureSwipe *gesture, double vx, double vy, gpointer data) {
+    (void)gesture;
+    if (fabs(vy) > fabs(vx) && fabs(vy) > 80)
+        gtk_expander_set_expanded(GTK_EXPANDER(data), vy < 0);
+}
+
 static void linux_unified_connect_v8(GtkButton *button, gpointer data) {
     (void)button; LinuxUnifiedV8 *state=data; Buffer out={0}; char *err=NULL; gboolean status_ok=FALSE, active=FALSE, disconnecting=FALSE; g_autofree char *retry_token=NULL;
     const char *captured_retry=g_object_get_data(G_OBJECT(state->connect),"routervpn-stop-retry-token");
@@ -362,6 +368,14 @@ static void build_ui_v5(App *app) {
     GtkWidget *map_frame=gtk_frame_new(NULL);if(app->map!=NULL){gtk_widget_set_size_request(app->map,-1,280);gtk_container_add(GTK_CONTAINER(map_frame),app->map);g_object_unref(app->map);}else gtk_container_add(GTK_CONTAINER(map_frame),gtk_label_new("No map widget available."));gtk_box_pack_start(GTK_BOX(main),map_frame,TRUE,TRUE,0);
     GtkWidget *dock=gtk_frame_new(NULL);GtkWidget *dock_box=gtk_box_new(GTK_ORIENTATION_VERTICAL,7);gtk_container_set_border_width(GTK_CONTAINER(dock_box),12);gtk_container_add(GTK_CONTAINER(dock),dock_box);
     GtkWidget *connect_row=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);state->connect=make_button("Connect",G_CALLBACK(linux_unified_connect_v8),state);gtk_widget_set_hexpand(state->connect,TRUE);gtk_box_pack_start(GTK_BOX(connect_row),state->connect,TRUE,TRUE,0);state->kill_switch=gtk_check_button_new_with_label("Kill switch");g_signal_connect(state->kill_switch,"toggled",G_CALLBACK(linux_unified_kill_changed_v8),state);gtk_box_pack_start(GTK_BOX(connect_row),state->kill_switch,FALSE,FALSE,0);gtk_box_pack_start(GTK_BOX(dock_box),connect_row,FALSE,FALSE,0);
+    GtkWidget *options = gtk_expander_new("Connection options");
+    gtk_box_pack_start(GTK_BOX(dock_box), options, FALSE, FALSE, 0);
+    dock_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
+    gtk_container_add(GTK_CONTAINER(options), dock_box);
+    GtkGesture *swipe = gtk_gesture_swipe_new(options);
+    gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(swipe), TRUE);
+    g_signal_connect(swipe, "swipe", G_CALLBACK(linux_unified_swipe_options), options);
+    g_object_set_data_full(G_OBJECT(options), "options-swipe", swipe, g_object_unref);
     GtkWidget *multi_box=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,8);state->multihop=gtk_check_button_new_with_label("Multihop");gtk_box_pack_start(GTK_BOX(multi_box),state->multihop,FALSE,FALSE,0);gtk_box_pack_start(GTK_BOX(multi_box),gtk_label_new("Entry → Exit → Internet • color-coded real-coordinate map in hop editor"),TRUE,TRUE,0);gtk_box_pack_end(GTK_BOX(multi_box),make_button("Choose hops",G_CALLBACK(linux_unified_multihop_v8),state),FALSE,FALSE,0);gtk_box_pack_start(GTK_BOX(dock_box),multi_box,FALSE,FALSE,0);
     gtk_box_pack_start(GTK_BOX(dock_box),linux_unified_row_v8("External path",make_button("Direct / entry · Local / Server / Compare…",G_CALLBACK(linux_unified_external_path_v8),state)),FALSE,FALSE,0);
     GtkWidget *settings_buttons=gtk_box_new(GTK_ORIENTATION_HORIZONTAL,6);gtk_box_pack_start(GTK_BOX(settings_buttons),make_button("Open settings",G_CALLBACK(linux_unified_settings_v8),state),FALSE,FALSE,0);gtk_box_pack_start(GTK_BOX(settings_buttons),make_button("AUTO requirements",G_CALLBACK(linux_unified_auto_requirements_v8),state),FALSE,FALSE,0);gtk_box_pack_start(GTK_BOX(settings_buttons),make_button("Retest MTU",G_CALLBACK(linux_unified_mtu_v8),state),FALSE,FALSE,0);gtk_box_pack_start(GTK_BOX(dock_box),linux_unified_row_v8("Settings",settings_buttons),FALSE,FALSE,0);state->settings_summary=gtk_label_new("AUTO requirements: Off • Off by default • SMART never simplifies below enabled requirements");gtk_label_set_xalign(GTK_LABEL(state->settings_summary),0.0f);gtk_label_set_ellipsize(GTK_LABEL(state->settings_summary),PANGO_ELLIPSIZE_END);gtk_widget_set_tooltip_text(state->settings_summary,"Enabled AUTO requirements filter candidates before attempts and bound SMART simplification.");gtk_box_pack_start(GTK_BOX(dock_box),state->settings_summary,FALSE,FALSE,0);

@@ -2,7 +2,15 @@ package dns
 
 import (
 	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	mDNS "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing/service"
 )
 
 func (m *TransportManager) RouterVPNTransportContext(ctx context.Context, tag string) (adapter.DNSTransport, bool, error) {
@@ -15,4 +23,179 @@ func (m *TransportManager) RouterVPNTransportContext(ctx context.Context, tag st
 		return nil, false, err
 	}
 	return value, found, nil
+}
+
+// The parallel group reuses the normal encrypted/plain DNS transports and
+// their VPN detours. It owns no fallback socket or independent resolver.
+type RouterVPNParallelOptions struct {
+	Servers []string `json:"servers"`
+}
+
+func RegisterRouterVPNParallel(registry *TransportRegistry) {
+	RegisterTransport[RouterVPNParallelOptions](registry, "routervpn-parallel", newRouterVPNParallel)
+}
+
+type routerVPNParallel struct {
+	TransportAdapter
+	ctx       context.Context
+	cancel    context.CancelFunc
+	tags      []string
+	upstreams []adapter.DNSTransport
+	mu        sync.Mutex
+	ready     bool
+	closed    bool
+	workers   sync.WaitGroup
+}
+
+func newRouterVPNParallel(ctx context.Context, _ log.ContextLogger, tag string, options RouterVPNParallelOptions) (adapter.DNSTransport, error) {
+	if len(options.Servers) < 2 || len(options.Servers) > 4 {
+		return nil, errors.New("parallel DNS requires two to four captured resolvers")
+	}
+	seen := map[string]bool{}
+	for _, member := range options.Servers {
+		if member == "" || member == tag || seen[member] {
+			return nil, errors.New("parallel DNS resolver identity is invalid")
+		}
+		seen[member] = true
+	}
+	owned, cancel := context.WithCancel(ctx)
+	return &routerVPNParallel{TransportAdapter: NewTransportAdapter("routervpn-parallel", tag, options.Servers), ctx: owned, cancel: cancel, tags: append([]string(nil), options.Servers...)}, nil
+}
+
+func (d *routerVPNParallel) Start(stage adapter.StartStage) error {
+	if stage != adapter.StartStateStart {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return context.Canceled
+	}
+	manager := service.FromContext[adapter.DNSTransportManager](d.ctx)
+	if manager == nil {
+		return errors.New("parallel DNS has no native transport owner")
+	}
+	if d.ready {
+		return nil
+	}
+	upstreams := make([]adapter.DNSTransport, 0, len(d.tags))
+	for _, tag := range d.tags {
+		upstream, found := manager.Transport(tag)
+		if !found || upstream == nil || upstream.Type() == "routervpn-parallel" {
+			return errors.New("parallel DNS lost an original resolver")
+		}
+		upstreams = append(upstreams, upstream)
+	}
+	d.upstreams = upstreams
+	d.ready = true
+	return nil
+}
+
+func (d *routerVPNParallel) Reset() {}
+func (d *routerVPNParallel) Close() error {
+	d.mu.Lock()
+	d.closed = true
+	d.ready = false
+	d.cancel()
+	d.mu.Unlock()
+	d.workers.Wait()
+	return nil
+}
+
+// Admit the exchange before returning control to an asynchronous caller. Close
+// drains both the callback and any upstream still releasing its cancelled I/O.
+func (d *routerVPNParallel) begin() ([]adapter.DNSTransport, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.ready || d.closed || d.ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+	d.workers.Add(1)
+	return d.upstreams, nil
+}
+
+func (d *routerVPNParallel) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
+	upstreams, err := d.begin()
+	if err != nil {
+		return nil, err
+	}
+	defer d.workers.Done()
+	return d.exchange(ctx, message, upstreams)
+}
+
+func (d *routerVPNParallel) ExchangeAsync(ctx context.Context, message *mDNS.Msg, callback func(*mDNS.Msg, error)) {
+	upstreams, err := d.begin()
+	if err != nil {
+		callback(nil, err)
+		return
+	}
+	if message != nil {
+		message = message.Copy()
+	}
+	go func() {
+		defer d.workers.Done()
+		response, err := d.exchange(ctx, message, upstreams)
+		callback(response, err)
+	}()
+}
+
+func (d *routerVPNParallel) exchange(ctx context.Context, query *mDNS.Msg, upstreams []adapter.DNSTransport) (*mDNS.Msg, error) {
+	if query == nil || query.Response || len(query.Question) == 0 {
+		return nil, errors.New("invalid parallel DNS question")
+	}
+	call, cancel := context.WithTimeout(ctx, 10*time.Second)
+	stop := context.AfterFunc(d.ctx, cancel)
+	defer stop()
+	defer cancel()
+	type answer struct {
+		message *mDNS.Msg
+		err     error
+	}
+	answers := make(chan answer, len(upstreams))
+	// Register every worker while the admitted exchange still owns its lease.
+	d.workers.Add(len(upstreams))
+	for _, upstream := range upstreams {
+		request := query.Copy()
+		go func(upstream adapter.DNSTransport, request *mDNS.Msg) {
+			defer d.workers.Done()
+			response, err := upstream.Exchange(call, request)
+			answers <- answer{response, err}
+		}(upstream, request)
+	}
+	var failure error
+	for range upstreams {
+		select {
+		case <-call.Done():
+			return nil, call.Err()
+		case result := <-answers:
+			if err := call.Err(); err != nil {
+				return nil, err
+			}
+			if err := d.ctx.Err(); err != nil {
+				return nil, err
+			}
+			if result.err == nil && routerVPNMatchingDNSAnswer(query, result.message) {
+				result.message.Id = query.Id
+				return result.message, nil
+			}
+			failure = errors.Join(failure, result.err)
+		}
+	}
+	return nil, errors.Join(errors.New("no selected resolver answered the original DNS question"), failure)
+}
+
+func routerVPNMatchingDNSAnswer(query, response *mDNS.Msg) bool {
+	if response == nil || !response.Response || response.Truncated || response.Opcode != query.Opcode ||
+		(response.Rcode != mDNS.RcodeSuccess && response.Rcode != mDNS.RcodeNameError) ||
+		len(query.Question) != len(response.Question) {
+		return false
+	}
+	// TCP/UDP multiplexers and DNS over HTTPS can assign their own wire IDs.
+	for i, q := range query.Question {
+		a := response.Question[i]
+		if q.Qtype != a.Qtype || q.Qclass != a.Qclass || !strings.EqualFold(q.Name, a.Name) {
+			return false
+		}
+	}
+	return true
 }

@@ -27,7 +27,7 @@ final class AndroidConnectionProfilePolicy {
         only(source,allowed);
         for(Iterator<String> keys=source.keys();keys.hasNext();){
             String key=keys.next();Object value=source.get(key);
-            if(Arrays.asList("home_lan_access","kill_switch","base_fallback","auto_require_encrypted","auto_require_obfuscation","daita_enabled","jumbo_tun","socks_enabled","auto_connect").contains(key)){
+            if(Arrays.asList("home_lan_access","kill_switch","base_fallback","auto_require_encrypted","auto_require_obfuscation","auto_require_pq","dns_parallel","daita_enabled","jumbo_tun","socks_enabled","auto_connect").contains(key)){
                 if(!(value instanceof Boolean))throw new IllegalArgumentException("Saved "+key+" must be On or Off.");
             }else if("dns_port".equals(key))integer(value,0,65535,key);
             else if("manual_mtu".equals(key))integer(value,0,9000,key);
@@ -41,10 +41,26 @@ final class AndroidConnectionProfilePolicy {
             }
             else if("fastest_dns_latency_ms".equals(key))number(value,key);
             else if("home_lan_cidrs".equals(key))strings(value,64,128,key);
+            else if("split_tunnel_apps".equals(key))strings(value,64,255,key);
+            else if("dns_upstreams".equals(key)){
+                if(!(value instanceof JSONArray)||((JSONArray)value).length()>4)throw new IllegalArgumentException("Invalid saved resolver list.");
+                for(int i=0;i<((JSONArray)value).length();i++){
+                    JSONObject resolver=((JSONArray)value).getJSONObject(i);
+                    only(resolver,new String[]{"protocol","host","port","server_name","path"});
+                    choice(resolver,"protocol","udp","tcp","tls","https","h3");
+                    AndroidNumericAddress.parse(resolver.getString("host"));
+                    integer(resolver.get("port"),1,65535,"port");
+                    text(resolver.optString("server_name",""),255,"TLS identity");text(resolver.optString("path",""),2048,"DNS path");
+                }
+            }
             else if("dns_results".equals(key))dnsResults(value);
             else if("dns_bootstrap".equals(key))bootstrap(value);
             else text(value,4096,key);
         }
+        choice(source,"split_tunnel_mode","off","include","exclude");
+        AndroidNativeProfilePolicy.splitPackages(source);
+        if(source.optBoolean("dns_parallel")&&(source.optJSONArray("dns_upstreams")==null||source.getJSONArray("dns_upstreams").length()<2))
+            throw new IllegalArgumentException("Parallel DNS needs at least two saved resolvers.");
         choice(source,"dns_mode","","home","rescue","custom","fastest","dot","doh","doh3");
         choice(source,"dns_protocol","","udp","tcp","dot","doh","doh3","tls","https","h3");
         choice(source,"ipv6_mode","","on","auto","off");

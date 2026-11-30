@@ -264,6 +264,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     private final ExecutorService nodeChainObservations = Executors.newSingleThreadExecutor();
     private final java.util.concurrent.atomic.AtomicBoolean nodeChainObservationPending = new java.util.concurrent.atomic.AtomicBoolean();
     private String mtuMetadata = "";
+    private String appRoutingPolicy = "{}";
     static void startAutomaticMTU(){
         LayeredVpnService service=currentService.get();if(service==null)return;
         if(service.nodeChainSession!=null){startNodeChainAutomaticMTU(service.nodeChainSession);return;}
@@ -1692,6 +1693,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 activeMode = modeId;
                 activeConfig = config;
                 mtuMetadata=capturedMTU;
+                JSONObject routingProfile=preparedChain!=null
+                    ? preparedChain.source.members.get(preparedChain.source.members.size()-1).profile()
+                    : capturedMTU.isEmpty()?new JSONObject():new JSONObject(capturedMTU);
+                JSONObject appPolicy=new JSONObject();
+                AndroidNativeProfilePolicy.copySplitPolicy(routingProfile,appPolicy);
+                appRoutingPolicy=appPolicy.toString();
                 mtuSession=new AndroidMTUSession(this,owner->executor.execute(()->{
                     if(mtuSession==owner)shutdownRetainingOwner("FAILED","MTU transaction could not retain the verified VPN interface.");
                 }));
@@ -2223,7 +2230,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             try{oldMTU.close();}
             catch(Exception error){publish("STOPPING",activeMode,"MTU cleanup is still pending; its native owner is retained.");throw new IllegalStateException("MTU controller teardown has not drained.");}
         }
-        mtuSession=null;mtuMetadata="";
+        mtuSession=null;mtuMetadata="";appRoutingPolicy="{}";
         performanceActive = false;
         executionHandler.removeCallbacks(performanceWatch);
         if (commandServer != null) Libbox.routerInvalidatePerformance(commandServer);
@@ -2304,7 +2311,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             captured.networkChanged();
             try{captured.close();}
             catch(Exception pending){publish("STOPPING",activeMode,"Tor MTU cleanup is still pending; its native owner is retained.");throw new IllegalStateException("Tor MTU teardown has not drained.",pending);}
-            mtuSession=null;mtuMetadata="";
+            mtuSession=null;mtuMetadata="";appRoutingPolicy="{}";
         }
     }
 
@@ -2481,6 +2488,9 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         RoutePrefixIterator inet6 = options.getInet6Address();
         while (inet6.hasNext()) { RoutePrefix route = inet6.next(); builder.addAddress(route.address(), route.prefix()); configuredAddresses.add(route.address()+"/"+route.prefix()); }
 
+        JSONObject appPolicy=new JSONObject(appRoutingPolicy);
+        List<String> selectedApps=AndroidNativeProfilePolicy.splitPackages(appPolicy);
+        if(!selectedApps.isEmpty()&&!options.getAutoRoute())throw new IllegalStateException("This native TUN does not own application routing.");
         if (options.getAutoRoute()) {
             StringIterator dns = options.getDNSServerAddress();
             int dnsCount = 0;
@@ -2507,8 +2517,22 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 addLegacyRoutes(builder, options.getInet4RouteRange(),observedRoutes);
                 addLegacyRoutes(builder, options.getInet6RouteRange(),observedRoutes);
             }
-            applyPackageRules(builder, options.getIncludePackage(), true);
-            applyPackageRules(builder, options.getExcludePackage(), false);
+            StringIterator includes=options.getIncludePackage(),excludes=options.getExcludePackage();
+            if(selectedApps.isEmpty()){
+                applyPackageRules(builder,includes,true);
+                applyPackageRules(builder,excludes,false);
+            } else {
+                if(strictPolicySession!=null || Build.VERSION.SDK_INT < 29)
+                    throw new IllegalStateException("Per-app routing requires Android 10+ with Block connections without VPN disabled.");
+                if(includes.hasNext()||excludes.hasNext())
+                    throw new IllegalStateException("The native transport already owns a different package filter.");
+                boolean include="include".equals(appPolicy.getString("split_tunnel_mode"));
+                if(include)builder.addAllowedApplication(getPackageName());
+                for(String name:selectedApps){
+                    if(name.equals(getPackageName()))throw new IllegalStateException("Router VPN owns its tunnel and private proof connection.");
+                    if(include)builder.addAllowedApplication(name);else builder.addDisallowedApplication(name);
+                }
+            }
         }
 
         if(observed!=null)observed.tunConfiguration(options.getMTU(),configuredAddresses,observedDNS,observedRoutes,observedExcluded);
@@ -2517,7 +2541,10 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         if (pfd == null) throw new RevokedException("Android refused to establish the VPN interface.");
         synchronized (tunAccess) {
             if(opening!=mtuSession||explicitStop){pfd.close();throw new IllegalStateException("TUN establishment became stale.");}
-            try{opening.established(options.getMTU(),configuredAddresses);}catch(Exception error){pfd.close();throw error;}
+            try{
+                if(!selectedApps.isEmpty()&&isLockdownEnabled())throw new IllegalStateException("Disable Android lockdown before enabling per-app routing.");
+                opening.established(options.getMTU(),configuredAddresses);
+            }catch(Exception error){pfd.close();throw error;}
             ParcelFileDescriptor previous=tunDescriptor;tunDescriptor=pfd;
             if(qualificationAttempt!=null)qualificationAttempt.descriptor(pfd);
             if(previous!=null)previous.close();

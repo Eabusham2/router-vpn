@@ -133,7 +133,7 @@ static gboolean linux_load_pending(void) {
 
 static gboolean linux_load_fences_launch(const char *path) {
     return (g_str_has_prefix(path, "/api/strategy/") || !strcmp(path, "/api/connect-logical") ||
-            g_str_has_suffix(path, "/connect") || !strcmp(path, "/api/speed-lab/run")) && linux_load_pending();
+            g_str_has_suffix(path, "/connect") || !strcmp(path, "/api/profile/fastest") || !strcmp(path, "/api/speed-lab/run")) && linux_load_pending();
 }
 
 static gboolean linux_load_save_ordinary(GKeyFile *draft, GError **error) {

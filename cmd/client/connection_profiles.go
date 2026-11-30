@@ -20,7 +20,46 @@ const connectionProfileStoreVersion = 4
 const connectionProfileStoreMaxBytes = 1 << 20
 const connectionProfileStoreMaxEntries = 64
 
+// Older connection profiles did not capture these options. A new snapshot
+// records empty lists and disabled switches explicitly so Load can restore them.
+type savedConnectionOptions struct {
+	AutoRequirePQ   *bool                 `json:"auto_require_pq,omitempty"`
+	DNSParallel     *bool                 `json:"dns_parallel,omitempty"`
+	DNSUpstreams    *[]common.DNSUpstream `json:"dns_upstreams,omitempty"`
+	SplitTunnelMode *string               `json:"split_tunnel_mode,omitempty"`
+	SplitTunnelApps *[]string             `json:"split_tunnel_apps,omitempty"`
+}
+
+func captureConnectionOptions(p common.RouterProfile) savedConnectionOptions {
+	upstreams := append([]common.DNSUpstream{}, p.DNSUpstreams...)
+	apps := append([]string{}, p.SplitTunnelApps...)
+	mode := p.SplitTunnelMode
+	if mode == "" {
+		mode = "off"
+	}
+	return savedConnectionOptions{&p.AutoRequirePQ, &p.DNSParallel, &upstreams, &mode, &apps}
+}
+
+func (o savedConnectionOptions) restore(profile *common.RouterProfile) {
+	if o.AutoRequirePQ != nil {
+		profile.AutoRequirePQ = *o.AutoRequirePQ
+	}
+	if o.DNSParallel != nil {
+		profile.DNSParallel = *o.DNSParallel
+	}
+	if o.DNSUpstreams != nil {
+		profile.DNSUpstreams = append([]common.DNSUpstream(nil), (*o.DNSUpstreams)...)
+	}
+	if o.SplitTunnelMode != nil {
+		profile.SplitTunnelMode = *o.SplitTunnelMode
+	}
+	if o.SplitTunnelApps != nil {
+		profile.SplitTunnelApps = append([]string(nil), (*o.SplitTunnelApps)...)
+	}
+}
+
 type connectionProfilePreferences struct {
+	savedConnectionOptions
 	HomeLANAccess          bool                           `json:"home_lan_access"`
 	HomeLANCIDRs           *[]string                      `json:"home_lan_cidrs,omitempty"`
 	KillSwitchPolicy       string                         `json:"kill_switch_policy"`
@@ -307,7 +346,8 @@ func snapshotConnectionPreferences(p common.RouterProfile, customLayers []string
 		execution = p.MultihopExecution
 	}
 	preferences := &connectionProfilePreferences{
-		HomeLANAccess: p.HomeLANAccess, KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode,
+		savedConnectionOptions: captureConnectionOptions(p),
+		HomeLANAccess:          p.HomeLANAccess, KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode,
 		HomeLANCIDRs: &lan, StartupMode: &startup, AutoConnect: &autoConnect,
 		AutoRequireEncrypted: p.AutoRequireEncrypted, AutoRequireObfuscation: p.AutoRequireObfuscation,
 		BaseTunnel: p.BaseTunnel, BaseFallback: p.BaseFallback, StartLayer: startLayer, MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU,

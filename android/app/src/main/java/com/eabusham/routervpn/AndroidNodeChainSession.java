@@ -1,6 +1,7 @@
 package com.eabusham.routervpn;
 
 import android.content.Context;
+import org.json.JSONObject;
 import io.nekohasekai.libbox.CommandServer;
 import io.nekohasekai.libbox.CommandServerHandler;
 import io.nekohasekai.libbox.PlatformInterface;
@@ -107,6 +108,11 @@ final class AndroidNodeChainSession {
             throw new IllegalStateException("The candidate prefix lost its original saved source and catalog.");
         restoringExecution = restore != null;
         source.requireCurrent();
+        for(int i=0;i<source.members.size();i++){
+            JSONObject policy=source.members.get(i).profile();
+            AndroidNativeProfilePolicy.requireQuantum(policy,source.modes.get(i));
+            if(policy.optBoolean("dns_parallel"))throw new IllegalStateException("Parallel DNS requires a single Router VPN node with the Libbox TUN.");
+        }
         requireSelection(this.context,source,selectionDigest);
         if (!AndroidHomeStateStore.ownsNodeChain(this.context, home)) throw new IllegalStateException("The ordered launch lost its original Home selection.");
         File root = new File(this.context.getFilesDir(), "layered-sessions").getCanonicalFile();

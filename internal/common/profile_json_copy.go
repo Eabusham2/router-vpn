@@ -29,6 +29,8 @@ func copyProfileForJSON(source RouterProfile) RouterProfile {
 	out.CustomLayers = slices.Clone(source.CustomLayers)
 	out.MultihopNodes = slices.Clone(source.MultihopNodes)
 	out.HomeLANCIDRs = slices.Clone(source.HomeLANCIDRs)
+	out.DNSUpstreams = slices.Clone(source.DNSUpstreams)
+	out.SplitTunnelApps = slices.Clone(source.SplitTunnelApps)
 	out.DNSResults = slices.Clone(source.DNSResults)
 	out.External = copyProfileJSONPointer(source.External)
 	if out.External == nil {
@@ -38,7 +40,9 @@ func copyProfileForJSON(source RouterProfile) RouterProfile {
 	e.ResponseProbe = copyProfileJSONPointer(e.ResponseProbe)
 	if e.OpenVPNResponseProbes != nil {
 		probes := make(ExternalOpenVPNResponseProbes, len(e.OpenVPNResponseProbes))
-		for host, probe := range e.OpenVPNResponseProbes { probes[host] = probe }
+		for host, probe := range e.OpenVPNResponseProbes {
+			probes[host] = probe
+		}
 		e.OpenVPNResponseProbes = probes
 	}
 	if e.OpenVPNStartLayers != nil {
@@ -50,7 +54,9 @@ func copyProfileForJSON(source RouterProfile) RouterProfile {
 		e.OpenVPNStartLayers = layers
 	}
 	e.OpenVPNPairing = copyProfileJSONPointer(e.OpenVPNPairing)
-	if e.OpenVPNPairing != nil { e.OpenVPNPairing.Server.Transport = copyProfileJSONMap(e.OpenVPNPairing.Server.Transport) }
+	if e.OpenVPNPairing != nil {
+		e.OpenVPNPairing.Server.Transport = copyProfileJSONMap(e.OpenVPNPairing.Server.Transport)
+	}
 	e.ServerPeer = copyProfileJSONPointer(e.ServerPeer)
 	if e.ServerPeer != nil {
 		e.ServerPeer.Addresses = slices.Clone(e.ServerPeer.Addresses)

@@ -129,6 +129,14 @@ final class RouterVpnNodeMapView extends View {
         boolean animate=false;
         float phase=(SystemClock.elapsedRealtimeNanos()%1_800_000_000L)/1_800_000_000f;
         if(!orderedPath.isEmpty()) {
+            if(validUserLocation()){
+                for(Marker first:markers)if(first.id.equals(orderedPath.get(0))&&valid(first)){
+                    path.setColor(userPin.getColor());
+                    drawRouteSegment(canvas,world,userLocation.getLatitude(),userLocation.getLongitude(),first,phase);
+                    animate=orderedLive;
+                    break;
+                }
+            }
             for(int i=1;i<orderedPath.size();i++) {
                 Marker a=null,b=null;
                 for(Marker marker:markers){if(marker.id.equals(orderedPath.get(i-1)))a=marker;if(marker.id.equals(orderedPath.get(i)))b=marker;}
@@ -136,7 +144,7 @@ final class RouterVpnNodeMapView extends View {
                 // shortcut that visually drops an intermediate selected node.
                 if(a==null||b==null||!valid(a)||!valid(b))continue;
                 path.setColor(routeColor(i,orderedPath.size()));
-                drawRouteSegment(canvas,world,a,b,phase);
+                drawRouteSegment(canvas,world,a.latitude,a.longitude,b,phase);
                 animate=orderedLive;
             }
         }
@@ -163,8 +171,8 @@ final class RouterVpnNodeMapView extends View {
         return HOP_COLORS[(position-1)%HOP_COLORS.length];
     }
 
-    private void drawRouteSegment(Canvas canvas,RectF world,Marker a,Marker b,float phase){
-        float ax=xFor(a.longitude,world),ay=yFor(a.latitude,world);
+    private void drawRouteSegment(Canvas canvas,RectF world,double latitude,double longitude,Marker b,float phase){
+        float ax=xFor(longitude,world),ay=yFor(latitude,world);
         float bx=xFor(b.longitude,world),by=yFor(b.latitude,world);
         float width=world.width(),dx=bx-ax;
         if(width<=0)return;

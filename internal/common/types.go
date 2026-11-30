@@ -75,6 +75,11 @@ type NodeLatencyReceipt struct {
 }
 
 type RouterProfile struct {
+	AutoRequirePQ bool `json:"auto_require_pq,omitempty"`
+	DNSParallel bool `json:"dns_parallel,omitempty"`
+	DNSUpstreams []DNSUpstream `json:"dns_upstreams,omitempty"`
+	SplitTunnelMode string `json:"split_tunnel_mode,omitempty"`
+	SplitTunnelApps []string `json:"split_tunnel_apps,omitempty"`
 	SchemaVersion int `json:"schema_version,omitempty"`
 	ID string `json:"id"`; Name string `json:"name"`; NodeKind string `json:"node_kind,omitempty"`; External *ExternalNodeConfig `json:"external,omitempty"`; NodeProofID string `json:"node_proof_id,omitempty"`
 	Endpoint string `json:"endpoint"`; RouterAPI string `json:"router_api"`; APIToken string `json:"api_token"`; AdGuardIPv4 string `json:"adguard_ipv4"`; AdGuardIPv6 string `json:"adguard_ipv6"`; SocksHost string `json:"socks_host"`; SocksPort int `json:"socks_port"`; SocksUsername string `json:"socks_username"`; SocksPassword string `json:"socks_password"`; DAITAHost string `json:"daita_host"`; DAITAPort int `json:"daita_port"`; DAITARateKbps int `json:"daita_rate_kbps"`; BaseTunnel string `json:"base_tunnel,omitempty"`; BaseFallback bool `json:"base_fallback,omitempty"`; CustomLayers []string `json:"custom_layers,omitempty"`; StartLayer string `json:"start_layer,omitempty"`
