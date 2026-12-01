@@ -274,9 +274,8 @@ func (c *NodeChain) proveDNS(parent context.Context) error {
 func (c *NodeChain) provePublic(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	if c.HasExternalFinal() {
-		exit := c.importedSSMemberAt(len(c.proofs) - 1)
-		if err := proveExternalPublicIP(ctx, c.dial, c.FinalTag(), exit.selection.ExpectedPublicIP, c.runtime.testTLS); err != nil {
+	if expected, public := c.importedPublicIPAt(len(c.proofs) - 1); public {
+		if err := proveExternalPublicIP(ctx, c.dial, c.FinalTag(), expected, c.runtime.testTLS); err != nil {
 			return err
 		}
 		return c.currentContext(ctx, true)

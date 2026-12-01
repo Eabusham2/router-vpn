@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/hopmeasure"
@@ -47,6 +48,11 @@ type routerVPNServerPrefixCandidate struct {
 	quota                                          *multihoprelay.NodeChainPrefixCandidateAdmission
 	tag, address, method, password, privateAddress string
 	outbound                                       adapter.Outbound
+	graphBox                                       *box.Box
+	graph mobilemultihop.NodeChainCandidateNativeGraph
+	graphBoxClose, graphChild                      *routerVPNServerChainClose
+	ordinals                                       map[string]int
+	graphPublic                                    bool
 	direct                                         N.Dialer
 	users                                          map[string]auth.User
 	authenticator                                  *auth.Authenticator
@@ -258,7 +264,13 @@ func (op *routerVPNServerPrefixCandidate) NewConnectionEx(ctx context.Context, c
 		return
 	}
 	var raw net.Conn
-	if op.capture.Request.IsPacket() {
+	if op.capture.Request.IsGraph() {
+		ordinal, exists := op.ordinals[username]
+		if !exists {
+			return
+		}
+		raw, err = op.dialGraph(bounded, ordinal, destination.String())
+	} else if op.capture.Request.IsPacket() {
 		raw, err = op.packetRequest.DialProbe(bounded, op.packetEndpoint, destination.String())
 	} else if op.capture.Request.IsHysteria() {
 		raw, err = op.hysteriaRequest.DialProbe(bounded, op.hysteriaEndpoint, destination.String())
@@ -284,13 +296,13 @@ func (op *routerVPNServerPrefixCandidate) NewConnectionEx(ctx context.Context, c
 		}
 		return cipher.DialConn(original, M.ParseSocksaddr(address))
 	}
-	if op.capture.Request.ChildPurpose == multihoprelay.NodeChainPrefixComparePair {
+	if op.graphPublic || op.capture.Request.ChildPurpose == multihoprelay.NodeChainPrefixComparePair {
 		remote := raw
 		var e error
-		if !op.capture.Request.IsPacket() && !op.capture.Request.IsHysteria() {
+		if !op.capture.Request.IsPacket() && !op.capture.Request.IsHysteria() && !op.capture.Request.IsGraph() {
 			remote, e = wrap(bounded, raw, op.method, op.password, destination.String())
 		}
-		if remote != nil && !op.capture.Request.IsPacket() && !op.capture.Request.IsHysteria() {
+		if remote != nil && !op.capture.Request.IsPacket() && !op.capture.Request.IsHysteria() && !op.capture.Request.IsGraph() {
 			op.retain(remote)
 		}
 		if e != nil || remote == nil || !op.current(bounded) {
@@ -307,7 +319,7 @@ func (op *routerVPNServerPrefixCandidate) NewConnectionEx(ctx context.Context, c
 		}
 		// The client performs the private HTTP/TLS proof and observes both elapsed
 		// intervals. The worker forwards only the one captured Compare target.
-		failure = B.CopyConn(bounded, conn, remote)
+		failure = errors.Join(B.CopyConn(bounded, conn, remote),op.graphCurrent(bounded))
 		return
 	}
 	if op.capture.Request.ChildPurpose != multihoprelay.NodeChainPrefixPrivateResponse || destination.String() != op.privateAddress {
@@ -331,14 +343,16 @@ func (op *routerVPNServerPrefixCandidate) NewConnectionEx(ctx context.Context, c
 		return
 	}
 	var reply string
-	if op.capture.Request.IsPacket() {
+	if op.capture.Request.IsGraph() {
+		reply, err = op.target.ReplyGraph(bounded, raw, nonce, string(frame[32:]))
+	} else if op.capture.Request.IsPacket() {
 		reply, err = op.packetRequest.ReplyPacket(bounded, raw, nonce, string(frame[32:]))
 	} else if op.capture.Request.IsHysteria() {
 		reply, err = op.hysteriaRequest.ReplyHysteria(bounded, raw, nonce, string(frame[32:]))
 	} else {
 		reply, err = op.target.Reply(bounded, raw, nonce, string(frame[32:]), wrap)
 	}
-	if err != nil || len(reply) != 64 || !op.current(bounded) {
+	if err != nil || len(reply) != 64 || !op.current(bounded) || op.graphCurrent(bounded)!=nil {
 		return
 	}
 	written, err := io.WriteString(conn, reply)
@@ -356,7 +370,7 @@ func (op *routerVPNServerPrefixCandidate) Prepare(ctx context.Context) error {
 	}
 	op.attempted = true
 	var prepareDone chan struct{}
-	if op.capture.Request.IsPacket() || op.capture.Request.IsHysteria() {
+	if op.capture.Request.IsPacket() || op.capture.Request.IsHysteria() || op.capture.Request.IsGraph() {
 		prepareDone = make(chan struct{})
 		op.prepareDone = prepareDone
 	}
@@ -377,12 +391,16 @@ func (op *routerVPNServerPrefixCandidate) Prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if op.capture.Request.IsGraph() && len(op.capture.Lease.Source.Members)==0 {
+		if op.tag != "routervpn-candidate-lower" || directOptions!="" { return errServerChainFront }
+		op.tag="" // No retained prefix outbound. The authenticated candidate owns its physical lower.
+	}
 	if op.tag != "" {
 		op.outbound = op.owner.outputs[op.tag]
 		if op.outbound == nil || directOptions != "" {
 			return errServerChainFront
 		}
-	} else {
+	} else if !op.capture.Request.IsGraph() {
 		var options option.DialerOptions
 		options, err = SJ.UnmarshalExtendedContext[option.DialerOptions](op.owner.transport, []byte(directOptions))
 		if err != nil {
@@ -393,7 +411,17 @@ func (op *routerVPNServerPrefixCandidate) Prepare(ctx context.Context) error {
 			return errServerChainFront
 		}
 	}
-	if op.capture.Request.IsPacket() {
+	if op.capture.Request.IsGraph() {
+		pair, e := op.capture.GraphPair()
+		if e != nil {
+			return e
+		}
+		op.graphPublic = pair.Local.ExpectedPublicIP != ""
+		if e = op.prepareGraph(ctx); e != nil {
+			return e
+		}
+		op.ordinals = make(map[string]int)
+	} else if op.capture.Request.IsPacket() {
 		request, e := op.target.NewPacketRequest(ctx, op.owner.session, op.capture, op)
 		op.mu.Lock()
 		op.packetRequest = request
@@ -429,7 +457,9 @@ func (op *routerVPNServerPrefixCandidate) Prepare(ctx context.Context) error {
 		op.mu.Lock()
 		op.hysteriaRequest = request
 		op.mu.Unlock()
-		if e != nil || request == nil || request.HysteriaSHA256() != op.hysteriaSHA { return errors.Join(e, errServerChainFront) }
+		if e != nil || request == nil || request.HysteriaSHA256() != op.hysteriaSHA {
+			return errors.Join(e, errServerChainFront)
+		}
 		stop := context.AfterFunc(ctx, op.cancel)
 		endpoint, e := request.OpenServerPrefixHysteriaEndpoint(op.ctx, op, op.owner.session, op.capture)
 		stopped := stop()
@@ -467,6 +497,9 @@ func (op *routerVPNServerPrefixCandidate) Prepare(ctx context.Context) error {
 			return errServerChainFront
 		}
 		op.users[u] = user
+		if op.ordinals != nil {
+			op.ordinals[u] = i
+		}
 		users = append(users, user)
 	}
 	op.authenticator = auth.NewAuthenticator(users)
@@ -517,7 +550,7 @@ func (op *routerVPNServerPrefixCandidate) receipt(nonce string) multihoprelay.No
 		accepted = op.quota.Snapshot().Accepted
 	}
 	q := op.capture.Request
-	return multihoprelay.NodeChainPrefixCandidateReceipt{Schema: 1, Purpose: multihoprelay.NodeChainPrefixPurpose, PairingSHA256: op.pairingSHA, HysteriaSHA256: op.hysteriaSHA, CaptureSHA256: op.digest, OwnerID: op.capture.OwnerID, LeaseOwnerID: op.capture.Lease.OwnerID, TrialID: q.TrialID, OperationID: q.OperationID, CandidateID: q.CandidateID, CandidateSourceSHA256: q.CandidateSourceSHA256, AppendPosition: q.AppendPosition, ChildPurpose: q.ChildPurpose, ExternalTarget: q.ExternalTarget, Prepared: op.prepared && !op.retired, Drained: op.drained, Connections: accepted, Nonce: nonce, ObservedAt: time.Now().UTC()}
+	return multihoprelay.NodeChainPrefixCandidateReceipt{Schema: 1, Purpose: multihoprelay.NodeChainPrefixPurpose, PairingSHA256: op.pairingSHA, GraphSHA256: q.CandidateGraphSHA256, HysteriaSHA256: op.hysteriaSHA, CaptureSHA256: op.digest, OwnerID: op.capture.OwnerID, LeaseOwnerID: op.capture.Lease.OwnerID, TrialID: q.TrialID, OperationID: q.OperationID, CandidateID: q.CandidateID, CandidateSourceSHA256: q.CandidateSourceSHA256, AppendPosition: q.AppendPosition, ChildPurpose: q.ChildPurpose, ExternalTarget: q.ExternalTarget, Prepared: op.prepared && !op.retired, Drained: op.drained, Connections: accepted, Nonce: nonce, ObservedAt: time.Now().UTC()}
 }
 func (op *routerVPNServerPrefixCandidate) Close(ctx context.Context) error {
 	if ctx == nil {
@@ -573,6 +606,12 @@ func (op *routerVPNServerPrefixCandidate) Close(ctx context.Context) error {
 	}
 	if err := op.closeHysteriaEndpoint(ctx); err != nil {
 		return err
+	}
+	if op.graphChild != nil {if err:=op.graphChild.CloseContext(ctx);err!=nil{return err}}
+	if op.graphBoxClose != nil {
+		if err := op.graphBoxClose.CloseContext(ctx); err != nil {
+			return err
+		}
 	}
 	if op.target != nil {
 		if err := op.target.CloseContext(ctx); err != nil {

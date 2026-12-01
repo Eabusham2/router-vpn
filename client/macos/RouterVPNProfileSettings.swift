@@ -505,7 +505,7 @@ extension ProductWindowController {
                     return text
                 }
                 let resolvers = listEditor("One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query", rows: (settings.dnsUpstreams ?? []).map(\.line), editable: supportsDNS)
-                let split = popup("Per-app split tunneling", values: [("Off", "off"), ("Keep these apps on VPN for TCP", "include"), ("Bypass VPN for these apps’ TCP", "exclude")], selected: settings.splitMode ?? "off")
+                let split = popup("Per-app split tunneling", values: [("Off", "off"), ("Keep these apps on VPN", "include"), ("Bypass VPN for these apps", "exclude")], selected: settings.splitMode ?? "off")
                 let apps = listEditor("Application bundles, one path per line", rows: settings.splitApps ?? [], editable: supportsSplit)
                 let appPicker = MacSplitAppPicker(apps)
                 let chooseApps = NSButton(title: "Choose applications…", target: appPicker, action: #selector(MacSplitAppPicker.choose))

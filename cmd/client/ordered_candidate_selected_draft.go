@@ -53,6 +53,14 @@ func captureSelectedDraftPreview(catalog *desktopNodeChainCandidateCatalog, posi
 		return err
 	}
 	original := e.original.policy.OriginalChain()
+	if e.preparation.RequiresRegisteredImportedObservation() {
+		source, err := e.preparation.OriginalRegisteredSource()
+		if err != nil || source != original {
+			return errors.New("selected draft lost its original registered route")
+		}
+		catalog.plan, err = original.NewCandidatePlan(position, catalog.inventory)
+		return err
+	}
 	if e.preparation.RequiresDesktopExternalFinalExecutionObserver() {
 		source, err := e.preparation.OriginalExternalFinalSource()
 		if err != nil || source != original {

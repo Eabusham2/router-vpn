@@ -74,6 +74,13 @@ func (p *NodeChainExecutionProjection) PlanForMTU(config string, actual int) (*m
 	if !reflect.DeepEqual(original, current) {
 		return nil, errors.New("ordered execution MTU source changed beyond original TUN readback")
 	}
+	if p.policy.source.Schema == 9 {
+		plan, _, err := mobilemtu.RegisteredGraphPlan(config, actual, p.policy.local.PrefixTags(), true)
+		if err != nil || plan.TunTag != bound.TUNTag || plan.Ceiling != bound.Ceiling {
+			return nil, errors.Join(err, nodeChainExecutionError)
+		}
+		return plan, nil
+	}
 	route := current["route"].(map[string]any)
 	originalLocal := p.policy.local
 	extended := len(originalLocal.proofs) > NodeChainMaximumNodes

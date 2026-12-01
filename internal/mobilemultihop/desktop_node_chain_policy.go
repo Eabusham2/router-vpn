@@ -20,6 +20,7 @@ type NodeChainExternalFinalMetadata struct {
 }
 
 type DesktopNodeChainMetadata struct {
+	AppTCP                 bool                            `json:"app_tcp,omitempty"`
 	ExternalFinal          *NodeChainExternalFinalMetadata `json:"external_final,omitempty"`
 	Schema                 int                             `json:"schema"`
 	SessionID              string                          `json:"session_id"`
@@ -160,6 +161,11 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 		physical = append(physical, found)
 		meta.Roots = append(meta.Roots, DesktopNodeRootMetadata{Family: root.Family, Tag: root.Tag, Type: root.Type, OriginalSHA256: root.ConfigSHA256})
 	}
+	apps, appErr := desktopAppProfile(base.desktopAppProfiles()...)
+	if appErr != nil {
+		return bad()
+	}
+	meta.AppTCP = apps != nil
 	meta.SourceSHA256 = desktopExternalObjectDigest(struct {
 		Domain string                   `json:"domain"`
 		Policy DesktopNodeChainMetadata `json:"policy"`
@@ -178,16 +184,26 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 		"type": DesktopNodePhysicalType, "tag": DesktopNodePhysicalTag,
 		"session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	graph["services"] = []any{map[string]any{
+	services, _ := graph["services"].([]any)
+	graph["services"] = append(services, map[string]any{
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
 		"session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
-	}}
+	})
+	if adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
+		return bad()
+	}
 	raw, err := json.Marshal(graph)
 	if err != nil || len(raw) > 4<<20 {
 		return bad()
 	}
 	derived.projection.Kind, derived.projection.SessionID = nodeChainDesktopPhysicalKind, inputs.sessionID
 	derived.projection.PhysicalSourceSHA256, derived.projection.BaseConfigSHA256 = meta.SourceSHA256, derived.ConfigSHA256()
+	if meta.AppTCP {
+		derived.projection.AppRoutingSHA256, err = desktopAppProjection(graph, false)
+		if err != nil {
+			return bad()
+		}
+	}
 	derived.config, derived.dns.ConfigSHA256 = string(raw), externalDigest(raw)
 	if derived.refreshMetadata() != nil {
 		return bad()
@@ -231,7 +247,12 @@ func captureDesktopNodeChain(base, projected *NodeChain) (DesktopPhysicalCapture
 	for position, node := range base.nodes {
 		var capture nodeChainImportedDevicePolicy
 		var err error
-		if imported := base.importedSSMemberAt(position); imported != nil {
+		if base.registered != nil && base.registered.imports[position] != nil {
+			m := base.registered.imports[position]
+			meta, e := m.policy.DesktopCapture()
+			err = e
+			capture.KillSwitchPolicy, capture.IPv6Mode, capture.HomeLANAccess = meta.KillSwitchPolicy, meta.IPv6Mode, meta.HomeLANAccess
+		} else if imported := base.importedSSMemberAt(position); imported != nil {
 			capture, err = imported.devicePolicy()
 		} else if position == base.importedMiddlePosition() && base.openVPNMiddle != nil {
 			capture, err = base.openVPNMiddle.devicePolicy()
@@ -250,6 +271,12 @@ func captureDesktopNodeChain(base, projected *NodeChain) (DesktopPhysicalCapture
 			ipv6 = "off"
 		}
 		lan = lan && capture.HomeLANAccess
+	}
+	if base.registered != nil {
+		if projected == nil || projected.registered == nil || projected.validateCapture() != nil || base.validateCapture() != nil || base.sourceSHA != projected.sourceSHA {
+			return bad()
+		}
+		return captureDesktopNodeChainGraphWithCompleteProxy(base.config, projected.config, projected.proofs, projected.dns, base.physical, finalCapture, kill, ipv6, lan, nil, base)
 	}
 	if base.pairedProxyEntry != nil {
 		if projected == nil || base.validateCapture() != nil || projected.validateCapture() != nil ||
@@ -279,7 +306,7 @@ func captureDesktopNodeChainGraphWithCompleteProxy(originalConfig, projectedConf
 	bad := func() (DesktopPhysicalCapture, string, bool, error) {
 		return DesktopPhysicalCapture{}, "", false, desktopNodeChainPolicyError
 	}
-	if len(proofs) < 2 || len(proofs) > NodeChainMaximumNodes && !extendedLocalProofs(proofs) && !extendedPairedLocalProofs(proofs) && !pairedHysteriaLocalProofs(proofs) && !pairedProxyEntryLocalProofs(proofs) {
+	if len(proofs) < 2 || len(proofs) > NodeChainExtendedLocalMaximumNodes || (complete == nil || complete.registered == nil) && len(proofs) > NodeChainMaximumNodes && !extendedLocalProofs(proofs) && !extendedPairedLocalProofs(proofs) && !pairedHysteriaLocalProofs(proofs) && !pairedProxyEntryLocalProofs(proofs) {
 		return bad()
 	}
 	var graph map[string]any
@@ -302,7 +329,7 @@ func captureDesktopNodeChainGraphWithCompleteProxy(originalConfig, projectedConf
 		}
 	}
 	aggregateProxy := complete != nil
-	if aggregateProxy && (original != nil || complete.validateCapture() != nil || !complete.pairedProxyEntry.current(complete) ||
+	if aggregateProxy && (original != nil || complete.validateCapture() != nil || complete.registered == nil && !complete.pairedProxyEntry.current(complete) ||
 		complete.config != originalConfig || !reflect.DeepEqual(complete.proofs, proofs) || !nodeChainSamePhysical(complete.physical, physical)) {
 		return bad()
 	}
@@ -313,7 +340,11 @@ func captureDesktopNodeChainGraphWithCompleteProxy(originalConfig, projectedConf
 		return bad()
 	}
 	for _, proof := range proofs {
-		tuples, err := traversal.physical([]string{"tcp", "udp"}, collector, proof.Tag, false)
+		nets := []string{"tcp", "udp"}
+		if complete != nil && complete.registered != nil && (proof.Mode == "http-connect" || proof.Mode == "https-connect") {
+			nets = []string{"tcp"}
+		}
+		tuples, err := traversal.physical(nets, collector, proof.Tag, false)
 		if err != nil || !aggregateProxy && !nodeChainSamePhysical(tuples, physical) {
 			return bad()
 		}
@@ -321,13 +352,17 @@ func captureDesktopNodeChainGraphWithCompleteProxy(originalConfig, projectedConf
 			projections = append(projections, tuples)
 		}
 	}
-	if aggregateProxy {
+	if complete != nil && complete.registered != nil {
+		if !registeredRootCoverage(projections, physical) {
+			return bad()
+		}
+	} else if aggregateProxy {
 		if _, err = nodeChainPairedProxyPhysical(projections, physical, len(proofs)); err != nil {
 			return bad()
 		}
 	}
 	selectedDetour := proofs[len(proofs)-1].Tag
-	if externalFinalProofs(proofs) && finalCapture.SelectedDNS.Mode == "home" {
+	if (externalFinalProofs(proofs) || complete != nil && complete.HasRegisteredPublicFinal()) && finalCapture.SelectedDNS.Mode == "home" {
 		selectedDetour = proofs[0].Tag
 	}
 	selectedFound := false
@@ -503,7 +538,7 @@ func (p *DesktopNodeChainPolicy) PhysicalReadValidated() (string, DesktopPhysica
 	return config, DesktopPhysicalMetadata{Kind: "node-chain", SessionID: meta.SessionID, TargetOS: meta.TargetOS,
 		SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256,
 		ProfileID: meta.ProfileID, NodeID: meta.NodeID, Mode: meta.Mode, StartLayer: meta.StartLayer,
-		KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision}, capture, nil
+		KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, AppTCP: meta.AppTCP, RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision}, capture, nil
 }
 
 // ParseDesktopNodeChainLaunchInput is the child-side typed authority parser.

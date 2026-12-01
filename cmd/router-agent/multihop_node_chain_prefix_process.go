@@ -103,6 +103,9 @@ func (r *relayNodeChainExecRunner) startPrefixWithSource(ctx context.Context, ca
 	if capture.Source.Schema == 3 || (capture.Source.Schema == 4 || capture.Source.Schema == 6 || capture.Source.Schema == 7) && capture.Source.PacketCandidateMode() != "" {
 		p.packetCandidateKeys = policy.PacketCandidateRuntimeKeys
 	}
+	if capture.Source.Schema == 8 {
+		p.packetCandidateKeys = policy.GraphCandidateRuntimeKeys
+	}
 	if capture.Source.HysteriaCandidateMode() != "" {
 		p.hysteriaCandidateIdentity = policy.HysteriaCandidateRuntimeIdentity
 	}

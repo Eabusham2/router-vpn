@@ -376,14 +376,14 @@ func validateActiveMultihopSpeedGraph(st state, graph activeMultihopGraph, graph
 		selected := graph.selectedPublic
 		if selected != nil {
 			e := selected.execution
-			if e == nil || selected.projection == nil || !e.preparation.RequiresDesktopExternalFinalExecutionObserver() || e.original == nil || e.original.selection.Native == nil ||
+			if e == nil || selected.projection == nil || !e.preparation.RequiresDesktopExternalFinalExecutionObserver() && !e.preparation.RegisteredPublicFinal() || e.original == nil || e.original.selection.Native == nil ||
 				e.original.selection.Native.source != graph.SourceSHA || e.original.selection.Control.ID != graph.ControlID || string(selected.winner.Execution) != graph.Execution ||
 				e.original.selection.Exit.ID != graph.ExitID || e.original.selection.EntryMode != graph.EntryMode {
 				return errors.New("public speed measurement changed its original selected execution")
 			}
 		}
-		if graph.ControlID != graph.EntryID || graph.ControlID == graph.ExitID || graph.ChainNodes < 3 ||
-			selected == nil && graph.Execution != "local" || !mobilemultihop.NodeChainPrefixMode(graph.EntryMode) || graph.ExitMode != "shadowsocks" ||
+		if graph.ControlID != graph.EntryID || graph.ControlID == graph.ExitID || graph.ChainNodes < 2 || graph.ChainNodes > mobilemultihop.NodeChainExtendedLocalMaximumNodes ||
+			selected == nil && graph.Execution != "local" || !mobilemultihop.NodeMultihopEntryMode(graph.EntryMode) || !mobilemultihop.NodeChainExternalCandidateMode(graph.ExitMode) ||
 			!desktopOrderedDigest.MatchString(graph.SourceSHA) || len(graph.mapNodeIDs()) != graph.ChainNodes {
 			return errors.New("ordered external exit lost its distinct original paired control")
 		}

@@ -146,3 +146,14 @@ func (m *RouterNodeChain) OriginalPairedGraphNodeCount() int32 {
 	}
 	return int32(m.chain.OriginalPairedGraphNodeCount())
 }
+
+func (m *RouterNodeChain) ValidateRegisteredGraphLatencySource(raw string) error {
+	if m == nil || m.chain == nil {
+		return errors.New("registered graph has no original Local source")
+	}
+	return m.chain.ValidateRegisteredGraphLatencySource(raw)
+}
+
+func RouterNodeChainResolvedEnrolledMemberInput(mode, files, profile, start, bootstrap, address string) (string, error) {
+	return mobilemultihop.CaptureResolvedEnrolledPeerInput(mode, files, profile, start, bootstrap, address)
+}

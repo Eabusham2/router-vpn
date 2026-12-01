@@ -69,6 +69,10 @@ type RouterNodeChainCandidateAppendSource struct {
 	source *mobilemultihop.NodeChainCandidateAppendSource
 }
 
+func (m *RouterNodeChainCandidateAppendSource) RequiresCandidateGraphIdentity() bool {
+	return m != nil && m.source.RequiresCandidateGraphIdentity()
+}
+
 func NewRouterNodeChainCandidateAppendSource(input string) (*RouterNodeChainCandidateAppendSource, error) {
 	source, err := mobilemultihop.NewNodeChainCandidateAppendSource(input)
 	if err != nil {

@@ -276,6 +276,13 @@ func (d *nodeChainSOCKSExecutionDesktop) physicalEgress(config, entryTag string)
 	if exactJSON([]byte(config), &graph, 4<<20) != nil || exactJSON([]byte(d.native.config), &native, 4<<20) != nil || exactJSON([]byte(d.source.config), &original, 4<<20) != nil {
 		return nil, nodeChainExecutionError
 	}
+	if d.metadata.AppTCP {
+		want := d.native.runtimeProjection().AppRoutingSHA256
+		actual, err := desktopAppProjection(graph, true)
+		if err != nil || want == "" || want != actual {
+			return nil, nodeChainExecutionError
+		}
+	}
 	if !reflect.DeepEqual(graph["services"], native["services"]) {
 		return nil, nodeChainExecutionError
 	}

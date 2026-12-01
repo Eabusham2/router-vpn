@@ -47,6 +47,9 @@ func (p *NodeChainExecutionPreparation) originalDeepPrivateFinalCount() int {
 }
 
 func (p *NodeChainExecutionPreparation) LastRecordLimit() int {
+	if p != nil && p.source.Schema == 9 && p.validateCapture() == nil {
+		return nodeChainLastLimit(9, len(p.local.nodes))
+	}
 	if p != nil && p.multiple != nil {
 		return nodeChainLastLimit(6, p.originalDeepPrivateFinalCount())
 	}
@@ -164,6 +167,9 @@ func (l NodeChainExecutionLast) ValidatePreparation(preparation *NodeChainExecut
 		l.record.LocalSourceSHA256 != preparation.LocalSourceSHA256() || l.record.LocalInputSHA256 != externalDigest([]byte(preparation.LocalSource())) ||
 		l.record.Setting != preparation.Execution() || l.record.Descriptor.EntryID != preparation.local.proofs[0].ProfileID ||
 		l.record.Descriptor.EntryNodeID != preparation.local.proofs[0].NodeID || l.record.Descriptor.EntryMode != preparation.local.proofs[0].Mode {
+		return nodeChainExecutionError
+	}
+	if l.record.Descriptor.Schema == 9 && registeredExecutionMatches(preparation.local, l.record.Descriptor) != nil {
 		return nodeChainExecutionError
 	}
 	if preparation.externalFinal != nil && !preparation.externalFinal.matches(l.record.Descriptor) {

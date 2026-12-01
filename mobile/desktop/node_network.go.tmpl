@@ -119,14 +119,9 @@ func (n *NodeNetworkOwner) PrepareNodePhysicalBroker(policy mobilemultihop.Deskt
 	if !exists || !ok || physical == nil || physical.options != n.capture {
 		return errors.New("Router node desktop physical preparation found another native lower object")
 	}
-	var appTCP *nodeAppTCP
-	if meta.AppTCP {
-		selected, exists := manager.Outbound(mobilemultihop.DesktopAppTCPTag)
-		appTCP, ok = selected.(*nodeAppTCP)
-		if !exists || !ok || appTCP == nil || meta.Kind != "node" || meta.KillSwitchPolicy != "off" ||
-			appTCP.options.NodeCaptureOptions != n.capture || appTCP.options.TUN != capture.TUNTag {
-			return errors.New("desktop application TCP route has another original policy")
-		}
+	appTCP, err := captureDesktopAppOutbound(manager, meta.AppTCP, n.capture, capture.TUNTag, mobilemultihop.DesktopNodePhysicalTag, meta.KillSwitchPolicy)
+	if err != nil {
+		return err
 	}
 	if err := prepareNodeImportedSOCKS(policy, n, physical); err != nil {
 		return err
@@ -393,7 +388,6 @@ func (n *NodeNetworkOwner) CloseContext(parent context.Context) error {
 	n.mu.Unlock()
 	return nil
 }
-
 
 // CloseCapturedPhysicalSourceContext validates this exact retained Windows
 // policy before cancelling anything. Once retirement is claimed under the

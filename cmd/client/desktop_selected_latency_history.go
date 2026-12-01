@@ -107,7 +107,7 @@ func readDesktopOrderedLatencyViewHistory(a *app, view desktopOrderedLatencyView
 			// choice, source, configuration, node inventory or timing meaning.
 			if (old.ExternalFinal != nil) == (selected.ExternalFinal != nil) && (view.externalFinalSource == nil || view.externalFinalSource.ValidateExternalFinalLatencyCapture(row.Capture) == nil) &&
 				old.Execution == selected.Execution && old.SourceSHA256 == selected.SourceSHA256 &&
-				old.ConfigSHA256 == selected.ConfigSHA256 && reflect.DeepEqual(old.MultipleImported, selected.MultipleImported) && reflect.DeepEqual(oldNodes, nodes) {
+				old.ConfigSHA256 == selected.ConfigSHA256 && reflect.DeepEqual(old.MultipleImported, selected.MultipleImported) && reflect.DeepEqual(old.RegisteredGraph, selected.RegisteredGraph) && reflect.DeepEqual(oldNodes, nodes) {
 				receipts = append(receipts, row.Receipt)
 			}
 		}

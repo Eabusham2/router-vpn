@@ -191,7 +191,11 @@ final class AndroidNodeCandidatePrefixCapture implements AutoCloseable {
         boolean execution=plan.executionPurpose();
         if(execution) {
             plan.requireSource(original,inventory);
-            exactKeys(meta,"schema","purpose","capture_sha256","source_sha256","config_sha256","prefix_position","prefix_id","append_position","targets","measurement","candidate_mode",
+            JSONObject fields = new JSONObject(meta.toString());
+            if (original.append != null && "external".equals(original.append.kind)) {
+                if (!"external".equals(fields.remove("candidate_kind"))) throw invalid();
+            }
+            exactKeys(fields,"schema","purpose","capture_sha256","source_sha256","config_sha256","prefix_position","prefix_id","append_position","targets","measurement","candidate_mode",
                     "draft_revision","device_revision","device_source_sha256","device_mtu_revision","original_source_sha256","prefix_count","prefixes_sha256","mtu_sha256","append_source_metadata_sha256",
                     "application_open","dns_open","ready","stage","mtu_measurement","execution_source_sha256","requested_execution","execution_capture_sha256","original_preparation_source_sha256","original_preparation_capture_sha256");
             if(paged||originalCount<1||originalCount>50||!meta.getString("capture_sha256").isEmpty()||!meta.getString("execution_capture_sha256").isEmpty()
@@ -251,11 +255,11 @@ final class AndroidNodeCandidatePrefixCapture implements AutoCloseable {
         }
         for(int i=0;i<proofs.length();i++){
             JSONObject proof=proofs.getJSONObject(i),member=new JSONObject(original.memberInputs.get(i));
-            if ("routervpn-node-chain-imported-member".equals(member.optString("kind"))) {
+            if ("routervpn-node-chain-imported-member".equals(member.optString("kind")) || "routervpn-node-chain-registered-external-v1".equals(member.optString("kind"))) {
                 JSONObject retained;
                 if(original.append!=null) {
                     original.append.requireCurrent();
-                    if(original.plan!=null||!plan.isAppend()||!"draft-prefix-append".equals(meta.getString("purpose"))
+                    if(original.plan!=null||!plan.isAppend()||!(execution?"draft-prefix-append-execution":"draft-prefix-append").equals(meta.getString("purpose"))
                             ||!original.append.metadata.equals(plan.appendSourceMetadata()))throw invalid();
                     retained=new JSONObject(original.append.metadata).getJSONArray("prefixes").getJSONObject(i);
                 } else {

@@ -417,6 +417,10 @@ func nodeChainServerQueryLinuxRoute(ctx context.Context, target PhysicalEgress, 
 	}
 }
 func nodeChainServerParseLinuxRoute(message syscall.NetlinkMessage, target PhysicalEgress) (nodeChainServerLinuxRouteResult, error) {
+	return nodeChainServerParseLinuxRouteKind(message, target, false)
+}
+
+func nodeChainServerParseLinuxRouteKind(message syscall.NetlinkMessage, target PhysicalEgress, home bool) (nodeChainServerLinuxRouteResult, error) {
 	var result nodeChainServerLinuxRouteResult
 	if len(message.Data) < syscall.SizeofRtMsg || message.Header.Type != syscall.RTM_NEWROUTE {
 		return result, nodeChainServerCarrierError
@@ -429,7 +433,7 @@ func nodeChainServerParseLinuxRoute(message syscall.NetlinkMessage, target Physi
 	if destination.Is6() {
 		family = syscall.AF_INET6
 	}
-	if message.Data[0] != family || message.Data[7] != syscall.RTN_UNICAST {
+	if message.Data[0] != family || message.Data[7] != syscall.RTN_UNICAST && !(home && message.Data[7] == syscall.RTN_LOCAL) {
 		return result, nodeChainServerCarrierError
 	}
 	attrs, err := syscall.ParseNetlinkRouteAttr(&message)

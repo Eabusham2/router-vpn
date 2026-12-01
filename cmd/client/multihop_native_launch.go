@@ -298,6 +298,14 @@ func preflightOwnedNativeMultihopCommandForPurpose(ctx context.Context, a *app, 
 			failure = errors.Join(failure, retireUnstartedNativeMultihop(launch))
 		}
 	}()
+	apps := desktopHasAppRouting(sel.Control) || desktopHasAppRouting(sel.Entry) || desktopHasAppRouting(sel.Exit)
+	for _, member := range sel.Nodes {
+		apps = apps || desktopHasAppRouting(member.Profile)
+	}
+	if apps && (launch == nil || launch.chain == nil && launch.importedPlatform == nil && (launch.ownedNode == nil || launch.ownedNode.imported == nil) ||
+		launch.chain != nil && !launch.chain.policyMetadata().AppTCP) {
+		return launch, errors.New("ordered route has no retained application socket owner")
+	}
 	launch.multihopDeviceMTU = deviceMTUForContext(ctx)
 	if err := preflightRetainedNativeMultihop(ctx, binary, launch, runDesktopExternalPreflightCommand); err != nil {
 		return launch, err

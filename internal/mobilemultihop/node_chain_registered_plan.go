@@ -21,7 +21,7 @@ type registeredPlanPair struct {
 
 func registeredPlanEntry(entry *nodeChainPlanNode) (multihoprelay.NodeChainPrefixMember, []string, string, error) {
 	var empty multihoprelay.NodeChainPrefixMember
-	if entry == nil || entry.node == nil || entry.node.enrolledPeer != nil {
+	if entry == nil || entry.node == nil {
 		return empty, nil, "", nodeChainServerPlanError
 	}
 	member, err := registeredPairedMember(entry.node, entry.identity, 0)
@@ -167,9 +167,13 @@ func registeredServerRecord(entry *nodeChainPlanNode, pairs []*registeredPlanPai
 		if e != nil {
 			return nodeChainRegisteredServerSource{}, e
 		}
-		home, err = registeredSelectedHome(pairs[len(pairs)-1].imports[1], addresses)
+		selected, e := registeredSelectedHome(pairs[len(pairs)-1].imports[1], addresses)
+		err = e
 		if err != nil {
 			return nodeChainRegisteredServerSource{}, err
+		}
+		if selected != "" {
+			home = selected
 		}
 	}
 	ipv6, blocked, err := externalDevicePolicy(entry.profile)
@@ -224,7 +228,7 @@ func NewNodeChainRegisteredServerPlan(input string) (*NodeChainServerPolicy, err
 		}
 	}
 	// Compile both original paths before publishing the independent worker.
-	if _, err := newRegisteredLocalChain(local); err != nil {
+	if _, err := registeredLocalChain(local, true); err != nil {
 		return nil, err
 	}
 	source, err := registeredServerRecord(entry, pairs)

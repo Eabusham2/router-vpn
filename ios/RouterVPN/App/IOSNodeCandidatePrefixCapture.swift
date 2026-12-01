@@ -277,20 +277,14 @@ struct IOSNodeCandidatePrefixCapture {
               value.mtu_measurement == "configured-bounds-only", value.prefixes.count == position + 1,
               !value.targets.isEmpty, Set(value.targets.map(\.id)).count == value.targets.count,
               value.targets.allSatisfy({ !$0.id.isEmpty && $0.id.utf8.count <= 128 && Self.digest($0.source_sha256) }) else { throw Self.issue() }
-        var appendProofs: [Metadata.Prefix] = [], appendOutbounds: [[String: Any]] = []
-        var pairedProxyEntryAppend = false
-        if let append = original.appendSource, append.members.contains(where: { ["shadowsocks", "hysteria2"].contains($0.mode) }) {
-            guard let appendSource = try JSONSerialization.jsonObject(with: Data(append.source.utf8)) as? [String: Any],
-                  let retained = try JSONSerialization.jsonObject(with: Data(append.metadata.utf8)) as? [String: Any],
+        var appendProofs: [Metadata.Prefix] = [], appendTags: [String] = []
+        if let append = original.appendSource {
+            guard let retained = try JSONSerialization.jsonObject(with: Data(append.metadata.utf8)) as? [String: Any],
                   let rows = retained["prefixes"] as? [[String: Any]], rows.count == value.prefixes.count,
-                  let graph = try JSONSerialization.jsonObject(with: Data(append.config.utf8)) as? [String: Any],
-                  let outbounds = graph["outbounds"] as? [[String: Any]] else { throw Self.issue() }
-            appendProofs = try JSONDecoder().decode([Metadata.Prefix].self, from: JSONSerialization.data(withJSONObject: rows, options: [.sortedKeys]))
-            appendOutbounds = outbounds
-            pairedProxyEntryAppend = appendSource["schema"] as? Int == 3 &&
-                IOSNodeCandidateAppendSource.proxyEntryMode(append.members.first?.mode ?? "") &&
-                append.members.allSatisfy { $0.profile["node_kind"] as? String == "router-vpn" &&
-                    ["", "off"].contains($0.profile["start_layer"] as? String ?? "off") }
+                  let graph = try JSONSerialization.jsonObject(with: Data(append.config.utf8)) as? [String: Any] else { throw Self.issue() }
+            appendProofs = try JSONDecoder().decode([Metadata.Prefix].self, from: JSONSerialization.data(withJSONObject: rows))
+            let handles = (graph["outbounds"] as? [[String:Any]] ?? []) + (graph["endpoints"] as? [[String:Any]] ?? [])
+            appendTags = handles.compactMap { $0["tag"] as? String }
         }
         for (index, prefix) in value.prefixes.enumerated() {
             let member = original.members[index]
@@ -298,10 +292,10 @@ struct IOSNodeCandidatePrefixCapture {
             guard prefix.position == index, prefix.profile_id == member.id, prefix.mode == member.mode,
                   prefix.start_layer == (layer.isEmpty ? "off" : layer), Self.digest(prefix.source_sha256),
                   !prefix.tag.isEmpty else { throw Self.issue() }
-            if original.isAppend && ["shadowsocks", "hysteria2"].contains(member.mode) {
-                guard index > 0 || index == 0 && pairedProxyEntryAppend, prefix.start_layer == "off", value.measurement == original.appendSource?.measurement,
+            if original.isAppend {
+                guard value.measurement == original.appendSource?.measurement,
                       appendProofs.indices.contains(index), appendProofs[index] == prefix,
-                      appendOutbounds.filter({ $0["tag"] as? String == prefix.tag && $0["type"] as? String == member.mode }).count == 1 else { throw Self.issue() }
+                      appendTags.filter({ $0 == prefix.tag }).count == 1 else { throw Self.issue() }
                 if member.profile["node_kind"] as? String == "external" {
                     guard member.mode == "shadowsocks", prefix.node_id.isEmpty, prefix.node_kind == "external", prefix.kind == "public-path" else { throw Self.issue() }
                 } else {

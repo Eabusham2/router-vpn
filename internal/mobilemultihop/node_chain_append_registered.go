@@ -111,9 +111,11 @@ type NodeChainCandidateNativeGraph struct {
 	FinalTag     string
 	PrefixTag    string
 	AllowAddress string
+	ExtraAddress string
 	SourceSHA256 string
 }
 type registeredCandidate struct {
+	member     multihoprelay.NodeChainPrefixMember
 	graph      NodeChainCandidateNativeGraph
 	proof      candidateResponseSource
 	expectedIP string
@@ -185,29 +187,9 @@ func (s *NodeChainCandidateAppendSource) registeredCandidate(input, identity str
 		return c, d, nodeChainCandidateAppendError
 	}
 	// Only the new original is instantiated. The prefix rows and its original resolver stay in the existing Box.
-	selected := map[string]any{}
-	for _, family := range []string{"outbounds", "endpoints", "services", "dns"} {
-		owner := "node"
-		rows, _ := g[family].([]any)
-		if family == "services" {
-			owner = "service"
-		}
-		if family == "dns" {
-			owner = "dns"
-			rows, _ = g["dns"].(map[string]any)["servers"].([]any)
-		}
-		keep := []any{}
-		for _, r := range rows {
-			tag := predecessorText(r.(map[string]any), "tag")
-			if graphOwnsTag(i, d.SourceSHA256, owner, tag) {
-				keep = append(keep, r)
-			}
-		}
-		if family == "dns" {
-			selected[family] = map[string]any{"servers": keep}
-		} else {
-			selected[family] = keep
-		}
+	selected, e := candidateGraphRows(g, i, d.SourceSHA256)
+	if e != nil {
+		return c, d, e
 	}
 	raw, e := json.Marshal(selected)
 	if e != nil {
@@ -243,6 +225,8 @@ func (s *NodeChainCandidateAppendSource) newRegisteredPlan(inventory string, r N
 		if e != nil || !claimGraphIdentities(used, d) {
 			return nil, nodeChainCandidateAppendError
 		}
+		c.member = d
+		p.responses = append(p.responses, c.proof)
 		p.graphCandidates = append(p.graphCandidates, c)
 		p.targets = append(p.targets, c.proof.Target)
 	}
@@ -256,10 +240,83 @@ func (s *NodeChainCandidateAppendSource) newRegisteredPlan(inventory string, r N
 }
 
 func (g NodeChainCandidateNativeGraph) digest() string {
-	raw, e := json.Marshal([]string{"routervpn-registered-candidate-graph-v1", g.Config, g.FinalTag, g.PrefixTag, g.AllowAddress, g.SourceSHA256})
+	raw, e := json.Marshal([]string{"routervpn-registered-candidate-graph-v1", g.Config, g.FinalTag, g.PrefixTag, g.AllowAddress, g.ExtraAddress, g.SourceSHA256})
 	if e != nil {
 		return ""
 	}
 	return externalDigest(raw)
 }
 func (g NodeChainCandidateNativeGraph) Valid() bool { return g.seal != "" && g.seal == g.digest() }
+
+// candidateGraphRows takes only the new original's executable closure. Its application resolver is outside a candidate measurement.
+func candidateGraphRows(graph map[string]any, position int, source string) (map[string]any, error) {
+	selected := map[string]any{}
+	needed := map[string]bool{}
+	reference := func(v map[string]any) error {
+		if q := v["domain_resolver"]; q != nil {
+			query, e := predecessorResolverSelection(q)
+			if e != nil {
+				return e
+			}
+			needed[predecessorText(query, "server")] = true
+		}
+		return nil
+	}
+	for _, family := range []string{"outbounds", "endpoints", "services"} {
+		rows, _ := graph[family].([]any)
+		kind := "node"
+		if family == "services" {
+			kind = "service"
+		}
+		keep := []any{}
+		for _, raw := range rows {
+			v, ok := raw.(map[string]any)
+			if !ok {
+				return nil, nodeChainError
+			}
+			if graphOwnsTag(position, source, kind, predecessorText(v, "tag")) {
+				keep = append(keep, v)
+				if e := reference(v); e != nil {
+					return nil, e
+				}
+			}
+		}
+		selected[family] = keep
+	}
+	dns, _ := graph["dns"].(map[string]any)
+	rows, _ := dns["servers"].([]any)
+	added := map[string]bool{}
+	keep := []any{}
+	for len(added) < len(rows) {
+		previous := len(added)
+		for _, raw := range rows {
+			v, ok := raw.(map[string]any)
+			if !ok {
+				return nil, nodeChainError
+			}
+			tag := predecessorText(v, "tag")
+			if added[tag] || !needed[tag] || !graphOwnsTag(position, source, "dns", tag) {
+				continue
+			}
+			added[tag] = true
+			keep = append(keep, v)
+			if err := reference(v); err != nil {
+				return nil, err
+			}
+			if v["type"] == ParallelDNSType {
+				members, e := parallelDNSMembers(v)
+				if e != nil {
+					return nil, e
+				}
+				for _, m := range members {
+					needed[m] = true
+				}
+			}
+		}
+		if previous == len(added) {
+			break
+		}
+	}
+	selected["dns"] = map[string]any{"servers": keep}
+	return selected, nil
+}

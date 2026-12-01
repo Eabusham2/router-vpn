@@ -248,6 +248,9 @@ func (c *NodeChain) HasExternalFinal() bool {
 
 func (c *NodeChain) finalPreferences() map[string]any {
 	last := len(c.nodes) - 1
+	if c.HasRegisteredPublicFinal() {
+		return c.registered.imports[last].selected.Profile
+	}
 	if c.HasExternalFinal() {
 		return c.importedNodes.members[last].selection.Profile
 	}
@@ -255,6 +258,17 @@ func (c *NodeChain) finalPreferences() map[string]any {
 }
 
 func (c *NodeChain) finalDesktopCapture() (NodeDesktopCapture, error) {
+	if c.HasRegisteredPublicFinal() {
+		m := c.registered.imports[len(c.nodes)-1]
+		capture, e := m.policy.DesktopCapture()
+		if e != nil {
+			return NodeDesktopCapture{}, e
+		}
+		if mode := predecessorText(m.selected.Profile, "dns_mode"); mode == "" || mode == "home" {
+			capture.SelectedDNS.Mode = "home"
+		}
+		return NodeDesktopCapture{SelectedDNS: capture.SelectedDNS}, nil
+	}
 	if c.HasExternalFinal() {
 		capture, err := c.importedNodes.members[len(c.nodes)-1].policy.DesktopCapture()
 		return NodeDesktopCapture{SelectedDNS: capture.SelectedDNS}, err

@@ -269,7 +269,11 @@ func (owner *routerVPNLinuxNodeControl) prepare(ctx context.Context, policy mobi
 	if owner == nil || owner.control == nil || owner.policy != policy || owner.retiring.Load() || owner.original(ctx) != nil {
 		return nil, routerVPNExternalFailure
 	}
-	if single, ok := policy.(*mobilemultihop.DesktopNodePolicy); ok && single.Metadata().AppTCP {
+	_, meta, _, err := mobilemultihop.ReadDesktopPhysicalPolicy(policy)
+	if err != nil {
+		return nil, err
+	}
+	if meta.AppTCP {
 		key, err := owner.bootstrap.AppGrantKey(ctx)
 		if err != nil {
 			return nil, err

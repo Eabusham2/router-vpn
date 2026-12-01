@@ -1124,6 +1124,9 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 			}
 		}
 	}()
+	if desktopHasAppRouting(p) && (native == nil || native.ownedNode == nil || native.ownedNode.policy == nil || !native.ownedNode.policy.Metadata().AppTCP) {
+		return errors.New("mode has no retained application socket owner")
+	}
 	if err = a.guardDesktopOwnedNodeTransition(native); err != nil {
 		return err
 	}

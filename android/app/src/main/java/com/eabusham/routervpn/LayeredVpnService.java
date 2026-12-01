@@ -1032,7 +1032,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 if (chain.capture.plan==null || chain.capture.plan.registeredGraphNodeCount()!=count && chain.capture.plan.originalPairedGraphNodeCount()!=count
                         || !source.equals(captured.originalSource) || captured.externalFinal!=chain.source.members.get(count-1).imported)
                     throw new IllegalStateException("The selected benchmark changed its original registered inventory.");
-                chain.capture.plan.validateRegisteredGraphLatencyCapture(captured.raw);
+                if (execution == null) throw new IllegalStateException("The original elected route has closed.");
+                execution.plan.validateRegisteredGraphLatencyCapture(captured.raw);
                 return;
             }
             if(captured.externalFinal!=chain.capture.externalFinal || (captured.originalSource!=null)!=(chain.capture.multipleImported||chain.capture.externalFinal))

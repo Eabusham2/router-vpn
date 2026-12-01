@@ -39,6 +39,23 @@ var errDesktopNodeChainMeasurementPending = errors.New("ordered native measureme
 
 type desktopNodeChainMeasurementHold struct{ release func() }
 
+func desktopOrderedPublicFinalSource(launch *desktopNodeLaunch) bool {
+	if launch == nil || launch.chain == nil {
+		return false
+	}
+	var original *mobilemultihop.NodeChain
+	if execution := desktopNodeChainLaunchExecution(launch); execution != nil {
+		var err error
+		original, err = execution.preparation.OriginalExternalFinalSource()
+		if err != nil {
+			return false
+		}
+	} else if launch.chain.policy != nil {
+		original = launch.chain.policy.OriginalChain()
+	}
+	return original != nil && (original.HasExternalFinal() || original.HasRegisteredPublicFinal())
+}
+
 func measureSpeedLabOrderedHops(ctx context.Context, a *app, identity speedLabPathIdentity) ([]speedLabHopMeasurement, error) {
 	if identity.Ordered == nil || identity.Ordered.launch == nil || identity.Ordered.launch.chain == nil {
 		return nil, errors.New("ordered measurement has no retained original launch")
@@ -123,7 +140,7 @@ func desktopNodeChainThroughputRows(status hopmeasure.Status, members []desktopN
 		return nil, bad
 	}
 	if selected != nil && (size != 8<<20 || len(selected.Nodes) != len(members) ||
-		(selected.ExternalFinal != nil) != (schema == 8) || selected.validateTypedShape() != nil ||
+		selected.RegisteredGraph == nil && (selected.ExternalFinal != nil) != (schema == 8) || selected.validateTypedShape() != nil ||
 		selected.Execution != "local" && selected.Execution != "server") {
 		return nil, bad
 	}
@@ -143,6 +160,9 @@ func desktopNodeChainThroughputRows(status hopmeasure.Status, members []desktopN
 		p := members[i].Profile
 		kind := "private-node"
 		imported := desktopNodeChainOpenVPNMiddle(p, members[i].Mode) || desktopNodeChainImported(p, members[i].Mode) || desktopNodeChainSOCKSMiddle(p, members[i].Mode) || desktopNodeChainCONNECTMiddle(p, members[i].Mode)
+		if schema == 9 {
+			imported = desktopRegisteredImportedMember(p, members[i].Mode)
+		}
 		if imported {
 			middle := len(members) - 2
 			bounded := len(members) >= 3 && (len(members) <= mobilemultihop.NodeChainMaximumNodes || schema == 6 || schema == 8)
@@ -155,6 +175,9 @@ func desktopNodeChainThroughputRows(status hopmeasure.Status, members []desktopN
 			}
 			if schema == 8 {
 				positioned = i > 0 && members[i].Mode == "shadowsocks" && desktopNodeChainImportedExecutionMiddle(p)
+			}
+			if schema == 9 {
+				bounded, positioned = true, i > 0
 			}
 			if !bounded || !positioned {
 				return nil, bad
@@ -177,7 +200,7 @@ func desktopNodeChainThroughputRows(status hopmeasure.Status, members []desktopN
 				return nil, bad
 			}
 			label = fmt.Sprintf("Cumulative %s path through node %d of %d", selected.Execution, i+1, len(members))
-		} else if schema == 8 {
+		} else if schema == 8 || schema == 9 {
 			expected := label
 			if imported {
 				expected = fmt.Sprintf("Cumulative path through custom node %d of %d → Cloudflare edge", i+1, len(members))
@@ -190,10 +213,7 @@ func desktopNodeChainThroughputRows(status hopmeasure.Status, members []desktopN
 		speedProof := label + " independently transferred exact authenticated bytes"
 		if imported {
 			label += " to the public benchmark"
-			latencyProof = label + " through the original imported SS2022 transport"
-			if desktopNodeChainSOCKSMiddle(p, members[i].Mode) || desktopNodeChainCONNECTMiddle(p, members[i].Mode) || desktopNodeChainOpenVPNMiddle(p, members[i].Mode) {
-				latencyProof = label + " through the original " + members[i].Mode + " transport"
-			}
+			latencyProof = label + " through the original imported " + members[i].Mode + " transport"
 			speedProof = label + " transferred exact public benchmark bytes"
 		}
 		measured := time.Now()

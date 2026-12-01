@@ -581,3 +581,18 @@ func (m *RouterNodeChainExecution) closeContext(ctx context.Context) error {
 	m.closed.Store(true)
 	return nil
 }
+
+func (m *RouterNodeChainExecution) ValidateRegisteredGraphLatencyCapture(raw string) error {
+	if m == nil || m.closed.Load() || m.retired.Load() {
+		return errRouterNodeChainExecution
+	}
+	state := m.state.Load()
+	if state == nil || state.owner != m {
+		return errRouterNodeChainExecution
+	}
+	projection := state.projection.Load()
+	if projection == nil || projection.ValidateRegisteredGraphLatencyCapture(raw) != nil || m.state.Load() != state || state.projection.Load() != projection {
+		return errRouterNodeChainExecution
+	}
+	return nil
+}

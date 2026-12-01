@@ -318,6 +318,9 @@ func prepareDesktopRetainedExternalForLaunch(a *app, launch *desktopNodeLaunch) 
 	} else {
 		retained, err = prepareDesktopRetainedExternal(a, launch)
 	}
+	if err == nil && (desktopHasAppRouting(owner.profile) || desktopHasAppRouting(owner.entry)) && (retained == nil || owner.physical == nil || !owner.physical.Metadata().AppTCP) {
+		return retained, errors.New("external path has no retained application socket owner")
+	}
 	if err == nil && owner.physical != nil {
 		meta := owner.physical.Metadata()
 		if meta.DeviceRevision != revision || meta.DeviceFixedMTU != mtu {

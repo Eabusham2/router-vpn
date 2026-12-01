@@ -1,19 +1,35 @@
 package main
 
-import "router-vpn/internal/multihoprelay"
+import (
+	"router-vpn/internal/multihoprelay"
+	"slices"
+)
 
 // Packet NEXT reservations share the original runner ledger with complete
 // workers, complete candidates and unfinished prefixes. The original process
 // and candidate handles, not a public key lookup, own their eventual release.
 func (r *relayNodeChainPacketKeyLedger) reservePrefixCandidate(p *relayNodeChainPrefixProcess, op *relayNodeChainPrefixCandidateOperation, keys []string) (*relayNodeChainPacketKeyReservation, error) {
 	if r == nil || p == nil || p.self != p || p.packetKeys != r ||
-		op == nil || op.self != op || op.process != p || !op.capture.Request.IsPacket() {
+		op == nil || op.self != op || op.process != p || !op.capture.Request.IsPacket() && !op.capture.Request.IsGraph() {
 		return nil, multihoprelay.ErrOwnership
 	}
-	pair, err := op.capture.PacketPair()
-	if err != nil || len(keys) != 3 || keys[0] != pair.ServerClientPublicKey ||
-		keys[1] != pair.PeerPublicKey || keys[2] != pair.LocalClientPublicKey {
-		return nil, multihoprelay.ErrOwnership
+	if op.capture.Request.IsGraph() {
+		pair, err := op.capture.GraphPair()
+		if err != nil {
+			return nil, multihoprelay.ErrOwnership
+		}
+		expected := []string{}
+		if pair.Server.ClientPublicKey != "" {
+			expected = []string{pair.Server.ClientPublicKey, pair.Server.ServerPublicKey, pair.Local.ClientPublicKey}
+		}
+		if !slices.Equal(keys, expected) {
+			return nil, multihoprelay.ErrOwnership
+		}
+	} else {
+		pair, err := op.capture.PacketPair()
+		if err != nil || len(keys) != 3 || keys[0] != pair.ServerClientPublicKey || keys[1] != pair.PeerPublicKey || keys[2] != pair.LocalClientPublicKey {
+			return nil, multihoprelay.ErrOwnership
+		}
 	}
 	unique := map[string]bool{}
 	for _, key := range keys {
@@ -79,6 +95,9 @@ func (op *relayNodeChainPrefixCandidateOperation) packetCurrent() bool {
 	if op == nil || op.self != op || op.process == nil {
 		return false
 	}
+	if op.capture.Request.IsGraph() {
+		return op.graph != "" && op.graph == op.capture.Request.CandidateGraphSHA256 && op.pairing == "" && op.packetKeys != nil && op.process.packetKeys != nil && op.process.packetKeys.ownsPrefixCandidate(op.packetKeys, op.process, op)
+	}
 	if !op.capture.Request.IsPacket() {
 		return op.packetKeys == nil && op.pairing == ""
 	}
@@ -87,5 +106,5 @@ func (op *relayNodeChainPrefixCandidateOperation) packetCurrent() bool {
 }
 
 func (op *relayNodeChainPrefixCandidateOperation) packetReceiptCurrent(receipt *multihoprelay.NodeChainPrefixCandidateReceipt) bool {
-	return receipt != nil && op.packetCurrent() && receipt.PairingSHA256 == op.pairing
+	return receipt != nil && op.packetCurrent() && receipt.PairingSHA256 == op.pairing && receipt.GraphSHA256 == op.graph
 }

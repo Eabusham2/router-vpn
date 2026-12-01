@@ -92,6 +92,15 @@ func (p *NodeProfile) LaunchInput() (string, error) {
 		if err != nil || len(raw) > NodeLaunchInputLimit || externalDigest(raw) != p.enrolledSHA {
 			return "", nodeLaunchInputError
 		}
+		if p.enrolledAddress != "" {
+			if p.enrolledAddress != predecessorText(p.profile, "endpoint") {
+				return "", nodeLaunchInputError
+			}
+			raw, err = json.Marshal(resolvedEnrolledPeer{resolvedEnrolledPeerKind, *p.enrolledPeer, p.enrolledAddress})
+			if err != nil || len(raw) > NodeLaunchInputLimit {
+				return "", nodeLaunchInputError
+			}
+		}
 		return string(raw), nil
 	}
 	record := nodeLaunchInputRecord{

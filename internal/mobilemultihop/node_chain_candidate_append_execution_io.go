@@ -103,12 +103,12 @@ func (l *nodeChainAppendExecutionLease) initialize(ctx context.Context) (failure
 	p := r.preparation.policy
 	keys := make([]string, 0, len(p.localMembers))
 	for _, member := range p.localMembers {
-		if NodeChainPrefixMode(member.Mode) {
+		if descriptor.Schema == 8 && member.ClientPublicKey != "" || descriptor.Schema != 8 && NodeChainPrefixMode(member.Mode) {
 			keys = append(keys, member.ClientPublicKey)
 		}
 	}
 	prefixCount := 0
-	if descriptor.Schema == 2 || descriptor.Schema == 4 || descriptor.Schema == 5 || descriptor.Schema == 6 || descriptor.Schema == 7 {
+	if descriptor.Schema == 2 || descriptor.Schema == 4 || descriptor.Schema == 5 || descriptor.Schema == 6 || descriptor.Schema == 7 || descriptor.Schema == 8 {
 		prefixCount = len(p.localMembers)
 	}
 	q := multihoprelay.NodeChainPrefixRequest{Schema: descriptor.Schema, Purpose: multihoprelay.NodeChainPrefixPurpose, SessionID: session, EntryNodeID: descriptor.EntryNodeID, SourceSHA256: descriptor.SourceSHA256, DescriptorSHA256: digest, LocalSourceSHA256: p.OriginalSourceSHA256(), InventorySHA256: p.inventorySHA, Epoch: discovery.Challenge.Epoch, Peer: discovery.Challenge.Peer, AcquireExpiresAt: discovery.Challenge.ExpiresAt, LocalPacketPublicKeys: keys, PrefixCount: prefixCount, Port: port, FrontSeed: seed}
@@ -348,14 +348,28 @@ func (op *nodeChainAppendExecutionRemoteCandidate) initialize(ctx context.Contex
 	}
 	op.request = multihoprelay.NodeChainPrefixCandidateRequest{Schema: 1, Purpose: multihoprelay.NodeChainPrefixPurpose, Lease: l.request.Clone(), LeaseOwnerID: capture.OwnerID, TrialID: trial, OperationID: operation, CandidateID: op.source.Target.ID, CandidateSourceSHA256: op.source.Target.SourceSHA256, AppendPosition: l.runtime.preparation.AppendPosition(), InventorySHA256: l.request.InventorySHA256, ChildPurpose: purpose, ExternalTarget: externalTarget, ExpiresAt: deadline.UnixMilli()}
 	mode := l.runtime.preparation.CandidateMode()
-	if nodeChainAppendExecutionPacketMode(mode) {
+	if l.descriptor.Schema == 8 {
+		for _, pair := range l.descriptor.GraphCandidatePairs {
+			if pair.Local.ProfileID == op.source.Target.ID && pair.Local.SourceSHA256 == op.source.Target.SourceSHA256 {
+				digest, e := pair.Digest()
+				if e != nil {
+					return e
+				}
+				op.request.Schema, op.request.CandidateMode, op.request.CandidateGraphSHA256 = 4, pair.Local.Mode, digest
+				break
+			}
+		}
+		if op.request.Schema != 4 {
+			return errNodeChainAppendExecution
+		}
+	} else if nodeChainAppendExecutionPacketMode(mode) {
 		if l.descriptor.PacketCandidateMode() != mode || op.source.PacketOptions == "" || !nodeChainCanonicalPeer(op.source.ClientKey) {
 			return errNodeChainAppendExecution
 		}
 		op.request.Schema = 2
 		op.request.CandidateMode, op.request.CandidateClientPublicKey = mode, op.source.ClientKey
 	}
-	if mode == "hysteria2" {
+	if l.descriptor.Schema != 8 && mode == "hysteria2" {
 		if l.descriptor.HysteriaCandidateMode() != mode || op.source.Hysteria2Options == "" || op.source.PacketOptions != "" ||
 			op.source.ClientKey != "" || op.source.ServerKey != "" {
 			return errNodeChainAppendExecution
@@ -480,15 +494,28 @@ func (op *nodeChainAppendExecutionRemoteCandidate) dial(ctx context.Context, ord
 		return nil, err
 	}
 	defer func() { <-op.gate }()
-	api, err := privateAPI(op.source.API)
+	address := ""
+	if op.capture.Request.IsGraph() {
+		pair, err := op.capture.GraphPair()
+		if err != nil {
+			return nil, err
+		}
+		if pair.Local.ExpectedPublicIP != "" {
+			address = "1.1.1.1:443"
+		}
+	}
+	if address == "" {
+		api, err := privateAPI(op.source.API)
+		if err != nil {
+			return nil, err
+		}
+		address = api.Host
+	}
+	grant, err := op.capture.FrontGrant(address, ordinal)
 	if err != nil {
 		return nil, err
 	}
-	grant, err := op.capture.FrontGrant(api.Host, ordinal)
-	if err != nil {
-		return nil, err
-	}
-	username, password, err := op.capture.FrontCredentials(grant, api.Host)
+	username, password, err := op.capture.FrontCredentials(grant, address)
 	if err != nil {
 		return nil, err
 	}

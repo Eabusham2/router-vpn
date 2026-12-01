@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/multihoprelay"
+	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	SJ "github.com/sagernet/sing/common/json"
 	M "github.com/sagernet/sing/common/metadata"
@@ -41,6 +43,10 @@ type routerVPNServerPrefix struct {
 	session                               *mobilemultihop.NodeChainServerPrefixSession
 	binding                               mobilemultihop.NodeChainServerPrefixBinding
 	box                                   *box.Box
+	home                                  *routerVPNServerHomeDNSOutbound
+	homeCapture                           *mobilemultihop.NodeChainServerHomeDNS
+	graphOpenVPN                          func(context.Context) error
+	graphJoined                           chan struct{}
 	outputs                               map[string]adapter.Outbound
 	allOutputs                            map[string]adapter.Outbound
 	resolvers                             map[string]adapter.DNSTransport
@@ -158,6 +164,44 @@ func routerVPNNewServerPrefix(parent context.Context, root *os.Root, directory s
 	stage = "configuration"
 	if len(capture.Source.Members) > 0 {
 		stage = "options"
+		if capture.Source.Schema == 8 {
+			c, e := n.session.GraphCarrierContext(construction)
+			if e != nil || c == nil {
+				return result, errors.Join(e, errServerChainFront)
+			}
+			registry := include.OutboundRegistry()
+			registerRouterVPNServerPhysical(registry, c, n.trackConnection, n.trackClose)
+			n.homeCapture, e = n.session.EntryHomeDNSContext(construction)
+			if e != nil {
+				return result, e
+			}
+			if h := n.homeCapture; h != nil {
+				if len(n.capture.Source.Members) == 0 || n.capture.Source.Members[len(n.capture.Source.Members)-1].ExpectedPublicIP == "" || h.SourceSHA256 != n.capture.Source.SourceSHA256 {
+					return result, errServerChainFront
+				}
+				dest, e := netip.ParseAddrPort(h.Address)
+				if e != nil {
+					return result, e
+				}
+				route, e := readRouterVPNServerHomeRoute(construction, n.capture.Host, dest)
+				if e != nil {
+					return result, e
+				}
+				registerRouterVPNServerHomeOptions(registry, *h, nil, n, route)
+			}
+			owned = service.ContextWith[option.OutboundOptionsRegistry](owned, registry)
+			owned = service.ContextWith[adapter.OutboundRegistry](owned, registry)
+			n.transport = owned
+			n.graphJoined = make(chan struct{})
+			go func() {
+				defer close(n.graphJoined)
+				select {
+				case <-c.Done():
+					n.cancel()
+				case <-n.ctx.Done():
+				}
+			}()
+		}
 		options, err := SJ.UnmarshalExtendedContext[option.Options](owned, []byte(config))
 		if err != nil || len(options.Inbounds) != 0 {
 			return result, errServerChainFront
@@ -176,7 +220,9 @@ func routerVPNNewServerPrefix(parent context.Context, root *os.Root, directory s
 		if err != nil {
 			return result, err
 		}
+		hasOpenVPN := false
 		for _, proof := range proofs {
+			hasOpenVPN = hasOpenVPN || proof.Proof.NodeKind == "external" && proof.Proof.Mode == "openvpn"
 			outbound, found, e := adapter.RouterVPNOutboundContext(construction, n.box.Outbound(), proof.Proof.Tag)
 			if e != nil || !found || outbound == nil || n.outputs[proof.Proof.Tag] != nil {
 				return result, errServerChainFront
@@ -203,6 +249,22 @@ func routerVPNNewServerPrefix(parent context.Context, root *os.Root, directory s
 				return result, errServerChainFront
 			}
 			n.allOutputs[tag] = original
+			if tag == mobilemultihop.NodeChainServerEntryHomeTag && n.homeCapture != nil {
+				home, ok := original.(*routerVPNServerHomeDNSOutbound)
+				if !ok || home.prefix != n || !home.valid(construction) {
+					return result, errServerChainFront
+				}
+				n.home = home
+			}
+		}
+		if hasOpenVPN && capture.Source.Schema == 8 {
+			n.graphOpenVPN, err = pinRouterVPNRegisteredOpenVPN(construction, config, n.box, n.session.CurrentContext)
+			if err != nil {
+				return result, err
+			}
+		}
+		if n.homeCapture != nil && n.home == nil {
+			return result, errServerChainFront
 		}
 		stage = "dns-owner"
 		if options.DNS != nil {
@@ -332,6 +394,15 @@ func (n *routerVPNServerPrefix) ObservePrefixContext(ctx context.Context, sessio
 		}
 	}
 
+	if n.graphOpenVPN != nil && n.graphOpenVPN(ctx) != nil {
+		if ctx.Err() == nil {
+			n.cancel()
+		}
+		return bad("prefix-openvpn-owner")
+	}
+	if n.home != nil && n.home.currentRoute(ctx) != nil {
+		return bad("prefix-home-route")
+	}
 	if ctx.Err() != nil {
 		return bad("prefix-final-context")
 	}
@@ -630,6 +701,13 @@ func (n *routerVPNServerPrefix) Close(ctx context.Context) error {
 		}
 		if n.boxError != nil {
 			return n.boxError
+		}
+	}
+	if n.graphJoined != nil {
+		select {
+		case <-n.graphJoined:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	if n.session != nil {

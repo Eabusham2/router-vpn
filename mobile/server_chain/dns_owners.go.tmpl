@@ -88,6 +88,7 @@ func (r *routerVPNServerChainDNSOwners) current(ctx context.Context, n *routerVP
 type routerVPNServerHomeDNSOutbound struct {
 	outbound.Adapter
 	owner   *routerVPNServerChain
+	prefix  *routerVPNServerPrefix
 	capture mobilemultihop.NodeChainServerHomeDNS
 	route   routerVPNServerHomeRoute
 }
@@ -174,9 +175,13 @@ func readRouterVPNServerHomeRoute(ctx context.Context, gateway string, destinati
 	return r, nil
 }
 
+func (n *routerVPNServerChain) ownsEntryHomeDNS() bool {
+	return n.capture.Source.Schema == 8 && n.capture.Source.ExternalFinal != nil && n.capture.Source.ExternalFinal.DNSOwner == "entry-home" || n.capture.Source.Schema == 9 && n.capture.Source.Graph != nil && len(n.capture.Source.Members) > 0 && n.capture.Source.Members[len(n.capture.Source.Members)-1].NodeKind == "external"
+}
+
 func registerRouterVPNServerHomeDNS(ctx context.Context, n *routerVPNServerChain, registry *outbound.Registry) (context.Context, error) {
 	h := n.dnsCapture.EntryHome
-	if ctx == nil || ctx.Err() != nil || registry == nil || h == nil || n.capture.Source.Schema != 8 || n.capture.Source.ExternalFinal == nil || n.capture.Source.ExternalFinal.DNSOwner != "entry-home" || n.binding.SourceSHA256 != h.SourceSHA256 || len(n.dnsCapture.Destinations) != 1 || n.dnsCapture.Destinations[0] != (mobilemultihop.NodeChainServerDestination{Network: h.Network, Address: h.Address}) {
+	if ctx == nil || ctx.Err() != nil || registry == nil || h == nil || !n.ownsEntryHomeDNS() || n.binding.SourceSHA256 != h.SourceSHA256 || len(n.dnsCapture.Destinations) != 1 || n.dnsCapture.Destinations[0] != (mobilemultihop.NodeChainServerDestination{Network: h.Network, Address: h.Address}) {
 		return nil, errRouterVPNServerChainDNSOwners
 	}
 	target, err := netip.ParseAddrPort(h.Address)
@@ -187,44 +192,63 @@ func registerRouterVPNServerHomeDNS(ctx context.Context, n *routerVPNServerChain
 	if err != nil {
 		return nil, err
 	}
-	registerRouterVPNServerHomeOptions(registry, *h, n, route)
+	registerRouterVPNServerHomeOptions(registry, *h, n, nil, route)
 	return ctx, nil
 }
 
-func registerRouterVPNServerHomeOptions(registry *outbound.Registry, original mobilemultihop.NodeChainServerHomeDNS, n *routerVPNServerChain, route routerVPNServerHomeRoute) {
+func registerRouterVPNServerHomeOptions(registry *outbound.Registry, original mobilemultihop.NodeChainServerHomeDNS, n *routerVPNServerChain, prefix *routerVPNServerPrefix, route routerVPNServerHomeRoute) {
 	outbound.Register[mobilemultihop.NodeChainServerHomeDNS](registry, mobilemultihop.NodeChainServerEntryHomeTag, func(call context.Context, _ adapter.Router, _ log.ContextLogger, tag string, opts mobilemultihop.NodeChainServerHomeDNS) (adapter.Outbound, error) {
 		if call.Err() != nil || tag != mobilemultihop.NodeChainServerEntryHomeTag || opts != original {
 			return nil, errRouterVPNServerChainDNSOwners
 		}
-		return &routerVPNServerHomeDNSOutbound{Adapter: outbound.NewAdapter(mobilemultihop.NodeChainServerEntryHomeTag, tag, []string{original.Network}, nil), owner: n, capture: original, route: route}, nil
+		return &routerVPNServerHomeDNSOutbound{Adapter: outbound.NewAdapter(mobilemultihop.NodeChainServerEntryHomeTag, tag, []string{original.Network}, nil), owner: n, prefix: prefix, capture: original, route: route}, nil
 	})
 }
 
 func (h *routerVPNServerHomeDNSOutbound) valid(ctx context.Context) bool {
-	return h != nil && h.owner != nil && h.owner.ctx != nil && h.owner.ctx.Err() == nil && ctx != nil && ctx.Err() == nil && h.owner.dnsCapture.EntryHome != nil && *h.owner.dnsCapture.EntryHome == h.capture && h.capture.SourceSHA256 == h.owner.binding.SourceSHA256 && h.owner.capture.Source.Schema == 8 && h.owner.capture.Source.ExternalFinal != nil && h.owner.capture.Source.ExternalFinal.DNSOwner == "entry-home" && h.route.gatewayIndex > 0 && h.route.interfaceIndex > 0
+	if h == nil || ctx == nil || ctx.Err() != nil || h.route.gatewayIndex <= 0 || h.route.interfaceIndex <= 0 {
+		return false
+	}
+	if p := h.prefix; p != nil {
+		return h.owner == nil && p.ctx.Err() == nil && p.homeCapture != nil && *p.homeCapture == h.capture && p.capture.Source.Schema == 8 && h.capture.SourceSHA256 == p.capture.Source.SourceSHA256
+	}
+	return h.owner != nil && h.owner.ctx != nil && h.owner.ctx.Err() == nil && h.owner.dnsCapture.EntryHome != nil && *h.owner.dnsCapture.EntryHome == h.capture && h.capture.SourceSHA256 == h.owner.binding.SourceSHA256 && h.owner.ownsEntryHomeDNS()
 }
 
 func (h *routerVPNServerHomeDNSOutbound) currentRoute(ctx context.Context) error {
-	if !h.valid(ctx) || h.owner.home != h {
+	if !h.valid(ctx) {
 		return errRouterVPNServerChainDNSOwners
 	}
 	dest, err := netip.ParseAddrPort(h.capture.Address)
 	if err != nil {
 		return err
 	}
-	current, err := readRouterVPNServerHomeRoute(ctx, h.owner.capture.Host, dest)
+	var gateway string
+	var cancel context.CancelFunc
+	if p := h.prefix; p != nil {
+		if p.home != h {
+			return errRouterVPNServerChainDNSOwners
+		}
+		gateway, cancel = p.capture.Host, p.cancel
+	} else {
+		if h.owner.home != h {
+			return errRouterVPNServerChainDNSOwners
+		}
+		gateway, cancel = h.owner.capture.Host, h.owner.cancel
+	}
+	current, err := readRouterVPNServerHomeRoute(ctx, gateway, dest)
 	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil || current != h.route {
-		h.owner.cancel()
+		cancel()
 		return errors.Join(errRouterVPNServerChainDNSOwners, err)
 	}
 	return nil
 }
 
 func (h *routerVPNServerHomeDNSOutbound) dial(ctx context.Context, network string, target M.Socksaddr) (net.Conn, error) {
-	if !h.valid(ctx) || h.owner.home != h || network != h.capture.Network || target.Fqdn != "" || target.String() != h.capture.Address {
+	if !h.valid(ctx) || network != h.capture.Network || target.Fqdn != "" || target.String() != h.capture.Address {
 		return nil, errRouterVPNServerChainDNSOwners
 	}
 	if err := h.currentRoute(ctx); err != nil {
@@ -236,7 +260,13 @@ func (h *routerVPNServerHomeDNSOutbound) dial(ctx context.Context, network strin
 	}
 	d := net.Dialer{LocalAddr: local, Control: control.BindToInterface(nil, h.route.interfaceName, h.route.interfaceIndex)}
 	call, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(h.owner.ctx, cancel)
+	var lifetime context.Context
+	if h.prefix != nil {
+		lifetime = h.prefix.ctx
+	} else {
+		lifetime = h.owner.ctx
+	}
+	stop := context.AfterFunc(lifetime, cancel)
 	defer func() { stop(); cancel() }()
 	conn, err := d.DialContext(call, network, target.String())
 	if err != nil {
@@ -251,6 +281,9 @@ func (h *routerVPNServerHomeDNSOutbound) DialContext(ctx context.Context, networ
 	conn, err := h.dial(ctx, network, target)
 	if err != nil {
 		return nil, err
+	}
+	if h.prefix != nil {
+		return h.prefix.trackConnection(conn), nil
 	}
 	return h.owner.trackConnection(conn), nil
 }
@@ -276,6 +309,9 @@ func (h *routerVPNServerHomeDNSOutbound) ListenPacket(ctx context.Context, targe
 	conn, err := h.dial(ctx, "udp", target)
 	if err != nil {
 		return nil, err
+	}
+	if h.prefix != nil {
+		return &routerVPNServerHomePacket{h.prefix.trackConnection(conn), target}, nil
 	}
 	return h.owner.trackPacketConnection(&routerVPNServerHomePacket{conn, target}), nil
 }

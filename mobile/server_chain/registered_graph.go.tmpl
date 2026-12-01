@@ -1,0 +1,217 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"sync"
+
+	box "github.com/sagernet/sing-box"
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/adapter/outbound"
+	"github.com/sagernet/sing-box/common/dialer"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
+	SJ "github.com/sagernet/sing/common/json"
+	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
+)
+
+type routerVPNServerPhysicalCarrier interface {
+	CurrentContext(context.Context) error
+	AdmitContext(context.Context) error
+	ProjectContext(context.Context) (*mobilemultihop.NodeChainServerPolicy, error)
+	Done() <-chan struct{}
+	CloseContext(context.Context) error
+}
+
+type routerVPNRegisteredPhysicalOptions struct {
+	SourceSHA256  string `json:"source_sha256"`
+	CaptureSHA256 string `json:"capture_sha256"`
+}
+
+type routerVPNRegisteredDialScope interface {
+	DialOptionsContext(context.Context, string, string) (string, error)
+	AdmitContext(context.Context) error
+	Done() <-chan struct{}
+}
+
+type routerVPNRegisteredPhysical struct {
+	outbound.Adapter
+	ctx     context.Context
+	carrier routerVPNRegisteredDialScope
+	track   func(net.Conn) *routerVPNServerChainConn
+}
+
+func registerRouterVPNServerPhysical(registry *outbound.Registry, c *mobilemultihop.NodeChainServerGraphCarrier, track func(net.Conn) *routerVPNServerChainConn, retain func(io.Closer) *routerVPNServerChainClose) {
+	const kind = mobilemultihop.NodeChainServerGraphPhysicalTag
+	registerRouterVPNRegisteredSOCKS(registry, c, kind, track, retain)
+	outbound.Register[routerVPNRegisteredPhysicalOptions](registry, kind, func(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, o routerVPNRegisteredPhysicalOptions) (adapter.Outbound, error) {
+		if tag != kind || c == nil || c.AdmitContext(ctx) != nil || o.SourceSHA256 != c.SourceSHA256() || o.CaptureSHA256 != c.CaptureSHA256() {
+			return nil, errServerChainFront
+		}
+		return newRouterVPNRegisteredPhysical(ctx, tag, c, track), nil
+	})
+}
+
+func newRouterVPNRegisteredPhysical(ctx context.Context, tag string, c routerVPNRegisteredDialScope, track func(net.Conn) *routerVPNServerChainConn) *routerVPNRegisteredPhysical {
+	return &routerVPNRegisteredPhysical{Adapter: outbound.NewAdapter(mobilemultihop.NodeChainServerGraphPhysicalTag, tag, []string{"tcp", "udp"}, nil), ctx: ctx, carrier: c, track: track}
+}
+
+func (p *routerVPNRegisteredPhysical) DialContext(ctx context.Context, network string, dest M.Socksaddr) (net.Conn, error) {
+	raw, err := p.carrier.DialOptionsContext(ctx, network, dest.String())
+	if err != nil {
+		return nil, err
+	}
+	opts, err := SJ.UnmarshalExtendedContext[option.DialerOptions](p.ctx, []byte(raw))
+	if err != nil {
+		return nil, err
+	}
+	d, err := dialer.New(p.ctx, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	c, err := d.DialContext(ctx, network, dest)
+	if c == nil {
+		return nil, errors.Join(err, errServerChainFront)
+	}
+	owned := p.track(c)
+	if err != nil || p.carrier.AdmitContext(ctx) != nil {
+		return nil, errors.Join(err, errServerChainFront, owned.Close())
+	}
+	w := &routerVPNRegisteredPhysicalConn{Conn: owned, invalid: p.carrier.Done(), stop: make(chan struct{}), joined: make(chan struct{})}
+	go func() {
+		defer close(w.joined)
+		select {
+		case <-w.invalid:
+			_ = owned.Close()
+		case <-w.stop:
+		}
+	}()
+	return w, nil
+}
+
+func (p *routerVPNRegisteredPhysical) ListenPacket(ctx context.Context, dest M.Socksaddr) (net.PacketConn, error) {
+	c, err := p.DialContext(ctx, "udp", dest)
+	if err != nil {
+		return nil, err
+	}
+	return &routerVPNServerHomePacket{c, dest}, nil
+}
+
+// Closing a route observer also interrupts blocked native reads and writes.
+type routerVPNRegisteredPhysicalConn struct {
+	net.Conn
+	invalid      <-chan struct{}
+	stop, joined chan struct{}
+	once         sync.Once
+}
+
+func (c *routerVPNRegisteredPhysicalConn) Close() error {
+	c.once.Do(func() { close(c.stop) })
+	<-c.joined
+	return c.Conn.Close()
+}
+func (c *routerVPNRegisteredPhysicalConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.invalid:
+		return 0, net.ErrClosed
+	default:
+		return c.Conn.Write(p)
+	}
+}
+
+func (op *routerVPNServerPrefixCandidate) prepareGraphManagers(ctx context.Context) error {
+	c, err := op.target.GraphCarrierContext(ctx)
+	if err != nil || c == nil {
+		return errors.Join(err, errServerChainFront)
+	}
+	// Zero retained members have no prefix Box. The trial owns these managers
+	// until teardown. Its only physical lower is the original candidate carrier.
+	owned := service.ContextWithDefaultRegistry(service.ExtendContext(op.ctx))
+	registry := include.OutboundRegistry()
+	registerRouterVPNRegisteredSOCKS(registry, c, "routervpn-candidate-lower", op.owner.trackConnection, op.owner.trackClose)
+	owned = service.ContextWith[option.OutboundOptionsRegistry](owned, registry)
+	owned = service.ContextWith[adapter.OutboundRegistry](owned, registry)
+	seed, err := box.New(box.Options{Context: owned, Options: option.Options{}})
+	if seed != nil {
+		op.graphBox = seed
+		op.graphBoxClose = &routerVPNServerChainClose{original: seed, failed: op.cancel}
+	}
+	if err != nil || seed == nil {
+		return errors.Join(err, errServerChainFront)
+	}
+	if err = seed.RouterVPNStrategyStart(); err != nil {
+		return err
+	}
+	op.outbound = newRouterVPNRegisteredPhysical(owned, "routervpn-candidate-lower", c, op.owner.trackConnection)
+	return c.CurrentContext(ctx)
+}
+
+func (op *routerVPNServerPrefixCandidate) prepareGraph(ctx context.Context) error {
+	instance := op.owner.box
+	if op.tag == "" {
+		if err := op.prepareGraphManagers(ctx); err != nil {
+			return err
+		}
+		instance = op.graphBox
+	}
+	graph, _, err := op.target.NativeGraphContext(ctx, op.owner.session, op.capture, 0, op.privateAddress)
+	if err != nil || instance == nil || op.outbound == nil || op.outbound.Tag() != graph.PrefixTag || graph.AllowAddress != op.privateAddress {
+		return errors.Join(err, errServerChainFront)
+	}
+	current := func(call context.Context) error {
+		if call.Err() != nil || op.ctx.Err() != nil || !op.owner.preparedCurrent(call) || op.target.CurrentContext(call) != nil {
+			return errServerChainFront
+		}
+		op.owner.mu.Lock()
+		same := op.owner.candidate == op
+		op.owner.mu.Unlock()
+		if !same {
+			return errServerChainFront
+		}
+		return nil
+	}
+	stop := context.AfterFunc(ctx, op.cancel)
+	ep, err := instance.RouterVPNOpenCandidateGraph(op.ctx, graph, op.outbound, op.owner.resolvers, current)
+	stopped := stop()
+	if ep != nil {
+		op.graphChild = &routerVPNServerChainClose{original: ep, failed: op.cancel}
+	}
+	if !stopped || err != nil || ep == nil || ctx.Err() != nil {
+		return errors.Join(err, ctx.Err(), errServerChainFront)
+	}
+	op.graph = graph
+	return ep.CurrentContext(ctx)
+}
+
+func (op *routerVPNServerPrefixCandidate) dialGraph(ctx context.Context, ordinal int, address string) (net.Conn, error) {
+	graph, _, err := op.target.NativeGraphContext(ctx, op.owner.session, op.capture, ordinal, address)
+	if err != nil || graph != op.graph || op.graphChild == nil {
+		return nil, errors.Join(err, errServerChainFront)
+	}
+	return op.graphChild.original.(mobilemultihop.NodeChainNativeGraphEndpoint).DialContext(ctx, address)
+}
+
+func pinRouterVPNRegisteredOpenVPN(ctx context.Context, config string, instance *box.Box, current func(context.Context) error) (func(context.Context) error, error) {
+	lookup := func(call context.Context, tag string) (adapter.Outbound, bool, error) {
+		return adapter.RouterVPNOutboundContext(call, instance.Outbound(), tag)
+	}
+	return box.RouterVPNPinGraphOpenVPN(ctx, config, lookup, current)
+}
+
+func (op *routerVPNServerPrefixCandidate) graphCurrent(ctx context.Context) error {
+	if !op.capture.Request.IsGraph() {
+		return nil
+	}
+	op.mu.Lock()
+	child := op.graphChild
+	op.mu.Unlock()
+	if child == nil {
+		return errServerChainFront
+	}
+	return child.original.(mobilemultihop.NodeChainNativeGraphEndpoint).CurrentContext(ctx)
+}

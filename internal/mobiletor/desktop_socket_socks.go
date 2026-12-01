@@ -89,7 +89,7 @@ func (b *DesktopSocketBroker) dialSOCKSRelay(ctx context.Context, control net.Co
 	}
 	parent.socksClaimed = true
 	parent.mu.Unlock()
-	packet, err := b.openPacketOwned(ctx, "udp", remote, true, parent)
+	packet, err := b.openPacketOwned(ctx, "udp", remote, true, parent, nil)
 	if err != nil {
 		return nil, err
 	}

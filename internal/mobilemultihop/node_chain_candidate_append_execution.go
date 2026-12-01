@@ -63,65 +63,21 @@ func NewNodeChainCandidateAppendExecutionPolicy(input string) (*NodeChainCandida
 	if err != nil || original == nil || original.validateAppend() != nil {
 		return nil, errors.Join(err, errNodeChainAppendExecution)
 	}
-	source := original.appendSource
-	schema, remoteSchema, schemaErr := nodeChainPrefixExecutionSchemas(source.nodes, source.record.NextMode)
-	packetNext := nodeChainAppendExecutionPacketMode(source.record.NextMode)
-	hysteriaNext := source.record.NextMode == "hysteria2"
-	nativeNext := packetNext || hysteriaNext
-	if schemaErr != nil || source.record.Schema != schema || source.record.Execution != "local" || source.record.NextKind != "" || source.record.NextMode != "shadowsocks" && !nativeNext ||
-		source.source != record.LocalSource || len(source.nodes) < 1 || len(source.nodes) > multihoprelay.NodeChainPrefixMaximumMembers ||
-		len(original.candidates.responses) < 1 || len(original.candidates.responses) > multihoprelay.NodeChainPrefixMaximumCandidates ||
-		original.candidates.measurement != hopmeasure.CandidatePrivateResponseMeasurement || original.candidates.preparedNativeResponse != nativeNext {
-		return nil, errNodeChainAppendExecution
-	}
-	var inventory NodeChainCandidateInventory
-	if exactJSON([]byte(record.Inventory), &inventory, NodeChainInputLimit) != nil || inventory.Schema != 1 || inventory.ResponseMode != source.record.NextMode || len(inventory.Inputs) != len(original.candidates.responses) ||
-		hysteriaNext && len(inventory.IdentitySources) != len(inventory.Inputs) || !hysteriaNext && inventory.IdentitySources != nil {
-		return nil, errNodeChainAppendExecution
-	}
-	p := &NodeChainCandidateAppendExecutionPolicy{record: record, original: original, capturedOriginal: original, inputs: append([]string(nil), inventory.Inputs...)}
+	p := &NodeChainCandidateAppendExecutionPolicy{record: record, original: original, capturedOriginal: original}
 	p.self = p
-	memberSchema := schema
-	if remoteSchema == 5 || remoteSchema == 6 || remoteSchema == 7 {
-		memberSchema = remoteSchema
-	}
-	for position, node := range source.nodes {
-		proof := source.proofs[position]
-		if node == nil || source.imports[position] != nil || proof.StartLayer != "off" || proof.NodeKind != "" || proof.Kind != "" {
+	if original.appendSource.graph != nil {
+		var inventory NodeChainCandidateInventory
+		if exactJSON([]byte(record.Inventory), &inventory, NodeChainInputLimit) != nil || len(inventory.Inputs) != len(original.candidates.graphCandidates) || len(inventory.Inputs) > multihoprelay.NodeChainPrefixMaximumCandidates {
 			return nil, errNodeChainAppendExecution
 		}
-		member, err := nodeChainPrefixCapturedMember(node, source.record.IdentitySources[position], position, memberSchema)
-		if err != nil || member.ProfileID != proof.ProfileID || member.NodeID != proof.NodeID || member.Mode != proof.Mode || member.SourceSHA256 != proof.SourceSHA256 {
-			return nil, errNodeChainAppendExecution
+		p.inputs = append([]string(nil), inventory.Inputs...)
+		p.localMembers = append([]multihoprelay.NodeChainPrefixMember(nil), original.appendSource.graph.descriptors...)
+		for _, c := range original.candidates.graphCandidates {
+			m := c.member
+			p.candidates = append(p.candidates, multihoprelay.NodeChainPrefixCandidate{ProfileID: m.ProfileID, NodeID: m.NodeID, Mode: m.Mode, StartLayer: m.StartLayer, SourceSHA256: m.SourceSHA256})
 		}
-		p.localMembers = append(p.localMembers, member)
-	}
-	for i, response := range original.candidates.responses {
-		candidate, err := ParseNodeLaunchInput(inventory.Inputs[i])
-		if err != nil || candidate == nil || candidate.mode != source.record.NextMode || candidate.source != response.Target.SourceSHA256 ||
-			predecessorText(candidate.profile, "node_proof_id") != response.NodeID || !nativeNext && response.Method != NativeStartLayerMethod ||
-			source.CandidateInputFitsSource(inventory.Inputs[i]) == false {
-			return nil, errNodeChainAppendExecution
-		}
-		if packetNext {
-			identity, err := nodeChainAppendExecutionPacketIdentityFromNode(len(source.nodes), candidate)
-			if err != nil || identity.ProfileID != response.Target.ID || identity.NodeID != response.NodeID ||
-				identity.SourceSHA256 != response.Target.SourceSHA256 || identity.ClientPublicKey != response.ClientKey ||
-				identity.PeerPublicKey != response.ServerKey || response.PacketOptions == "" || response.Method != "" || response.Password != "" {
-				return nil, errNodeChainAppendExecution
-			}
-			p.packetCandidates = append(p.packetCandidates, identity)
-		}
-		if hysteriaNext {
-			identity, err := nodeChainPrefixHysteriaIdentity(len(source.nodes), candidate, inventory.IdentitySources[i])
-			if err != nil || identity.ProfileID != response.Target.ID || identity.NodeID != response.NodeID ||
-				identity.SourceSHA256 != response.Target.SourceSHA256 || response.Hysteria2Options == "" || response.PacketOptions != "" ||
-				response.ClientKey != "" || response.ServerKey != "" || response.Method != "" || response.Password != "" {
-				return nil, errNodeChainAppendExecution
-			}
-			p.hysteriaCandidates = append(p.hysteriaCandidates, identity)
-		}
-		p.candidates = append(p.candidates, multihoprelay.NodeChainPrefixCandidate{ProfileID: response.Target.ID, NodeID: response.NodeID, Mode: source.record.NextMode, StartLayer: "off", SourceSHA256: response.Target.SourceSHA256})
+	} else if err := p.captureLegacyMembers(); err != nil {
+		return nil, err
 	}
 	raw, err := json.Marshal(record)
 	if err != nil || len(raw) > NodeChainInputLimit {
@@ -148,6 +104,70 @@ func NewNodeChainCandidateAppendExecutionPolicy(input string) (*NodeChainCandida
 	p.rememberAppendExecutionSeal()
 	return p, p.validate()
 }
+func (p *NodeChainCandidateAppendExecutionPolicy) captureLegacyMembers() error {
+	record, original := p.record, p.original
+	source := original.appendSource
+	schema, remoteSchema, schemaErr := nodeChainPrefixExecutionSchemas(source.nodes, source.record.NextMode)
+	packetNext := nodeChainAppendExecutionPacketMode(source.record.NextMode)
+	hysteriaNext := source.record.NextMode == "hysteria2"
+	nativeNext := packetNext || hysteriaNext
+	if schemaErr != nil || source.record.Schema != schema || source.record.Execution != "local" || source.record.NextKind != "" || source.record.NextMode != "shadowsocks" && !nativeNext ||
+		source.source != record.LocalSource || len(source.nodes) < 1 || len(source.nodes) > multihoprelay.NodeChainPrefixMaximumMembers ||
+		len(original.candidates.responses) < 1 || len(original.candidates.responses) > multihoprelay.NodeChainPrefixMaximumCandidates ||
+		original.candidates.measurement != hopmeasure.CandidatePrivateResponseMeasurement || original.candidates.preparedNativeResponse != nativeNext {
+		return errNodeChainAppendExecution
+	}
+	var inventory NodeChainCandidateInventory
+	if exactJSON([]byte(record.Inventory), &inventory, NodeChainInputLimit) != nil || inventory.Schema != 1 || inventory.ResponseMode != source.record.NextMode || len(inventory.Inputs) != len(original.candidates.responses) ||
+		hysteriaNext && len(inventory.IdentitySources) != len(inventory.Inputs) || !hysteriaNext && inventory.IdentitySources != nil {
+		return errNodeChainAppendExecution
+	}
+	p.inputs = append([]string(nil), inventory.Inputs...)
+	memberSchema := schema
+	if remoteSchema == 5 || remoteSchema == 6 || remoteSchema == 7 {
+		memberSchema = remoteSchema
+	}
+	for position, node := range source.nodes {
+		proof := source.proofs[position]
+		if node == nil || source.imports[position] != nil || proof.StartLayer != "off" || proof.NodeKind != "" || proof.Kind != "" {
+			return errNodeChainAppendExecution
+		}
+		member, err := nodeChainPrefixCapturedMember(node, source.record.IdentitySources[position], position, memberSchema)
+		if err != nil || member.ProfileID != proof.ProfileID || member.NodeID != proof.NodeID || member.Mode != proof.Mode || member.SourceSHA256 != proof.SourceSHA256 {
+			return errNodeChainAppendExecution
+		}
+		p.localMembers = append(p.localMembers, member)
+	}
+	for i, response := range original.candidates.responses {
+		candidate, err := ParseNodeLaunchInput(inventory.Inputs[i])
+		if err != nil || candidate == nil || candidate.mode != source.record.NextMode || candidate.source != response.Target.SourceSHA256 ||
+			predecessorText(candidate.profile, "node_proof_id") != response.NodeID || !nativeNext && response.Method != NativeStartLayerMethod ||
+			source.CandidateInputFitsSource(inventory.Inputs[i]) == false {
+			return errNodeChainAppendExecution
+		}
+		if packetNext {
+			identity, err := nodeChainAppendExecutionPacketIdentityFromNode(len(source.nodes), candidate)
+			if err != nil || identity.ProfileID != response.Target.ID || identity.NodeID != response.NodeID ||
+				identity.SourceSHA256 != response.Target.SourceSHA256 || identity.ClientPublicKey != response.ClientKey ||
+				identity.PeerPublicKey != response.ServerKey || response.PacketOptions == "" || response.Method != "" || response.Password != "" {
+				return errNodeChainAppendExecution
+			}
+			p.packetCandidates = append(p.packetCandidates, identity)
+		}
+		if hysteriaNext {
+			identity, err := nodeChainPrefixHysteriaIdentity(len(source.nodes), candidate, inventory.IdentitySources[i])
+			if err != nil || identity.ProfileID != response.Target.ID || identity.NodeID != response.NodeID ||
+				identity.SourceSHA256 != response.Target.SourceSHA256 || response.Hysteria2Options == "" || response.PacketOptions != "" ||
+				response.ClientKey != "" || response.ServerKey != "" || response.Method != "" || response.Password != "" {
+				return errNodeChainAppendExecution
+			}
+			p.hysteriaCandidates = append(p.hysteriaCandidates, identity)
+		}
+		p.candidates = append(p.candidates, multihoprelay.NodeChainPrefixCandidate{ProfileID: response.Target.ID, NodeID: response.NodeID, Mode: source.record.NextMode, StartLayer: "off", SourceSHA256: response.Target.SourceSHA256})
+	}
+	return nil
+}
+
 func (p *NodeChainCandidateAppendExecutionPolicy) digest() string {
 	if p == nil || p.original == nil {
 		return ""
@@ -190,6 +210,18 @@ func (p *NodeChainCandidateAppendExecutionPolicy) validate() error {
 		}
 	} else if p.originalPolicy != nil {
 		return errNodeChainAppendExecution
+	}
+	if s := p.original.appendSource; s.graph != nil {
+		if !reflect.DeepEqual(p.localMembers, s.graph.descriptors) || len(p.original.candidates.graphCandidates) != len(p.candidates) {
+			return errNodeChainAppendExecution
+		}
+		for i, c := range p.original.candidates.graphCandidates {
+			m, d := c.member, p.candidates[i]
+			if !m.ValidGraph(len(p.localMembers)) || m.ProfileID != d.ProfileID || m.NodeID != d.NodeID || m.Mode != d.Mode || m.StartLayer != d.StartLayer || m.SourceSHA256 != d.SourceSHA256 {
+				return errNodeChainAppendExecution
+			}
+		}
+		return nil
 	}
 	packetNext := nodeChainAppendExecutionPacketMode(p.original.candidates.responseMode)
 	hysteriaNext := p.original.candidates.responseMode == "hysteria2"
@@ -307,13 +339,13 @@ func (p *NodeChainCandidateAppendExecutionPolicy) CandidateKind() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return "router-vpn"
+	return p.original.appendSource.CandidateKind()
 }
 func (p *NodeChainCandidateAppendExecutionPolicy) CandidateMeasurement() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return hopmeasure.CandidatePrivateResponseMeasurement
+	return p.original.appendSource.CandidateMeasurement()
 }
 func (p *NodeChainCandidateAppendExecutionPolicy) AppendPosition() int {
 	if p.validate() != nil {
@@ -343,6 +375,26 @@ func (p *NodeChainCandidateAppendExecutionPolicy) CandidateInputFitsSource(input
 func (p *NodeChainCandidateAppendExecutionPolicy) matchesDescriptor(s multihoprelay.NodeChainPrefixDescriptor) bool {
 	if p.validate() != nil || s.Validate() != nil || !reflect.DeepEqual(s.LocalPrefix, p.localMembers) {
 		return false
+	}
+	if graph := p.original.appendSource.graph; graph != nil {
+		entry := p.original.appendSource.nodes[0]
+		_, peers, _, err := registeredPlanEntry(&nodeChainPlanNode{node: entry, profile: entry.profile, mode: entry.mode, identity: p.original.appendSource.record.IdentitySources[0]})
+		if err != nil || s.Schema != 8 || !reflect.DeepEqual(peers, s.EntryPeerAddresses) {
+			return false
+		}
+		for _, c := range p.original.candidates.graphCandidates {
+			found := false
+			for _, pair := range s.GraphCandidatePairs {
+				if pair.Local == c.member {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
 	}
 	_, expectedSchema, schemaErr := nodeChainPrefixExecutionSchemas(p.original.appendSource.nodes, p.original.candidates.responseMode)
 	if expectedSchema == 7 && !p.proxyEntryPeerMatches(s.EntryPeerAddresses) {
@@ -472,13 +524,13 @@ func (p *NodeChainCandidateAppendExecutionPreparation) CandidateKind() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return "router-vpn"
+	return p.policy.CandidateKind()
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) CandidateMeasurement() string {
 	if p.validate() != nil {
 		return ""
 	}
-	return hopmeasure.CandidatePrivateResponseMeasurement
+	return p.policy.CandidateMeasurement()
 }
 func (p *NodeChainCandidateAppendExecutionPreparation) AppendPosition() int {
 	if p.validate() != nil {

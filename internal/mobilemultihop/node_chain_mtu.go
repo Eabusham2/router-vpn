@@ -54,6 +54,13 @@ func (c *NodeChain) PlanForMTU(config string, actual int) (*mobilemtu.Plan, erro
 	if err != nil || actual > bound.Ceiling || len(bound.Prefixes) != len(c.proofs) {
 		return nil, errors.Join(err, nodeChainError)
 	}
+	if c.registered != nil {
+		plan, _, err := mobilemtu.RegisteredGraphPlan(config, actual, c.PrefixTags(), false)
+		if err != nil || plan.TunTag != bound.TUNTag || plan.Ceiling != bound.Ceiling {
+			return nil, errors.Join(err, nodeChainError)
+		}
+		return plan, nil
+	}
 	route := current["route"].(map[string]any)
 	var plans []*mobilemtu.Plan
 	for _, prefix := range c.proofs {

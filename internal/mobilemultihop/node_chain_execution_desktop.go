@@ -21,7 +21,7 @@ func NewDesktopNodeChainExecutionPreparation(original *DesktopNodeChainPolicy, e
 // caller-supplied graph or a second copy of the private ordered source.
 func ParseNodeChainExecutionPreparation(input string) (*NodeChainExecutionPreparation, error) {
 	var source NodeChainExecutionPreparationSource
-	if exactJSON([]byte(input), &source, NodeChainInputLimit) != nil || source.Schema != 1 {
+	if exactJSON([]byte(input), &source, NodeChainInputLimit) != nil || (source.Schema != 1 && source.Schema != 9) {
 		return nil, nodeChainExecutionError
 	}
 	var desktop *DesktopNodeChainPolicy

@@ -76,7 +76,7 @@ func newRelayNodeChainRegistryCheck(registry multihoprelay.Config, entry cfg, pa
 			return nil, bad
 		}
 		capturedPeer := peer
-		if source.Schema == 8 {
+		if source.Schema == 8 || source.Schema == 9 {
 			capturedPeer = registeredNodeChainCheckPeer(source, host, entry.TunnelCIDRs)
 		}
 		if !capturedPeer.IsValid() {
@@ -94,7 +94,13 @@ func newRelayNodeChainRegistryCheck(registry multihoprelay.Config, entry cfg, pa
 // exact registered public key. The front and peer may occupy different
 // configured tunnel subnets; both must be valid for the installed agent.
 func registeredNodeChainCheckPeer(source multihoprelay.NodeChainDescriptor, host netip.Addr, ranges []string) netip.Addr {
-	for _, text := range source.ExternalFinal.EntryPeerAddresses {
+	var peers []string
+	if source.Graph != nil {
+		peers = source.Graph.EntryPeerAddresses
+	} else if source.ExternalFinal != nil {
+		peers = source.ExternalFinal.EntryPeerAddresses
+	}
+	for _, text := range peers {
 		peer, err := netip.ParseAddr(text)
 		if err != nil || peer == host || peer.Is4() != host.Is4() {
 			continue
@@ -114,7 +120,7 @@ func (s *relayNodeChainRegistryCheck) checkNative(directory string) error {
 	}
 	bad := errors.New("bundled relay core rejected a private ordered server configuration")
 	var image *os.File
-	if slices.ContainsFunc(s.sources, func(d multihoprelay.NodeChainDescriptor) bool { return d.Schema == 8 }) {
+	if slices.ContainsFunc(s.sources, func(d multihoprelay.NodeChainDescriptor) bool { return d.Schema == 8 || d.Schema == 9 }) {
 		file, info, digest, err := captureRelayNodeChainImage(s.runner.core)
 		if err != nil {
 			return bad
@@ -130,7 +136,7 @@ func (s *relayNodeChainRegistryCheck) checkNative(directory string) error {
 		if err != nil {
 			return bad
 		}
-		if source.Schema == 8 {
+		if source.Schema == 8 || source.Schema == 9 {
 			if err := checkNativeExternalFinalSource(directory, image, s.policies[i], capture); err != nil {
 				return bad
 			}
@@ -237,7 +243,20 @@ func relayNodeChainValidationCapture(source multihoprelay.NodeChainDescriptor, h
 		keys[member.ClientPublicKey], keys[member.ServerPublicKey] = true, true
 	}
 	count := len(source.Members)
-	if source.Schema == 8 {
+	if source.Schema == 9 {
+		request.LocalPacketPublicKeys = []string{}
+		members := []multihoprelay.NodeChainPrefixMember{source.Graph.Entry}
+		for _, pair := range source.Graph.Pairs {
+			members = append(members, pair.Local)
+		}
+		for _, member := range members {
+			if member.ClientPublicKey != "" {
+				request.LocalPacketPositions = append(request.LocalPacketPositions, member.Position)
+				request.LocalPacketPublicKeys = append(request.LocalPacketPublicKeys, member.ClientPublicKey)
+			}
+		}
+		count = 0
+	} else if source.Schema == 8 {
 		// This operator registry pins the public half of the client entry.
 		// A randomly generated parser key would validate a different origin.
 		request.LocalPacketPositions = []int{0}
@@ -275,6 +294,8 @@ func relayNodeChainValidationCapture(source multihoprelay.NodeChainDescriptor, h
 		request.LocalPacketPublicKeys = append(request.LocalPacketPublicKeys, public)
 	}
 	switch {
+	case source.Schema == 9:
+		request, err = multihoprelay.NewRegisteredGraphFrontCredentials(request, len(source.Members))
 	case source.Schema == 8:
 		request, err = multihoprelay.NewExternalFinalFrontCredentials(request, len(source.Members))
 	case source.Schema == 6 && len(source.Members) > multihoprelay.NodeChainMaximumMembers:

@@ -95,11 +95,26 @@ func newNodeChainExecutionPreparationProjected(localSource, execution string, de
 		return nil, nodeChainExecutionError
 	}
 	local, err := NewNodeChain(localSource)
+	if err == nil && local.registered != nil && local.validateCapture() == nil {
+		if desktop != nil {
+			if desktop.Validate() != nil || desktop.original == nil || desktop.original.sourceJSON != localSource || desktop.original.config != local.config {
+				return nil, nodeChainExecutionError
+			}
+			local = desktop.original
+		}
+		return newNodeChainExecutionPreparationCaptured(localSource, execution, desktop, mobile, local, nil)
+	}
 	var original NodeChainSource
-	if err != nil || local.validateCapture() != nil || local.pairedProxyEntry != nil || local.pairedHysteria != nil || local.importedNodes != nil || local.openVPNMiddle != nil || local.importedMiddle != nil && !nodeChainImportedExecutionMemberSupported(local.importedMiddle, len(local.nodes)) ||
-		exactJSON([]byte(localSource), &original, NodeChainInputLimit) != nil || (original.Schema != 1 && original.Schema != 2) ||
-		!nodeChainServerFinalCapture(original.Schema, local.nodes[len(local.nodes)-1]) ||
-		len(original.IdentitySources) != len(local.nodes) {
+	if err != nil || local.validateCapture() != nil || exactJSON([]byte(localSource), &original, NodeChainInputLimit) != nil || len(original.IdentitySources) != len(local.nodes) {
+		return nil, nodeChainExecutionError
+	}
+	if original.Schema == 1 && local.allPairedOriginals() {
+		// A valid older all-paired Local graph may predate the matching
+		// registered Server transport family. Discovery still reconstructs
+		// every companion and checks all public commitments against this graph.
+		return newNodeChainExecutionPreparationCaptured(localSource, execution, desktop, mobile, local, nil)
+	}
+	if local.pairedProxyEntry != nil || local.pairedHysteria != nil || local.importedNodes != nil || local.openVPNMiddle != nil || local.importedMiddle != nil && !nodeChainImportedExecutionMemberSupported(local.importedMiddle, len(local.nodes)) || (original.Schema != 1 && original.Schema != 2) || !nodeChainServerFinalCapture(original.Schema, local.nodes[len(local.nodes)-1]) {
 		return nil, nodeChainExecutionError
 	}
 	return newNodeChainExecutionPreparationCaptured(localSource, execution, desktop, mobile, local, nil)
@@ -146,10 +161,6 @@ func newNodeChainExecutionPreparationOwnedMultiple(localSource, execution string
 // Closed family constructors retain their exact original physical owner. A
 // generic metadata field cannot supply either typed desktop adjunct.
 func newNodeChainExecutionPreparationOwnedFamilies(localSource, execution string, desktop *DesktopNodeChainPolicy, mobile *nodeChainExecutionMobileProjection, local *NodeChain, connect *NodeChainCONNECTSource, socks *NodeChainSOCKSSource, connectDesktop *nodeChainCONNECTExecutionDesktop, socksDesktop *nodeChainSOCKSExecutionDesktop, openvpn, multiple *NodeChain, openvpnDesktop *nodeChainOpenVPNExecutionDesktop, multipleDesktop *nodeChainMultipleImportedExecutionDesktop, externalFinal *nodeChainExternalFinalExecutionBinding) (*NodeChainExecutionPreparation, error) {
-	if local != nil && (local.pairedProxyEntry != nil || local.pairedHysteria != nil) {
-		// The complete Local owner grants no selected remote or Compare trial.
-		return nil, nodeChainExecutionError
-	}
 
 	if multipleDesktop != nil && (multiple == nil || mobile != nil || desktop != nil || connectDesktop != nil || socksDesktop != nil || openvpnDesktop != nil) {
 		return nil, nodeChainExecutionError
@@ -167,6 +178,9 @@ func newNodeChainExecutionPreparationOwnedFamilies(localSource, execution string
 	}
 	var err error
 	p := &NodeChainExecutionPreparation{source: NodeChainExecutionPreparationSource{Schema: 1, Execution: execution, LocalSource: localSource}, local: local, desktop: desktop, mobile: mobile}
+	if local.registered != nil {
+		p.source.Schema = 9
+	}
 	if externalFinal != nil {
 		if externalFinal.local != local || connect != nil || socks != nil || openvpn != nil || multiple != nil || desktop != nil && (desktop.original != local || !desktop.chain.HasExternalFinal() || mobile != nil) || mobile != nil && mobile.externalFinal == nil || connectDesktop != nil || socksDesktop != nil || openvpnDesktop != nil || multipleDesktop != nil {
 			return nil, nodeChainExecutionError
@@ -282,7 +296,7 @@ func newNodeChainExecutionPreparationOwnedFamilies(localSource, execution string
 			selected = row
 		}
 	}
-	if selectedDNSPrimary(servers, selected, externalFinal.resolverTag()) == nil {
+	if selectedDNSPrimary(servers, selected, local.executionResolverTag(externalFinal)) == nil {
 		return nil, nodeChainExecutionError
 	}
 	raw, err = json.Marshal(graph)
@@ -301,6 +315,11 @@ func newNodeChainExecutionPreparationOwnedFamilies(localSource, execution string
 	dnsPolicySHA := ""
 	if externalFinal != nil {
 		dnsPolicySHA = externalFinal.policySHA
+	} else if local.registered != nil {
+		dnsPolicySHA, err = local.RegisteredDNSPolicySHA256()
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		var finalGraph map[string]any
 		if exactJSON([]byte(local.nodes[len(local.nodes)-1].config), &finalGraph, 4<<20) != nil {

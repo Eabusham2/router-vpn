@@ -241,7 +241,7 @@ final class IOSNodeChainExecutionCapture {
         guard let plan = returned, failure == nil else { try? returned?.close(); throw failure ?? issue("The original imported route could not be reopened.") }
         do {
             for capture in captures {
-                if registered { try plan.validateRegisteredGraphLatencyCapture(capture) }
+                if registered { try plan.validateRegisteredGraphLatencySource(capture) }
                 else if externalFinal { try plan.validateExternalFinalLatencyCapture(capture) }
                 else { try plan.validateMultipleImportedLatencyCapture(capture) }
             }

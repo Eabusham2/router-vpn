@@ -185,7 +185,15 @@ func registeredPairedMember(n *NodeProfile, identity string, position int) (mult
 	if n == nil || n.validateNodeDesktopCapture() != nil || validateNodeChainIdentity(identity, n) != nil {
 		return m, nodeChainError
 	}
-	closure, e := nodeMultihopPredecessor(n)
+	transport := n
+	if n.enrolledPeer != nil {
+		var err error
+		transport, err = n.enrolledPeer.model()
+		if err != nil {
+			return m, err
+		}
+	}
+	closure, e := nodeMultihopPredecessor(transport)
 	if e != nil {
 		return m, e
 	}

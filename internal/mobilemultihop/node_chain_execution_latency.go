@@ -60,6 +60,7 @@ type nodeChainExecutionLatencyCapture struct {
 	Nodes            []nodeChainExecutionLatencyHop             `json:"nodes"`
 	MultipleImported *nodeChainExecutionLatencyMultipleImported `json:"multiple_imported,omitempty"`
 	ExternalFinal    *nodeChainExecutionLatencyExternalFinal    `json:"external_final,omitempty"`
+	RegisteredGraph  *nodeChainExecutionLatencyMultipleImported `json:"registered_graph,omitempty"`
 }
 
 // NewLatencyBenchmarkContext attaches a facade only after the actual selected
@@ -143,6 +144,9 @@ func (s *NodeChainExecutionMeasurement) selectedMeasurementCapture(ctx context.C
 		Schema: 1, SourceSHA256: p.SourceSHA256(), ConfigSHA256: p.ConfigSHA256(),
 		GenerationSHA256: hex.EncodeToString(digest[:]), Execution: s.engine.trial.execution,
 		Nodes: hops, MultipleImported: multiple,
+	}
+	if p.policy.source.Schema == 9 {
+		frame.RegisteredGraph = p.registeredLatencyMembers(proofs)
 	}
 	if p.policy.externalFinal != nil {
 		if err := p.bindExternalFinalLatencyCapture(&frame); err != nil {

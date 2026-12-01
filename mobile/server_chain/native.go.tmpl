@@ -49,10 +49,11 @@ type routerVPNServerChain struct {
 	files                  map[string]routerVPNServerChainFile
 	capture                multihoprelay.NodeChainCapture
 	policy                 *mobilemultihop.NodeChainServerPolicy
+	graphOpenVPN           func(context.Context) error
 	openVPN                *routerVPNServerChainOpenVPN
 	connect                *ownedCONNECT.Capture
 	socks                  *ownedSOCKS.Capture
-	carrier                *mobilemultihop.NodeChainServerCarrier
+	carrier                routerVPNServerPhysicalCarrier
 	carrierJoined          chan struct{}
 	binding                mobilemultihop.NodeChainServerBinding
 	dnsCapture             mobilemultihop.NodeChainServerDNSCapture
@@ -138,7 +139,9 @@ func routerVPNReadInitialNodeChainCapture(root *os.Root, raw []byte) (multihopre
 	}
 	defer clear(private)
 	var policy *mobilemultihop.NodeChainServerPolicy
-	if multihoprelay.NodeChainRegisteredCaptureSchema(raw) == 6 {
+	if multihoprelay.NodeChainRegisteredCaptureSchema(raw) == 9 {
+		policy, err = mobilemultihop.NewNodeChainRegisteredServerPolicy(string(private))
+	} else if multihoprelay.NodeChainRegisteredCaptureSchema(raw) == 6 {
 		policy, err = mobilemultihop.NewNodeChainMultipleImportedServerPolicy(string(private))
 	} else {
 		policy, err = mobilemultihop.NewNodeChainExternalFinalServerPolicy(string(private))
@@ -181,18 +184,31 @@ func routerVPNCheckExternalFinalSource(parent, base context.Context, directory s
 	if err != nil {
 		return bad
 	}
-	policy, err := mobilemultihop.NewNodeChainExternalFinalServerPolicy(string(private))
+	var policy *mobilemultihop.NodeChainServerPolicy
+	schema := multihoprelay.NodeChainRegisteredCaptureSchema(raw)
+	var capture multihoprelay.NodeChainCapture
+	if schema == 0 {
+		capture, err = multihoprelay.DecodeNodeChainCapture(raw)
+		if err == nil {
+			schema = capture.Source.Schema
+		}
+	}
+	if schema == 9 {
+		policy, err = mobilemultihop.NewNodeChainRegisteredServerPolicy(string(private))
+	} else if schema == 8 {
+		policy, err = mobilemultihop.NewNodeChainExternalFinalServerPolicy(string(private))
+	} else {
+		clear(private)
+		return bad
+	}
 	clear(private)
 	if err != nil {
 		return bad
 	}
-	var capture multihoprelay.NodeChainCapture
 	if multihoprelay.NodeChainUsesRegisteredCapture(raw) {
 		capture, err = multihoprelay.DecodeNodeChainRegisteredCapture(raw, policy.Descriptor())
-	} else {
-		capture, err = multihoprelay.DecodeNodeChainCapture(raw)
 	}
-	if err != nil || capture.Source.Schema != 8 || capture.Source.ExternalFinal == nil {
+	if err != nil || capture.Source.Schema != schema || schema == 9 && capture.Source.Graph == nil || schema == 8 && capture.Source.ExternalFinal == nil {
 		return bad
 	}
 	config, err := policy.NativeConfig(capture)
@@ -209,7 +225,7 @@ func routerVPNCheckExternalFinalSource(parent, base context.Context, directory s
 	defer stop()
 	if selected.EntryHome != nil {
 		registry := include.OutboundRegistry()
-		registerRouterVPNServerHomeOptions(registry, *selected.EntryHome, nil, routerVPNServerHomeRoute{})
+		registerRouterVPNServerHomeOptions(registry, *selected.EntryHome, nil, nil, routerVPNServerHomeRoute{})
 		owned = service.ContextWith[option.OutboundOptionsRegistry](owned, registry)
 		owned = service.ContextWith[adapter.OutboundRegistry](owned, registry)
 	}
@@ -275,7 +291,9 @@ func routerVPNNewServerChainWithListener(parent, base context.Context, root *os.
 	if err != nil {
 		return result, bad
 	}
-	if capture.Source.Schema == 8 {
+	if capture.Source.Schema == 9 {
+		n.policy, err = mobilemultihop.NewNodeChainRegisteredServerPolicy(string(raw))
+	} else if capture.Source.Schema == 8 {
 		n.policy, err = mobilemultihop.NewNodeChainExternalFinalServerPolicy(string(raw))
 	} else if capture.Source.Schema == 6 {
 		n.policy, err = mobilemultihop.NewNodeChainMultipleImportedServerPolicy(string(raw))
@@ -289,11 +307,17 @@ func routerVPNNewServerChainWithListener(parent, base context.Context, root *os.
 		n.policy, err = mobilemultihop.NewNodeChainServerPolicy(string(raw))
 	}
 	carrierAdmission := false
-	if err == nil && n.policy.NativeCarrierRequired() {
+	if err == nil && (capture.Source.Schema == 9 || n.policy.NativeCarrierRequired()) {
 		stage = "carrier"
 		carrierAdmission = true
 		construction, finish := context.WithDeadline(n.ctx, capture.BootstrapDeadline)
-		if capture.Source.Schema == 6 {
+		if capture.Source.Schema == 9 {
+			c, e := mobilemultihop.NewNodeChainRegisteredServerCarrierContext(construction, owned, n.policy, capture)
+			if c != nil {
+				n.carrier = c
+			}
+			err = e
+		} else if capture.Source.Schema == 6 {
 			n.carrier, err = mobilemultihop.NewNodeChainMultipleImportedServerCarrierContext(construction, owned, string(raw))
 		} else if capture.Source.Schema == 5 {
 			n.carrier, err = mobilemultihop.NewNodeChainOpenVPNServerCarrierContext(construction, owned, string(raw))
@@ -347,10 +371,19 @@ func routerVPNNewServerChainWithListener(parent, base context.Context, root *os.
 		return result, bad
 	}
 
-	if n.dnsCapture.EntryHome != nil {
-		stage = "paired-home-owner"
+	if n.dnsCapture.EntryHome != nil || capture.Source.Schema == 9 {
+		stage = "registered-outbounds"
 		registry := include.OutboundRegistry()
-		owned, err = registerRouterVPNServerHomeDNS(owned, n, registry)
+		if capture.Source.Schema == 9 {
+			carrier, ok := n.carrier.(*mobilemultihop.NodeChainServerGraphCarrier)
+			if !ok {
+				return result, errServerChainFront
+			}
+			registerRouterVPNServerPhysical(registry, carrier, n.trackConnection, n.trackClose)
+		}
+		if n.dnsCapture.EntryHome != nil {
+			owned, err = registerRouterVPNServerHomeDNS(owned, n, registry)
+		}
 		if err != nil {
 			return result, err
 		}
@@ -402,7 +435,9 @@ func routerVPNNewServerChainWithListener(parent, base context.Context, root *os.
 	initialize, finish := context.WithDeadline(n.ctx, capture.BootstrapDeadline)
 	defer finish()
 	stage = "outbounds"
+	hasOpenVPN := false
 	for _, proof := range n.policy.ProofInventory() {
+		hasOpenVPN = hasOpenVPN || proof.NodeKind == "external" && proof.Mode == "openvpn"
 		outbound, found, err := adapter.RouterVPNOutboundContext(initialize, n.box.Outbound(), proof.Tag)
 		if err != nil || !found || outbound == nil || n.outputs[proof.Tag] != nil {
 			return result, bad
@@ -416,6 +451,12 @@ func routerVPNNewServerChainWithListener(parent, base context.Context, root *os.
 			return result, errServerChainFront
 		}
 		n.home = home
+	}
+	if hasOpenVPN && capture.Source.Schema == 9 {
+		n.graphOpenVPN, err = pinRouterVPNRegisteredOpenVPN(initialize, config, n.box, n.carrier.CurrentContext)
+		if err != nil {
+			return result, err
+		}
 	}
 	if capture.Source.Schema == 5 {
 		stage = "openvpn-owner"
@@ -499,11 +540,17 @@ func (n *routerVPNServerChain) nativeCurrent(ctx context.Context) bool {
 	if n == nil || ctx == nil || ctx.Err() != nil || n.ctx.Err() != nil || n.box == nil || n.dnsOwner == nil || n.dns == nil || !n.sourceCurrent(false) {
 		return false
 	}
-	if n.carrier != nil && n.carrier.AdmitContext(ctx) != nil || n.carrier == nil && n.policy != nil && n.policy.NativeCarrierRequired() {
+	if n.carrier != nil && n.carrier.AdmitContext(ctx) != nil || n.carrier == nil && n.policy != nil && (n.policy.NativeCarrierRequired() || n.capture.Source.Schema == 9) {
 		n.cancel()
 		return false
 	}
 
+	if n.graphOpenVPN != nil && n.graphOpenVPN(ctx) != nil {
+		if ctx.Err() == nil {
+			n.cancel()
+		}
+		return false
+	}
 	if n.capture.Source.Schema == 5 {
 		if n.openVPN == nil {
 			n.cancel()
@@ -814,13 +861,13 @@ func (n *routerVPNServerChain) Snapshot(ctx context.Context, nonce string) (mult
 		r.TrafficAllowed = true
 		r.DNSProven = n.proof.DNSProven
 		r.PublicProven = n.proof.PublicProven
-		if n.capture.Source.Schema == 8 {
+		if n.capture.Source.Schema == 8 || n.capture.Source.Schema == 9 && n.capture.Source.Members[len(n.capture.Source.Members)-1].NodeKind == "external" {
 			r.ExitIP = n.proof.ExitIP
 		}
 		r.ProofAt = n.proof.ProvenAt.UnixMilli()
 		for _, row := range n.proof.Prefixes {
 			prefix := multihoprelay.NodeChainPrefixReceipt{Position: row.Proof.Position, ProfileID: row.Proof.ProfileID, NodeID: row.Proof.NodeID, Mode: row.Proof.Mode, Proven: true, ResponseMS: row.ResponseMS}
-			if row.Proof.NodeKind == "external" || n.capture.Source.PrivateStreamAt(row.Proof.Position) {
+			if n.capture.Source.Schema == 9 || row.Proof.NodeKind == "external" || n.capture.Source.PrivateStreamAt(row.Proof.Position) {
 				prefix.NodeKind, prefix.ProofKind, prefix.SourceSHA256 = row.Proof.NodeKind, row.Proof.Kind, row.Proof.SourceSHA256
 			}
 			r.Prefixes = append(r.Prefixes, prefix)

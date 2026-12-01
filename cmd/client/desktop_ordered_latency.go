@@ -141,7 +141,7 @@ func captureDesktopOrderedLatency(ctx context.Context, a *app) (speedLabPathIden
 	if nodes[0].extended != nil {
 		view.Capture.ExtendedLocalNodes = len(nodes)
 		view.Capture.PairedPrefixNodes = nodes[0].extended.ExtendedMixedLocalPacketCount()
-		if nodes[0].extended.HasPairedStreamInterior() {
+		if nodes[0].extended.RegisteredGraphNodeCount() == len(nodes) || nodes[0].extended.HasPairedStreamInterior() {
 			view.Capture.LocalRolesJSON = nodes[0].extended.ExtendedLocalRolesJSON()
 			view.Capture.PairedPrefixNodes = 0
 			if _, err := desktopOrderedLocalRoles(view.Capture.LocalRolesJSON, len(nodes)); err != nil {
@@ -158,7 +158,7 @@ func captureDesktopOrderedLatency(ctx context.Context, a *app) (speedLabPathIden
 func desktopOrderedLatencyInventory(selection multihopSelection, meta mobilemultihop.DesktopNodeChainMetadata) ([]desktopOrderedLatencyNode, error) {
 	count := len(selection.Nodes)
 	var extended *mobilemultihop.NodeChain
-	if count > mobilemultihop.NodeChainMaximumNodes {
+	if count > mobilemultihop.NodeChainMaximumNodes || selection.Native != nil && selection.Native.chain != nil && selection.Native.chain.chain != nil && selection.Native.chain.chain.RegisteredGraphNodeCount() == count {
 		if selection.Native == nil || selection.Native.chain == nil || selection.Native.chain.chain == nil {
 			return nil, errors.New("long ordered latency has no original Local source")
 		}
@@ -174,7 +174,7 @@ func desktopOrderedLatencyInventory(selection multihopSelection, meta mobilemult
 	externalFinal := ""
 	if meta.ExternalFinal != nil || desktopNodeChainHasExternalFinal(selection.Nodes) {
 		if !desktopNodeChainMetadataMatchesSelection(meta, selection) || selection.Native == nil ||
-			selection.Native.chain == nil || selection.Native.chain.chain == nil || !selection.Native.chain.chain.HasExternalFinal() ||
+			selection.Native.chain == nil || selection.Native.chain.chain == nil || !selection.Native.chain.chain.HasExternalFinal() && !selection.Native.chain.chain.HasRegisteredPublicFinal() ||
 			selection.Native.chain.chain.SourceSHA256() != meta.OriginalSourceSHA256 ||
 			!reflect.DeepEqual(selection.Native.chain.chain.ProofInventory(), meta.Prefixes) {
 			return nil, errors.New("ordered public exit lost its original complete source")
@@ -233,14 +233,15 @@ func (o *desktopOrderedLatencyOperation) current(ctx context.Context, a *app) er
 // capture before starting, polling or cancelling any measurement.
 func (c desktopOrderedLatencyCapture) admitsPosition(position int) bool {
 	if c.ExternalFinalNodeID != "" && (!validProfileID(c.ExternalFinalNodeID) || c.SelectedCaptureJSON != "" ||
-		c.ExtendedOriginalNodes != 0 || c.LocalRolesJSON != "" || c.PairedPrefixNodes != 0) {
+		c.ExtendedOriginalNodes != 0 || c.PairedPrefixNodes != 0) {
 		return false
 	}
 	if c.LocalRolesJSON != "" {
 		if c.PairedPrefixNodes != 0 || c.SelectedCaptureJSON != "" || c.ExtendedOriginalNodes != 0 {
 			return false
 		}
-		if _, err := desktopOrderedLocalRoles(c.LocalRolesJSON, c.ExtendedLocalNodes); err != nil {
+		roles, err := desktopOrderedLocalRoles(c.LocalRolesJSON, c.ExtendedLocalNodes)
+		if err != nil || (roles[len(roles)-1] == "public-path") != (c.ExternalFinalNodeID != "") {
 			return false
 		}
 	}
@@ -254,7 +255,7 @@ func (c desktopOrderedLatencyCapture) admitsPosition(position int) bool {
 	if c.ExtendedLocalNodes == 0 {
 		return position >= 0 && position < mobilemultihop.NodeChainMaximumNodes
 	}
-	return c.SelectedCaptureJSON == "" && c.ExtendedLocalNodes > mobilemultihop.NodeChainMaximumNodes &&
+	return c.SelectedCaptureJSON == "" && (c.ExtendedLocalNodes > mobilemultihop.NodeChainMaximumNodes || c.ExtendedLocalNodes >= 2 && c.LocalRolesJSON != "") &&
 		c.ExtendedLocalNodes <= mobilemultihop.NodeChainExtendedLocalMaximumNodes && position >= 0 && position < c.ExtendedLocalNodes
 }
 func readDesktopOrderedLatencyRequest(w http.ResponseWriter, r *http.Request) (desktopOrderedLatencyRequest, error) {
@@ -626,7 +627,7 @@ func (node desktopOrderedLatencyNode) receiptLimit(r hopmeasure.OrderedLatencyRe
 		return mobilemultihop.NodeChainMaximumNodes
 	}
 	count := node.extended.ExtendedLocalNodeCount()
-	if count <= mobilemultihop.NodeChainMaximumNodes || r.SourceSHA256 != node.extended.SourceSHA256() ||
+	if count < 2 || count <= mobilemultihop.NodeChainMaximumNodes && node.extended.RegisteredGraphNodeCount() != count || r.SourceSHA256 != node.extended.SourceSHA256() ||
 		r.ConfigSHA256 != node.config || desktopOrderedReceiptCount(r) != count || r.Position < 0 || r.Position >= count || !desktopOrderedReceiptMatchesNode(r, node) {
 		return 0
 	}
@@ -646,7 +647,7 @@ func (node desktopOrderedLatencyNode) saveCapturedHistory(a *app, capture deskto
 	}
 	limit := node.receiptLimit(r)
 	packets, roles := node.extended.ExtendedMixedLocalPacketCount(), ""
-	if node.extended.HasPairedStreamInterior() {
+	if node.extended.RegisteredGraphNodeCount() == limit || node.extended.HasPairedStreamInterior() {
 		packets, roles = 0, node.extended.ExtendedLocalRolesJSON()
 		if _, err := desktopOrderedLocalRoles(roles, limit); err != nil {
 			return err
@@ -663,23 +664,20 @@ func (node desktopOrderedLatencyNode) saveCapturedHistory(a *app, capture deskto
 // this parser alone never grants a graph or a measurement capability.
 func desktopOrderedLocalRoles(raw string, count int) ([]string, error) {
 	bad := errors.New("ordered Local roles changed their complete captured inventory")
-	if count <= mobilemultihop.NodeChainMaximumNodes || count > mobilemultihop.NodeChainExtendedLocalMaximumNodes || len(raw) > 2048 {
+	if count < 2 || count > mobilemultihop.NodeChainExtendedLocalMaximumNodes || len(raw) > 2048 {
 		return nil, bad
 	}
 	var roles []string
-	if json.Unmarshal([]byte(raw), &roles) != nil || len(roles) != count || roles[0] != "private-node" || roles[count-1] != "private-node" {
+	if json.Unmarshal([]byte(raw), &roles) != nil || len(roles) != count || roles[0] != "private-node" {
 		return nil, bad
 	}
-	public, privateInterior := false, false
-	for position, role := range roles {
+	for _, role := range roles {
 		if role != "private-node" && role != "public-path" {
 			return nil, bad
 		}
-		public = public || role == "public-path"
-		privateInterior = privateInterior || position > 0 && position < count-1 && role == "private-node"
 	}
 	canonical, err := json.Marshal(roles)
-	if err != nil || !public || !privateInterior || string(canonical) != raw {
+	if err != nil || string(canonical) != raw {
 		return nil, bad
 	}
 	return roles, nil

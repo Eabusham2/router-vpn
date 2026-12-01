@@ -910,7 +910,7 @@ func (a *app) connectionSpeedTest(w http.ResponseWriter, r *http.Request) {
 		}
 		identity, _, captureErr := captureSpeedLabIdentityContext(measured, a)
 		if captureErr != nil || identity.Ordered == nil || !sameActiveMultihopGraph(identity.Graph, graph) ||
-			identity.Ordered.launch.chain.policy == nil || !identity.Ordered.launch.chain.policy.OriginalChain().HasExternalFinal() {
+			!desktopOrderedPublicFinalSource(identity.Ordered.launch) {
 			http.Error(w, "ordered external exit lost its original native source", http.StatusConflict)
 			return
 		}

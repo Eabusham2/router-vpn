@@ -48,6 +48,7 @@ type ExternalNetworkOwner struct {
 	broker    *mobiletor.DesktopSocketBroker
 	source    mobiletor.DesktopSocketSource
 	physical  *ExternalPhysicalOutbound
+	appTCP    *nodeAppTCP
 	nextStage adapter.StartStage
 	sockets   bool
 	ready     bool
@@ -123,6 +124,10 @@ func (n *ExternalNetworkOwner) PrepareExternalPhysicalBroker(policy *mobilemulti
 	if !exists || !ok || physical == nil || physical.options != n.capture {
 		return errors.New("ordinary desktop physical preparation found another native lower object")
 	}
+	appTCP, err := captureDesktopAppOutbound(manager, meta.AppTCP, NodeCaptureOptions{SessionID: n.capture.SessionID, SourceSHA256: n.capture.SourceSHA256}, capture.TUNTag, mobilemultihop.DesktopExternalPhysicalTag, meta.KillSwitchPolicy)
+	if err != nil {
+		return err
+	}
 	var socks *ExternalSOCKSOutbound
 	if meta.SOCKSUDPAssociationRequired {
 		selected, exists := manager.Outbound(mobilemultihop.ExternalFinalTag)
@@ -144,7 +149,7 @@ func (n *ExternalNetworkOwner) PrepareExternalPhysicalBroker(policy *mobilemulti
 			return err
 		}
 	}
-	n.policy, n.factory, n.physical = policy, factory, physical
+	n.policy, n.factory, n.physical, n.appTCP = policy, factory, physical, appTCP
 	return nil
 }
 

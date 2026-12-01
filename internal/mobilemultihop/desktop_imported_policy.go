@@ -27,6 +27,7 @@ type DesktopImportedRootMetadata struct {
 // Its private source hashes bind both originals, their exact graph, this native
 // session, target and restored TUN value. They are comparison data, not proof.
 type DesktopImportedMetadata struct {
+	AppTCP                      bool                          `json:"app_tcp,omitempty"`
 	Schema                      int                           `json:"schema"`
 	SessionID                   string                        `json:"session_id"`
 	TargetOS                    string                        `json:"target_os"`
@@ -75,7 +76,7 @@ var desktopImportedPolicyError = errors.New("protected desktop imported path req
 // The Linux imported owner uses a fixed physical socket inventory. OpenVPN
 // additionally requires observation of the original connected remote.
 func DesktopLinuxImportedPair(entry, final, entryLayer, finalLayer string) bool {
-	return entry != "openvpn" && ImportedEntryFinalMode(entry, final) &&
+	return ImportedEntryFinalMode(entry, final) &&
 		(entryLayer == "" || entryLayer == "off" || multihoprelay.ValidLayerMode(entryLayer)) &&
 		(finalLayer == "" || finalLayer == "off" || multihoprelay.ValidLayerMode(finalLayer))
 }
@@ -83,14 +84,14 @@ func DesktopLinuxImportedPair(entry, final, entryLayer, finalLayer string) bool 
 // Follow the source compiler's physical projection. A Start Layer replaces the
 // outer socket owner; neither a final lane nor a negotiated SOCKS UDP address
 // may acquire the Linux broker's fixed destination permissions.
-func desktopLinuxImportedStaticRoot(capture ImportedDesktopCapture) bool {
+func desktopLinuxImportedRoot(capture ImportedDesktopCapture) bool {
 	if !DesktopLinuxImportedPair(capture.EntryMode, capture.ExitMode, capture.EntryStartLayer, capture.ExitStartLayer) ||
 		len(capture.PhysicalRoots) != 1 {
 		return false
 	}
 	root := capture.PhysicalRoots[0]
 	if root.DynamicSOCKSUDP || root.SOCKSControl != nil || root.SOCKSVersion != "" {
-		return false
+		return capture.EntryMode == "socks5" && !multihoprelay.ValidLayerMode(capture.EntryStartLayer) && root.Tag == capture.EntryTag && root.Type == "socks" && root.DynamicSOCKSUDP && root.SOCKSVersion == "5" && root.SOCKSControl != nil && root.SOCKSControl.Network == "tcp" && len(root.Destinations) == 1 && root.Destinations[0] == *root.SOCKSControl
 	}
 	if multihoprelay.ValidLayerMode(capture.EntryStartLayer) {
 		return root.Tag == importedEntryPrefix+multihoprelay.ExitStartLayerTag && root.Family == "outbounds" &&
@@ -119,13 +120,13 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 		return nil, desktopImportedPolicyError
 	}
 	capture, err := original.ImportedDesktopCapture()
-	if err != nil || (capture.KillSwitchPolicy != "on-connect" && capture.KillSwitchPolicy != "always") ||
+	if err != nil || (capture.KillSwitchPolicy != "on-connect" && capture.KillSwitchPolicy != "always" && capture.KillSwitchPolicy != "off") ||
 		(capture.IPv6Mode != "on" && capture.IPv6Mode != "off") || capture.EntryID == "" || capture.ExitID == "" ||
 		capture.EntryID == capture.ExitID || capture.EntryTag != "entry-wg" || capture.FinalTag != "proxy" ||
 		len(capture.PhysicalRoots) == 0 || len(capture.PhysicalRoots) > 32 {
 		return nil, desktopImportedPolicyError
 	}
-	if inputs.targetOS == "linux" && !desktopLinuxImportedStaticRoot(capture) {
+	if inputs.targetOS == "linux" && !desktopLinuxImportedRoot(capture) {
 		return nil, desktopImportedPolicyError
 	}
 	if inputs.deviceRevision != "" || inputs.deviceFixed != 0 {
@@ -233,6 +234,16 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 	}
 	// The native owner identity precedes inserting its references. The final
 	// graph digest separately seals all bytes, including both proof lanes.
+	var entry externalPolicyCapture
+	var exit map[string]any
+	if exactJSON([]byte(original.imported.inputs.EntryCapture), &entry, 8<<20) != nil || exactJSON([]byte(original.imported.inputs.ExitProfile), &exit, 8<<20) != nil {
+		return nil, desktopImportedPolicyError
+	}
+	apps, appErr := desktopAppProfile(entry.Profile, exit)
+	if appErr != nil {
+		return nil, desktopImportedPolicyError
+	}
+	meta.AppTCP = apps != nil
 	meta.SourceSHA256 = desktopExternalObjectDigest(struct {
 		Domain string                  `json:"domain"`
 		Policy DesktopImportedMetadata `json:"policy"`
@@ -282,6 +293,9 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 	graph["services"] = append(services, map[string]any{
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag, "session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
 	})
+	if adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
+		return nil, desktopImportedPolicyError
+	}
 	raw, err := json.Marshal(graph)
 	if err != nil || len(raw) > 4<<20 {
 		return nil, desktopImportedPolicyError
@@ -366,7 +380,7 @@ func (p *DesktopImportedPolicy) PhysicalReadValidated() (string, DesktopPhysical
 			Kind: "imported", SessionID: meta.SessionID, TargetOS: meta.TargetOS, SourceSHA256: meta.SourceSHA256,
 			ConfigSHA256: meta.ConfigSHA256, ProfileID: meta.ProfileID, KillSwitchPolicy: meta.KillSwitchPolicy,
 			NodeID: meta.ExitNodeID, Mode: meta.ExitMode, StartLayer: meta.ExitStartLayer,
-			IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision,
+			IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, AppTCP: meta.AppTCP, RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision,
 		}, DesktopPhysicalCapture{
 			TUNTag: capture.TUNTag, IPv6Mode: capture.IPv6Mode, ConfiguredMTU: capture.ConfiguredMTU,
 			SelectedDNS: capture.SelectedDNS, BootstrapDNS: capture.BootstrapDNS, PhysicalRoots: capture.PhysicalRoots,

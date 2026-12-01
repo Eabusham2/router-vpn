@@ -274,29 +274,53 @@ func (p *NodeChainExecutionPreparation) policyForDiscovery(descriptor multihopre
 	if err != nil {
 		return nil, err
 	}
-	for position, node := range p.local.nodes[:len(p.local.nodes)-1] {
-		if node == nil {
-			imported := position == len(p.local.nodes)-2 && p.local.importedMiddle != nil && descriptor.Schema == 2 && p.connect == nil && p.socks == nil
-			typed := position == len(p.local.nodes)-2 && (p.socks != nil && p.local.socksSource == p.socks.source && descriptor.Schema == 3 || p.connect != nil && p.local.connectSource == p.connect.source && descriptor.Schema == 4 || p.openvpn != nil && p.local.openVPNMiddle == p.openvpn.middle && descriptor.Schema == 5)
-			multiple := p.multiple != nil && descriptor.Schema == 6 && p.local.importedSSMemberAt(position) != nil
-			if !imported && !typed && !multiple && p.externalFinal == nil {
-				return nil, nodeChainExecutionError
+	if descriptor.Schema == 9 {
+		if err := registeredExecutionMatches(p.local, descriptor); err != nil {
+			return nil, err
+		}
+		add := func(m multihoprelay.NodeChainPrefixMember) {
+			if m.ClientPublicKey != "" {
+				request.LocalPacketPositions = append(request.LocalPacketPositions, m.Position)
+				request.LocalPacketPublicKeys = append(request.LocalPacketPublicKeys, m.ClientPublicKey)
 			}
-			continue
 		}
-		if p.multiple != nil && p.local.selectedPrivateStream(position) && descriptor.PrivateStreamAt(position) {
-			continue
+		add(descriptor.Graph.Entry)
+		for _, pair := range descriptor.Graph.Pairs {
+			add(pair.Local)
 		}
-		key, err := node.PacketClientPublicKey()
+	} else if p.source.Schema == 9 {
+		return nil, nodeChainExecutionError
+	} else {
+		for position, node := range p.local.nodes[:len(p.local.nodes)-1] {
+			if node == nil {
+				imported := position == len(p.local.nodes)-2 && p.local.importedMiddle != nil && descriptor.Schema == 2 && p.connect == nil && p.socks == nil
+				typed := position == len(p.local.nodes)-2 && (p.socks != nil && p.local.socksSource == p.socks.source && descriptor.Schema == 3 || p.connect != nil && p.local.connectSource == p.connect.source && descriptor.Schema == 4 || p.openvpn != nil && p.local.openVPNMiddle == p.openvpn.middle && descriptor.Schema == 5)
+				multiple := p.multiple != nil && descriptor.Schema == 6 && p.local.importedSSMemberAt(position) != nil
+				if !imported && !typed && !multiple && p.externalFinal == nil {
+					return nil, nodeChainExecutionError
+				}
+				continue
+			}
+			if p.multiple != nil && p.local.selectedPrivateStream(position) && descriptor.PrivateStreamAt(position) {
+				continue
+			}
+			key, err := node.PacketClientPublicKey()
+			if err != nil {
+				return nil, err
+			}
+			request.LocalPacketPublicKeys = append(request.LocalPacketPublicKeys, key)
+			if descriptor.Schema == 2 || descriptor.Schema == 3 || descriptor.Schema == 4 || descriptor.Schema == 5 || descriptor.Schema == 6 || descriptor.Schema == 8 {
+				request.LocalPacketPositions = append(request.LocalPacketPositions, position)
+			}
+		}
+	}
+
+	if descriptor.Schema == 9 {
+		request, err = multihoprelay.NewRegisteredGraphFrontCredentials(request, len(descriptor.Members))
 		if err != nil {
 			return nil, err
 		}
-		request.LocalPacketPublicKeys = append(request.LocalPacketPublicKeys, key)
-		if descriptor.Schema == 2 || descriptor.Schema == 3 || descriptor.Schema == 4 || descriptor.Schema == 5 || descriptor.Schema == 6 || descriptor.Schema == 8 {
-			request.LocalPacketPositions = append(request.LocalPacketPositions, position)
-		}
-	}
-	if p.externalFinal != nil {
+	} else if p.externalFinal != nil {
 		request, err = multihoprelay.NewExternalFinalFrontCredentials(request, len(descriptor.Members))
 		if err != nil {
 			return nil, err
@@ -316,6 +340,9 @@ func (p *NodeChainExecutionPreparation) policyForDiscovery(descriptor multihopre
 	}
 	source := NodeChainExecutionSource{Schema: 1, Execution: p.source.Execution, LocalSource: p.source.LocalSource,
 		Server: descriptor.Clone(), Request: request, FirstPort: discovery.FirstPort, LastPort: discovery.LastPort}
+	if descriptor.Schema == 9 {
+		source.Schema = 9
+	}
 	if p.externalFinal != nil {
 		source.Schema = 8
 	}

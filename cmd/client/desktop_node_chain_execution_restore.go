@@ -186,7 +186,16 @@ func (execution *desktopNodeChainExecutionLaunch) prepareOriginalLast(launch *de
 	}
 	var prep *mobilemultihop.NodeChainExecutionPreparation
 	var err error
-	if execution.multiplePhysical != nil {
+	if execution.preparation.RequiresRegisteredImportedObservation() {
+		original, err := execution.preparation.OriginalRegisteredSource()
+		if err != nil || launch.chain.policy == nil || launch.chain.policy.OriginalChain() != original {
+			return errors.New("selected Last lost its original registered path")
+		}
+		prep, err = mobilemultihop.NewDesktopNodeChainExecutionLastPreparation(launch.chain.policy, execution.preparation.Execution(), raw)
+		if err != nil {
+			return err
+		}
+	} else if execution.multiplePhysical != nil {
 		prep, err = mobilemultihop.NewDesktopNodeChainMultipleImportedExecutionLastPreparation(launch.chain.policy, execution.preparation.Execution(), raw)
 	} else if execution.openvpnPhysical != nil {
 		prep, err = mobilemultihop.NewDesktopNodeChainOpenVPNExecutionLastPreparation(launch.chain.policy, execution.preparation.Execution(), raw)

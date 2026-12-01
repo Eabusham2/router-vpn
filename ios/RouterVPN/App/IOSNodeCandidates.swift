@@ -61,23 +61,14 @@ private final class IOSCandidateReply: @unchecked Sendable {
                     index > 0 && row.kind == "external" && row.mode == "shadowsocks"
             }
         let completeSource = pairedSource || importedSource
-        let appendProxySource = appendCandidateKind == nil && responseNodes.first?.kind == "router-vpn" &&
-            IOSNodeCandidateAppendSource.proxyEntryMode(responseNodes.first?.mode ?? "") &&
-            responseNodes.allSatisfy { !$0.id.isEmpty && $0.kind == "router-vpn" && IOSNodeCandidateAppendSource.supportsNextMode($0.mode) }
         let appendSource = appendSourceMetadataSHA256 != nil && preparedResponse &&
             IOSCandidateCatalogPublication.isDigest(appendSourceMetadataSHA256 ?? "") &&
             (appendCandidateKind == nil || appendCandidateKind == "external") &&
             IOSNodeCandidateAppendSource.supportsNext(kind: appendCandidateKind ?? "router-vpn", mode: responseMode ?? "") &&
             (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(responseNodes.count) &&
             Set(responseNodes.map(\.id)).count == responseNodes.count &&
-            (!IOSMultihopNodeSelection.xrayFinalModes.contains(responseMode ?? "") || IOSMultihopNodeSelection.xrayPrefix(responseNodes.map(\.mode))) &&
             responseNodes.first?.kind == "router-vpn" &&
-            (appendProxySource || IOSMultihopNodeSelection.supportsNativePrefix(responseNodes.first?.mode ?? "") &&
-            responseNodes.enumerated().allSatisfy { index, row in
-                !row.id.isEmpty && (row.kind == "router-vpn" && IOSMultihopNodeSelection.supportsNativePrefix(row.mode) ||
-                    index > 0 && (row.mode == "shadowsocks" && ["router-vpn", "external"].contains(row.kind) ||
-                         row.mode == "hysteria2" && row.kind == "router-vpn"))
-            })
+            responseNodes.allSatisfy { !$0.id.isEmpty && IOSNodeCandidateAppendSource.supportsNext(kind:$0.kind, mode:$0.mode) }
         let packetResponse = IOSMultihopNodeSelection.supportsNativePrefix(responseMode ?? "") &&
             ["shadowsocks", "hysteria2"].contains(responseNodes.last?.mode ?? "") &&
             ((3...IOSMultihopNodeSelection.maximumNodes).contains(responseNodes.count) || extendedPacket)
@@ -89,11 +80,10 @@ private final class IOSCandidateReply: @unchecked Sendable {
                 ((responseMode == nil && responseSourceNodes == nil) || completeSource && (packetResponse || preparedFinal)) else { throw IOSNodeCandidateResult.issue() }
         if let appendExecution {
             guard appendSource, appendExecution.isAppendExecution, appendExecution.native.isExecution,
-                  ["server", "auto"].contains(appendExecution.requestedExecution ?? ""), appendCandidateKind == nil, responseMode == appendExecution.responseMode,
+                  ["server", "auto"].contains(appendExecution.requestedExecution ?? ""), responseMode == appendExecution.responseMode,
                   IOSNodeCandidateAppendSource.executionSourceSchema(responseNodes.map(\.mode), nextMode: responseMode ?? "") != nil,
                   appendExecution.responseSourceNodes == responseSourceNodes, appendExecution.appendSourceMetadataSHA256 == appendSourceMetadataSHA256,
-                  IOSCandidateCatalogPublication.isDigest(appendExecution.sourceSHA256),
-                  responseNodes.allSatisfy({ $0.kind == "router-vpn" }) else { throw IOSNodeCandidateResult.issue() }
+                  IOSCandidateCatalogPublication.isDigest(appendExecution.sourceSHA256) else { throw IOSNodeCandidateResult.issue() }
         }
         self.appendExecution = appendExecution
         self.epoch = epoch; self.owner = owner; self.send = send; self.recovered = recovered; self.pause = pause
@@ -119,6 +109,7 @@ private final class IOSCandidateReply: @unchecked Sendable {
                   executionCaptureSHA256 == nil || executionCaptureSHA256 == capture,
                   let object = try JSONSerialization.jsonObject(with: raw) as? [String: Any] else { throw IOSNodeCandidateResult.issue() }
             var keys: Set<String> = ["session_id","owner_request","request_id","candidate_mode","response_source_nodes","candidate_purpose","append_source_metadata_sha256","requested_execution","execution_source_sha256","execution_capture_sha256"]
+            if appendCandidateKind != nil { keys.insert("candidate_kind") }
             if operation == "candidate-open" {
                 keys.insert("metadata")
                 guard value.metadata == appendExecution.immutableMetadata else { throw IOSNodeCandidateResult.issue() }

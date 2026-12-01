@@ -159,6 +159,11 @@ func (c *NodeChain) importedSSMemberAt(position int) *nodeChainImportedMember {
 }
 
 func (c *NodeChain) importedPublicIPAt(position int) (string, bool) {
+	if c != nil && c.registered != nil && position >= 0 && position < len(c.nodes) {
+		if m := c.registered.imports[position]; m != nil {
+			return m.selected.ExpectedPublicIP, true
+		}
+	}
 	if member := c.importedSSMemberAt(position); member != nil {
 		return member.selection.ExpectedPublicIP, true
 	}
@@ -351,6 +356,9 @@ func (r *nodeChainImportedNodes) extendedProofsCurrent(c *NodeChain) bool {
 // ExtendedLocalNodeCount classifies only a current, originally sealed native
 // source. A saved count or a caller-created inventory cannot increase a bound.
 func (c *NodeChain) ExtendedLocalNodeCount() int {
+	if c != nil && c.registered != nil {
+		return c.RegisteredGraphNodeCount()
+	}
 	if c != nil && c.pairedProxyEntry != nil {
 		return c.PairedProxyEntryLocalNodeCount()
 	}

@@ -170,7 +170,7 @@ func (p *NodeChainCandidatePlan) appendDigest() string {
 		p.prefix, p.targets, p.responses, p.measurement, p.preparedNativeResponse, p.responseMode, p.capture}
 	if p.graphCandidates != nil {
 		for _, c := range p.graphCandidates {
-			fields = append(fields, c.graph, c.proof, c.expectedIP)
+			fields = append(fields, c.graph, c.proof, c.expectedIP, c.member)
 		}
 	} else if p.appendSource.record.NextKind == "external" {
 		seals := make([]string, len(p.appendImportSeals))

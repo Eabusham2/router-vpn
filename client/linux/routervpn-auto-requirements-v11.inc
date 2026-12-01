@@ -156,8 +156,8 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
     GtkWidget *dns_rows = linux_policy_resolver_rows(box, settings, dns_supported);
     GtkWidget *split = gtk_combo_box_text_new();
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "off", "Per-app split tunneling: Off");
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "include", "Keep these apps on VPN for TCP");
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "exclude", "Bypass VPN for these apps’ TCP");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "include", "Keep these apps on VPN");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "exclude", "Bypass VPN for these apps");
     const char *mode = linux_device_string_v1(settings, "split_tunnel_mode");
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(split), mode && *mode ? mode : "off");
     gtk_widget_set_sensitive(split, split_supported || (mode && *mode && strcmp(mode,"off")));

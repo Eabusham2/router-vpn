@@ -57,14 +57,14 @@ type DesktopSocketBinding struct {
 // The remote address is numeric; this layer never performs host DNS. The same
 // native selected-DNS transport must use this broker for its own socket too.
 type DesktopSocketGrant struct {
-	AppTCP   bool `json:",omitempty"`
-	Capture  DesktopSocketCapture
-	Binding  DesktopSocketBinding
-	SocketID string
-	Network  string
-	Local    netip.AddrPort
-	Remote   netip.AddrPort
-	Sequence uint64
+	Application bool `json:"AppTCP,omitempty"`
+	Capture     DesktopSocketCapture
+	Binding     DesktopSocketBinding
+	SocketID    string
+	Network     string
+	Local       netip.AddrPort
+	Remote      netip.AddrPort
+	Sequence    uint64
 }
 
 type DesktopSocketReceipt struct {
@@ -230,37 +230,38 @@ type DesktopSocketBroker struct {
 }
 
 type desktopSocket struct {
-	appTCP         bool
-	retirement     desktopRetirementState
-	admission      desktopSocketAdmissionObservation
-	ctx            context.Context
-	cancel         context.CancelFunc
-	broker         *DesktopSocketBroker
-	id             string
-	network        string
-	remote         netip.AddrPort
-	binding        DesktopSocketBinding
-	mu             sync.Mutex
-	closing        bool
-	conn           net.Conn
-	packet         net.PacketConn
-	keeper         *desktopSocketKeeper
-	sourceFile     *os.File
-	sourcePrebound *desktopSocketPrebound
-	sourceNative   DesktopSocketNative
-	local          netip.AddrPort
-	peers          map[netip.AddrPort]*desktopSocketPeer
-	operation      chan struct{}
-	done           chan struct{}
-	closeOnce      sync.Once
-	io             sync.WaitGroup
-	readUntil      time.Time
-	writeUntil     time.Time
-	lastFailure    error
-	parent         *desktopSocket
-	children       map[*desktopSocket]struct{}
-	socksClaimed   bool
-	scopedPolicy   DesktopSocketPolicy
+	application        bool
+	applicationCurrent func() bool
+	retirement         desktopRetirementState
+	admission          desktopSocketAdmissionObservation
+	ctx                context.Context
+	cancel             context.CancelFunc
+	broker             *DesktopSocketBroker
+	id                 string
+	network            string
+	remote             netip.AddrPort
+	binding            DesktopSocketBinding
+	mu                 sync.Mutex
+	closing            bool
+	conn               net.Conn
+	packet             net.PacketConn
+	keeper             *desktopSocketKeeper
+	sourceFile         *os.File
+	sourcePrebound     *desktopSocketPrebound
+	sourceNative       DesktopSocketNative
+	local              netip.AddrPort
+	peers              map[netip.AddrPort]*desktopSocketPeer
+	operation          chan struct{}
+	done               chan struct{}
+	closeOnce          sync.Once
+	io                 sync.WaitGroup
+	readUntil          time.Time
+	writeUntil         time.Time
+	lastFailure        error
+	parent             *desktopSocket
+	children           map[*desktopSocket]struct{}
+	socksClaimed       bool
+	scopedPolicy       DesktopSocketPolicy
 }
 
 type desktopSocketPeer struct {
@@ -444,30 +445,40 @@ func (s *desktopSocket) prepare(ctx context.Context) error {
 // tuple has an acknowledged, matching permit. A duplicate kernel handle keeps
 // the port reserved even if net.Dialer closes an unreturned/failed descriptor.
 func (b *DesktopSocketBroker) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return b.dialContext(ctx, network, address, false)
+	return b.dialContext(ctx, network, address, false, nil)
 }
 
-// DesktopAppTCPDestination excludes private and shared carrier networks,
+// DesktopAppDestination excludes private and shared carrier networks,
 // scoped addresses, and resolver ports from application bypass.
-func DesktopAppTCPDestination(remote netip.AddrPort) bool {
+func DesktopAppDestination(remote netip.AddrPort) bool {
 	ip := remote.Addr()
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.Is4In6() && ip.Zone() == "" &&
 		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && remote.Port() != 0 && remote.Port() != 53 && remote.Port() != 853
 }
 
-// DialAppTCP is a distinct caller capability. On Linux the guardian signs
-// only this TCP socket's exact physical tuple for the original parent.
-func (b *DesktopSocketBroker) DialAppTCP(ctx context.Context, address string) (net.Conn, error) {
-	return b.dialContext(ctx, "tcp", address, true)
+// An application bypass is restricted to the original public destination.
+func (b *DesktopSocketBroker) DialApplication(ctx context.Context, network, address string, current func() bool) (net.Conn, error) {
+	return b.dialContext(ctx, network, address, true, current)
 }
 
-func (b *DesktopSocketBroker) dialContext(ctx context.Context, network, address string, appTCP bool) (net.Conn, error) {
+func (b *DesktopSocketBroker) ListenApplicationPacket(ctx context.Context, address string, current func() bool) (net.PacketConn, error) {
+	remote, err := netip.ParseAddrPort(address)
+	if err != nil || !DesktopAppDestination(remote) || current == nil || !current() {
+		return nil, errors.New("application UDP requires its original public peer")
+	}
+	return b.openPacketOwned(ctx, "udp", remote, true, nil, current)
+}
+
+func (b *DesktopSocketBroker) dialContext(ctx context.Context, network, address string, application bool, current func() bool) (net.Conn, error) {
 	base, remote, err := desktopSocketDestination(network, address)
 	if err != nil {
 		return nil, err
 	}
+	if application && (!DesktopAppDestination(remote) || current == nil || !current()) {
+		return nil, errors.New("application socket requires its original public peer")
+	}
 	if base == "udp" {
-		packet, err := b.openPacket(ctx, network, remote, true)
+		packet, err := b.openPacketOwned(ctx, network, remote, true, nil, current)
 		if err != nil {
 			return nil, err
 		}
@@ -477,7 +488,7 @@ func (b *DesktopSocketBroker) dialContext(ctx context.Context, network, address 
 	if err != nil {
 		return nil, err
 	}
-	s.appTCP = appTCP
+	s.application = application
 	defer release()
 	defer b.workers.Done()
 	defer close(s.operation)
@@ -550,10 +561,10 @@ func (b *DesktopSocketBroker) ListenPacket(ctx context.Context, network, address
 }
 
 func (b *DesktopSocketBroker) openPacket(ctx context.Context, network string, remote netip.AddrPort, connected bool) (*desktopSocketPacket, error) {
-	return b.openPacketOwned(ctx, network, remote, connected, nil)
+	return b.openPacketOwned(ctx, network, remote, connected, nil, nil)
 }
 
-func (b *DesktopSocketBroker) openPacketOwned(ctx context.Context, network string, remote netip.AddrPort, connected bool, parent *desktopSocket) (*desktopSocketPacket, error) {
+func (b *DesktopSocketBroker) openPacketOwned(ctx context.Context, network string, remote netip.AddrPort, connected bool, parent *desktopSocket, current func() bool) (*desktopSocketPacket, error) {
 	s, operation, release, err := b.begin(ctx, "udp", remote)
 	if err != nil {
 		return nil, err
@@ -567,6 +578,7 @@ func (b *DesktopSocketBroker) openPacketOwned(ctx context.Context, network strin
 			s.stop()
 		}
 	}()
+	s.application, s.applicationCurrent = current != nil, current
 	if parent != nil {
 		if err := s.attachSOCKSParent(parent, remote); err != nil {
 			return nil, err
@@ -657,7 +669,7 @@ func (s *desktopSocket) permit(ctx context.Context, remote netip.AddrPort) (*des
 			s.mu.Unlock()
 			return nil, errors.New("desktop physical UDP peer bound or family rejected")
 		}
-		peer = &desktopSocketPeer{request: DesktopSocketGrant{AppTCP: s.appTCP, Capture: s.broker.capture, Binding: s.binding, SocketID: s.id, Network: s.network, Local: s.local, Remote: remote}}
+		peer = &desktopSocketPeer{request: DesktopSocketGrant{Application: s.application, Capture: s.broker.capture, Binding: s.binding, SocketID: s.id, Network: s.network, Local: s.local, Remote: remote}}
 		s.peers[remote] = peer
 	}
 	s.mu.Unlock()

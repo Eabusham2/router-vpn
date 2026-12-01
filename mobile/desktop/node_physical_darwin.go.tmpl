@@ -108,7 +108,13 @@ func (n *NodeNetworkOwner) prepareNodePhysicalDarwin(policy mobilemultihop.Deskt
 }
 
 func init() {
-	desktopTCPAppPath = func(ctx context.Context, source, destination netip.AddrPort) string {
+	desktopAppPath = func(ctx context.Context, network string, source, destination netip.AddrPort) string {
+		if network == "udp" {
+			if ctx.Err() != nil {
+				return ""
+			}
+			return process.RouterVPNUDPAppPath(source, destination)
+		}
 		searcher, err := process.NewSearcher(process.Config{})
 		if err != nil || ctx.Err() != nil {
 			return ""

@@ -24,6 +24,7 @@ var desktopExternalSessionID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // the actual adapted native graph. Neither string grants a socket capability.
 // Native preparation must retain the original policy and the actual Box owners.
 type DesktopExternalMetadata struct {
+	AppTCP                      bool   `json:"app_tcp,omitempty"`
 	Schema                      int    `json:"schema"`
 	DeviceRevision              string `json:"device_mtu_revision,omitempty"`
 	DeviceFixedMTU              int    `json:"device_fixed_mtu,omitempty"`
@@ -246,6 +247,11 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 	// This pre-derivation descriptor is not a self-referential graph hash. It
 	// binds the exact original source plus target/session before insertion into
 	// the new native objects. ConfigSHA256 separately binds their actual bytes.
+	apps, appErr := desktopAppProfile(original.capture.Profile, original.capture.Entry)
+	if appErr != nil {
+		return nil, appErr
+	}
+	meta.AppTCP = apps != nil
 	meta.SourceSHA256 = desktopExternalObjectDigest(struct {
 		Domain string                  `json:"domain"`
 		Policy DesktopExternalMetadata `json:"policy"`
@@ -369,7 +375,7 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 		"type": DesktopExternalPhysicalType, "tag": DesktopExternalPhysicalTag,
 		"session_id": sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	if err := projectDesktopExternalDevicePolicy(graph, original, capture, meta); err != nil {
+	if err := projectDesktopExternalDevicePolicy(graph, original, capture, meta, apps); err != nil {
 		return nil, err
 	}
 	body, err := json.Marshal(graph)

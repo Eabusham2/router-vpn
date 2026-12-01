@@ -135,42 +135,10 @@ func packetCarriersEnvelopeWithHostnameFamilies(packet map[string]any, layers []
 	envelope.DataOverhead -= ipUDP(ipv6)
 	envelope.ControlMax -= ipUDP(ipv6)
 	for _, layer := range layers {
-		method, _ := layer["method"].(string)
-		keySize, nonce := 32, 0
-		switch method {
-		case "2022-blake3-aes-128-gcm":
-			keySize = 16
-		case "2022-blake3-aes-256-gcm":
-		case "2022-blake3-chacha20-poly1305":
-			nonce = 24
-		default:
-			return PacketEnvelope{}, bad
+		overhead, err := capturedSSDatagramOverhead(layer, ipv6)
+		if err != nil {
+			return PacketEnvelope{}, err
 		}
-		if layer["type"] == "routervpn-aes-xor" && method != "2022-blake3-aes-256-gcm" ||
-			!packetCarrierUDPNetwork(layer["network"]) || !packetCarrierUOTDisabled(layer["udp_over_tcp"]) {
-			return PacketEnvelope{}, bad
-		}
-		password, ok := layer["password"].(string)
-		if !ok || password == "" || len(password) > 4096 {
-			return PacketEnvelope{}, bad
-		}
-		keys := strings.Split(password, ":")
-		if len(keys) > 64 || nonce != 0 && len(keys) != 1 {
-			return PacketEnvelope{}, bad
-		}
-		for _, key := range keys {
-			decoded, failure := base64.StdEncoding.Strict().DecodeString(key)
-			valid := failure == nil && len(decoded) == keySize
-			clear(decoded)
-			if !valid {
-				return PacketEnvelope{}, bad
-			}
-		}
-		addressBytes := 7
-		if ipv6 {
-			addressBytes = 19
-		}
-		overhead := nonce + max(43+addressBytes+16*(len(keys)-1), 51+addressBytes)
 		envelope.DataOverhead += overhead
 		if port == 53 {
 			envelope.ControlMax = max(envelope.ControlMax, 900)
@@ -303,4 +271,45 @@ func packetCarrierPort(raw any) (int, error) {
 		return 0, errors.New("packet carrier requires its original literal destination port")
 	}
 	return port, nil
+}
+
+func capturedSSDatagramOverhead(layer map[string]any, ipv6 bool) (int, error) {
+	bad := errors.New("invalid captured SS2022 datagram layer")
+	method, _ := layer["method"].(string)
+	keySize, nonce := 32, 0
+	switch method {
+	case "2022-blake3-aes-128-gcm":
+		keySize = 16
+	case "2022-blake3-aes-256-gcm":
+	case "2022-blake3-chacha20-poly1305":
+		nonce = 24
+	default:
+		return 0, bad
+	}
+	if layer["type"] == "routervpn-aes-xor" && method != "2022-blake3-aes-256-gcm" ||
+		!packetCarrierUDPNetwork(layer["network"]) || !packetCarrierUOTDisabled(layer["udp_over_tcp"]) {
+		return 0, bad
+	}
+	password, ok := layer["password"].(string)
+	if !ok || password == "" || len(password) > 4096 {
+		return 0, bad
+	}
+	keys := strings.Split(password, ":")
+	if len(keys) > 64 || nonce != 0 && len(keys) != 1 {
+		return 0, bad
+	}
+	for _, key := range keys {
+		decoded, failure := base64.StdEncoding.Strict().DecodeString(key)
+		valid := failure == nil && len(decoded) == keySize
+		clear(decoded)
+		if !valid {
+			return 0, bad
+		}
+	}
+	addressBytes := 7
+	if ipv6 {
+		addressBytes = 19
+	}
+	overhead := nonce + max(43+addressBytes+16*(len(keys)-1), 51+addressBytes)
+	return overhead, nil
 }

@@ -168,13 +168,13 @@ func captureOrderedPerformanceContext(ctx context.Context, a *app) (speedLabPath
 	}
 	chain.mu.Unlock()
 	token, err := orderedPerformanceCapture(identity, ready, members)
-	if err == nil && (len(members) > mobilemultihop.NodeChainMaximumNodes || chain.selection.Native.chain.chain.HasExternalFinal()) {
+	if err == nil && (len(members) > mobilemultihop.NodeChainMaximumNodes || chain.selection.Native.chain.chain.HasExternalFinal() || chain.selection.Native.chain.chain.RegisteredGraphNodeCount() == len(members)) {
 		identity.orderedLocalSource = &desktopOrderedPerformanceSource{
 			SourceSHA256: ready.Identity.SourceSHA256, ConfigSHA256: ready.Identity.ConfigSHA256, NodeIDs: members,
 			PairedWireGuard:   chain.selection.Native.chain.chain.ExtendedPairedLocalNodeCount() == len(members),
 			PairedPrefixNodes: chain.selection.Native.chain.chain.ExtendedMixedLocalPacketCount(),
 		}
-		if source := chain.selection.Native.chain.chain; source.HasPairedStreamInterior() {
+		if source := chain.selection.Native.chain.chain; source.RegisteredGraphNodeCount() == len(members) || source.HasPairedStreamInterior() {
 			roles := source.ExtendedLocalRolesJSON()
 			if _, err := desktopOrderedLocalRoles(roles, len(members)); err != nil {
 				return speedLabPathIdentity{}, "", 0, err
@@ -183,7 +183,7 @@ func captureOrderedPerformanceContext(ctx context.Context, a *app) (speedLabPath
 			identity.orderedLocalSource.PairedPrefixNodes = 0
 			identity.orderedLocalSource.LocalRolesJSON = roles
 		}
-		if chain.selection.Native.chain.chain.HasExternalFinal() {
+		if chain.selection.Native.chain.chain.HasExternalFinal() || chain.selection.Native.chain.chain.HasRegisteredPublicFinal() {
 			identity.orderedLocalSource.ExternalFinalNodeID = chain.selection.Exit.ID
 		}
 	}

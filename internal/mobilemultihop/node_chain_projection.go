@@ -10,6 +10,7 @@ import (
 )
 
 type nodeChainProjection struct {
+	AppRoutingSHA256     string `json:"app_routing_sha256,omitempty"`
 	TargetOS             string `json:"target_os,omitempty"`
 	RestoredMTU          int    `json:"restored_mtu,omitempty"`
 	DeviceRevision       string `json:"device_mtu_revision,omitempty"`
@@ -39,7 +40,7 @@ func (c *NodeChain) MTUPlan() (NodeChainMTUPlan, error) {
 	if c.validateCapture() != nil {
 		return NodeChainMTUPlan{}, nodeChainError
 	}
-	return nodeChainProjectedMTUPlan(c.config, c.proofs, c.projection)
+	return c.configuredMTUPlan()
 }
 
 // ProjectNodeChain derives interface naming and an explicitly captured system

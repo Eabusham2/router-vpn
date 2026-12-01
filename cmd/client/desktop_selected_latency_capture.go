@@ -47,6 +47,7 @@ type desktopSelectedLatencyCapture struct {
 	Nodes            []desktopSelectedLatencyNode            `json:"nodes"`
 	MultipleImported *desktopSelectedLatencyMultipleImported `json:"multiple_imported,omitempty"`
 	ExternalFinal    *desktopSelectedLatencyExternalFinal    `json:"external_final,omitempty"`
+	RegisteredGraph  *desktopSelectedLatencyMultipleImported `json:"registered_graph,omitempty"`
 }
 
 type desktopSelectedLatencyMultipleImported struct {
@@ -123,6 +124,12 @@ func decodeDesktopSelectedLatencyCapture(raw string) (desktopSelectedLatencyCapt
 }
 
 func (capture desktopSelectedLatencyCapture) meaning(position int, kind string) (string, string, string, string, string) {
+	if capture.RegisteredGraph != nil {
+		if position < 0 || position >= len(capture.Nodes) || kind != "private-node" && kind != "public-path" || position == 0 && kind != "private-node" {
+			return "", "", "", "", ""
+		}
+		return desktopSelectedLatencyLabels(position, len(capture.Nodes), kind, capture.Execution)
+	}
 	if capture.ExternalFinal != nil {
 		if position < 0 || position >= len(capture.Nodes) || (position == 0) != (kind == "private-node") || kind != "private-node" && kind != "public-path" {
 			return "", "", "", "", ""
@@ -194,6 +201,9 @@ func (capture desktopSelectedLatencyCapture) publicTagMatches(row desktopSelecte
 }
 
 func (capture desktopSelectedLatencyCapture) validateTypedShape() error {
+	if capture.RegisteredGraph != nil {
+		return capture.validateRegisteredShape()
+	}
 	x := capture.ExternalFinal
 	if x == nil {
 		return capture.validateMultipleImportedShape()
@@ -216,6 +226,30 @@ func (capture desktopSelectedLatencyCapture) validateTypedShape() error {
 	}
 	if capture.Execution == "server" && x.Public[len(x.Public)-1].SourceSHA256 != x.RegisteredFinalSourceSHA256 {
 		return bad
+	}
+	return nil
+}
+
+func (capture desktopSelectedLatencyCapture) validateRegisteredShape() error {
+	x := capture.RegisteredGraph
+	bad := errors.New("selected graph lost its original complete role and source inventory")
+	if x == nil || x.Schema != 9 || capture.MultipleImported != nil || capture.ExternalFinal != nil ||
+		!desktopOrderedDigest.MatchString(x.OriginalSourceSHA256) || x.Public == nil || len(capture.Nodes) < 2 ||
+		len(capture.Nodes) > mobilemultihop.NodeChainExtendedLocalMaximumNodes || capture.Nodes[0].Kind != "private-node" {
+		return bad
+	}
+	public := map[int]bool{}
+	previous := 0
+	for _, row := range x.Public {
+		if row.Position <= previous || row.Position >= len(capture.Nodes) || capture.Nodes[row.Position].Kind != "public-path" || !capture.publicTagMatches(row) {
+			return bad
+		}
+		public[row.Position], previous = true, row.Position
+	}
+	for i, row := range capture.Nodes {
+		if row.Kind != "private-node" && row.Kind != "public-path" || (row.Kind == "public-path") != public[i] {
+			return bad
+		}
 	}
 	return nil
 }
@@ -337,8 +371,15 @@ func readDesktopSelectedLatencyCaptureForPurpose(ctx context.Context, launch *de
 	var nodes []desktopOrderedLatencyNode
 	capture, nodes, err = decodeDesktopSelectedLatencyCapture(publication.Selected)
 	if err != nil || capture.SourceSHA256 != projection.SourceSHA256() || capture.ConfigSHA256 != projection.ConfigSHA256() ||
-		capture.Execution != ready.Progress.Execution || len(nodes) != len(launch.chain.selection.Nodes) || (e.multiplePhysical != nil) != (capture.MultipleImported != nil) || e.preparation.RequiresDesktopExternalFinalExecutionObserver() != (capture.ExternalFinal != nil) {
+		capture.Execution != ready.Progress.Execution || len(nodes) != len(launch.chain.selection.Nodes) ||
+		(projection.RegisteredGraphNodeCount() != 0) != (capture.RegisteredGraph != nil) ||
+		capture.RegisteredGraph == nil && ((e.multiplePhysical != nil) != (capture.MultipleImported != nil) || e.preparation.RequiresDesktopExternalFinalExecutionObserver() != (capture.ExternalFinal != nil)) {
 		return publication, ready, capture, nil, errors.Join(err, bad)
+	}
+	if capture.RegisteredGraph != nil {
+		if err := projection.ValidateRegisteredGraphLatencyCapture(publication.Selected); err != nil {
+			return publication, ready, capture, nil, err
+		}
 	}
 	if capture.ExternalFinal != nil {
 		original, err := e.preparation.OriginalExternalFinalSource()

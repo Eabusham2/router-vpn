@@ -34,16 +34,17 @@ func captureOrderedThroughputContext(ctx context.Context, a *app) (speedLabPathI
 		return identity, "", 0, errors.New("selected throughput changed its original frozen graph")
 	}
 	token, err := orderedSelectedMeasurementCapture(identity, ready, publication.Selected, "routervpn-selected-throughput-v1")
-	if err == nil && (len(nodes) > mobilemultihop.NodeChainMaximumNodes || selected.ExternalFinal != nil) {
+	if err == nil && (len(nodes) > mobilemultihop.NodeChainMaximumNodes || selected.ExternalFinal != nil || selected.RegisteredGraph != nil) {
 		ids := make([]string, len(nodes))
 		for i, row := range nodes {
 			ids[i] = row.NodeID
 		}
 		identity.orderedOriginalSource = &desktopSelectedPerformanceSource{SourceSHA256: selected.SourceSHA256,
 			ConfigSHA256: selected.ConfigSHA256, GenerationSHA256: selected.GenerationSHA256, Execution: selected.Execution, NodeIDs: ids}
-		if selected.ExternalFinal != nil {
+		if selected.ExternalFinal != nil || selected.RegisteredGraph != nil && selected.Nodes[len(nodes)-1].Kind == "public-path" {
 			identity.orderedOriginalSource.ExternalFinalNodeID = ids[len(ids)-1]
-		} else if selected.privateStreamShape() {
+		}
+		if selected.RegisteredGraph != nil || selected.privateStreamShape() {
 			// Preserve the validated native roles in both the preflight and the
 			// completed result. A private stream is not a public benchmark hop.
 			roles := make([]string, len(selected.Nodes))

@@ -59,6 +59,9 @@ func (c *NodeChain) NewHopMeasurementContext(ctx context.Context, owner NodeChai
 			API: predecessorText(node.profile, "router_api"), Token: predecessorText(node.profile, "api_token"), Proof: proof.NodeID,
 			Kind: "private-node", Label: fmt.Sprintf("Cumulative path through node %d of %d", position+1, len(c.proofs))}
 	}
+	if c.registered != nil {
+		return hopmeasure.NewRegisteredGraphContext(ctx, engine, hops, c.registeredPublicPositions(), false)
+	}
 	if c.HasExternalFinal() {
 		return hopmeasure.NewOrderedExternalFinalContext(ctx, engine, hops)
 	}
@@ -228,7 +231,9 @@ func (c *NodeChain) publicMeasurementCapturesValidated() ([]NodeChainPublicMeasu
 	ipv6 := true
 	for position, node := range c.nodes {
 		var profile map[string]any
-		if member := c.importedSSMemberAt(position); member != nil {
+		if c.registered != nil && c.registered.imports[position] != nil {
+			profile = c.registered.imports[position].selected.Profile
+		} else if member := c.importedSSMemberAt(position); member != nil {
 			profile = member.selection.Profile
 		} else if c.openVPNMiddle != nil && position == c.importedMiddlePosition() {
 			profile = c.openVPNMiddle.selection.Profile

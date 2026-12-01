@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/sagernet/sing-box/routervpn/mobiletor"
 	"time"
 
 	box "github.com/sagernet/sing-box"
@@ -37,6 +38,13 @@ func routerVPNRunLinuxExternalControlled(parent context.Context, directory, sess
 		physical *mobilemultihop.DesktopExternalPolicy, raw, capture, capturedSession string) (routerVPNExternalOwner, error) {
 		if capturedSession != session || control.bindExternal(ctx, original, physical, source, config, transfer) != nil {
 			return nil, routerVPNExternalFailure
+		}
+		if physical.Metadata().AppTCP {
+			key, err := control.bootstrap.AppGrantKey(ctx)
+			if err != nil {
+				return nil, err
+			}
+			ctx = mobiletor.WithDesktopLinuxAppGrantKey(ctx, key)
 		}
 		graph, err := routervpndesktoppt.WithExternalLinuxPhysicalBaseline(ctx, physical, control.baseline, control.admit)
 		// Once the protocol is bound, even a parser or partial constructor failure

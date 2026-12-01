@@ -155,13 +155,13 @@ func (c *NodeChain) hasPairedStreamInteriorValidated() bool {
 // their independently authenticated private or public proof at each position.
 func (c *NodeChain) ExtendedLocalRolesJSON() string {
 	count := c.ExtendedLocalNodeCount()
-	if count <= NodeChainMaximumNodes {
+	if count == 0 || count <= NodeChainMaximumNodes && c.registered == nil {
 		return ""
 	}
 	roles := make([]string, count)
 	for i := range roles {
 		roles[i] = "private-node"
-		if c.importedSSMemberAt(i) != nil {
+		if _, ok := c.importedPublicIPAt(i); ok {
 			roles[i] = "public-path"
 		}
 	}

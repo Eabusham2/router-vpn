@@ -233,7 +233,7 @@ func (a *app) desktopOwnedNodeCurrentFor(ctx context.Context, launch *desktopNod
 }
 
 func captureDesktopImportedConnectionOwner(ctx context.Context, a *app, selection multihopSelection) (*desktopNodeConnectionOwner, error) {
-	if selection.Entry.NodeKind != "external" || desktopOwnedNodeProtectionPolicy(selection.Control) == "off" {
+	if selection.Entry.NodeKind != "external" {
 		return nil, nil
 	}
 	host, err := a.desktopNodeConnectionHostContext(ctx)

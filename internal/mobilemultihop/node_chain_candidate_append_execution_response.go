@@ -25,6 +25,8 @@ type nodeChainAppendExecutionRun struct {
 	self                *nodeChainAppendExecutionRun
 	runtime             *NodeChainCandidateAppendExecutionRuntime
 	source              candidateResponseSource
+	candidate           *registeredCandidate
+	graph               NodeChainNativeGraphEndpoint
 	request             string
 	ctx                 context.Context
 	cancel              context.CancelFunc
@@ -58,9 +60,21 @@ func (r *NodeChainCandidateAppendExecutionRuntime) openResponseRun(ctx context.C
 			source, found = actual, true
 		}
 	}
+	var graph *registeredCandidate
+	for i := range r.preparation.original.candidates.graphCandidates {
+		c := &r.preparation.original.candidates.graphCandidates[i]
+		if c.proof.Target == target {
+			graph = c
+			break
+		}
+	}
 	packetMode := nodeChainAppendExecutionPacketMode(r.preparation.CandidateMode())
 	var packetDeadline, hysteriaDeadline time.Time
-	if packetMode {
+	if graph != nil {
+		if !found || !graph.graph.Valid() {
+			return nil, errNodeChainAppendExecution
+		}
+	} else if packetMode {
 		var bounded bool
 		packetDeadline, bounded = ctx.Deadline()
 		if !found || !bounded || source.PacketOptions == "" || source.Hysteria2Options != "" ||
@@ -95,7 +109,7 @@ func (r *NodeChainCandidateAppendExecutionRuntime) openResponseRun(ctx context.C
 		return nil, errNodeChainAppendExecution
 	}
 	lifetime, cancel := context.WithCancel(r.lifetime)
-	run := &nodeChainAppendExecutionRun{runtime: r, source: source, request: state.Request, ctx: lifetime, cancel: cancel, ready: make(chan struct{}), gate: make(chan struct{}, 1), packetDeadline: packetDeadline, hysteriaDeadline: hysteriaDeadline}
+	run := &nodeChainAppendExecutionRun{runtime: r, source: source, candidate: graph, request: state.Request, ctx: lifetime, cancel: cancel, ready: make(chan struct{}), gate: make(chan struct{}, 1), packetDeadline: packetDeadline, hysteriaDeadline: hysteriaDeadline}
 	run.self = run
 	r.active = run
 	r.resultRequest, r.winning, r.selection = state.Request, "", ""
@@ -167,7 +181,11 @@ func (s *nodeChainAppendExecutionRun) initialize(ctx context.Context) error {
 		if err != nil || lease == nil {
 			return errors.Join(err, errNodeChainAppendExecution)
 		}
-		remote, err := lease.newCandidate(ctx, s.source, multihoprelay.NodeChainPrefixPrivateResponse, "")
+		purpose, target := multihoprelay.NodeChainPrefixPrivateResponse, ""
+		if s.candidate != nil && s.candidate.expectedIP != "" {
+			purpose, target = multihoprelay.NodeChainPrefixPublicResponse, hopmeasure.CandidatePublicResponseEndpoint
+		}
+		remote, err := lease.newCandidate(ctx, s.source, purpose, target)
 		s.mu.Lock()
 		s.remote = remote
 		s.mu.Unlock()
@@ -177,7 +195,18 @@ func (s *nodeChainAppendExecutionRun) initialize(ctx context.Context) error {
 	} else {
 		tag := s.runtime.preparation.original.proofs[s.runtime.preparation.original.position].Tag
 		dial := s.runtime.local.Dial
-		if s.source.PacketOptions != "" {
+		if s.candidate != nil {
+			graph, err := s.openLocalGraph(ctx, nil)
+			s.mu.Lock()
+			s.graph = graph
+			s.mu.Unlock()
+			if err != nil || graph == nil {
+				return errors.Join(err, errNodeChainAppendExecution)
+			}
+			dial = func(call context.Context, _ string, address string) (net.Conn, error) {
+				return graph.DialContext(call, address)
+			}
+		} else if s.source.PacketOptions != "" {
 			packet, err := s.reserveLocalPacket(ctx, s.ctx, "", s.current)
 			s.mu.Lock()
 			s.packet = packet
@@ -202,7 +231,8 @@ func (s *nodeChainAppendExecutionRun) initialize(ctx context.Context) error {
 			}
 			dial = hysteria.dial
 		}
-		owned, err := newNodeChainExecutionIO(tag, s.source.API, s.source.Token, dial, s.current)
+		api, token := s.ioIdentity()
+		owned, err := newNodeChainExecutionIO(tag, api, token, dial, s.current)
 		s.mu.Lock()
 		s.localIO = owned
 		s.mu.Unlock()
@@ -284,7 +314,11 @@ func (s *nodeChainAppendExecutionRun) Respond(ctx context.Context, complete func
 				return nil, err
 			}
 			var nativeDial func(context.Context, string, string) (net.Conn, error)
-			if packet != nil {
+			if s.graph != nil {
+				nativeDial = func(call context.Context, _ string, address string) (net.Conn, error) {
+					return s.graph.DialContext(call, address)
+				}
+			} else if packet != nil {
 				nativeDial = packet.dial
 			}
 			if hysteria != nil {
@@ -440,6 +474,9 @@ func (s *nodeChainAppendExecutionRun) closeContext(ctx context.Context) error {
 		failure = errors.Join(failure, local.close(ctx))
 	}
 	// No key can be released while an original stream or trial is unjoined.
+	if failure == nil && s.graph != nil {
+		failure = s.graph.Close()
+	}
 	if failure == nil && ctx.Err() == nil && packet != nil {
 		failure = packet.close()
 	}
@@ -469,6 +506,7 @@ func (s *nodeChainAppendExecutionRun) closeContext(ctx context.Context) error {
 // uses the original last prefix reader; Server uses its provisioned worker and
 // purpose-bound raw front streams. Both preserve end-to-end HTTP/TLS timing.
 type nodeChainAppendExecutionTrial struct {
+	graph               NodeChainNativeGraphEndpoint
 	self                *nodeChainAppendExecutionTrial
 	run                 *nodeChainAppendExecutionRun
 	candidate           routechoice.Candidate
@@ -527,6 +565,14 @@ func (t *nodeChainAppendExecutionTrial) initialize(ctx context.Context) error {
 		if e != nil || remote == nil {
 			return errors.Join(e, errNodeChainAppendExecution)
 		}
+	} else if t.candidate.Execution == routechoice.Local && t.run.candidate != nil {
+		graph, err := t.run.openLocalGraph(ctx, t)
+		t.mu.Lock()
+		t.graph = graph
+		t.mu.Unlock()
+		if err != nil || graph == nil {
+			return errors.Join(err, errNodeChainAppendExecution)
+		}
 	} else if t.candidate.Execution == routechoice.Local && t.run.source.PacketOptions != "" {
 		packet, e := t.run.reserveLocalPacket(ctx, t.ctx, t.target, t.current)
 		t.mu.Lock()
@@ -551,7 +597,8 @@ func (t *nodeChainAppendExecutionTrial) initialize(ctx context.Context) error {
 		}
 	}
 	tag := t.run.runtime.preparation.original.proofs[t.run.runtime.preparation.original.position].Tag
-	proof, err := newNodeChainExecutionIO(tag, t.run.source.API, t.run.source.Token, t.dial, t.current)
+	api, token := t.run.ioIdentity()
+	proof, err := newNodeChainExecutionIO(tag, api, token, t.dial, t.current)
 	t.mu.Lock()
 	t.proofIO = proof
 	t.mu.Unlock()
@@ -625,26 +672,26 @@ func (t *nodeChainAppendExecutionTrial) IdentityContext(ctx context.Context) (st
 	return t.id, nil
 }
 func (t *nodeChainAppendExecutionTrial) dial(ctx context.Context, tag, address string) (net.Conn, error) {
+	return t.dialOrdinal(ctx, tag, address, 0)
+}
+func (t *nodeChainAppendExecutionTrial) dialOrdinal(ctx context.Context, tag, address string, ordinal int) (net.Conn, error) {
 	if t.current(ctx) != nil {
 		return nil, errNodeChainAppendExecution
 	}
 	p := t.run.runtime.preparation.original
 	actualTag := p.proofs[p.position].Tag
-	api, err := privateAPI(t.run.source.API)
-	if err != nil || tag != actualTag {
-		return nil, errNodeChainAppendExecution
-	}
 	target, err := url.Parse(t.target)
-	if err != nil {
-		return nil, errNodeChainAppendExecution
+	first := t.run.source.Target.Address
+	if t.run.candidate != nil {
+		first = t.run.candidate.graph.AllowAddress
+	} else {
+		api, e := privateAPI(t.run.source.API)
+		if e != nil {
+			return nil, e
+		}
+		first = api.Host
 	}
-	ordinal := -1
-	if address == api.Host {
-		ordinal = 0
-	} else if address == net.JoinHostPort(target.Hostname(), "443") {
-		ordinal = 1
-	}
-	if ordinal < 0 {
+	if err != nil || tag != actualTag || (ordinal != 0 && ordinal != 1) || ordinal == 0 && address != first || ordinal == 1 && address != net.JoinHostPort(target.Hostname(), "443") {
 		return nil, errNodeChainAppendExecution
 	}
 	t.mu.Lock()
@@ -658,6 +705,9 @@ func (t *nodeChainAppendExecutionTrial) dial(ctx context.Context, tag, address s
 	}
 	if t.candidate.Execution != routechoice.Local || remote != nil {
 		return nil, errNodeChainAppendExecution
+	}
+	if t.graph != nil {
+		return t.graph.DialContext(ctx, address)
 	}
 	source := t.run.source
 	if source.PacketOptions != "" {
@@ -677,7 +727,7 @@ func (t *nodeChainAppendExecutionTrial) dial(ctx context.Context, tag, address s
 	}
 	return dialCandidateStream(ctx, t.run.runtime.local.Dial, wrapCandidateSS2022, actualTag, source.Target.Address, source.Method, source.Password, address)
 }
-func (t *nodeChainAppendExecutionTrial) probe(ctx context.Context, target, token string, accept func([]byte) error) (time.Duration, error) {
+func (t *nodeChainAppendExecutionTrial) probe(ctx context.Context, ordinal int, target, token string, accept func([]byte) error) (time.Duration, error) {
 	if t.current(ctx) != nil {
 		return 0, errNodeChainAppendExecution
 	}
@@ -694,7 +744,7 @@ func (t *nodeChainAppendExecutionTrial) probe(ctx context.Context, target, token
 	}
 	_, err = owned.run(ctx, func(call context.Context, operation *leaseStopIO) ([]byte, error) {
 		data, e := externalProofHTTP(call, func(parent context.Context, tag, address string) (net.Conn, error) {
-			original, dialErr := t.dial(parent, tag, address)
+			original, dialErr := t.dialOrdinal(parent, tag, address, ordinal)
 			var retained net.Conn
 			var keepErr error
 			if original != nil {
@@ -716,7 +766,14 @@ func (t *nodeChainAppendExecutionTrial) probe(ctx context.Context, target, token
 	return interval.Duration()
 }
 func (t *nodeChainAppendExecutionTrial) ProbeLast(ctx context.Context) (time.Duration, error) {
-	return t.probe(ctx, healthURL(t.run.source.API), t.run.source.Token, func(data []byte) error {
+	if c := t.run.candidate; c != nil && c.expectedIP != "" {
+		nonce, err := randomHex(16)
+		if err != nil {
+			return 0, err
+		}
+		return t.probe(ctx, 0, hopmeasure.CandidatePublicResponseEndpoint+"?routervpn_candidate="+nonce, "", func(data []byte) error { return externalTraceAddress(data, c.expectedIP) })
+	}
+	return t.probe(ctx, 0, healthURL(t.run.source.API), t.run.source.Token, func(data []byte) error {
 		var value struct {
 			OK     bool   `json:"ok"`
 			NodeID string `json:"node_id"`
@@ -736,14 +793,14 @@ func (t *nodeChainAppendExecutionTrial) ProbeExternal(ctx context.Context, targe
 	if err != nil {
 		return 0, err
 	}
-	return t.probe(ctx, target+"?routervpn_proof="+nonce, "", func(data []byte) error {
+	return t.probe(ctx, 1, target+"?routervpn_proof="+nonce, "", func(data []byte) error {
 		address, count := "", 0
 		for _, line := range strings.Split(string(data), "\n") {
 			if strings.HasPrefix(line, "ip=") {
 				address, count = strings.TrimSpace(strings.TrimPrefix(line, "ip=")), count+1
 			}
 		}
-		if count != 1 || !externalPublicIP(address) {
+		if count != 1 || !externalPublicIP(address) || t.run.candidate != nil && t.run.candidate.expectedIP != "" && address != t.run.candidate.expectedIP {
 			return errNodeChainAppendExecution
 		}
 		return nil
@@ -783,6 +840,9 @@ func (t *nodeChainAppendExecutionTrial) Close(ctx context.Context) error {
 	}
 	if lease != nil {
 		failure = errors.Join(failure, lease.close(ctx))
+	}
+	if failure == nil && t.graph != nil {
+		failure = t.graph.Close()
 	}
 	if failure == nil && ctx.Err() == nil && packet != nil {
 		failure = packet.close()

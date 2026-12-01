@@ -7,10 +7,9 @@ struct IOSNodeCandidateResponseNode: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode([String: String].self)
         guard Set(value.keys) == ["id", "mode", "kind"],
-              value["kind"] == "router-vpn" || value["kind"] == "external" && value["mode"] == "shadowsocks",
-              let id = value["id"], !id.isEmpty, let mode = value["mode"],
-              ["wg", "awg2-fast", "awg2-strong", "shadowsocks", "hysteria2"].contains(mode) else { throw IOSNodeCandidateOriginalCapture.issue() }
-        self.init(id: id, mode: mode, kind: value["kind"]!)
+              let kind = value["kind"], let id = value["id"], !id.isEmpty, let mode = value["mode"],
+              IOSNodeCandidateAppendSource.supportsNext(kind:kind, mode:mode) else { throw IOSNodeCandidateOriginalCapture.issue() }
+        self.init(id: id, mode: mode, kind: kind)
     }
     var object: [String: String] { ["id": id, "mode": mode, "kind": kind] }
 }
@@ -99,15 +98,10 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
               position == proofs.count - 1, proofs.last == self,
               Set(proofs.map(\.profile_id)).count == proofs.count else { return false }
         let pairedIDs = proofs.map(\.node_id).filter { !$0.isEmpty }
-        let proxyEntry = IOSNodeCandidateAppendSource.proxyEntryMode(proofs[0].mode)
-        guard Set(pairedIDs).count == pairedIDs.count, !proofs[0].node_id.isEmpty,
-              !IOSMultihopNodeSelection.xrayFinalModes.contains(candidate_mode ?? "") || IOSMultihopNodeSelection.xrayPrefix(proofs.map(\.mode)) && pairedIDs.count == proofs.count,
-              proxyEntry ? kind == "router-vpn" && pairedIDs.count == proofs.count : IOSMultihopNodeSelection.supportsNativePrefix(proofs[0].mode) else { return false }
-        return proofs.enumerated().allSatisfy { index, row in
+        guard Set(pairedIDs).count == pairedIDs.count, !proofs[0].node_id.isEmpty else {return false}
+        return proofs.enumerated().allSatisfy { index,row in
             row.position == index && !row.profile_id.isEmpty &&
-                (proxyEntry ? !row.node_id.isEmpty && IOSNodeCandidateAppendSource.supportsNextMode(row.mode) :
-                  IOSMultihopNodeSelection.supportsNativePrefix(row.mode) && !row.node_id.isEmpty ||
-                  index > 0 && (row.mode == "shadowsocks" || row.mode == "hysteria2" && !row.node_id.isEmpty)) &&
+                IOSNodeCandidateAppendSource.supportsNext(kind: row.node_id.isEmpty ? "external" : "router-vpn", mode: row.mode) &&
                 (index == position ? row == self : row.measurement == nil && row.candidate_mode == nil && row.candidate_kind == nil && row.purpose == nil)
         }
     }
@@ -117,9 +111,8 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
             return purpose == "draft-prefix-append" && (candidate_kind == nil || candidate_kind == "external") &&
                 metric == IOSNodeCandidateAppendSource.measurement(kind: kind) &&
                 IOSNodeCandidateAppendSource.supportsNext(kind: kind, mode: candidate_mode ?? "") &&
-                (IOSMultihopNodeSelection.supportsNativePrefix(mode) && !node_id.isEmpty ||
-                  IOSNodeCandidateAppendSource.proxyEntryMode(mode) && !node_id.isEmpty && candidate_kind == nil ||
-                  position > 0 && (mode == "shadowsocks" || mode == "hysteria2" && !node_id.isEmpty)) &&
+                (!node_id.isEmpty || position > 0) &&
+                IOSNodeCandidateAppendSource.supportsNext(kind: node_id.isEmpty ? "external" : "router-vpn", mode: mode) &&
                 (0..<(IOSMultihopNodeSelection.physicalTraversalDepth - 1)).contains(position)
         }
         guard candidate_kind == nil else { return false }

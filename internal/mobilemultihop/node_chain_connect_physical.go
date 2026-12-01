@@ -119,12 +119,16 @@ func (p *nodeChainCONNECTPhysicalProof) validate(config string) error {
 }
 
 func (p *nodeChainCONNECTPhysicalProof) udpOverTCP(tag string, node map[string]any) (bool, error) {
-	if tag != p.finalTag {
+	return capturedSSUDPOverTCP(tag, p.finalTag, p.finalJSON, node)
+}
+
+func capturedSSUDPOverTCP(tag, finalTag, finalJSON string, node map[string]any) (bool, error) {
+	if tag != finalTag {
 		return false, nil
 	}
 	raw, err := json.Marshal(node)
 	uot, ok := node["udp_over_tcp"].(map[string]any)
-	if err != nil || string(raw) != p.finalJSON ||
+	if err != nil || string(raw) != finalJSON ||
 		(node["type"] != "shadowsocks" && node["type"] != "routervpn-aes-xor") ||
 		!ok || len(uot) != 2 || uot["enabled"] != true || uot["version"] != float64(2) {
 		return false, nodeChainCONNECTSourceError

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"router-vpn/internal/multihoprelay"
@@ -104,7 +105,7 @@ func newNodeChainExecutionPolicyFamilyExternalFinal(sourceJSON string, connect *
 		schema = 4
 	}
 	var source NodeChainExecutionSource
-	if exactJSON([]byte(sourceJSON), &source, NodeChainInputLimit) != nil || source.Schema != schema ||
+	if exactJSON([]byte(sourceJSON), &source, NodeChainInputLimit) != nil || (source.Schema != schema && !(schema == 1 && source.Schema == 9 && source.Server.Schema == 9)) ||
 		source.Execution != "server" && source.Execution != "auto" || source.Request.Validate(source.Server) != nil ||
 		source.FirstPort < 1024 || source.LastPort > 65535 || source.LastPort < source.FirstPort || source.LastPort-source.FirstPort > 63 ||
 		source.Request.Port < source.FirstPort || source.Request.Port > source.LastPort {
@@ -147,7 +148,7 @@ func newNodeChainExecutionPolicyFamilyExternalFinal(sourceJSON string, connect *
 		return nil, nodeChainExecutionError
 	}
 	var original NodeChainSource
-	if exactJSON([]byte(source.LocalSource), &original, NodeChainInputLimit) != nil || original.Schema != source.Server.Schema ||
+	if exactJSON([]byte(source.LocalSource), &original, NodeChainInputLimit) != nil || (original.Schema != source.Server.Schema && !(source.Schema == 9 && original.Schema == 1)) ||
 		len(original.IdentitySources) != len(local.nodes) {
 		return nil, nodeChainExecutionError
 	}
@@ -164,116 +165,15 @@ func newNodeChainExecutionPolicyFamilyExternalFinal(sourceJSON string, connect *
 	if err != nil || host.Is4In6() || host.String() != api.Hostname() {
 		return nil, nodeChainExecutionError
 	}
-	packetIndex := 0
-	for index, node := range local.nodes {
-		if node == nil {
-			if public != nil {
-				// matches validated every suffix source and the independent final
-				// transport against the registered descriptor.
-				continue
-			}
-			if multiple == nil && (index != len(local.nodes)-2 || source.Server.Schema != 2 && source.Server.Schema != 3 && source.Server.Schema != 4 && source.Server.Schema != 5) {
-				return nil, nodeChainExecutionError
-			}
-			var middleSource, publicIP string
-			if source.Server.Schema == 6 && multiple != nil && local.importedSSMemberAt(index) != nil {
-				member := local.importedSSMemberAt(index)
-				middleSource, publicIP = member.source, member.selection.ExpectedPublicIP
-			} else if source.Server.Schema == 2 && local.importedMiddle != nil && connect == nil && socks == nil {
-				middleSource, publicIP = local.importedMiddle.source, local.importedMiddle.selection.ExpectedPublicIP
-			} else if source.Server.Schema == 3 && socks != nil && local.socksSource == socks.source {
-				middleSource, publicIP = socks.source.middle.source, socks.source.middle.selection.ExpectedPublicIP
-			} else if source.Server.Schema == 4 && connect != nil && local.connectSource == connect.source {
-				middleSource, publicIP = connect.source.middle.source, connect.source.middle.selection.ExpectedPublicIP
-			} else if source.Server.Schema == 5 && openvpn != nil && local.openVPNMiddle == openvpn.middle {
-				middleSource, publicIP = local.openVPNMiddle.source, local.openVPNMiddle.selection.ExpectedPublicIP
-			} else {
-				return nil, nodeChainExecutionError
-			}
-			member, proof := source.Server.Members[index-1], local.proofs[index]
-			sourceMatches := member.SourceSHA256 == middleSource && member.SourceSHA256 == proof.SourceSHA256
-			if openvpn != nil {
-				sourceMatches = member.OpenVPNPairSHA256 == openvpn.pairSHA && proof.SourceSHA256 == middleSource && member.SourceSHA256 != middleSource
-			}
+	if source.Schema == 9 {
+		if err := registeredExecutionMatches(local, source.Server); err != nil {
+			return nil, err
+		}
+	} else if err := validateLegacyExecutionMembers(source, original, local, public, multiple, connect, socks, openvpn); err != nil {
+		return nil, err
+	}
 
-			if member.Position != index || member.ProfileID != proof.ProfileID || member.NodeID != "" || member.Mode != proof.Mode ||
-				member.StartLayer != proof.StartLayer || member.NodeKind != proof.NodeKind || member.ProofKind != proof.Kind ||
-				!sourceMatches || member.ExpectedPublicIP != publicIP {
-				return nil, nodeChainExecutionError
-			}
-			continue
-		}
-		privateStream := multiple != nil && local.selectedPrivateStream(index) && source.Server.PrivateStreamAt(index)
-		if privateStream {
-			member := source.Server.Members[index-1]
-			if member.SourceSHA256 != node.source {
-				return nil, nodeChainExecutionError
-			}
-			if !privateStreamCompanionUnique(member.StreamIdentitySHA256, local.nodes, original.IdentitySources, -1) {
-				return nil, nodeChainExecutionError
-			}
-		}
-		if index < len(local.nodes)-1 && !privateStream {
-			key, err := node.PacketClientPublicKey()
-			if err != nil || packetIndex >= len(source.Request.LocalPacketPublicKeys) || key != source.Request.LocalPacketPublicKeys[packetIndex] ||
-				source.Request.Schema != 1 && source.Request.LocalPacketPositions[packetIndex] != index {
-				return nil, nodeChainExecutionError
-			}
-			packetIndex++
-		}
-		if index == 0 {
-			closure, err := nodeMultihopPredecessor(node)
-			if err != nil {
-				return nil, nodeChainExecutionError
-			}
-			addresses, ok := closure.final["address"].([]any)
-			matched := false
-			for _, value := range addresses {
-				text, ok := value.(string)
-				prefix, err := netip.ParsePrefix(text)
-				matched = matched || ok && err == nil && prefix.Addr().String() == source.Request.Peer
-			}
-			if !ok || !matched {
-				return nil, nodeChainExecutionError
-			}
-			continue
-		}
-		member := source.Server.Members[index-1]
-		proof := local.proofs[index]
-		if member.Position != index || member.ProfileID != proof.ProfileID || member.NodeID != proof.NodeID ||
-			member.Mode != proof.Mode || member.StartLayer != proof.StartLayer {
-			return nil, nodeChainExecutionError
-		}
-		if index < len(local.nodes)-1 && !privateStream {
-			closure, err := nodeMultihopPredecessor(node)
-			if err != nil {
-				return nil, nodeChainExecutionError
-			}
-			peers, ok := closure.final["peers"].([]any)
-			if !ok || len(peers) != 1 {
-				return nil, nodeChainExecutionError
-			}
-			peer, ok := peers[0].(map[string]any)
-			if !ok || member.ServerPublicKey != predecessorText(peer, "public_key") {
-				return nil, nodeChainExecutionError
-			}
-		}
-	}
-	if packetIndex != len(source.Request.LocalPacketPublicKeys) {
-		return nil, nodeChainExecutionError
-	}
-	if public == nil {
-		last := local.nodes[len(local.nodes)-1]
-		var finalGraph map[string]any
-		if exactJSON([]byte(last.config), &finalGraph, 4<<20) != nil {
-			return nil, nodeChainExecutionError
-		}
-		dnsRaw, err := json.Marshal(finalGraph["dns"])
-		if err != nil || externalDigest(dnsRaw) != source.Server.DNSPolicySHA256 {
-			return nil, nodeChainExecutionError
-		}
-	}
-	if public != nil {
+	if public != nil || source.Schema == 9 {
 		if err := multihoprelay.CheckNodeChainLeaseResponseCapacity(source.Server, source.Request, host.String()); err != nil {
 			return nil, fmt.Errorf("%w: %w", errNodeChainControlCapacity, err)
 		}
@@ -304,6 +204,9 @@ func newNodeChainExecutionPolicyFamilyExternalFinal(sourceJSON string, connect *
 	}
 	p := &NodeChainExecutionPolicy{source: source, sourceJSON: string(raw), local: local, connect: connect, socks: socks, openvpn: openvpn, multiple: multiple, externalFinal: public}
 	domain := "routervpn-node-chain-execution-source-v1"
+	if source.Schema == 9 {
+		domain = "routervpn-registered-graph-execution-source-v1"
+	}
 	if public != nil {
 		domain = "routervpn-node-chain-external-final-execution-source-v1"
 	}
@@ -333,6 +236,119 @@ func newNodeChainExecutionPolicyFamilyExternalFinal(sourceJSON string, connect *
 	}
 	p.rememberPolicySeal()
 	return p, nil
+}
+
+func validateLegacyExecutionMembers(source NodeChainExecutionSource, original NodeChainSource, local *NodeChain, public *nodeChainExternalFinalExecutionBinding, multiple *nodeChainMultipleImportedExecutionBinding, connect *nodeChainCONNECTExecutionBinding, socks *nodeChainSOCKSExecutionBinding, openvpn *nodeChainOpenVPNExecutionBinding) error {
+	packetIndex := 0
+	for index, node := range local.nodes {
+		if node == nil {
+			if public != nil {
+				// matches validated every suffix source and the independent final
+				// transport against the registered descriptor.
+				continue
+			}
+			if multiple == nil && (index != len(local.nodes)-2 || source.Server.Schema != 2 && source.Server.Schema != 3 && source.Server.Schema != 4 && source.Server.Schema != 5) {
+				return nodeChainExecutionError
+			}
+			var middleSource, publicIP string
+			if source.Server.Schema == 6 && multiple != nil && local.importedSSMemberAt(index) != nil {
+				member := local.importedSSMemberAt(index)
+				middleSource, publicIP = member.source, member.selection.ExpectedPublicIP
+			} else if source.Server.Schema == 2 && local.importedMiddle != nil && connect == nil && socks == nil {
+				middleSource, publicIP = local.importedMiddle.source, local.importedMiddle.selection.ExpectedPublicIP
+			} else if source.Server.Schema == 3 && socks != nil && local.socksSource == socks.source {
+				middleSource, publicIP = socks.source.middle.source, socks.source.middle.selection.ExpectedPublicIP
+			} else if source.Server.Schema == 4 && connect != nil && local.connectSource == connect.source {
+				middleSource, publicIP = connect.source.middle.source, connect.source.middle.selection.ExpectedPublicIP
+			} else if source.Server.Schema == 5 && openvpn != nil && local.openVPNMiddle == openvpn.middle {
+				middleSource, publicIP = local.openVPNMiddle.source, local.openVPNMiddle.selection.ExpectedPublicIP
+			} else {
+				return nodeChainExecutionError
+			}
+			member, proof := source.Server.Members[index-1], local.proofs[index]
+			sourceMatches := member.SourceSHA256 == middleSource && member.SourceSHA256 == proof.SourceSHA256
+			if openvpn != nil {
+				sourceMatches = member.OpenVPNPairSHA256 == openvpn.pairSHA && proof.SourceSHA256 == middleSource && member.SourceSHA256 != middleSource
+			}
+
+			if member.Position != index || member.ProfileID != proof.ProfileID || member.NodeID != "" || member.Mode != proof.Mode ||
+				member.StartLayer != proof.StartLayer || member.NodeKind != proof.NodeKind || member.ProofKind != proof.Kind ||
+				!sourceMatches || member.ExpectedPublicIP != publicIP {
+				return nodeChainExecutionError
+			}
+			continue
+		}
+		privateStream := multiple != nil && local.selectedPrivateStream(index) && source.Server.PrivateStreamAt(index)
+		if privateStream {
+			member := source.Server.Members[index-1]
+			if member.SourceSHA256 != node.source {
+				return nodeChainExecutionError
+			}
+			if !privateStreamCompanionUnique(member.StreamIdentitySHA256, local.nodes, original.IdentitySources, -1) {
+				return nodeChainExecutionError
+			}
+		}
+		if index < len(local.nodes)-1 && !privateStream {
+			key, err := node.PacketClientPublicKey()
+			if err != nil || packetIndex >= len(source.Request.LocalPacketPublicKeys) || key != source.Request.LocalPacketPublicKeys[packetIndex] ||
+				source.Request.Schema != 1 && source.Request.LocalPacketPositions[packetIndex] != index {
+				return nodeChainExecutionError
+			}
+			packetIndex++
+		}
+		if index == 0 {
+			closure, err := nodeMultihopPredecessor(node)
+			if err != nil {
+				return nodeChainExecutionError
+			}
+			addresses, ok := closure.final["address"].([]any)
+			matched := false
+			for _, value := range addresses {
+				text, ok := value.(string)
+				prefix, err := netip.ParsePrefix(text)
+				matched = matched || ok && err == nil && prefix.Addr().String() == source.Request.Peer
+			}
+			if !ok || !matched {
+				return nodeChainExecutionError
+			}
+			continue
+		}
+		member := source.Server.Members[index-1]
+		proof := local.proofs[index]
+		if member.Position != index || member.ProfileID != proof.ProfileID || member.NodeID != proof.NodeID ||
+			member.Mode != proof.Mode || member.StartLayer != proof.StartLayer {
+			return nodeChainExecutionError
+		}
+		if index < len(local.nodes)-1 && !privateStream {
+			closure, err := nodeMultihopPredecessor(node)
+			if err != nil {
+				return nodeChainExecutionError
+			}
+			peers, ok := closure.final["peers"].([]any)
+			if !ok || len(peers) != 1 {
+				return nodeChainExecutionError
+			}
+			peer, ok := peers[0].(map[string]any)
+			if !ok || member.ServerPublicKey != predecessorText(peer, "public_key") {
+				return nodeChainExecutionError
+			}
+		}
+	}
+	if packetIndex != len(source.Request.LocalPacketPublicKeys) {
+		return nodeChainExecutionError
+	}
+	if public == nil {
+		last := local.nodes[len(local.nodes)-1]
+		var finalGraph map[string]any
+		if exactJSON([]byte(last.config), &finalGraph, 4<<20) != nil {
+			return nodeChainExecutionError
+		}
+		dnsRaw, err := json.Marshal(finalGraph["dns"])
+		if err != nil || externalDigest(dnsRaw) != source.Server.DNSPolicySHA256 {
+			return nodeChainExecutionError
+		}
+	}
+	return nil
 }
 
 func (p *NodeChainExecutionPolicy) compile() error {
@@ -366,7 +382,7 @@ func (p *NodeChainExecutionPolicy) compile() error {
 		}
 		outbounds = append(outbounds, out)
 		p.serverProofs[position].Tag = tag
-		if p.externalFinal != nil && position == len(p.localProofs)-1 || p.openvpn != nil && position == len(p.localProofs)-2 {
+		if p.source.Schema == 9 || p.externalFinal != nil && position == len(p.localProofs)-1 || p.openvpn != nil && position == len(p.localProofs)-2 {
 			p.serverProofs[position].SourceSHA256 = p.source.Server.Members[index].SourceSHA256
 		}
 	}
@@ -390,7 +406,7 @@ func (p *NodeChainExecutionPolicy) compile() error {
 			selected = row
 		}
 	}
-	if selectedDNSPrimary(dns["servers"].([]any), selected, p.externalFinal.resolverTag()) == nil {
+	if selectedDNSPrimary(dns["servers"].([]any), selected, p.local.executionResolverTag(p.externalFinal)) == nil {
 		return nodeChainExecutionError
 	}
 	raw, err := json.Marshal(graph)
@@ -424,7 +440,23 @@ func (p *NodeChainExecutionPolicy) compile() error {
 		encoded, _ := json.Marshal(branch)
 		var physical []PhysicalEgress
 		var err error
-		if p.socks != nil && p.socks.desktop != nil {
+		if p.source.Schema == 9 {
+			networks := []string{"tcp", "udp"}
+			last := p.localProofs[len(p.localProofs)-1]
+			if final == localFinal && (last.Mode == "http-connect" || last.Mode == "https-connect") {
+				networks = []string{"tcp"}
+			}
+			physical, err = compiledPhysicalEgressWithDesktopProof(string(encoded), networks, nil, entryTag)
+			if err != nil || len(physical) == 0 {
+				return nodeChainExecutionError
+			}
+			for _, root := range physical {
+				if !slices.Contains(expected, root) {
+					return nodeChainExecutionError
+				}
+			}
+			continue
+		} else if p.socks != nil && p.socks.desktop != nil {
 			physical, err = p.socks.desktop.physicalEgress(string(encoded), entryTag)
 		} else if p.connect == nil {
 			physical, err = compiledPhysicalEgressWithDesktopProof(string(encoded), []string{"tcp", "udp"}, nil, entryTag)
@@ -491,7 +523,7 @@ func (p *NodeChainExecutionPolicy) validateCapture() error {
 			return nodeChainExecutionError
 		}
 	} else if p.connect == nil {
-		if p.source.Schema != 1 || p.local.connectSource != nil || p.local.socksSource != nil {
+		if (p.source.Schema != 1 && !(p.source.Schema == 9 && p.source.Server.Schema == 9)) || p.local.connectSource != nil || p.local.socksSource != nil {
 			return nodeChainExecutionError
 		}
 	} else if p.source.Schema != 4 || p.source.Server.Schema != 4 || p.connect.preparation == nil || p.connect.preparation.connect != p.connect || p.connect.preparation.local != p.local || p.connect.preparation.validateCapture() != nil {

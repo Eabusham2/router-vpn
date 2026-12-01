@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -244,7 +245,7 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 		"type": DesktopNodePhysicalType, "tag": DesktopNodePhysicalTag,
 		"session_id": sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	if err := adaptDesktopAppTCP(graph, original.profile, meta); err != nil {
+	if err := adaptDesktopAppRouting(graph, original.profile, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy); err != nil {
 		return nil, err
 	}
 	services, _ := graph["services"].([]any)
@@ -275,7 +276,7 @@ func ValidateDesktopAppChoices(target, mode string, apps []string) error {
 		return nil
 	}
 	if target != "darwin" && target != "windows" && target != "linux" || mode != "exclude" && mode != "include" || len(apps) == 0 || len(apps) > 64 {
-		return errors.New("per-app TCP routing requires a supported desktop and one to 64 applications")
+		return errors.New("per-app routing requires a supported desktop and one to 64 applications")
 	}
 	seen := make(map[string]bool)
 	for _, app := range apps {
@@ -298,7 +299,41 @@ func ValidateDesktopAppChoices(target, mode string, apps []string) error {
 	return nil
 }
 
-func adaptDesktopAppTCP(graph, profile map[string]any, meta DesktopNodeMetadata) error {
+// All nonempty application settings describe the one device TUN. Combining
+// conflicting saved selections would silently change a member's policy.
+func desktopAppProfile(profiles ...map[string]any) (map[string]any, error) {
+	var selected map[string]any
+	for _, profile := range profiles {
+		mode := predecessorText(profile, "split_tunnel_mode")
+		if mode == "" || mode == "off" {
+			continue
+		}
+		if selected != nil && (predecessorText(selected, "split_tunnel_mode") != mode || !reflect.DeepEqual(selected["split_tunnel_apps"], profile["split_tunnel_apps"])) {
+			return nil, errors.New("ordered members have different saved application selections")
+		}
+		selected = profile
+	}
+	return selected, nil
+}
+
+func (c *NodeChain) desktopAppProfiles() []map[string]any {
+	profiles := make([]map[string]any, 0, len(c.nodes))
+	for position, node := range c.nodes {
+		switch {
+		case node != nil:
+			profiles = append(profiles, node.profile)
+		case c.registered != nil && c.registered.imports[position] != nil:
+			profiles = append(profiles, c.registered.imports[position].selected.Profile)
+		case c.importedSSMemberAt(position) != nil:
+			profiles = append(profiles, c.importedSSMemberAt(position).selection.Profile)
+		case c.openVPNMiddle != nil:
+			profiles = append(profiles, c.openVPNMiddle.selection.Profile)
+		}
+	}
+	return profiles
+}
+
+func adaptDesktopAppRouting(graph, profile map[string]any, target, session, source, tun, physical, kill string) error {
 	mode := predecessorText(profile, "split_tunnel_mode")
 	if mode == "" || mode == "off" {
 		return nil
@@ -312,33 +347,44 @@ func adaptDesktopAppTCP(graph, profile map[string]any, meta DesktopNodeMetadata)
 		}
 		apps = append(apps, app)
 		pattern := "^" + regexp.QuoteMeta(app) + "/Contents/"
-		if meta.TargetOS == "linux" {
+		if target == "linux" {
 			pattern = "^" + regexp.QuoteMeta(app) + "$"
 		}
-		if meta.TargetOS == "windows" {
+		if target == "windows" {
 			pattern = "(?i)^" + regexp.QuoteMeta(app) + "$"
 		}
 		patterns = append(patterns, pattern)
 	}
-	if meta.KillSwitchPolicy != "off" || ValidateDesktopAppChoices(meta.TargetOS, mode, apps) != nil {
+	if kill != "off" || ValidateDesktopAppChoices(target, mode, apps) != nil {
 		return desktopNodePolicyError
 	}
-	route := graph["route"].(map[string]any)
-	rules := route["rules"].([]any)
+	route, _ := graph["route"].(map[string]any)
+	final := predecessorText(route, "final")
+	rules, ok := route["rules"].([]any)
+	outbounds, rowsOK := graph["outbounds"].([]any)
+	if !ok || !rowsOK || final == "" || tun == "" || final == DesktopAppTCPTag {
+		return desktopNodePolicyError
+	}
+	for _, row := range outbounds {
+		out, ok := row.(map[string]any)
+		if !ok || out["tag"] == DesktopAppTCPTag || out["type"] == DesktopAppTCPTag {
+			return desktopNodePolicyError
+		}
+	}
 	if mode == "include" {
-		rules = append(rules, map[string]any{"inbound": meta.TUNTag, "network": "tcp", "process_path_regex": patterns, "action": "route", "outbound": meta.FinalTag})
+		rules = append(rules, map[string]any{"inbound": tun, "network": []string{"tcp", "udp"}, "process_path_regex": patterns, "action": "route", "outbound": final})
 		patterns = []string{`^/.+\.app/Contents/`}
-		if meta.TargetOS == "linux" {
+		if target == "linux" {
 			patterns = []string{`^/.+`}
 		}
-		if meta.TargetOS == "windows" {
+		if target == "windows" {
 			patterns = []string{`(?i)^[a-z]:\\.+\.exe$`}
 		}
 	}
-	route["rules"] = append(rules, map[string]any{"inbound": meta.TUNTag, "network": "tcp", "process_path_regex": patterns, "action": "route", "outbound": DesktopAppTCPTag})
-	graph["outbounds"] = append(graph["outbounds"].([]any), map[string]any{
-		"type": DesktopAppTCPTag, "tag": DesktopAppTCPTag, "session_id": meta.SessionID,
-		"source_sha256": meta.SourceSHA256, "tun": meta.TUNTag, "mode": mode, "apps": apps,
+	route["rules"] = append(rules, map[string]any{"inbound": tun, "network": []string{"tcp", "udp"}, "process_path_regex": patterns, "action": "route", "outbound": DesktopAppTCPTag})
+	graph["outbounds"] = append(outbounds, map[string]any{
+		"type": DesktopAppTCPTag, "tag": DesktopAppTCPTag, "session_id": session,
+		"source_sha256": source, "physical": physical, "tun": tun, "final": final, "mode": mode, "apps": apps,
 	})
 	return nil
 }

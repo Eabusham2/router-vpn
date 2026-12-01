@@ -48,7 +48,9 @@ func (p *NodeChainCandidateAppendExecutionPolicy) selectionRequest(c multihoprel
 		return multihoprelay.NodeChainPrefixSelectionRequest{}, errNodeChainAppendExecution
 	}
 	schema := 1
-	if nodeChainAppendProxyMode(p.localMembers[0].Mode) {
+	if p.original.appendSource.graph != nil {
+		schema = 3
+	} else if nodeChainAppendProxyMode(p.localMembers[0].Mode) {
 		if !p.proxyEntryPeerMatches([]string{c.Challenge.Peer}) {
 			return multihoprelay.NodeChainPrefixSelectionRequest{}, errNodeChainAppendExecution
 		}
@@ -71,6 +73,10 @@ func (p *NodeChainCandidateAppendExecutionPolicy) selectionRequest(c multihoprel
 		return q, errNodeChainAppendExecution
 	}
 	for i, original := range p.candidates {
+		if schema == 3 {
+			q.Candidates = append(q.Candidates, registeredSelectionCandidate(p.original.candidates.graphCandidates[i].member))
+			continue
+		}
 		selected := multihoprelay.NodeChainPrefixSelectionCandidate{
 			ProfileID: original.ProfileID, NodeID: original.NodeID, Mode: original.Mode, StartLayer: original.StartLayer, SourceSHA256: original.SourceSHA256,
 		}

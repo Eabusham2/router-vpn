@@ -31,9 +31,13 @@ func (s *registeredGraphScope) admitsProxy(i int, c *externalPredecessor, mode s
 }
 
 func compileRegisteredClosures(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
-	return compileRegisteredPath(nodes, imports, entryHomeDNS, nil)
+	return compileRegisteredPathOwned(nodes, imports, entryHomeDNS, nil, false)
 }
 func compileRegisteredPath(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string, home *NodeChainServerHomeDNS) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
+	return compileRegisteredPathOwned(nodes, imports, entryHomeDNS, home, true)
+}
+
+func compileRegisteredPathOwned(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string, home *NodeChainServerHomeDNS, server bool) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 	fail := func(e error) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 		return "", nil, NodeChainDNSCapture{}, nil, e
 	}
@@ -53,7 +57,10 @@ func compileRegisteredPath(nodes []*NodeProfile, imports []*registeredImportedCa
 			if n.validateNodeDesktopCapture() != nil {
 				return fail(nodeChainError)
 			}
-			if i == 0 && n.enrolledPeer != nil {
+			if n.enrolledAddress != "" && i != 0 {
+				return fail(nodeChainError)
+			}
+			if i == 0 && n.enrolledPeer != nil && n.enrolledAddress == "" && !server {
 				return fail(errors.New("enrolled peer needs its original captured lower resolver"))
 			}
 			closures[i], e = nodeMultihopPredecessor(n)
@@ -180,6 +187,9 @@ func (r *registeredLocalGraph) current(c *NodeChain) bool {
 	return true
 }
 func newRegisteredLocalChain(source NodeChainSource) (*NodeChain, error) {
+	return registeredLocalChain(source, false)
+}
+func registeredLocalChain(source NodeChainSource, operatorPreview bool) (*NodeChain, error) {
 	if source.Execution != "local" || (source.Schema != 1 && source.Schema != 9) || len(source.Nodes) < 2 || len(source.Nodes) > NodeChainExtendedLocalMaximumNodes || len(source.Nodes) != len(source.IdentitySources) || source.IdentitySources[0] == "" {
 		return nil, nodeChainError
 	}
@@ -240,7 +250,7 @@ func newRegisteredLocalChain(source NodeChainSource) (*NodeChain, error) {
 		return nil, nodeChainError
 	}
 	owner.nodes = slices.Clone(c.nodes)
-	c.config, c.proofs, c.dns, c.physical, e = compileRegisteredClosures(c.nodes, owner.imports, "")
+	c.config, c.proofs, c.dns, c.physical, e = compileRegisteredPathOwned(c.nodes, owner.imports, "", nil, operatorPreview)
 	if e != nil {
 		return nil, e
 	}
@@ -279,4 +289,19 @@ func (c *NodeChain) HasRegisteredImports() bool {
 }
 func (c *NodeChain) HasRegisteredPublicFinal() bool {
 	return c != nil && c.registered != nil && len(c.nodes) > 0 && c.registered.imports[len(c.nodes)-1] != nil
+}
+
+func registeredRootCoverage(rows [][]PhysicalEgress, expected []PhysicalEgress) bool {
+	var actual []PhysicalEgress
+	for _, row := range rows {
+		for _, r := range row {
+			if !slices.Contains(expected, r) {
+				return false
+			}
+			if !slices.Contains(actual, r) {
+				actual = append(actual, r)
+			}
+		}
+	}
+	return nodeChainSamePhysical(actual, expected)
 }

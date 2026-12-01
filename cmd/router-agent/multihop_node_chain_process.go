@@ -217,6 +217,9 @@ func (r *relayNodeChainExecRunner) startChainWithSource(ctx context.Context, cap
 	if keyErr != nil {
 		return p, bad
 	}
+	if capture.Source.Schema == 9 {
+		keys = append(keys, capture.Request.LocalPacketPublicKeys...)
+	}
 	p.packetBase, keyErr = r.packetKeys.reserve(p, nil, keys)
 	if keyErr != nil {
 		return p, bad

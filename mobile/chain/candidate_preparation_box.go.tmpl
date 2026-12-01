@@ -490,3 +490,26 @@ func (e *RouterVPNNodeChainCandidatePreparationEngine) DialAppendExecutionContex
 	}
 	return original, errors.Join(dialErr, currentErr, observeErr, ctx.Err())
 }
+
+func (e *RouterVPNNodeChainCandidatePreparationEngine) OpenCandidateGraphContext(ctx context.Context, p *mobilemultihop.NodeChainCandidatePreparation, id string) (mobilemultihop.NodeChainNativeGraphEndpoint, error) {
+	if e == nil || e.prep != p || e.nativeCurrent(ctx) != nil {
+		return nil, errRouterVPNCandidatePreparation
+	}
+	graph, err := p.CandidateNativeGraph(id)
+	if err != nil {
+		return nil, err
+	}
+	lower := e.prefixes[graph.PrefixTag]
+	return e.instance.RouterVPNOpenCandidateGraph(ctx, graph, lower, e.resolvers, e.nativeCurrent)
+}
+
+func (e *RouterVPNNodeChainCandidatePreparationEngine) OpenCandidateGraphCompareContext(ctx context.Context, p *mobilemultihop.NodeChainCandidatePreparation, grant mobilemultihop.NodeChainGraphCompareGrant) (mobilemultihop.NodeChainNativeGraphEndpoint, error) {
+	if e == nil || e.prep != p || e.nativeCurrent(ctx) != nil {
+		return nil, errRouterVPNCandidatePreparation
+	}
+	graph, err := grant.GraphContext(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return e.instance.RouterVPNOpenCandidateGraph(ctx, graph, e.prefixes[graph.PrefixTag], e.resolvers, e.nativeCurrent)
+}

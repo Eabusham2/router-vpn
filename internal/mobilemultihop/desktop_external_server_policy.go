@@ -70,6 +70,11 @@ func newDesktopExternalRouterServerPolicy(original *ExternalPolicy, capture Exte
 		meta.StartupEndpointTag, meta.StartupEndpointType = externalEntryTag, "wireguard"
 		meta.StartupEndpointSHA256 = desktopExternalObjectDigest(inner)
 	}
+	apps, appErr := desktopAppProfile(original.capture.Profile, original.capture.Entry)
+	if appErr != nil {
+		return nil, appErr
+	}
+	meta.AppTCP = apps != nil
 	meta.SourceSHA256 = desktopExternalObjectDigest(struct {
 		Domain string                  `json:"domain"`
 		Policy DesktopExternalMetadata `json:"policy"`
@@ -123,7 +128,7 @@ func newDesktopExternalRouterServerPolicy(original *ExternalPolicy, capture Exte
 		}
 	}
 	graph["outbounds"] = append(rows, map[string]any{"type": DesktopExternalPhysicalType, "tag": DesktopExternalPhysicalTag, "session_id": session, "source_sha256": meta.SourceSHA256})
-	if err := projectDesktopExternalDevicePolicy(graph, original, capture, meta); err != nil {
+	if err := projectDesktopExternalDevicePolicy(graph, original, capture, meta, apps); err != nil {
 		return nil, err
 	}
 	body, err := json.Marshal(graph)

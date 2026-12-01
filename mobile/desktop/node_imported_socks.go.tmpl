@@ -71,7 +71,7 @@ func prepareNodeImportedSOCKS(policy mobilemultihop.DesktopPhysicalPolicy, owner
 // original sealed paired graph and its prepared physical owner.
 func NewImportedSOCKSOutbound(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options ExternalSOCKSOptions) (adapter.Outbound, error) {
 	address, err := netip.ParseAddr(options.Server)
-	if runtime.GOOS != "windows" || ctx == nil || ctx.Err() != nil || tag != "entry-wg" ||
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || ctx == nil || ctx.Err() != nil || tag != "entry-wg" ||
 		!networkSessionID.MatchString(options.SessionID) || !networkSourceID.MatchString(options.SourceSHA256) ||
 		err != nil || address.String() != options.Server || address.Is4In6() || address.Zone() != "" || address.IsUnspecified() || address.IsMulticast() || options.ServerPort == 0 ||
 		options.Version != "5" || options.Network != "" || options.UDPOverTCP != nil ||
@@ -86,11 +86,11 @@ func NewImportedSOCKSOutbound(ctx context.Context, _ adapter.Router, _ log.Conte
 }
 
 func (o *ExternalSOCKSOutbound) prepareImported(policy *mobilemultihop.DesktopImportedPolicy, owner *NodeNetworkOwner, lower *NodePhysicalOutbound) error {
-	if o == nil || policy == nil || owner == nil || lower == nil || runtime.GOOS != "windows" {
+	if o == nil || policy == nil || owner == nil || lower == nil || (runtime.GOOS != "windows" && runtime.GOOS != "linux") {
 		return errors.New("imported SOCKS preparation lost its original native graph")
 	}
 	config, meta, capture, err := policy.ReadValidated()
-	if err != nil || meta.TargetOS != "windows" || meta.EntryMode != "socks5" || meta.EntryTag != o.Tag() || !meta.SOCKSUDPAssociationRequired ||
+	if err != nil || meta.TargetOS != runtime.GOOS || meta.EntryMode != "socks5" || meta.EntryTag != o.Tag() || !meta.SOCKSUDPAssociationRequired ||
 		o.Type() != mobilemultihop.DesktopImportedSOCKSType || o.options.Detour != mobilemultihop.DesktopNodePhysicalTag ||
 		owner.capture.SessionID != o.options.SessionID || owner.capture.SourceSHA256 != o.options.SourceSHA256 || lower.options != owner.capture ||
 		meta.SessionID != o.options.SessionID || meta.SourceSHA256 != o.options.SourceSHA256 {

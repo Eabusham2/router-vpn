@@ -154,10 +154,16 @@ func (n *NodeNetworkOwner) prepareNodePhysicalWindows(policy mobilemultihop.Desk
 
 // The standard Windows process matcher uses only the local address and port.
 // Before a bypass, require the owner of both ends of this active TCP connection.
-func init() { desktopTCPAppPath = windowsTCPAppPath }
+func init() { desktopAppPath = windowsAppPath }
 
-func windowsTCPAppPath(ctx context.Context, source, destination netip.AddrPort) string {
-	pid := windowsTCPOwner(source, destination)
+func windowsAppPath(ctx context.Context, network string, source, destination netip.AddrPort) string {
+	lookup := func() uint32 {
+		if network == "udp" {
+			return windowsUDPOwner(source)
+		}
+		return windowsTCPOwner(source, destination)
+	}
+	pid := lookup()
 	var session uint32
 	if pid == 0 || windows.ProcessIdToSessionId(pid, &session) != nil || session == 0 || ctx.Err() != nil {
 		return ""
@@ -169,7 +175,7 @@ func windowsTCPAppPath(ctx context.Context, source, destination netip.AddrPort) 
 	defer windows.CloseHandle(p)
 	size := uint32(32768)
 	image := make([]uint16, size)
-	if windows.QueryFullProcessImageName(p, 0, &image[0], &size) != nil || ctx.Err() != nil || windowsTCPOwner(source, destination) != pid {
+	if windows.QueryFullProcessImageName(p, 0, &image[0], &size) != nil || ctx.Err() != nil || lookup() != pid {
 		return ""
 	}
 	return windows.UTF16ToString(image[:size])
@@ -211,6 +217,44 @@ func windowsTCPOwner(source, destination netip.AddrPort) uint32 {
 			if !match(local, remote, r.DwState, r.DwOwningPid) {
 				return 0
 			}
+		}
+	}
+	return pid
+}
+
+// UDP ownership tables have no remote endpoint. Overlapping binds from
+// different processes cannot establish which application sent this flow.
+func windowsUDPOwner(source netip.AddrPort) uint32 {
+	var pid uint32
+	match := func(addr netip.Addr, port, owner uint32) bool {
+		addr = addr.Unmap()
+		if winiphlpapi.DwordToPort(port) != source.Port() || addr != source.Addr() && !addr.IsUnspecified() {
+			return true
+		}
+		if owner == 0 || pid != 0 && owner != pid {
+			return false
+		}
+		pid = owner
+		return true
+	}
+	if source.Addr().Is4() {
+		rows, err := winiphlpapi.GetExtendedUdpTable()
+		if err != nil {
+			return 0
+		}
+		for _, row := range rows {
+			if !match(winiphlpapi.DwordToAddr(row.DwLocalAddr), row.DwLocalPort, row.DwOwningPid) {
+				return 0
+			}
+		}
+	}
+	rows, err := winiphlpapi.GetExtendedUdp6Table()
+	if err != nil {
+		return 0
+	}
+	for _, row := range rows {
+		if !match(netip.AddrFrom16(row.UcLocalAddr), row.DwLocalPort, row.DwOwningPid) {
+			return 0
 		}
 	}
 	return pid

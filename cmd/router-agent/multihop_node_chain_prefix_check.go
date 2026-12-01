@@ -138,6 +138,9 @@ func (relayPrefixSelectionCheckRunner) StartPrefix(context.Context, multihoprela
 func (relayPrefixSelectionCheckRunner) StartSelectedPrefix(context.Context, multihoprelay.NodeChainPrefixCapture, multihoprelay.NodeChainPrefixSelectionSource) (multihoprelay.NodeChainPrefixProcess, error) {
 	return nil, errors.New("configuration verification never starts a relay")
 }
+func (relayPrefixSelectionCheckRunner) StartSelectedGraph(context.Context, multihoprelay.NodeChainCapture, multihoprelay.NodeChainGraphSelectionSource) (multihoprelay.NodeChainProcess, error) {
+	return nil, errors.New("configuration verification never starts a relay")
+}
 func newRelayPrefixSelectionRegistryCheckRunner(registry multihoprelay.Config, entry cfg, paths relayRegistryCheckPaths) (multihoprelay.Runner, *relayPrefixCatalogOwner, error) {
 	if registry.NodeChainPrefixCatalog == nil {
 		return relayCheckOnlyRunner{}, nil, nil

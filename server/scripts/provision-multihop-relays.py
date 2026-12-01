@@ -717,6 +717,8 @@ def compile_node_chain_source(raw, node):
 
 def node_chain_source_fields(schema):
     fields = {'schema', 'entry_id', 'entry_node_id', 'entry_mode', 'nodes'}
+    if schema == 9:
+        return fields | {'identity_sources', 'graph', 'entry_home_dns', 'entry_block_ipv6', 'entry_blocked_cidrs'}
     if schema == 8:
         return fields | {'external_final', 'dns_policy', 'entry_block_ipv6', 'entry_blocked_cidrs'}
     fields.add('identity_sources')
@@ -727,7 +729,7 @@ def node_chain_source_fields(schema):
 
 def node_chain_member_limit(schema):
     # The client entry is separate from the operator-owned suffix.
-    return 95 if schema in (6, 8) else 7
+    return 95 if schema in (6, 8, 9) else 7
 
 
 def compiled_node_chain_source(raw, node, original=None):
@@ -743,6 +745,8 @@ def compiled_node_chain_source(raw, node, original=None):
         descriptor_fields = {'schema', 'entry_id', 'entry_node_id', 'entry_mode', 'source_sha256', 'dns_policy_sha256', 'members'}
         if isinstance(reference, dict) and reference.get('schema') == 8:
             descriptor_fields.add('external_final')
+        if isinstance(reference, dict) and reference.get('schema') == 9:
+            descriptor_fields.add('graph')
         if not isinstance(reference, dict) or set(reference) != descriptor_fields or not isinstance(canonical, str):
             raise bad
         body = canonical.encode('utf-8')
@@ -751,7 +755,7 @@ def compiled_node_chain_source(raw, node, original=None):
         captured = decode(body)
         if (not isinstance(captured, dict) or set(captured) != node_chain_source_fields(captured.get('schema')) or
                 original is not None and captured != original or
-                type(captured.get('schema')) is not int or captured['schema'] not in (1, 2, 3, 4, 5, 6, 8)):
+                type(captured.get('schema')) is not int or captured['schema'] not in (1, 2, 3, 4, 5, 6, 8, 9)):
             raise bad
         if any(reference.get(key) != captured.get(key) for key in ('schema', 'entry_id', 'entry_node_id', 'entry_mode')) or captured['entry_node_id'] != node:
             raise bad
@@ -764,6 +768,25 @@ def compiled_node_chain_source(raw, node, original=None):
             raise bad
         member_fields = {'position', 'profile_id', 'node_id', 'mode', 'start_layer'}
         optional_fields = {'client_public_key', 'server_public_key', 'node_kind', 'proof_kind', 'source_sha256', 'expected_public_ip', 'openvpn_pair_sha256'}
+        if captured['schema'] == 9:
+            graph = captured['graph']
+            if (not isinstance(graph, dict) or set(graph) != {'entry', 'entry_peer_addresses', 'pairs'} or
+                    graph != reference['graph'] or not isinstance(graph['pairs'], list) or len(graph['pairs']) != len(members) or
+                    not isinstance(graph['entry'], dict) or graph['entry'].get('node_id') != node or
+                    not isinstance(captured['identity_sources'], list) or len(captured['identity_sources']) != len(members) or
+                    any(not isinstance(v, str) for v in captured['identity_sources']) or
+                    any(not isinstance(v, str) or not v for v in captured['nodes']) or
+                    not isinstance(captured['entry_home_dns'], str) or type(captured['entry_block_ipv6']) is not bool or
+                    not isinstance(captured['entry_blocked_cidrs'], list)):
+                raise bad
+            for member, pair in zip(members, graph['pairs']):
+                if (not isinstance(pair, dict) or set(pair) != {'local', 'server'} or
+                        not isinstance(pair['server'], dict) or not isinstance(member, dict) or
+                        any(member.get(key, '') != pair['server'].get(key, '') for key in
+                            ('position', 'profile_id', 'node_id', 'mode', 'start_layer', 'source_sha256',
+                             'client_public_key', 'server_public_key', 'expected_public_ip', 'openvpn_pair_sha256')) or
+                        member.get('stream_identity_sha256', '') != pair['server'].get('companion_sha256', '')):
+                    raise bad
         if captured['schema'] == 8:
             binding = reference['external_final']
             if (len(members) < 2 or not isinstance(binding, dict) or binding != captured['external_final'] or
@@ -777,7 +800,7 @@ def compiled_node_chain_source(raw, node, original=None):
                 raise bad
             member_fields |= {'node_kind', 'proof_kind', 'source_sha256', 'expected_public_ip'}
             optional_fields = set()
-        if captured['schema'] == 6:
+        if captured['schema'] in (6, 9):
             optional_fields.add('stream_identity_sha256')
         for position, member in enumerate(members, 1):
             if (not isinstance(member, dict) or not member_fields <= set(member) or set(member) - member_fields - optional_fields or
@@ -842,9 +865,12 @@ PREFIX_SOURCE_FIELDS = {'kind', 'schema', 'local_prefix', 'entry_peer_addresses'
 def node_chain_prefix_source_fields(source):
     """Only the native compiler can validate the selected source family."""
     if (not isinstance(source, dict) or type(source.get('schema')) is not int or
-            source['schema'] not in (1, 2, 3, 4, 5, 6, 7)):
+            source['schema'] not in (1, 2, 3, 4, 5, 6, 7, 8)):
         raise ValueError('private prefix source failed shared policy compilation')
     fields = set(PREFIX_SOURCE_FIELDS)
+    if source['schema'] == 8:
+        return fields | {'graph_candidate_pairs'} | (set(source) & {
+            'entry_home_dns', 'entry_home_dns_addresses', 'entry_block_ipv6', 'entry_blocked_cidrs'})
     if source['schema'] == 3 or source['schema'] in (4, 6, 7) and 'packet_candidate_pairs' in source:
         fields.add('packet_candidate_pairs')
     if source['schema'] in (5, 6, 7) and 'hysteria_candidate_pairs' in source:
@@ -1012,6 +1038,8 @@ def compiled_node_chain_prefix_source(raw, node, original=None):
     if not isinstance(compiled, dict) or set(compiled) != {'source_json', 'reference'}:
         raise bad
     canonical, reference = compiled['source_json'], compiled['reference']
+    if isinstance(reference, dict) and reference.get('schema') == 8:
+        return compiled_registered_node_chain_prefix(canonical, reference, node, original)
     if isinstance(reference, dict) and reference.get('schema') in (3, 4, 5, 6, 7):
         return compiled_extended_node_chain_prefix_source(canonical, reference, node, original)
     descriptor_fields = {'schema', 'purpose', 'source_sha256', 'entry_node_id', 'entry_peer_addresses', 'local_prefix', 'members', 'candidates'}
@@ -1091,6 +1119,77 @@ def compiled_node_chain_prefix_source(raw, node, original=None):
     return reference, body
 
 
+def compiled_registered_node_chain_prefix(canonical, reference, node, original):
+    """Retain the shared graph compiler's source and complete public mapping."""
+    bad = ValueError('private registered prefix failed shared policy compilation')
+    fields = {'schema', 'purpose', 'source_sha256', 'entry_node_id', 'entry_peer_addresses',
+              'local_prefix', 'members', 'candidates', 'graph_candidate_pairs'}
+    if not isinstance(canonical, str) or set(reference) != fields:
+        raise bad
+    body = canonical.encode('utf-8')
+    if not body or len(body) > MAX_NODE_CHAIN_SOURCE_BYTES:
+        raise bad
+    source = decode(body)
+    if (not isinstance(source, dict) or source.get('schema') != 8 or set(source) != node_chain_prefix_source_fields(source) or
+            source.get('kind') != 'routervpn-server-node-chain-prefix-source' or original is not None and source != original or
+            reference.get('purpose') != PREFIX_PURPOSE or reference.get('entry_node_id') != node or
+            reference.get('source_sha256') != hashlib.sha256(b'routervpn-server-node-chain-prefix-source-v8\x00' + body).hexdigest()):
+        raise bad
+    for name in ('local_prefix', 'entry_peer_addresses', 'graph_candidate_pairs'):
+        if not isinstance(source[name], list) or source[name] != reference[name]:
+            raise bad
+    members, candidates = reference['members'], reference['candidates']
+    if (not 1 <= len(source['local_prefix']) <= 95 or not isinstance(source['local_prefix'][0], dict) or
+            source['local_prefix'][0].get('node_id') != node or not 1 <= len(source['entry_peer_addresses']) <= 64 or
+            not isinstance(members, list) or len(members) != len(source['local_prefix']) - 1 or
+            not isinstance(candidates, list) or not 1 <= len(candidates) <= 50 or
+            len(source['graph_candidate_pairs']) != len(candidates)):
+        raise bad
+    for name, count in (('nodes', len(members)), ('identity_sources', len(members)),
+                        ('candidates', len(candidates)), ('candidate_identity_sources', len(candidates))):
+        if (not isinstance(source[name], list) or len(source[name]) != count or
+                any(not isinstance(v, str) or not v and 'identity_sources' not in name for v in source[name])):
+            raise bad
+    for row, pair in zip(candidates, source['graph_candidate_pairs']):
+        if (not isinstance(row, dict) or not isinstance(pair, dict) or set(pair) != {'local', 'server'} or
+                not isinstance(pair['local'], dict) or any(row.get(k) != pair['local'].get(k) for k in
+                    ('profile_id', 'node_id', 'mode', 'start_layer', 'source_sha256'))):
+            raise bad
+    return reference, body
+
+
+def registered_plan_pair(value, selection, capture):
+    """Resolve only owned private files; the native compiler validates each pair."""
+    bad = ValueError('registered graph member lost its original private pair')
+    if not isinstance(value, dict):
+        raise bad
+
+    def imported(ref):
+        if not isinstance(ref, dict) or set(ref) != {'capture_file'}:
+            raise bad
+        result = decode(capture(ref['capture_file'], MAX_NODE_CHAIN_SOURCE_BYTES))
+        if (not isinstance(result, dict) or set(result) != {'config', 'capture'} or
+                any(not isinstance(v, str) or not v for v in result.values())):
+            raise bad
+        return result
+
+    if set(value) == {'paired', 'server_peer'}:
+        return dict(paired=selection(value['paired']), server_peer=selection(value['server_peer'], peer=True))
+    if set(value) in ({'imported'}, {'imported', 'server_peer'}):
+        result = {'imported': imported(value['imported'])}
+        if 'server_peer' in value:
+            result['server_peer'] = imported(value['server_peer'])
+        return result
+    if set(value) == {'openvpn'}:
+        pair = value['openvpn']
+        if not isinstance(pair, dict) or set(pair) != {'local_capture_file', 'server_capture_file', 'pairing_file'}:
+            raise bad
+        result = {role: imported({'capture_file': pair[role + '_capture_file']}) for role in ('local', 'server')}
+        result['pairing'] = decode(capture(pair['pairing_file'], MAX_NODE_CHAIN_SOURCE_BYTES))
+        return {'openvpn': result}
+    raise bad
+
+
 def compile_node_chain_prefix_source(raw, node):
     bad = ValueError('private prefix source failed shared policy compilation')
     try:
@@ -1116,7 +1215,7 @@ def compile_node_chain_prefix_plan(path, node):
         original = private_snapshot(path, 64 << 10)
         plan = decode(original[1])
         if (not isinstance(plan, dict) or set(plan) != {'schema', 'purpose', 'entry_node_id', 'entry', 'members', 'candidates'} or
-                type(plan['schema']) is not int or plan['schema'] not in (1, 2, 3, 4, 5, 6, 7) or plan['purpose'] != PREFIX_PURPOSE or plan['entry_node_id'] != node or
+                type(plan['schema']) is not int or plan['schema'] not in (1, 2, 3, 4, 5, 6, 7, 8) or plan['purpose'] != PREFIX_PURPOSE or plan['entry_node_id'] != node or
                 not isinstance(plan['members'], list) or len(plan['members']) > 94 or
                 not isinstance(plan['candidates'], list) or not 1 <= len(plan['candidates']) <= 50):
             raise bad
@@ -1153,12 +1252,17 @@ def compile_node_chain_prefix_plan(path, node):
 
         resolved = dict(schema=plan['schema'], purpose=PREFIX_PURPOSE, entry_node_id=node, entry=selection(plan['entry']), members=[], candidates=[])
         for member in plan['members']:
+            if plan['schema'] == 8:
+                resolved['members'].append(registered_plan_pair(member, selection, capture))
+                continue
             if not isinstance(member, dict) or set(member) != {'paired', 'server_peer'}:
                 raise bad
             resolved['members'].append(dict(paired=selection(member['paired']), server_peer=selection(member['server_peer'], True)))
         paired_candidates = plan['schema'] == 3 or (plan['schema'] in (4, 5, 6, 7) and
                             isinstance(plan['candidates'][0], dict) and set(plan['candidates'][0]) == {'paired', 'server_peer'})
-        if paired_candidates:
+        if plan['schema'] == 8:
+            resolved['candidates'] = [registered_plan_pair(value, selection, capture) for value in plan['candidates']]
+        elif paired_candidates:
             for value in plan['candidates']:
                 if not isinstance(value, dict) or set(value) != {'paired', 'server_peer'}:
                     raise bad
@@ -1187,7 +1291,7 @@ def compile_node_chain_plan(path, node):
         plan_snapshot = private_snapshot(path, 64 << 10)
         plan = decode(plan_snapshot[1])
         if (not isinstance(plan, dict) or set(plan) != {'schema', 'entry', 'members'} or
-                type(plan['schema']) is not int or plan['schema'] not in (1, 3, 4, 5, 6, 8) or
+                type(plan['schema']) is not int or plan['schema'] not in (1, 3, 4, 5, 6, 8, 9) or
                 not isinstance(plan['members'], list) or not 1 <= len(plan['members']) <= node_chain_member_limit(plan['schema'])):
             raise bad
         if plan['schema'] in (3, 4, 5, 6, 8) and len(plan['members']) < 2:
@@ -1226,6 +1330,9 @@ def compile_node_chain_plan(path, node):
 
         resolved = dict(schema=plan['schema'], entry_node_id=node, entry=selection(plan['entry']), members=[])
         for position, member in enumerate(plan['members'], 1):
+            if plan['schema'] == 9:
+                resolved['members'].append(registered_plan_pair(member, selection, capture))
+                continue
             if not isinstance(member, dict):
                 raise bad
             if plan['schema'] == 8:
@@ -1445,12 +1552,12 @@ def compiled_node_chain_prefix_catalog(raw, node, original=None):
         raise bad
     source = decode(body)
     if (not isinstance(source, dict) or set(source) != PREFIX_CATALOG_FIELDS or
-            type(source['schema']) is not int or source['schema'] not in (1, 2) or source['kind'] != PREFIX_CATALOG_KIND or
+            type(source['schema']) is not int or source['schema'] not in (1, 2, 3) or source['kind'] != PREFIX_CATALOG_KIND or
             not isinstance(source['entry'], dict) or not isinstance(source['pairs'], list) or
             not 1 <= len(source['pairs']) <= 144 or original is not None and source != original or
             type(reference['schema']) is not int or reference['schema'] != 1 or reference['entry_node_id'] != node):
         raise bad
-    for pair in source['pairs']:
+    for pair in source['pairs'] if source['schema'] != 3 else []:
         if (not isinstance(pair, dict) or set(pair) != {'paired', 'server_peer'} or
                 not isinstance(pair['paired'], dict) or not isinstance(pair['server_peer'], dict) or
                 set(pair['server_peer']) != {'bundle', 'profile_id'}):
@@ -1488,7 +1595,7 @@ def compile_node_chain_prefix_catalog_plan(path, node):
         original = private_snapshot(path, 64 << 10)
         plan = decode(original[1])
         if (not isinstance(plan, dict) or set(plan) != PREFIX_CATALOG_FIELDS or
-                type(plan['schema']) is not int or plan['schema'] not in (1, 2) or plan['kind'] != PREFIX_CATALOG_KIND or
+                type(plan['schema']) is not int or plan['schema'] not in (1, 2, 3) or plan['kind'] != PREFIX_CATALOG_KIND or
                 not isinstance(plan['pairs'], list) or not 1 <= len(plan['pairs']) <= 144):
             raise bad
         snapshots = {original[0]: original}
@@ -1524,6 +1631,9 @@ def compile_node_chain_prefix_catalog_plan(path, node):
 
         resolved = dict(schema=plan['schema'], kind=PREFIX_CATALOG_KIND, entry=selection(plan['entry']), pairs=[])
         for pair in plan['pairs']:
+            if plan['schema'] == 3:
+                resolved['pairs'].append(registered_plan_pair(pair, selection, capture))
+                continue
             if not isinstance(pair, dict) or set(pair) != {'paired', 'server_peer'}:
                 raise bad
             resolved['pairs'].append(dict(paired=selection(pair['paired']), server_peer=selection(pair['server_peer'], True)))

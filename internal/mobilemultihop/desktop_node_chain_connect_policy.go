@@ -152,6 +152,11 @@ func deriveDesktopNodeChainCONNECTPolicy(original *NodeChainCONNECTSource, input
 		physical = append(physical, found)
 		meta.Roots = append(meta.Roots, DesktopNodeRootMetadata{Family: root.Family, Tag: root.Tag, Type: root.Type, OriginalSHA256: root.ConfigSHA256})
 	}
+	apps, appErr := desktopAppProfile(append(original.pair.desktopAppProfiles(), original.middle.selection.Profile)...)
+	if appErr != nil {
+		return bad()
+	}
+	meta.AppTCP = apps != nil
 	meta.SourceSHA256 = desktopExternalObjectDigest(struct {
 		Domain string                          `json:"domain"`
 		Policy DesktopNodeChainCONNECTMetadata `json:"policy"`
@@ -170,10 +175,14 @@ func deriveDesktopNodeChainCONNECTPolicy(original *NodeChainCONNECTSource, input
 		"type": DesktopNodePhysicalType, "tag": DesktopNodePhysicalTag,
 		"session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	graph["services"] = []any{map[string]any{
+	services, _ := graph["services"].([]any)
+	graph["services"] = append(services, map[string]any{
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
 		"session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
-	}}
+	})
+	if adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
+		return bad()
+	}
 	raw, err := json.Marshal(graph)
 	if err != nil || len(raw) > 4<<20 {
 		return bad()
@@ -183,6 +192,12 @@ func deriveDesktopNodeChainCONNECTPolicy(original *NodeChainCONNECTSource, input
 		TargetOS: inputs.targetOS, RestoredMTU: inputs.restoredMTU, DeviceRevision: inputs.deviceRevision, DeviceFixedMTU: inputs.deviceFixed,
 		Kind: nodeChainDesktopPhysicalKind, SessionID: inputs.sessionID,
 		PhysicalSourceSHA256: meta.SourceSHA256, BaseConfigSHA256: externalDigest([]byte(projectedConfig)),
+	}
+	if meta.AppTCP {
+		projection.AppRoutingSHA256, err = desktopAppProjection(graph, false)
+		if err != nil {
+			return bad()
+		}
 	}
 	mtu, err := nodeChainProjectedMTUPlan(string(raw), originalMeta.Proofs, projection)
 	if err != nil {
@@ -376,7 +391,7 @@ func (p *DesktopNodeChainCONNECTPolicy) PhysicalReadValidated() (string, Desktop
 		Kind: "node-chain-connect", SessionID: meta.SessionID, TargetOS: meta.TargetOS,
 		SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256,
 		ProfileID: meta.ProfileID, NodeID: meta.NodeID, Mode: meta.Mode, StartLayer: meta.StartLayer,
-		KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision,
+		KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, AppTCP: meta.AppTCP, RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision,
 	}, capture, nil
 }
 

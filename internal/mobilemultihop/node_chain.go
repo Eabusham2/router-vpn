@@ -357,7 +357,7 @@ func newLegacyNodeChain(sourceJSON string) (*NodeChain, error) {
 }
 
 func (c *NodeChain) refreshMetadata() error {
-	plan, err := nodeChainProjectedMTUPlan(c.config, c.proofs, c.projection)
+	plan, err := c.configuredMTUPlan()
 	if err != nil {
 		return err
 	}

@@ -28,6 +28,7 @@ func (c *Controller) importedPhysicalEgress(desktop *externalDesktopRecorder) ([
 	}
 	kept := make([]any, 0, len(rows))
 	found := false
+	var final map[string]any
 	for _, raw := range rows {
 		node, ok := raw.(map[string]any)
 		if !ok {
@@ -43,6 +44,7 @@ func (c *Controller) importedPhysicalEgress(desktop *externalDesktopRecorder) ([
 		}
 		if node["tag"] == LocalTag {
 			node["tag"] = "proxy"
+			final = node
 		}
 		kept = append(kept, node)
 	}
@@ -70,5 +72,32 @@ func (c *Controller) importedPhysicalEgress(desktop *externalDesktopRecorder) ([
 	}
 	dormantNaiveDNS := c.meta.ExitMode == "naive-h2" && c.meta.TransportCapability == "naive-h2-stream" &&
 		(c.meta.ExitStartLayer == "" || c.meta.ExitStartLayer == "off" || c.meta.ExitStartLayer == "aes-256-gcm" || c.meta.ExitStartLayer == "aes-256-gcm+xor-whitening")
-	return compiledPhysicalEgressWithCapturedNaive(string(encoded), networks, desktop, c.meta.EntryTag, dormantNaiveDNS)
+	var proof nodeChainCapturedTransportProof
+	if c.meta.TransportCapability == "uot-v2" {
+		body, err := json.Marshal(final)
+		if err != nil || final == nil {
+			return nil, nodePhysicalEgressError
+		}
+		proof = &importedSSPhysicalProof{owner: c, config: string(encoded), final: string(body)}
+	}
+	return compiledPhysicalEgressWithCapturedTransports(string(encoded), networks, desktop, c.meta.EntryTag, dormantNaiveDNS, proof)
+}
+
+// Ordinary CONNECT owns its original authenticated SS service asset and the
+// exact projected outbound. Inline UoT options alone cannot change egress.
+type importedSSPhysicalProof struct {
+	owner         *Controller
+	config, final string
+}
+
+func (p *importedSSPhysicalProof) validate(config string) error {
+	c := p.owner
+	if config != p.config || c == nil || c.validateImportedDesktopCapture() != nil || c.meta.EntryMode != "http-connect" && c.meta.EntryMode != "https-connect" || c.meta.ExitMode != "shadowsocks" || c.meta.TransportCapability != "uot-v2" {
+		return nodePhysicalEgressError
+	}
+	return ValidateCapturedSSService(c.imported.inputs.ExitFiles, c.meta.ExitNodeID)
+}
+
+func (p *importedSSPhysicalProof) udpOverTCP(tag string, row map[string]any) (bool, error) {
+	return capturedSSUDPOverTCP(tag, "proxy", p.final, row)
 }

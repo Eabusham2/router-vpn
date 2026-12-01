@@ -12,6 +12,7 @@ type registeredServerPrefixGraph struct {
 	imports          []*registeredImportedCapture
 	candidateImports []*registeredImportedCapture
 	physical         []PhysicalEgress
+	home             *NodeChainServerHomeDNS
 	complete         *NodeChainServerPolicy
 }
 
@@ -138,7 +139,7 @@ func newRegisteredServerPrefix(source NodeChainServerPrefixSource) (*NodeChainSe
 		if err != nil {
 			return nil, err
 		}
-		p.config, p.configSHA, g.physical = w.config, externalDigest([]byte(w.config)), slices.Clone(w.physical)
+		p.config, p.configSHA, g.physical, g.home = w.config, externalDigest([]byte(w.config)), slices.Clone(w.physical), w.home
 		p.proofs, err = registeredServerProofs(p.nodes, g.imports, w.proofs)
 		if err != nil {
 			return nil, err
@@ -150,6 +151,9 @@ func newRegisteredServerPrefix(source NodeChainServerPrefixSource) (*NodeChainSe
 		home, err := registeredSelectedHome(g.candidateImports[0], source.EntryHomeDNSAddresses)
 		if err != nil {
 			return nil, err
+		}
+		if home == "" {
+			home = source.EntryHomeDNS
 		}
 		s := nodeChainRegisteredServerSource{Schema: 9, EntryID: source.LocalPrefix[0].ProfileID, EntryNodeID: source.LocalPrefix[0].NodeID, EntryMode: source.LocalPrefix[0].Mode,
 			Graph: multihoprelay.NodeChainRegisteredGraph{Entry: source.LocalPrefix[0], EntryPeerAddresses: slices.Clone(source.EntryPeerAddresses)},
@@ -199,4 +203,24 @@ func (p *NodeChainServerPrefixPolicy) RegisteredCompletePolicy() (*NodeChainServ
 		return nil, errNodeChainAppendExecution
 	}
 	return p.registered.complete, nil
+}
+
+func (p *NodeChainServerPrefixPolicy) GraphCandidateRuntimeKeys(c multihoprelay.NodeChainPrefixCandidateCapture) ([]string, string, error) {
+	if p == nil || p.registered == nil || p.BindCapture(c.Lease) != nil || c.Validate() != nil {
+		return nil, "", errNodeChainAppendExecution
+	}
+	pair, err := c.GraphPair()
+	if err != nil {
+		return nil, "", err
+	}
+	found := slices.Contains(p.descriptor.GraphCandidatePairs, pair)
+	if !found {
+		return nil, "", errNodeChainAppendExecution
+	}
+	digest, err := pair.Digest()
+	keys := []string{}
+	if pair.Server.ClientPublicKey != "" {
+		keys = append(keys, pair.Server.ClientPublicKey, pair.Server.ServerPublicKey, pair.Local.ClientPublicKey)
+	}
+	return keys, digest, err
 }

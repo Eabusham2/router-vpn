@@ -37,7 +37,7 @@ func (e *RouterVPNNodeChainExecutionEngine) dialImportedPublicContext(ctx contex
 			return nil, errRouterVPNExecutionOwner
 		}
 		ipv6 = allowIPv6
-	} else if e.prep.RequiresMultipleImportedExecutionObserver() {
+	} else if e.prep.RequiresMultipleImportedExecutionObserver() || e.prep.RequiresRegisteredImportedObservation() {
 		members, allowIPv6, err := state.projection.ImportedPublicMeasurementCaptures(execution)
 		if err != nil || !slices.ContainsFunc(members, func(member mobilemultihop.NodeChainPublicMeasurementCapture) bool { return member.Tag == tag }) {
 			return nil, errRouterVPNExecutionOwner

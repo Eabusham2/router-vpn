@@ -234,6 +234,9 @@ func (p *NodeChainExecutionPolicy) importedPublicAt(position int) bool {
 	if p == nil || p.local == nil || position < 0 || position >= len(p.local.nodes) {
 		return false
 	}
+	if p.source.Schema == 9 {
+		return p.local.registered != nil && p.local.registered.imports[position] != nil
+	}
 	if p.externalFinal != nil {
 		return position > 0 && p.source.Schema == 8 && p.source.Server.Schema == 8 && p.externalFinal.local == p.local && p.local.importedNodes.members[position] != nil
 	}
@@ -246,6 +249,9 @@ func (p *NodeChainExecutionPolicy) importedPublicAt(position int) bool {
 func (p *NodeChainExecutionPolicy) importedExpectedPublicIPAt(position int) string {
 	if !p.importedPublicAt(position) {
 		return ""
+	}
+	if p.source.Schema == 9 {
+		return p.local.registered.imports[position].selected.ExpectedPublicIP
 	}
 	if p.externalFinal != nil {
 		return p.local.importedNodes.members[position].selection.ExpectedPublicIP
@@ -260,7 +266,25 @@ func (p *NodeChainExecutionPolicy) importedExpectedPublicIPAt(position int) stri
 // The native adapter still checks its original owner, selected epoch and DNS
 // before and after a real dial; no caller-provided tag or source is accepted.
 func (p *NodeChainExecutionProjection) ImportedPublicMeasurementCaptures(execution string) ([]NodeChainPublicMeasurementCapture, bool, error) {
-	if p.validateCapture() != nil || p.policy.multiple == nil || p.preparation.multiple != p.policy.multiple {
+	if p.validateCapture() != nil {
+		return nil, false, nodeChainExecutionError
+	}
+	if p.policy.source.Schema == 9 {
+		captured, ipv6, err := p.policy.local.publicMeasurementCapturesValidated()
+		proofs, proofErr := p.policy.proofInventoryValidated(execution)
+		if err != nil || proofErr != nil {
+			return nil, false, nodeChainExecutionError
+		}
+		for i, row := range captured {
+			proof := proofs[row.Position]
+			if !p.policy.importedPublicAt(row.Position) || proof.Kind != "public-path" {
+				return nil, false, nodeChainExecutionError
+			}
+			captured[i].Tag, captured[i].SourceSHA256 = proof.Tag, proof.SourceSHA256
+		}
+		return captured, ipv6, nil
+	}
+	if p.policy.multiple == nil || p.preparation.multiple != p.policy.multiple {
 		return nil, false, nodeChainExecutionError
 	}
 	original := p.preparation.multiple.source

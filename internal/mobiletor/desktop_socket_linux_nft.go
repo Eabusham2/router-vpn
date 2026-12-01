@@ -527,23 +527,23 @@ func (n *desktopLinuxNFT) installElement(ctx context.Context, grant, previous De
 // The existing nft timeout remains the enforcement lifetime. This annotation
 // lets the independent parent distinguish a fresh application grant from an
 // inserted or replayed grant to a destination outside the sealed node roots.
-func desktopLinuxAppMAC(key, prefix, iface string, local, remote netip.AddrPort, issued string) string {
+func desktopLinuxAppMAC(key, network, prefix, iface string, local, remote netip.AddrPort, issued string) string {
 	mac := hmac.New(sha256.New, []byte(key))
-	fmt.Fprintf(mac, "%s\x00%s\x00%s\x00%s\x00%s", prefix, iface, local, remote, issued)
+	fmt.Fprintf(mac, "%s\x00%s\x00%s\x00%s\x00%s\x00%s", network, prefix, iface, local, remote, issued)
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func (n *desktopLinuxNFT) elementOwned(element map[string]any, g DesktopSocketGrant, parent string, renewal bool) bool {
-	if !g.AppTCP {
+	if !g.Application {
 		return desktopLinuxElementOwned(element, g, parent, renewal)
 	}
 	comment, _ := element["comment"].(string)
 	parts := strings.Split(comment, ":")
-	if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" || parent != "" || len(parts) != 5 || parts[0] != g.SocketID || parts[2] != "app" {
+	if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" && g.Network != "udp" || parent != "" || len(parts) != 5 || parts[0] != g.SocketID || parts[2] != "app" {
 		return false
 	}
 	seq, ok := desktopLinuxRunningSequence(parts[1])
-	return ok && seq <= g.Sequence && (!renewal || seq == g.Sequence) && hmac.Equal([]byte(parts[4]), []byte(desktopLinuxAppMAC(n.appGrantKey, parts[0]+":"+parts[1], g.Binding.InterfaceName, g.Local, g.Remote, parts[3])))
+	return ok && seq <= g.Sequence && (!renewal || seq == g.Sequence) && hmac.Equal([]byte(parts[4]), []byte(desktopLinuxAppMAC(n.appGrantKey, g.Network, parts[0]+":"+parts[1], g.Binding.InterfaceName, g.Local, g.Remote, parts[3])))
 }
 
 func desktopLinuxElementOwned(element map[string]any, grant DesktopSocketGrant, parent string, renewal bool) bool {
@@ -566,12 +566,12 @@ func desktopLinuxElementOwned(element map[string]any, grant DesktopSocketGrant, 
 func (n *desktopLinuxNFT) grant(ctx context.Context, g, previous DesktopSocketGrant) (DesktopSocketReceipt, error) {
 	started := time.Now()
 	comment := g.SocketID + ":" + strconv.FormatUint(g.Sequence, 10)
-	if g.AppTCP {
-		if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" || !DesktopAppTCPDestination(g.Remote) {
-			return DesktopSocketReceipt{}, errors.New("Linux application permit has no scoped public TCP authority")
+	if g.Application {
+		if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" && g.Network != "udp" || !DesktopAppDestination(g.Remote) {
+			return DesktopSocketReceipt{}, errors.New("Linux application permit has no scoped public socket authority")
 		}
 		issued := strconv.FormatInt(started.Unix(), 10)
-		comment += ":app:" + issued + ":" + desktopLinuxAppMAC(n.appGrantKey, comment, g.Binding.InterfaceName, g.Local, g.Remote, issued)
+		comment += ":app:" + issued + ":" + desktopLinuxAppMAC(n.appGrantKey, g.Network, comment, g.Binding.InterfaceName, g.Local, g.Remote, issued)
 	}
 	if err := n.installElement(ctx, g, previous, 9, comment, nil); err != nil {
 		return DesktopSocketReceipt{}, err

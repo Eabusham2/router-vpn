@@ -9,7 +9,7 @@ import (
 )
 
 func (s *desktopSocket) allowed(remote netip.AddrPort) bool {
-	if !s.live() {
+	if !s.live() || s.applicationCurrent != nil && !s.applicationCurrent() {
 		return false
 	}
 	s.mu.Lock()

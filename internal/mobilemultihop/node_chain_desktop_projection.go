@@ -17,7 +17,7 @@ func nodeChainProjectedMTUPlan(config string, proofs []NodeChainProof, projectio
 // MTU and candidate-prefix comparisons only.
 func nodeChainProjectionBaseConfig(config string, projection nodeChainProjection) (string, error) {
 	if projection.Kind == "" {
-		if projection.SessionID != "" || projection.PhysicalSourceSHA256 != "" || projection.BaseConfigSHA256 != "" {
+		if projection.AppRoutingSHA256 != "" || projection.SessionID != "" || projection.PhysicalSourceSHA256 != "" || projection.BaseConfigSHA256 != "" {
 			return "", nodeChainError
 		}
 		return config, nil
@@ -31,19 +31,28 @@ func nodeChainProjectionBaseConfig(config string, projection nodeChainProjection
 	if exactJSON([]byte(config), &graph, 4<<20) != nil {
 		return "", nodeChainError
 	}
+	if projection.AppRoutingSHA256 != "" {
+		if digest, err := desktopAppProjection(graph, true); err != nil || digest != projection.AppRoutingSHA256 {
+			return "", nodeChainError
+		}
+	}
 	ownerMatches := func(value map[string]any, kind, tag string) bool {
 		return len(value) == 4 && value["type"] == kind && value["tag"] == tag &&
 			value["session_id"] == projection.SessionID && value["source_sha256"] == projection.PhysicalSourceSHA256
 	}
 	services, ok := graph["services"].([]any)
-	if !ok || len(services) != 1 {
+	if !ok || len(services) == 0 {
 		return "", nodeChainError
 	}
-	service, ok := services[0].(map[string]any)
-	if !ok || !ownerMatches(service, DesktopNodeNetworkType, DesktopNodeNetworkTag) {
+	last, ok := services[len(services)-1].(map[string]any)
+	if !ok || !ownerMatches(last, DesktopNodeNetworkType, DesktopNodeNetworkTag) {
 		return "", nodeChainError
 	}
-	delete(graph, "services")
+	if len(services) == 1 {
+		delete(graph, "services")
+	} else {
+		graph["services"] = services[:len(services)-1]
+	}
 	physicalFound, roots := false, 0
 	for _, family := range []string{"outbounds", "endpoints"} {
 		rows, ok := graph[family].([]any)
@@ -96,4 +105,45 @@ func nodeChainProjectionBaseConfig(config string, projection nodeChainProjection
 		return "", nodeChainError
 	}
 	return string(raw), nil
+}
+
+// The parent source binds both the inert app outbound and all appended TUN
+// rules. Remove that exact suffix only when rebuilding its original projection.
+func desktopAppProjection(graph map[string]any, strip bool) (string, error) {
+	rows, ok := graph["outbounds"].([]any)
+	if !ok || len(rows) == 0 {
+		return "", nodeChainError
+	}
+	app, _ := rows[len(rows)-1].(map[string]any)
+	if app["type"] != DesktopAppTCPTag || app["tag"] != DesktopAppTCPTag || app["physical"] != DesktopNodePhysicalTag {
+		return "", nodeChainError
+	}
+	route, _ := graph["route"].(map[string]any)
+	rules, ok := route["rules"].([]any)
+	count := 1
+	if app["mode"] == "include" {
+		count = 2
+	} else if app["mode"] != "exclude" {
+		return "", nodeChainError
+	}
+	if !ok || len(rules) < count {
+		return "", nodeChainError
+	}
+	owned := rules[len(rules)-count:]
+	for i, raw := range owned {
+		rule, ok := raw.(map[string]any)
+		tag := DesktopAppTCPTag
+		if count == 2 && i == 0 {
+			tag = predecessorText(app, "final")
+		}
+		if !ok || predecessorText(rule, "inbound") != predecessorText(app, "tun") || predecessorText(rule, "outbound") != tag {
+			return "", nodeChainError
+		}
+	}
+	digest := desktopExternalObjectDigest([]any{app, owned})
+	if strip {
+		graph["outbounds"] = rows[:len(rows)-1]
+		route["rules"] = rules[:len(rules)-count]
+	}
+	return digest, nil
 }

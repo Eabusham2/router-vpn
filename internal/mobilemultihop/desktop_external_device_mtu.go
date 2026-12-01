@@ -9,9 +9,12 @@ import (
 
 // Preserve the original capture and lower endpoints. The source hash already
 // includes the preference revision before the native owner gets inserted.
-func projectDesktopExternalDevicePolicy(graph map[string]any, original *ExternalPolicy, capture ExternalDesktopCapture, meta DesktopExternalMetadata) error {
+func projectDesktopExternalDevicePolicy(graph map[string]any, original *ExternalPolicy, capture ExternalDesktopCapture, meta DesktopExternalMetadata, apps map[string]any) error {
 	service := map[string]any{"type": DesktopExternalNetworkType, "tag": DesktopExternalNetworkTag, "session_id": meta.SessionID, "source_sha256": meta.SourceSHA256}
 	graph["services"] = []any{service}
+	if err := adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, capture.TUNTag, DesktopExternalPhysicalTag, meta.KillSwitchPolicy); err != nil {
+		return err
+	}
 	if meta.DeviceRevision == "" && meta.DeviceFixedMTU == 0 {
 		return nil
 	}

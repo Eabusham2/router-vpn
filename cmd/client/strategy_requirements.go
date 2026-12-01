@@ -53,13 +53,12 @@ func modeMeetsAutoRequirementsWithStartLayer(mode common.Mode, profile common.Ro
 }
 
 func desktopRequiredTransport(profile common.RouterProfile, mode string) error {
-	if profile.SplitTunnelMode != "" && profile.SplitTunnelMode != "off" {
-		supported := mobilemultihop.DesktopLinuxNodePhysicalGraphSupported(mode, profile.StartLayer)
-		if runtime.GOOS == "windows" {
-			supported = mobilemultihop.DesktopNodePhysicalGraphSupported(mode, profile.StartLayer)
+	if desktopHasAppRouting(profile) {
+		if !desktopAppPolicySupported(profile) {
+			return fmt.Errorf("profile %q requires desktop application routing with the kill switch off", profile.ID)
 		}
-		if !desktopAppPolicySupported(profile) || !supported {
-			return fmt.Errorf("per-app TCP routing requires a supported single native Router node with the kill switch off")
+		if mode != "external" && profile.External == nil && !mobilemultihop.NodeProfileMode(mode) {
+			return fmt.Errorf("mode %q has no captured application routing owner", mode)
 		}
 		if err := mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, profile.SplitTunnelMode, profile.SplitTunnelApps); err != nil {
 			return err
@@ -71,9 +70,13 @@ func desktopRequiredTransport(profile common.RouterProfile, mode string) error {
 	return nil
 }
 
+func desktopHasAppRouting(p common.RouterProfile) bool {
+	return p.SplitTunnelMode != "" && p.SplitTunnelMode != "off"
+}
+
 func desktopAppPolicySupported(p common.RouterProfile) bool {
 	return (runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux") && (p.KillSwitchPolicy == "off" || p.KillSwitchPolicy == "" && !p.KillSwitch) &&
-		p.External == nil && p.NodeKind != "external" && !p.MultihopEnabled && len(p.MultihopNodes) < 2
+		(p.External == nil || mobilemultihop.NodeChainExternalCandidateMode(p.External.Protocol))
 }
 
 func validateDesktopMultihopTransport(s multihopSelection, err error) (multihopSelection, error) {
@@ -84,16 +87,22 @@ func validateDesktopMultihopTransport(s multihopSelection, err error) (multihopS
 	if len(members) == 0 {
 		members = []desktopNodeChainMember{{Profile: s.Entry, Mode: s.EntryMode}, {Profile: s.Exit, Mode: s.ExitMode}}
 	}
-	if s.Control.SplitTunnelMode != "" && s.Control.SplitTunnelMode != "off" {
-		return multihopSelection{}, fmt.Errorf("desktop per-app routing has no process-routing owner for control profile %q", s.Control.ID)
+	if desktopHasAppRouting(s.Control) {
+		owned := false
+		for _, member := range members {
+			if member.Profile.ID == s.Control.ID {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			return multihopSelection{}, fmt.Errorf("application selection belongs to control profile %q outside the ordered path", s.Control.ID)
+		}
 	}
 	if s.Control.DNSParallel && s.Control.ID != s.Exit.ID {
 		return multihopSelection{}, fmt.Errorf("configure parallel DNS on the final node that owns application DNS")
 	}
 	for index, member := range members {
-		if member.Profile.SplitTunnelMode != "" && member.Profile.SplitTunnelMode != "off" {
-			return multihopSelection{}, fmt.Errorf("per-app routing requires a single paired native Router node")
-		}
 		if err := desktopRequiredTransport(member.Profile, member.Mode); err != nil {
 			return multihopSelection{}, err
 		}

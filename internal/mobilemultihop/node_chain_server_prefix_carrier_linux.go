@@ -46,6 +46,9 @@ func NewNodeChainServerPrefixSessionContext(ctx, lifetime context.Context, polic
 	if err != nil {
 		return nil, err
 	}
+	if policy.registered != nil {
+		return newRegisteredServerPrefixSession(ctx, lifetime, s)
+	}
 	if len(policy.nodes) > 0 {
 		var target PhysicalEgress
 		if (policy.record.Schema == 2 || policy.record.Schema == 4 || policy.record.Schema == 5 || policy.record.Schema == 6 || policy.record.Schema == 7) && policy.nodes[0].mode == "shadowsocks" {
@@ -84,6 +87,9 @@ func NewNodeChainServerPrefixSessionContext(ctx, lifetime context.Context, polic
 func NewNodeChainServerPrefixCandidateTargetContext(ctx, lifetime context.Context, session *NodeChainServerPrefixSession, c multihoprelay.NodeChainPrefixCandidateCapture) (*NodeChainServerPrefixCandidateTarget, error) {
 	if ctx == nil || ctx.Err() != nil || lifetime == nil || lifetime.Err() != nil || session == nil || session.CurrentContext(ctx) != nil || c.Validate() != nil {
 		return nil, errNodeChainAppendExecution
+	}
+	if c.Request.IsGraph() {
+		return newRegisteredServerPrefixTarget(ctx, lifetime, session, c)
 	}
 	lease, err := c.Lease.Digest()
 	if err != nil || lease != session.captureSHA {

@@ -78,7 +78,7 @@ func (p *NodeChainExecutionPreparation) validateCONNECTExecutionCapture() error 
 		return nodeChainExecutionError
 	}
 	if p.connect == nil {
-		if p.source.Schema != 1 || p.local.connectSource != nil || p.local.socksSource != nil || p.source.DesktopCONNECT != nil || p.source.DesktopSOCKS != nil {
+		if (p.source.Schema != 1 && !(p.source.Schema == 9 && p.local.registered != nil)) || p.local.connectSource != nil || p.local.socksSource != nil || p.source.DesktopCONNECT != nil || p.source.DesktopSOCKS != nil {
 			return nodeChainExecutionError
 		}
 		return nil

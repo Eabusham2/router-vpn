@@ -181,7 +181,13 @@ func captureDesktopSelectedCandidateForIntent(launch *desktopNodeLaunch, positio
 		d.plan, err = e.preparation.DescribeDesktopTypedEntryCandidate(d.socksPolicy, d.connectPolicy, position, inventory)
 	} else {
 		d.original = launch.chain.policy.OriginalChain()
-		if e.preparation.RequiresDesktopExternalFinalExecutionObserver() {
+		if e.preparation.RequiresRegisteredImportedObservation() {
+			original, sourceErr := e.preparation.OriginalRegisteredSource()
+			if sourceErr != nil || original != d.original {
+				return nil, bad
+			}
+			d.plan, err = original.NewCandidatePlan(position, inventory)
+		} else if e.preparation.RequiresDesktopExternalFinalExecutionObserver() {
 			original, sourceErr := e.preparation.OriginalExternalFinalSource()
 			if sourceErr != nil || original != d.original {
 				return nil, bad

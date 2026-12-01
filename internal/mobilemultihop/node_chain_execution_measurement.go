@@ -71,7 +71,9 @@ func (r *NodeChainExecutionRuntime) NewHopMeasurementContext(ctx context.Context
 	}
 	var service *hopmeasure.Service
 	local := r.projection.policy.local
-	if r.projection.policy.externalFinal != nil {
+	if r.projection.policy.source.Schema == 9 {
+		service, err = hopmeasure.NewRegisteredGraphContext(ctx, e, hops, local.registeredPublicPositions(), trial.execution == "server")
+	} else if r.projection.policy.externalFinal != nil {
 		if trial.execution == "local" {
 			service, err = hopmeasure.NewOrderedExternalFinalContext(ctx, e, hops)
 		} else if trial.execution == "server" {

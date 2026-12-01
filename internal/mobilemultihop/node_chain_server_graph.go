@@ -31,6 +31,7 @@ type registeredServerGraph struct {
 	nodes    []*NodeProfile
 	imports  []*registeredImportedCapture
 	physical []PhysicalEgress
+	carrier  *NodeChainServerGraphCarrier
 	record   nodeChainRegisteredServerSource
 }
 
@@ -257,6 +258,9 @@ func (g *registeredServerGraph) current(p *NodeChainServerPolicy) bool {
 		p.externalFinal != nil || p.multiple != nil || p.socks != nil || p.connect != nil || p.openvpn != nil ||
 		!slices.Equal(g.nodes, p.nodes) || len(g.imports) != len(p.nodes) || len(p.proofs) != len(p.nodes) || len(p.proofTargets) != len(p.nodes) ||
 		p.seal == "" || p.captureSeal() != p.seal || p.descriptor.Validate() != nil {
+		return false
+	}
+	if g.carrier != nil && (g.carrier.projected != p || !g.carrier.sealed() || p.configSHA != g.carrier.configSHA) {
 		return false
 	}
 	for i, proof := range p.proofs {

@@ -544,7 +544,14 @@ func (r *NodeChainCandidateAppendExecutionRuntime) NewMeasurementContext(ctx con
 	r.mu.Unlock()
 	p := r.preparation.original
 	proof := p.proofs[p.position]
-	service, err := hopmeasure.NewAppendExecutionResponseRunContext(ctx, r, hopmeasure.CandidatePrefix{Position: p.position, ID: proof.ProfileID, Tag: proof.Tag, CaptureSHA256: r.CaptureSHA256()}, p.candidates.targets, NodeChainInputLimit, r, r.openResponseRun)
+	prefix := hopmeasure.CandidatePrefix{Position: p.position, ID: proof.ProfileID, Tag: proof.Tag, CaptureSHA256: r.CaptureSHA256()}
+	var service *hopmeasure.CandidateService
+	var err error
+	if p.appendSource.graph != nil {
+		service, err = hopmeasure.NewCapturedGraphResponseRunContext(ctx, r, prefix, p.candidates.targets, NodeChainInputLimit, p.appendSource.record.NextKind == "external", r, r.openResponseRun)
+	} else {
+		service, err = hopmeasure.NewAppendExecutionResponseRunContext(ctx, r, prefix, p.candidates.targets, NodeChainInputLimit, r, r.openResponseRun)
+	}
 	if service != nil {
 		r.mu.Lock()
 		if r.service == nil {

@@ -1,0 +1,39 @@
+//go:build darwin
+
+package process
+
+import "net/netip"
+
+// Match the fresh kernel PCB inventory using its original process identity.
+// An unconnected UDP socket can bind a wildcard, including a dual-stack bind.
+func RouterVPNUDPAppPath(source, destination netip.AddrPort) string {
+	read := func() (uint32, bool) {
+		rows, err := buildDarwinSnapshot("udp")
+		if err != nil {
+			return 0, false
+		}
+		var pid uint32
+		for _, row := range rows.entries {
+			if row.localPort != source.Port() || row.localAddr.Unmap() != source.Addr() && !row.localAddr.IsUnspecified() {
+				continue
+			}
+			if row.remotePort != 0 && (row.remotePort != destination.Port() || row.remoteAddr.Unmap() != destination.Addr()) {
+				continue
+			}
+			if row.pid == 0 || row.uid <= 0 || pid != 0 && pid != row.pid {
+				return 0, false
+			}
+			pid = row.pid
+		}
+		return pid, pid != 0
+	}
+	pid, ok := read()
+	if !ok {
+		return ""
+	}
+	path, err := getExecPathFromPID(pid)
+	if current, ok := read(); err != nil || !ok || current != pid {
+		return ""
+	}
+	return path
+}

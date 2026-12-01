@@ -35,3 +35,26 @@ func newOrderedExternalFinal(ctx context.Context, engine Engine, hops []Hop, ser
 	s.orderedExternalFinal = true
 	return s, nil
 }
+
+// NewRegisteredGraphContext receives the role mask from the original compiled
+// graph. Every private API or public HTTPS row still passes the ordered tag and
+// credential checks, including the common Server generation on every front.
+func NewRegisteredGraphContext(ctx context.Context, engine Engine, hops []Hop, mask []bool, server bool) (*Service, error) {
+	if len(hops) < 2 || len(mask) != len(hops) || mask[0] || len(hops) > PhysicalTraversalDepth {
+		return nil, errors.New("registered measurement lost its complete original graph")
+	}
+	public := make(map[int]bool)
+	for i, h := range hops {
+		if mask[i] != (h.Kind == "public-path") {
+			return nil, ErrStale
+		}
+		if mask[i] {
+			public[i] = true
+		}
+	}
+	s, err := newOrderedInventoryContext(ctx, engine, hops, true, public, server, true)
+	if err == nil {
+		s.orderedExternalFinal = mask[len(mask)-1]
+	}
+	return s, err
+}

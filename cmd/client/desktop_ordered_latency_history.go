@@ -110,7 +110,7 @@ func desktopOrderedLatencyMeaning(position, count int, capturedKind string) (rol
 // an ordinary paired final public: live admission also requires the original
 // schema-8 source, its exact exit ID and the complete captured proof inventory.
 func desktopOrderedExternalFinalLatencyMeaning(position, count int, capturedKind string) (role, kind, label, metric, endpoint string) {
-	if count < 3 || count > hopmeasure.PhysicalTraversalDepth || position != count-1 || capturedKind != "public-path" {
+	if count < 2 || count > hopmeasure.PhysicalTraversalDepth || position != count-1 || capturedKind != "public-path" {
 		return
 	}
 	return "exit", "public-path", fmt.Sprintf("Cumulative path through custom node %d of %d → Cloudflare edge", count, count),

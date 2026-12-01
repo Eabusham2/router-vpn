@@ -165,9 +165,9 @@ func desktopLinuxRunningElement(raw any, kind string, selection DesktopLinuxNode
 	if app {
 		issued, err := strconv.ParseInt(parts[3], 10, 64)
 		age := time.Now().Unix() - issued
-		if !desktopSocketHex(selection.AppGrantKey, 64) || kind[:3] != "tcp" || err != nil || issued <= 0 || age < 0 || age > 11 ||
-			age+int64(math.Ceil(expires)) > 12 || !DesktopAppTCPDestination(result.remote) ||
-			!hmac.Equal([]byte(parts[4]), []byte(desktopLinuxAppMAC(selection.AppGrantKey, parts[0]+":"+parts[1], name, netip.AddrPortFrom(local, localPort), result.remote, parts[3]))) {
+		if !desktopSocketHex(selection.AppGrantKey, 64) || err != nil || issued <= 0 || age < 0 || age > 11 ||
+			age+int64(math.Ceil(expires)) > 12 || !DesktopAppDestination(result.remote) ||
+			!hmac.Equal([]byte(parts[4]), []byte(desktopLinuxAppMAC(selection.AppGrantKey, kind[:3], parts[0]+":"+parts[1], name, netip.AddrPortFrom(local, localPort), result.remote, parts[3]))) {
 			return result, bad
 		}
 	}

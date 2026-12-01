@@ -16,6 +16,7 @@ type relayNodeChainPrefixCandidateOperation struct {
 	digest                                                    string
 	packetKeys                                                *relayNodeChainPacketKeyReservation
 	pairing                                                   string
+	graph                                                     string
 	hysteria                                                  string
 	mu                                                        sync.Mutex
 	attempted, prepared, drained, retired, publicationStarted bool
@@ -41,17 +42,26 @@ func (p *relayNodeChainPrefixProcess) NewPrefixCandidateOperation(ctx context.Co
 	op := &relayNodeChainPrefixCandidateOperation{process: p, capture: c.Clone(), digest: digest}
 	op.self = op
 	p.candidate = op
-	if c.Request.IsPacket() {
+	if c.Request.IsPacket() || c.Request.IsGraph() {
 		// Attach the original operation before every fallible reservation step.
 		// No candidate Prepare/IPC or native endpoint acquisition has occurred.
 		if p.packetCandidateKeys == nil || p.packetKeys == nil {
 			return op, multihoprelay.ErrOwnership
 		}
-		pair, pairErr := c.PacketPair()
-		if pairErr != nil {
-			return op, pairErr
+		expected, pairErr := "", error(nil)
+		if c.Request.IsGraph() {
+			pair, err := c.GraphPair()
+			if err != nil {
+				return op, err
+			}
+			expected, pairErr = pair.Digest()
+		} else {
+			pair, err := c.PacketPair()
+			if err != nil {
+				return op, err
+			}
+			expected, pairErr = pair.Digest()
 		}
-		expected, pairErr := pair.Digest()
 		if pairErr != nil {
 			return op, pairErr
 		}
@@ -63,7 +73,11 @@ func (p *relayNodeChainPrefixProcess) NewPrefixCandidateOperation(ctx context.Co
 		if keyErr != nil {
 			return op, keyErr
 		}
-		op.pairing = pairing
+		if c.Request.IsGraph() {
+			op.graph = pairing
+		} else {
+			op.pairing = pairing
+		}
 		if !p.current(ctx) {
 			return op, multihoprelay.ErrOwnership
 		}

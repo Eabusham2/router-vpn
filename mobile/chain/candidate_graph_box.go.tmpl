@@ -1,0 +1,387 @@
+package box
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/nativeopenvpn"
+	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
+	SJ "github.com/sagernet/sing/common/json"
+	M "github.com/sagernet/sing/common/metadata"
+	"github.com/sagernet/sing/service"
+)
+
+var errRouterVPNRegisteredGraph = errors.New("captured candidate transport changed or retired")
+
+// The registries construct the shipping transports. Each manager below exposes only
+// the child objects and its explicitly retained predecessor or DNS transport.
+type candidateGraphManager struct{}
+
+func (candidateGraphManager) Start(adapter.StartStage) error { return errRouterVPNRegisteredGraph }
+func (candidateGraphManager) Close() error                   { return errRouterVPNRegisteredGraph }
+func (candidateGraphManager) Remove(string) error            { return errRouterVPNRegisteredGraph }
+
+type candidateGraphOutbounds struct {
+	candidateGraphManager
+	values map[string]adapter.Outbound
+}
+
+func (m candidateGraphOutbounds) Outbounds() []adapter.Outbound {
+	v := make([]adapter.Outbound, 0, len(m.values))
+	for _, o := range m.values {
+		v = append(v, o)
+	}
+	return v
+}
+func (m candidateGraphOutbounds) Outbound(tag string) (adapter.Outbound, bool) {
+	v, ok := m.values[tag]
+	return v, ok
+}
+func (m candidateGraphOutbounds) Default() adapter.Outbound { return nil }
+func (m candidateGraphOutbounds) Create(context.Context, adapter.Router, log.ContextLogger, string, string, any) error {
+	return errRouterVPNRegisteredGraph
+}
+
+type candidateGraphEndpoints struct {
+	candidateGraphManager
+	values map[string]adapter.Endpoint
+}
+
+func (m candidateGraphEndpoints) Endpoints() []adapter.Endpoint {
+	v := make([]adapter.Endpoint, 0, len(m.values))
+	for _, o := range m.values {
+		v = append(v, o)
+	}
+	return v
+}
+func (m candidateGraphEndpoints) Get(tag string) (adapter.Endpoint, bool) {
+	v, ok := m.values[tag]
+	return v, ok
+}
+func (m candidateGraphEndpoints) Create(context.Context, adapter.Router, log.ContextLogger, string, string, any) error {
+	return errRouterVPNRegisteredGraph
+}
+
+type candidateGraphResolvers struct {
+	candidateGraphManager
+	values map[string]adapter.DNSTransport
+}
+
+func (m candidateGraphResolvers) Transports() []adapter.DNSTransport {
+	v := make([]adapter.DNSTransport, 0, len(m.values))
+	for _, o := range m.values {
+		v = append(v, o)
+	}
+	return v
+}
+func (m candidateGraphResolvers) Transport(tag string) (adapter.DNSTransport, bool) {
+	v, ok := m.values[tag]
+	return v, ok
+}
+func (m candidateGraphResolvers) Default() adapter.DNSTransport   { return nil }
+func (m candidateGraphResolvers) FakeIP() adapter.FakeIPTransport { return nil }
+func (m candidateGraphResolvers) Create(context.Context, log.ContextLogger, string, string, any) error {
+	return errRouterVPNRegisteredGraph
+}
+
+type candidateGraphServices struct {
+	candidateGraphManager
+	values map[string]adapter.Service
+}
+
+func (m candidateGraphServices) Services() []adapter.Service {
+	v := make([]adapter.Service, 0, len(m.values))
+	for _, o := range m.values {
+		v = append(v, o)
+	}
+	return v
+}
+func (m candidateGraphServices) Get(tag string) (adapter.Service, bool) {
+	v, ok := m.values[tag]
+	return v, ok
+}
+func (m candidateGraphServices) Create(context.Context, log.ContextLogger, string, string, any) error {
+	return errRouterVPNRegisteredGraph
+}
+
+type candidateGraphEndpoint struct {
+	final    adapter.Outbound
+	address  string
+	extra    string
+	current  func(context.Context) error
+	lifetime context.Context
+	cancel   context.CancelFunc
+	stop     func() bool
+	objects  []any
+	once     sync.Once
+	closeErr error
+}
+
+func (e *candidateGraphEndpoint) DialContext(call context.Context, address string) (net.Conn, error) {
+	if e.CurrentContext(call) != nil || (address != e.address && (e.extra == "" || address != e.extra)) {
+		return nil, errRouterVPNRegisteredGraph
+	}
+	ctx, cancel := context.WithCancel(call)
+	stop := context.AfterFunc(e.lifetime, cancel)
+	defer stop()
+	defer cancel()
+	conn, err := e.final.DialContext(ctx, "tcp", M.ParseSocksaddr(address))
+	if err != nil {
+		return nil, err
+	}
+	if err = e.CurrentContext(call); err != nil {
+		return nil, errors.Join(err, errRouterVPNRegisteredGraph, conn.Close())
+	}
+	return conn, nil
+}
+func (e *candidateGraphEndpoint) CurrentContext(ctx context.Context) error {
+	if e == nil || ctx == nil || e.lifetime.Err() != nil {
+		return errRouterVPNRegisteredGraph
+	}
+	return e.current(ctx)
+}
+
+// Pin each OpenVPN native session against its immutable compiled endpoint, including any provider remote set.
+func RouterVPNPinGraphOpenVPN(ctx context.Context, config string, lookup func(context.Context, string) (adapter.Outbound, bool, error), current func(context.Context) error) (func(context.Context) error, error) {
+	if ctx == nil || lookup == nil || current == nil {
+		return nil, errRouterVPNRegisteredGraph
+	}
+	var original struct {
+		Endpoints []map[string]any `json:"endpoints"`
+	}
+	if err := json.Unmarshal([]byte(config), &original); err != nil {
+		return nil, err
+	}
+	for _, row := range original.Endpoints {
+		if row["type"] != "openvpn-client" {
+			continue
+		}
+		tag, _ := row["tag"].(string)
+		owner, found, err := lookup(ctx, tag)
+		reader, ok := owner.(interface {
+			RouterVPNConnectedCapacityContext(context.Context) (nativeopenvpn.RemoteReceipt, uint32, error)
+		})
+		minimum, mtuOK := row["mtu"].(float64)
+		if err != nil || !found || !ok || !mtuOK || minimum < 1280 || minimum > 9000 || minimum != float64(uint32(minimum)) {
+			return nil, errors.Join(err, errRouterVPNRegisteredGraph)
+		}
+		previous := current
+		observe := func(call context.Context) (nativeopenvpn.PacketObservation, error) {
+			var value nativeopenvpn.PacketObservation
+			if err := previous(call); err != nil {
+				return value, err
+			}
+			retained, found, err := lookup(call, tag)
+			if err != nil || !found || retained != owner {
+				return value, errors.Join(err, errRouterVPNRegisteredGraph)
+			}
+			remote, mtu, err := reader.RouterVPNConnectedCapacityContext(call)
+			if err != nil {
+				return value, err
+			}
+			value = nativeopenvpn.PacketObservation{Remote: remote, MTU: mtu}
+			if value.Validate() != nil || !remote.Matches(row) || mtu < uint32(minimum) {
+				return value, errRouterVPNRegisteredGraph
+			}
+			return value, call.Err()
+		}
+		pinned, err := observe(ctx)
+		for errors.Is(err, nativeopenvpn.ErrRemotePending) {
+			timer := time.NewTimer(40 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+			pinned, err = observe(ctx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		current = func(call context.Context) error {
+			value, err := observe(call)
+			if err != nil || value != pinned {
+				return errors.Join(err, errRouterVPNRegisteredGraph)
+			}
+			return call.Err()
+		}
+	}
+	return current, nil
+}
+
+func (e *candidateGraphEndpoint) Close() error {
+	e.once.Do(func() {
+		e.cancel()
+		if e.stop != nil {
+			e.stop()
+		}
+		for i := len(e.objects) - 1; i >= 0; i-- {
+			if obj, ok := e.objects[i].(io.Closer); ok {
+				e.closeErr = errors.Join(e.closeErr, obj.Close())
+			}
+		}
+	})
+	return e.closeErr
+}
+
+func (s *Box) RouterVPNOpenCandidateGraph(call context.Context, graph mobilemultihop.NodeChainCandidateNativeGraph, lower adapter.Outbound, resolvers map[string]adapter.DNSTransport, current func(context.Context) error) (mobilemultihop.NodeChainNativeGraphEndpoint, error) {
+	if s == nil || call == nil {
+		return nil, errRouterVPNRegisteredGraph
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	stop := context.AfterFunc(call, cancel)
+	ep, err := RouterVPNOpenCandidateGraph(ctx, s.router, s.logger, graph, lower, resolvers, current)
+	if err != nil {
+		stop()
+		cancel()
+		return nil, err
+	}
+	original := ep.(*candidateGraphEndpoint)
+	end := original.cancel
+	original.cancel = func() { stop(); cancel(); end() }
+	return original, nil
+}
+
+func RouterVPNOpenCandidateGraph(ctx context.Context, router adapter.Router, logger log.ContextLogger, graph mobilemultihop.NodeChainCandidateNativeGraph, lower adapter.Outbound, resolvers map[string]adapter.DNSTransport, current func(context.Context) error) (mobilemultihop.NodeChainNativeGraphEndpoint, error) {
+	if ctx == nil || logger == nil || !graph.Valid() || lower == nil || lower.Tag() != graph.PrefixTag || current == nil || current(ctx) != nil || ctx.Err() != nil {
+		return nil, errRouterVPNRegisteredGraph
+	}
+	opt, err := SJ.UnmarshalExtendedContext[option.Options](ctx, []byte(graph.Config))
+	if err != nil {
+		return nil, err
+	}
+	if len(opt.Inbounds) != 0 || opt.Route != nil || opt.DNS == nil || len(opt.Outbounds)+len(opt.Endpoints) == 0 {
+		return nil, errRouterVPNRegisteredGraph
+	}
+	opts := service.FromContext[adapter.OutboundRegistry](ctx)
+	ends := service.FromContext[adapter.EndpointRegistry](ctx)
+	dns := service.FromContext[adapter.DNSTransportRegistry](ctx)
+	svc := service.FromContext[adapter.ServiceRegistry](ctx)
+	if opts == nil || ends == nil || dns == nil || svc == nil {
+		return nil, errRouterVPNRegisteredGraph
+	}
+	oc := candidateGraphOutbounds{values: map[string]adapter.Outbound{lower.Tag(): lower}}
+	ec := candidateGraphEndpoints{values: map[string]adapter.Endpoint{}}
+	dc := candidateGraphResolvers{values: map[string]adapter.DNSTransport{}}
+	sc := candidateGraphServices{values: map[string]adapter.Service{}}
+	for tag, v := range resolvers {
+		if v == nil || v.Tag() != tag {
+			return nil, errRouterVPNRegisteredGraph
+		}
+		dc.values[tag] = v
+	}
+	// ExtendContext clones the registry before installing child managers.
+	owned, cancel := context.WithCancel(service.ExtendContext(ctx))
+	owned = service.ContextWith[adapter.OutboundManager](owned, oc)
+	owned = service.ContextWith[adapter.EndpointManager](owned, ec)
+	owned = service.ContextWith[adapter.DNSTransportManager](owned, dc)
+	owned = service.ContextWith[adapter.ServiceManager](owned, sc)
+	ep := &candidateGraphEndpoint{address: graph.AllowAddress, extra: graph.ExtraAddress, current: current, lifetime: owned, cancel: cancel}
+	fail := func(err error) (mobilemultihop.NodeChainNativeGraphEndpoint, error) {
+		return nil, errors.Join(err, ep.Close())
+	}
+	for _, spec := range opt.DNS.Servers {
+		if dc.values[spec.Tag] != nil {
+			return fail(errRouterVPNRegisteredGraph)
+		}
+		v, e := dns.CreateDNSTransport(owned, logger, spec.Tag, spec.Type, spec.Options)
+		if e != nil {
+			return fail(e)
+		}
+		ep.objects = append(ep.objects, v)
+		dc.values[spec.Tag] = v
+	}
+	for _, spec := range opt.Outbounds {
+		if oc.values[spec.Tag] != nil {
+			return fail(errRouterVPNRegisteredGraph)
+		}
+		v, e := opts.CreateOutbound(owned, router, logger, spec.Tag, spec.Type, spec.Options)
+		if e != nil {
+			return fail(e)
+		}
+		ep.objects = append(ep.objects, v)
+		oc.values[spec.Tag] = v
+	}
+	for _, spec := range opt.Endpoints {
+		if oc.values[spec.Tag] != nil {
+			return fail(errRouterVPNRegisteredGraph)
+		}
+		v, e := ends.Create(owned, router, logger, spec.Tag, spec.Type, spec.Options)
+		if e != nil {
+			return fail(e)
+		}
+		ep.objects = append(ep.objects, v)
+		oc.values[spec.Tag] = v
+		ec.values[spec.Tag] = v
+	}
+	for _, spec := range opt.Services {
+		if sc.values[spec.Tag] != nil {
+			return fail(errRouterVPNRegisteredGraph)
+		}
+		v, e := svc.Create(owned, logger, spec.Tag, spec.Type, spec.Options)
+		if e != nil {
+			return fail(e)
+		}
+		ep.objects = append(ep.objects, v)
+		sc.values[spec.Tag] = v
+	}
+	ep.final = oc.values[graph.FinalTag]
+	if ep.final == nil || ep.final == lower {
+		return fail(errRouterVPNRegisteredGraph)
+	}
+	// Preserve each object's declared dependencies. The parent prefix and DNS transports are already running and never enter the child lifecycle.
+	ordered := make([]any, 0, len(ep.objects))
+	ready := map[string]bool{lower.Tag(): true}
+	for tag := range resolvers {
+		ready[tag] = true
+	}
+	for len(ordered) < len(ep.objects) {
+		before := len(ordered)
+		for _, obj := range ep.objects {
+			tag := obj.(interface{ Tag() string }).Tag()
+			if ready[tag] {
+				continue
+			}
+			if d, ok := obj.(interface{ Dependencies() []string }); ok && slices.ContainsFunc(d.Dependencies(), func(dep string) bool { return !ready[dep] }) {
+				continue
+			}
+			ready[tag] = true
+			ordered = append(ordered, obj)
+		}
+		if before == len(ordered) {
+			return fail(errRouterVPNRegisteredGraph)
+		}
+	}
+	ep.objects = ordered
+	for _, stage := range adapter.ListStartStages {
+		for _, obj := range ep.objects {
+			if e := owned.Err(); e != nil {
+				return fail(e)
+			}
+			if e := adapter.LegacyStart(obj, stage); e != nil {
+				return fail(e)
+			}
+		}
+	}
+	ep.current, err = RouterVPNPinGraphOpenVPN(ctx, graph.Config, func(call context.Context, tag string) (adapter.Outbound, bool, error) {
+		v, ok := ec.values[tag]
+		return v, ok, call.Err()
+	}, current)
+	if err != nil {
+		return fail(err)
+	}
+	if err = ep.CurrentContext(ctx); err != nil {
+		return fail(err)
+	}
+	return ep, nil
+}

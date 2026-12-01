@@ -22,6 +22,7 @@ type NodeChainServerPrefixSession struct {
 	capture                  multihoprelay.NodeChainPrefixCapture
 	captureSHA, config, seal string
 	carrier                  *NodeChainServerCarrier
+	graphCarrier             *NodeChainServerGraphCarrier
 	udpCarrier               *NodeChainServerCarrier
 	mixedCloseGate           chan struct{}
 	mixedCloseErr            error
@@ -31,6 +32,13 @@ type NodeChainServerPrefixSession struct {
 func (s *NodeChainServerPrefixSession) digest() string {
 	if s == nil || s.policy == nil {
 		return ""
+	}
+	if s.policy.registered != nil {
+		carrier := ""
+		if s.graphCarrier != nil {
+			carrier = s.graphCarrier.seal
+		}
+		return desktopExternalObjectDigest([]any{"routervpn-server-prefix-graph-session-v1", s.policy.seal, s.capture, s.captureSHA, s.config, carrier})
 	}
 	carrier := ""
 	if s.carrier != nil {
@@ -44,6 +52,17 @@ func (s *NodeChainServerPrefixSession) digest() string {
 func (s *NodeChainServerPrefixSession) validate() error {
 	if s == nil || s.self != s || s.policy == nil || s.policy != s.capturedPolicy || s.policy.BindCapture(s.capture) != nil || s.closed.Load() || s.seal == "" || s.seal != s.digest() {
 		return errNodeChainAppendExecution
+	}
+	if s.policy.registered != nil {
+		if s.carrier != nil || s.udpCarrier != nil || len(s.policy.nodes) == 0 && (s.graphCarrier != nil || s.config != "") ||
+			len(s.policy.nodes) > 0 && (s.graphCarrier == nil || !s.graphCarrier.sealed() || s.config != s.graphCarrier.config) {
+			return errNodeChainAppendExecution
+		}
+		digest, err := s.capture.Digest()
+		if err != nil || digest != s.captureSHA {
+			return errNodeChainAppendExecution
+		}
+		return nil
 	}
 	digest, err := s.capture.Digest()
 	if err != nil || digest != s.captureSHA || len(s.policy.nodes) == 0 && (s.carrier != nil || s.config != "") || len(s.policy.nodes) > 0 && (s.carrier == nil || s.config == "") {
@@ -61,6 +80,9 @@ func (s *NodeChainServerPrefixSession) validate() error {
 func (s *NodeChainServerPrefixSession) CurrentContext(ctx context.Context) error {
 	if ctx == nil || ctx.Err() != nil || s.validate() != nil {
 		return errors.Join(errNodeChainAppendExecution, contextError(ctx))
+	}
+	if s.graphCarrier != nil {
+		return s.graphCarrier.CurrentContext(ctx)
 	}
 	if s.udpCarrier != nil {
 		tcpErr := s.carrier.CurrentContext(ctx)
@@ -89,6 +111,9 @@ func (s *NodeChainServerPrefixSession) CloseContext(ctx context.Context) error {
 		return nil
 	}
 	s.closed.Store(true)
+	if s.graphCarrier != nil {
+		return s.graphCarrier.CloseContext(ctx)
+	}
 	if s.udpCarrier != nil {
 		if ctx == nil || s.mixedCloseGate == nil {
 			return errNodeChainAppendExecution
@@ -177,6 +202,8 @@ func (s *NodeChainServerPrefixSession) bindConfig() error {
 // Each candidate retains its exact registered source and operation capture.
 // Direct (zero-suffix) candidates additionally own their original TCP route.
 type NodeChainServerPrefixCandidateTarget struct {
+	graph             *registeredServerPrefixCandidate
+	graphCarrier      *NodeChainServerGraphCarrier
 	self              *NodeChainServerPrefixCandidateTarget
 	session           *NodeChainServerPrefixSession
 	capture           multihoprelay.NodeChainPrefixCandidateCapture
@@ -191,6 +218,13 @@ func (t *NodeChainServerPrefixCandidateTarget) digest() string {
 	if t == nil || t.session == nil {
 		return ""
 	}
+	if t.graph != nil {
+		carrier := ""
+		if t.graphCarrier != nil {
+			carrier = t.graphCarrier.seal
+		}
+		return desktopExternalObjectDigest([]any{"routervpn-server-prefix-graph-target-v1", t.session.seal, t.capture, t.captureSHA, t.graph.graph, t.graph.proof, carrier})
+	}
 	carrier := ""
 	if t.carrier != nil {
 		carrier = t.carrier.seal
@@ -203,6 +237,9 @@ func (t *NodeChainServerPrefixCandidateTarget) CurrentContext(ctx context.Contex
 	}
 	if err := t.session.CurrentContext(ctx); err != nil {
 		return err
+	}
+	if t.graph != nil {
+		return t.graphCurrentContext(ctx)
 	}
 	source, err := t.session.policy.candidate(t.capture)
 	if err != nil || !reflect.DeepEqual(source, t.response) {
@@ -226,6 +263,9 @@ func (t *NodeChainServerPrefixCandidateTarget) ReadContext(ctx context.Context, 
 	digest, e := c.Digest()
 	if e != nil || digest != t.captureSHA {
 		return fail()
+	}
+	if t.graph != nil {
+		return t.graph.graph.PrefixTag, t.graph.proof.Address, "", "", t.graph.proof.Address, "", nil
 	}
 	if len(session.policy.nodes) > 0 {
 		tag = session.policy.prefix.proofs[len(session.policy.prefix.proofs)-1].Tag
@@ -271,6 +311,9 @@ func (t *NodeChainServerPrefixCandidateTarget) CloseContext(ctx context.Context)
 		return nil
 	}
 	t.closed.Store(true)
+	if t.graphCarrier != nil {
+		return t.graphCarrier.CloseContext(ctx)
+	}
 	if t.carrier != nil {
 		return t.carrier.CloseContext(ctx)
 	}

@@ -305,6 +305,7 @@ final class RouterVPNNodeChainExecutionHost: @unchecked Sendable {
             guard !raw.isEmpty, raw.utf8.count <= captureLimit,
                   let metadata = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
                   let winner = metadata["selected_execution"] as? String, try self.capture.execution() == winner else { throw CancellationError() }
+            if metadata["registered_graph"] != nil { try self.capture.plan.validateRegisteredGraphLatencyCapture(raw) }
             return raw
         }) { [weak self] in
             guard let self else { throw CancellationError() }; try self.requireLatency(request)

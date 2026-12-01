@@ -162,6 +162,11 @@ def pt_copies():
         if path.is_symlink() or not raw.startswith(prefix+b'package box\n'):
             raise ValueError('Desktop Tor Box package boundary changed')
         content[relative] = raw
+    udp_owner = ROOT/'mobile/desktop/app_process_darwin.go.tmpl'
+    raw = udp_owner.read_bytes()
+    if udp_owner.is_symlink() or not raw.startswith(b'//go:build darwin\n\npackage process\n'):
+        raise ValueError('Desktop UDP process lookup package changed')
+    content['common/process/routervpn_udp_owner_darwin.go'] = raw
     for name, relative in INBOUND_TEMPLATES.items():
         path = ROOT/'mobile/desktop'/name
         raw = path.read_bytes()

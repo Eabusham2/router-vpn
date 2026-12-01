@@ -20,7 +20,7 @@ func desktopLinuxImportedEligible(selection multihopSelection) bool {
 		selection.Entry.ID != "" && selection.Entry.ID != selection.Exit.ID && selection.Control.ID == selection.Exit.ID &&
 		selection.Exit.External == nil && (selection.Exit.NodeKind == "" || selection.Exit.NodeKind == "router-vpn") &&
 		mtuProfileSnapshotToken(selection.Control) == mtuProfileSnapshotToken(selection.Exit) &&
-		(policy == "always" || policy == "on-connect")
+		(policy == "always" || policy == "on-connect" || policy == "off")
 }
 
 // Original and applied profile projections are separate states. Once staging

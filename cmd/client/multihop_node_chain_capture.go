@@ -305,7 +305,7 @@ func (capture *desktopNodeChainCapture) compileMember(ctx context.Context, membe
 			return "", "", "", err
 		}
 	}
-	if lookup == nil && applexray.ValidNodeHostname(profile.Endpoint) {
+	if applexray.ValidNodeHostname(profile.Endpoint) {
 		if err := desktopRequiredTransport(profile, member.Mode); err != nil {
 			return "", "", "", err
 		}
@@ -325,27 +325,24 @@ func (capture *desktopNodeChainCapture) compileMember(ctx context.Context, membe
 		if len(start) != 0 {
 			layer = encodeDesktopNodeAssets(start)
 		}
-		input, err := mobilemultihop.CaptureEnrolledPeerInput(member.Mode, encodeDesktopNodeAssets(files), string(raw), layer, bootstrap)
-		return input, profile.Endpoint, encodeDesktopNodeAssets(wg), err
-	}
-	node, endpoint, err := compileDesktopNode(ctx, member.Profile, member.Mode, files, start, lookup)
-	if err != nil {
-		return "", "", "", err
-	}
-	// The original files are already retained by the captured asset digest.
-	// Reuse this member's one captured bootstrap result when preparing its native
-	// identity inventory, exactly as for its selected transport. Never look up
-	// the identity separately, or rewrite the saved profile/asset maps.
-	identityFiles := wg
-	if endpoint != member.Profile.Endpoint {
-		identityFiles, err = mobilemultihop.FreezeNodeTransportAssets(wg, member.Profile.Endpoint, endpoint)
+		assets, identity := encodeDesktopNodeAssets(files), encodeDesktopNodeAssets(wg)
+		if lookup == nil {
+			input, err := mobilemultihop.CaptureEnrolledPeerInput(member.Mode, assets, string(raw), layer, bootstrap)
+			return input, profile.Endpoint, identity, err
+		}
+		_, endpoint, err := compileDesktopNode(ctx, profile, member.Mode, files, start, lookup)
 		if err != nil {
 			return "", "", "", err
 		}
-		defer clearViaEntryAssets(identityFiles)
+		input, err := mobilemultihop.CaptureResolvedEnrolledPeerInput(member.Mode, assets, string(raw), layer, bootstrap, endpoint)
+		return input, endpoint, identity, err
+	}
+	node, endpoint, err := compileDesktopNode(ctx, profile, member.Mode, files, start, lookup)
+	if err != nil {
+		return "", "", "", err
 	}
 	input, err := node.LaunchInput()
-	return input, endpoint, encodeDesktopNodeAssets(identityFiles), err
+	return input, endpoint, encodeDesktopNodeAssets(wg), err
 }
 
 func (capture *desktopNodeChainCapture) digest() string {

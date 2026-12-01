@@ -26,6 +26,7 @@ type NodeProfile struct {
 	desktopSeal              string
 	enrolledPeer             *nodeChainEnrolledPeer
 	enrolledSHA              string
+	enrolledAddress          string
 }
 
 func (p *NodeProfile) Config() string       { return p.config }

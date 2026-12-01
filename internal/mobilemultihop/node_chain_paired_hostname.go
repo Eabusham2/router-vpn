@@ -103,7 +103,56 @@ func CaptureEnrolledPeerInput(mode, files, profile, start, bootstrap string) (st
 	return node.LaunchInput()
 }
 
+const resolvedEnrolledPeerKind = "routervpn-enrolled-physical-peer-v1"
+
+type resolvedEnrolledPeer struct {
+	Kind     string                `json:"kind"`
+	Original nodeChainEnrolledPeer `json:"original"`
+	Address  string                `json:"address"`
+}
+
+func (r *resolvedEnrolledPeer) node() (*NodeProfile, error) {
+	ip, err := netip.ParseAddr(r.Address)
+	if err != nil || ip.String() != r.Address || !ip.IsGlobalUnicast() || ip.Is4In6() || ip.Zone() != "" || netip.MustParsePrefix("2001:db8::/32").Contains(ip) {
+		return nil, nodeLaunchInputError
+	}
+	node, err := r.Original.compile(ip)
+	if err != nil {
+		return nil, err
+	}
+	node.enrolledAddress = r.Address
+	return node, nil
+}
+
+// The caller obtains the single literal on the original physical network. It
+// preserves the enrolled asset bytes separately from that connection's pin.
+func CaptureResolvedEnrolledPeerInput(mode, files, profile, start, bootstrap, address string) (string, error) {
+	r := resolvedEnrolledPeer{resolvedEnrolledPeerKind, nodeChainEnrolledPeer{enrolledPeerKind, nodeProfileInputs{mode, files, profile, start, bootstrap}}, address}
+	node, err := r.node()
+	if err != nil {
+		return "", err
+	}
+	return node.LaunchInput()
+}
+
 func parseEnrolledNodeInput(raw string) (*NodeProfile, error) {
+	var kind struct {
+		Kind string `json:"kind"`
+	}
+	if len(raw) > NodeLaunchInputLimit || json.Unmarshal([]byte(raw), &kind) != nil {
+		return nil, nodeLaunchInputError
+	}
+	if kind.Kind == resolvedEnrolledPeerKind {
+		var r resolvedEnrolledPeer
+		if exactJSON([]byte(raw), &r, NodeLaunchInputLimit) != nil {
+			return nil, nodeLaunchInputError
+		}
+		canonical, err := json.Marshal(r)
+		if err != nil || string(canonical) != raw {
+			return nil, nodeLaunchInputError
+		}
+		return r.node()
+	}
 	var p nodeChainEnrolledPeer
 	if exactJSON([]byte(raw), &p, NodeLaunchInputLimit) != nil || p.Kind != enrolledPeerKind {
 		return ParseNodeLaunchInput(raw)
@@ -146,4 +195,20 @@ func (n *NodeProfile) boundCompanion(identity string) (string, map[string]any, e
 	defer clearNodeChainIdentityAssets(frozen)
 	data, e := json.Marshal(frozen)
 	return string(data), n.profile, e
+}
+
+// A Server worker may precompile a closed shape before acquiring its named
+// physical peer. This materialization always reconstructs the complete source.
+func bindRegisteredFirstNode(nodes []*NodeProfile, address netip.Addr) ([]*NodeProfile, error) {
+	if len(nodes) == 0 || nodes[0] == nil || nodes[0].enrolledPeer == nil || !address.IsGlobalUnicast() || address.IsPrivate() || address.IsLoopback() || address.Zone() != "" || address.Is4In6() || netip.MustParsePrefix("2001:db8::/32").Contains(address) {
+		return nil, nodeChainServerCarrierError
+	}
+	original := nodes[0]
+	bound, err := original.enrolledPeer.compile(address)
+	if err != nil || bound.enrolledSourceSHA() != original.enrolledSourceSHA() {
+		return nil, nodeChainServerCarrierError
+	}
+	result := append([]*NodeProfile(nil), nodes...)
+	result[0] = bound
+	return result, nil
 }
