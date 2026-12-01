@@ -12,13 +12,16 @@ RUN cargo install overtls --version "${OVERTLS_VERSION}" --locked --root /out \
  && /out/bin/overtls-bin --version >/dev/null
 
 FROM overtls-upstream-build AS overtls-build
+COPY server/aux-proxies/overtls_udp_flows.rs /src/routervpn_udp.rs
 COPY server/aux-proxies/patches/overtls-preserve-selected-dns.patch /patches/overtls-preserve-selected-dns.patch
-RUN echo "a419065664a0abbf1bb13e2711c19aca4c0efea5b3df077ff33128d077a8a88e  /patches/overtls-preserve-selected-dns.patch" | sha256sum --check - \
+RUN echo "1b6d2e7b35f6977a36dea2394bb237607e8a31a3d6ba33ee00382cafffcc3f4a  /patches/overtls-preserve-selected-dns.patch" | sha256sum --check - \
  && printf '65ddf4401a40f832aaf0d368886c882c2acacfab787ee3bc5786f4b095a528f4  %s\n' "${CARGO_HOME}/registry/cache/"*/"overtls-${OVERTLS_VERSION}.crate" | sha256sum --check - \
  && mkdir -p /src \
  && cp -a "${CARGO_HOME}/registry/src/"*/"overtls-${OVERTLS_VERSION}" /src/overtls-production \
  && git -C /src/overtls-production apply --check /patches/overtls-preserve-selected-dns.patch \
  && git -C /src/overtls-production apply /patches/overtls-preserve-selected-dns.patch \
+ && cp /src/routervpn_udp.rs /src/overtls-production/src/routervpn_udp.rs \
+ && cargo test --manifest-path /src/overtls-production/Cargo.toml --locked --offline --release --lib same_peer_keeps_simultaneous_clients_separate \
  && cargo install --path /src/overtls-production --locked --offline --force --root /out
 
 FROM debian:bookworm AS ssr-build
@@ -43,8 +46,6 @@ RUN apt-get update \
  && test -x /src/ssr/build/src/ssr-server \
  && /src/ssr/build/src/ssr-server -h >/dev/null 2>&1
 
-# The two reference clients preserve their upstream wire protocols. Their
-# SOCKS UDP envelope corrections are explicit and confined to test-only stages.
 FROM debian:bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \

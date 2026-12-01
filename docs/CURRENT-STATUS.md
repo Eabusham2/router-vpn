@@ -8,9 +8,10 @@ device acceptance are separate results.
 
 ## Release and verification
 
-Release is on hold until every uncancelled requirement and its required acceptance
-is complete. Reviewed progress is committed on `main`; a successful build does not
-authorize an early release. See [the owner’s release order](../AGENTS.md#source-consolidation).
+The regular package run follows completion and review of the requested source
+work and successful push CI for the final commit on `main`. Required device and
+off-LAN checks then use the packages from that commit.
+See [the release order](../AGENTS.md#source-consolidation).
 
 There are exactly two workflows: [CI](../.github/workflows/ci.yml) for the small
 routine behavioral suite, and [Release](../.github/workflows/release.yml) for a
@@ -24,10 +25,9 @@ Silicon applications. The workflow publishes a regular exact-SHA release.
 Protected full-device VPN testing requires a separately controlled isolated Mac
 for PF, routing, DNS and kill-switch checks.
 
-A successful package run is not automatic server deployment approval. The renamed
-workflow prevents older controllers from accepting a new package-only run through
-the former `build-all.yml` identity. Updated controllers also require the explicit
-production-approval job in the same source commit and workflow attempt. See
+Production deployment requires a separate approval run for the same source
+commit. That run checks the published packages on both isolated Macs and
+verifies the operator’s original predeployment evidence. See
 [AUTO-UPDATES.md](AUTO-UPDATES.md) for the migration and approval contract.
 
 ## Current source repairs
@@ -105,7 +105,10 @@ the newer recursive-candidate source repairs remain separate.
 
 Current source validation on 2026-12-01 passed the routine core suite, the GTK
 build and startup checks, Windows/Linux candidate behavior checks, and Android
-Java compilation against SDK 36 and real generated Libbox bindings. Independently
+Java compilation against SDK 36 and real generated Libbox bindings. Verified
+Android Rosenpass JNI and Tor libraries cover all four ABIs; the actual
+ARM64 combined Libbox/Xray archive passed its Java binding, ELF and Tor linkage
+checks. Full APK and emulator acceptance remain part of the package run. Independently
 prepared Linux desktop and server engines compiled and launched with the pinned
 native PQ library; its existing exchange, rekey and handle-ownership tests passed.
 These local engines are unsealed build checks. They do not establish packaged
@@ -198,12 +201,17 @@ still requires the exact packaged application on its intended operating system.
   with an independent control connection. Hosted build success is package evidence.
 - Android emulator acceptance does not establish physical-device behavior,
   cellular handoff or production-key upgrade acceptance.
-- Third-party Simple Methods need actual compatible-client, off-LAN operation.
-  Stock OverTLS UDP reply-address interoperability remains unresolved; its
-  server-side DNS policy does not repair the separate client defect.
+- Third-party Simple Methods still require off-LAN tests with compatible clients.
+  In a Linux x64 TLS loopback test, two SOCKS5 associations through the patched
+  OverTLS server received their own replies when the same UDP peer answered in
+  reverse order. This passed on IPv4 and IPv6. The stock 0.3.12 client put its
+  local socket address in the SOCKS5 reply header. The corrected reference
+  client reported the remote peer.
 - Production acceptance requires the matching image/Compose release, deliberate
   deployment, live smoke and relevant router-forwarding revalidation.
 
-Missing hardware, credentials or runtime permissions must remain visible as open
-acceptance. They must not be simulated, relabeled as passing or replaced with
-weaker protection; release stays on hold while required acceptance is incomplete.
+Checks blocked by hardware, credentials or runtime permissions remain open
+after package publication. Never simulate missing evidence or weaken protection
+to pass a check. Whole-project acceptance requires original evidence for every
+live gate, including deployment and final regression. See the
+[production release contract](PRODUCTION-RELEASE.md#section-current-certification).

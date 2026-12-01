@@ -139,8 +139,8 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
         method["note"] = (
             "This import requires the OverTLS extension of ssr://; a generic SOCKS5 or SSR scanner cannot read it. "
             "The exact selected server, TLS name, tunnel path and certificate verification are retained. "
-            "The unchanged pinned desktop client has passed TCP import tests. Its UDP SOCKS reply-address defect "
-            "remains unresolved; full UDP and real-device/off-LAN acceptance remain required. "
+            "The pinned desktop client works for TCP. Its SOCKS5 UDP replies name your application's local socket "
+            "as the sender, so apps that verify the remote peer can reject UDP or DNS replies. "
             "Upstream mobile libraries are not installable phone apps."
         )
         try:

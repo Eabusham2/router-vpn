@@ -1,9 +1,115 @@
 --- a/src/server.rs
 +++ b/src/server.rs
-@@ -600,14 +600,9 @@
+@@ -1,3 +1,6 @@
++#[path = "routervpn_udp.rs"]
++mod udp_flows;
++
+ use crate::{
+     b64str_to_address,
+     config::{Config, TEST_TIMEOUT_SECS},
+@@ -11,13 +14,12 @@
+ use futures_util::{SinkExt, StreamExt};
+ use socks5_impl::protocol::Address;
+ use std::{
+-    collections::HashMap,
+     net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
+     sync::Arc,
+ };
+ use tokio::{
+     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+-    net::{TcpListener, UdpSocket},
++    net::TcpListener,
+     sync::Mutex,
+ };
+ use tokio_rustls::{TlsAcceptor, rustls};
+@@ -510,13 +512,8 @@
+     traffic_audit: TrafficAuditPtr,
+     client_id: &Option<Uuid>,
+ ) -> Result<()> {
+-    let udp_socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+-    let udp_socket_v6 = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).await?;
+-
++    let mut flows = udp_flows::UdpFlows::default();
+     let mut buf = vec![0u8; crate::STREAM_BUFFER_SIZE];
+-    let mut buf_v6 = vec![0u8; crate::STREAM_BUFFER_SIZE];
+-
+-    let dst_src_pairs = Arc::new(Mutex::new(HashMap::new()));
+     let mut enable_check = tokio::time::interval(std::time::Duration::from_secs(1));
+
+     loop {
+@@ -529,7 +526,8 @@
+                     break;
+                 }
+             }
+-            Some(msg) = ws_stream.next() => {
++            frame = ws_stream.next() => {
++                let Some(msg) = frame else { break };
+                 let msg = msg?;
+                 if let Some(client_id) = client_id {
+                     let len = (msg.len() + WS_MSG_HEADER_LEN) as u64;
+@@ -547,8 +545,11 @@
+                         log::trace!("[UDP] received pong message, ignoring");
+                     }
+                     Message::Binary(data) => {
+-                        let buf = BytesMut::from(&data[..]);
+-                        svr_send_udp_packet_to_dst(buf, &dst_src_pairs, &udp_socket, &udp_socket_v6).await?;
++                        let mut buf = BytesMut::from(&data[..]);
++                        let (target, source, pkt) = crate::udprelay::decode_udp_packet(&mut buf)?;
++                        if let Err(e) = flows.send(source, target, &pkt).await {
++                            log::debug!("[UDP] datagram send failed: {e}");
++                        }
+                     }
+                     Message::Text(_) => {
+                         log::warn!("[UDP] unexpected text message, ignoring");
+@@ -558,61 +559,14 @@
+                     }
+                 }
+             }
+-            Ok((len, addr)) = udp_socket.recv_from(&mut buf) => {
+-                let pkt = buf[..len].to_vec();
+-                svr_udp_write_ws_stream(&pkt, &mut ws_stream, &dst_src_pairs, addr, &traffic_audit, client_id).await?;
+-            }
+-            Ok((len, addr)) = udp_socket_v6.recv_from(&mut buf_v6) => {
+-                let pkt = buf_v6[..len].to_vec();
+-                svr_udp_write_ws_stream(&pkt, &mut ws_stream, &dst_src_pairs, addr, &traffic_audit, client_id).await?;
++            (source, peer, len) = flows.recv(&mut buf) => {
++                let reply = crate::udprelay::build_udp_packet(&source, &peer, &buf[..len]);
++                svr_send_ws_message(&mut ws_stream, Message::binary(reply.freeze()), &traffic_audit, client_id).await?;
+             }
+             else => {
+                 break;
+             }
          }
-     }
-     let info = format!("{src_addr} <> {dst_addr} All addresses failed to select");
+-    }
+-    Ok(())
+-}
+-
+-async fn svr_send_udp_packet_to_dst(
+-    mut buf: BytesMut,
+-    dst_src_pairs: &Arc<Mutex<HashMap<Address, Address>>>,
+-    udp_socket: &UdpSocket,
+-    udp_socket_v6: &UdpSocket,
+-) -> Result<()> {
+-    let (dst_addr, src_addr, pkt) = crate::udprelay::decode_udp_packet(&mut buf)?;
+-    log::trace!("[UDP] {src_addr} -> {dst_addr} length {}", pkt.len());
+-
+-    dst_src_pairs.lock().await.insert(dst_addr.clone(), src_addr.clone());
+-
+-    // select the IPv4 destination address first if available, otherwise use the IPv6 address
+-    let mut ipv4_addr = None;
+-    let mut ipv6_addr = None;
+-    for addr in dst_addr.to_socket_addrs()? {
+-        match addr {
+-            SocketAddr::V4(_) if ipv4_addr.is_none() => {
+-                ipv4_addr = Some(addr);
+-            }
+-            SocketAddr::V6(_) if ipv6_addr.is_none() => {
+-                ipv6_addr = Some(addr);
+-            }
+-            _ => {}
+-        }
+-    }
+-    let info = format!("{src_addr} <> {dst_addr} All addresses failed to select");
 -    let mut dst_addr = ipv4_addr.or(ipv6_addr).ok_or(Error::from(info))?;
 -
 -    if dst_addr.port() == 53 && addr_is_private(&dst_addr) {
@@ -12,9 +118,45 @@
 -            SocketAddr::V6(_) => dst_addr = "[2001:4860:4860::8888]:53".parse::<SocketAddr>()?,
 -        }
 -    }
-+    // Honor the caller-selected resolver and destination. A private DNS
-+    // address must never be silently replaced with a public resolver.
-+    let dst_addr = ipv4_addr.or(ipv6_addr).ok_or(Error::from(info))?;
- 
-     if dst_addr.is_ipv4() {
-         udp_socket.send_to(&pkt, &dst_addr).await?;
+-
+-    if dst_addr.is_ipv4() {
+-        udp_socket.send_to(&pkt, &dst_addr).await?;
+-    } else {
+-        udp_socket_v6.send_to(&pkt, dst_addr).await?;
+     }
+     Ok(())
+ }
+@@ -632,33 +586,6 @@
+         SocketAddr::V4(addr) => addr_v4_is_private(addr.ip()),
+         SocketAddr::V6(addr) => addr_v6_is_private(addr.ip()),
+     }
+-}
+-
+-async fn svr_udp_write_ws_stream<S: AsyncRead + AsyncWrite + Unpin>(
+-    pkt: &[u8],
+-    ws_stream: &mut WebSocketStream<S>,
+-    dst_src_pairs: &Arc<Mutex<HashMap<Address, Address>>>,
+-    addr: SocketAddr,
+-    traffic_audit: &TrafficAuditPtr,
+-    client_id: &Option<Uuid>,
+-) -> Result<()> {
+-    let dst_addr = Address::from(addr);
+-    let src_addr = dst_src_pairs.lock().await.get(&dst_addr).cloned();
+-    if let Some(src_addr) = src_addr {
+-        // Note: here dst_addr and src_addr are swapped
+-        let buf = crate::udprelay::build_udp_packet(&src_addr, &dst_addr, pkt);
+-
+-        let msg = Message::binary(buf.to_vec());
+-
+-        log::trace!("[UDP] {src_addr} <- {dst_addr} length {}", pkt.len());
+-        if let Some(client) = client_id {
+-            let len = (msg.len() + WS_MSG_HEADER_LEN) as u64;
+-            traffic_audit.lock().await.add_downstream_traffic_of(client, len);
+-        }
+-
+-        ws_stream.send(msg).await?;
+-    }
+-    Ok(())
+ }
+
+ fn tcp_stream_from_s5_address(s5_addr: &Address, time_out: std::time::Duration, peer: SocketAddr) -> Result<std::net::TcpStream> {
