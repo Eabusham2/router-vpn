@@ -92,24 +92,22 @@ struct IOSHopMeasurementStatus: Decodable {
     }
 }
 struct IOSHopMeasurementResult: Decodable {
-    struct Prefix: Decodable {
-        let position: Int, node_id: String, kind: String, response_ms: Double
-    }
     struct Response: Decodable {
-        let prefix: Prefix?
         let schema: Int
         let measurement: String
         let endpoint: String
         let attempts: Int
         let distribution: Benchmark.Distribution
-        var valid: Bool {
+        func valid(kind: String) -> Bool {
             let d = distribution
             let values = [d.min_ms, d.median_ms, d.average_ms, d.p90_ms, d.max_ms, d.jitter_ms]
-            return schema == 1 && measurement == "routed-https-response-after-tls" &&
-                endpoint == "https://speed.cloudflare.com/__down?bytes=1" && attempts == 3 && d.samples == 3 &&
+            let method = kind == "public-path" ? "routed-https-response-after-tls" : "routed-private-response-including-connection"
+            let target = kind == "public-path" ? "https://speed.cloudflare.com/__down?bytes=1" : ""
+            return ["public-path", "private-node"].contains(kind) && schema == 1 && measurement == method &&
+                endpoint == target && attempts == 3 && d.samples == 3 &&
                 values.allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 10_000 } && d.min_ms > 0 &&
                 d.min_ms <= d.median_ms && d.median_ms <= d.p90_ms && d.p90_ms <= d.max_ms &&
-                d.min_ms <= d.average_ms && d.average_ms <= d.max_ms
+                d.min_ms <= d.average_ms && d.average_ms <= d.max_ms && d.jitter_ms <= d.max_ms - d.min_ms
         }
     }
     struct Benchmark: Codable, Equatable {
@@ -318,7 +316,7 @@ private final class IOSHopReply: @unchecked Sendable {
                     let binding = try await IOSMTUControl.capture(model)
                     guard binding.identity == captured else { throw CancellationError() }
                     let connection = binding.connection, date = binding.connectedDate
-                    let information = try await self.send(connection, operation: "hop-measure-info", id: id, session: "")
+                    let information = try await Self.send(connection, operation: "hop-measure-info", id: id, session: "")
                     let hop = try IOSHopMeasurementBinding.decode(information, request: id, mtuSession: binding.session)
                     try Task.checkCancellation()
                     guard IOSMTUControl.current(binding, model: model) else { throw CancellationError() }
@@ -342,7 +340,7 @@ private final class IOSHopReply: @unchecked Sendable {
                     } else { localPath = nil }
                     let limit = max(16384, 512 + 1536 * rowLimit)
                     let owned = try IOSHopMeasurementTransaction(id: id, session: hop.session_id, maximumRows: rowLimit,
-                        send: { operation in try await self.send(connection, operation: operation, id: id, session: hop.session_id, maximumBytes: limit) })
+                        send: { operation in try await Self.send(connection, operation: operation, id: id, session: hop.session_id, maximumBytes: limit) })
                     self.transaction = owned
                     try await owned.run(validate: { status in
                         if let localPath {
@@ -363,7 +361,7 @@ private final class IOSHopReply: @unchecked Sendable {
             }
         }
     }
-    private func send(_ connection: NETunnelProviderSession, operation: String, id: String, session: String, maximumBytes: Int = 16384) async throws -> Data {
+    static func send(_ connection: NETunnelProviderSession, operation: String, id: String, session: String, maximumBytes: Int = 16384) async throws -> Data {
         let request = try JSONSerialization.data(withJSONObject: ["operation": operation, "request_id": id, "session_id": session])
         guard request.count <= 256 else { throw CancellationError() }
         return try await withCheckedThrowingContinuation { continuation in

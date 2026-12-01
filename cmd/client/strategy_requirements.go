@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/mobilemultihop"
 )
 
 // Candidate filtering follows the same complete-engine selection as Connect.
@@ -52,12 +54,26 @@ func modeMeetsAutoRequirementsWithStartLayer(mode common.Mode, profile common.Ro
 
 func desktopRequiredTransport(profile common.RouterProfile, mode string) error {
 	if profile.SplitTunnelMode != "" && profile.SplitTunnelMode != "off" {
-		return fmt.Errorf("desktop per-app routing has no process-routing owner for profile %q", profile.ID)
+		supported := mobilemultihop.DesktopLinuxNodePhysicalGraphSupported(mode, profile.StartLayer)
+		if runtime.GOOS == "windows" {
+			supported = mobilemultihop.DesktopNodePhysicalGraphSupported(mode, profile.StartLayer)
+		}
+		if !desktopAppPolicySupported(profile) || !supported {
+			return fmt.Errorf("per-app TCP routing requires a supported single native Router node with the kill switch off")
+		}
+		if err := mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, profile.SplitTunnelMode, profile.SplitTunnelApps); err != nil {
+			return err
+		}
 	}
 	if profile.AutoRequirePQ && !common.ModeHasQuantumResistance(mode) {
 		return fmt.Errorf("profile %q requires quantum resistance on every traffic lane of mode %q", profile.ID, mode)
 	}
 	return nil
+}
+
+func desktopAppPolicySupported(p common.RouterProfile) bool {
+	return (runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux") && (p.KillSwitchPolicy == "off" || p.KillSwitchPolicy == "" && !p.KillSwitch) &&
+		p.External == nil && p.NodeKind != "external" && !p.MultihopEnabled && len(p.MultihopNodes) < 2
 }
 
 func validateDesktopMultihopTransport(s multihopSelection, err error) (multihopSelection, error) {
@@ -71,12 +87,18 @@ func validateDesktopMultihopTransport(s multihopSelection, err error) (multihopS
 	if s.Control.SplitTunnelMode != "" && s.Control.SplitTunnelMode != "off" {
 		return multihopSelection{}, fmt.Errorf("desktop per-app routing has no process-routing owner for control profile %q", s.Control.ID)
 	}
-	for _, member := range members {
+	if s.Control.DNSParallel && s.Control.ID != s.Exit.ID {
+		return multihopSelection{}, fmt.Errorf("configure parallel DNS on the final node that owns application DNS")
+	}
+	for index, member := range members {
+		if member.Profile.SplitTunnelMode != "" && member.Profile.SplitTunnelMode != "off" {
+			return multihopSelection{}, fmt.Errorf("per-app routing requires a single paired native Router node")
+		}
 		if err := desktopRequiredTransport(member.Profile, member.Mode); err != nil {
 			return multihopSelection{}, err
 		}
-		if s.Control.DNSParallel || member.Profile.DNSParallel {
-			return multihopSelection{}, fmt.Errorf("parallel DNS requires a single paired native Router VPN node")
+		if member.Profile.DNSParallel && index != len(members)-1 {
+			return multihopSelection{}, fmt.Errorf("configure parallel DNS on the final node that owns application DNS")
 		}
 	}
 	return s, nil

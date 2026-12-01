@@ -12,7 +12,9 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
+	"github.com/sagernet/sing/common/winiphlpapi"
 	"github.com/sagernet/sing/service"
+	"golang.org/x/sys/windows"
 )
 
 func (n *NodeNetworkOwner) PrepareNodePhysicalPolicy(policy *mobilemultihop.DesktopNodePolicy) error {
@@ -148,4 +150,68 @@ func (n *NodeNetworkOwner) prepareNodePhysicalWindows(policy mobilemultihop.Desk
 		broker, err := mobiletor.NewDesktopSocketBroker(ctx, capture, owned, physicalCurrent, physicalCurrentContext)
 		return broker, owned, err
 	})
+}
+
+// The standard Windows process matcher uses only the local address and port.
+// Before a bypass, require the owner of both ends of this active TCP connection.
+func init() { desktopTCPAppPath = windowsTCPAppPath }
+
+func windowsTCPAppPath(ctx context.Context, source, destination netip.AddrPort) string {
+	pid := windowsTCPOwner(source, destination)
+	var session uint32
+	if pid == 0 || windows.ProcessIdToSessionId(pid, &session) != nil || session == 0 || ctx.Err() != nil {
+		return ""
+	}
+	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(p)
+	size := uint32(32768)
+	image := make([]uint16, size)
+	if windows.QueryFullProcessImageName(p, 0, &image[0], &size) != nil || ctx.Err() != nil || windowsTCPOwner(source, destination) != pid {
+		return ""
+	}
+	return windows.UTF16ToString(image[:size])
+}
+
+func windowsTCPOwner(source, destination netip.AddrPort) uint32 {
+	var pid uint32
+	// SYN-SENT and ESTABLISHED identify the live outbound socket. A TIME-WAIT
+	// or listening entry cannot grant a reused tuple to its previous process.
+	match := func(local, remote netip.AddrPort, state, owner uint32) bool {
+		if source == local && destination == remote && (state == 3 || state == 5) {
+			if owner == 0 || pid != 0 && pid != owner {
+				return false
+			}
+			pid = owner
+		}
+		return true
+	}
+	if source.Addr().Is4() {
+		rows, err := winiphlpapi.GetExtendedTcpTable()
+		if err != nil {
+			return 0
+		}
+		for _, r := range rows {
+			local := netip.AddrPortFrom(winiphlpapi.DwordToAddr(r.DwLocalAddr), winiphlpapi.DwordToPort(r.DwLocalPort))
+			remote := netip.AddrPortFrom(winiphlpapi.DwordToAddr(r.DwRemoteAddr), winiphlpapi.DwordToPort(r.DwRemotePort))
+			if !match(local, remote, r.DwState, r.DwOwningPid) {
+				return 0
+			}
+		}
+	} else {
+		rows, err := winiphlpapi.GetExtendedTcp6Table()
+		if err != nil {
+			return 0
+		}
+		for _, r := range rows {
+			local := netip.AddrPortFrom(netip.AddrFrom16(r.UcLocalAddr), winiphlpapi.DwordToPort(r.DwLocalPort))
+			remote := netip.AddrPortFrom(netip.AddrFrom16(r.UcRemoteAddr), winiphlpapi.DwordToPort(r.DwRemotePort))
+			if !match(local, remote, r.DwState, r.DwOwningPid) {
+				return 0
+			}
+		}
+	}
+	return pid
 }

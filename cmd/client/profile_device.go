@@ -21,6 +21,10 @@ import (
 // Start Layer or forwarding fields from a disabled settings form. Tor
 // cover traffic has a separate captured capability and atomic preference pair.
 type profileDeviceSettings struct {
+	DNSParallelSupported bool                 `json:"dns_parallel_supported"`
+	DNSParallel          bool                 `json:"dns_parallel"`
+	DNSUpstreams         []common.DNSUpstream `json:"dns_upstreams"`
+
 	ProfileID             string `json:"profile_id"`
 	ProfileToken          string `json:"profile_token"`
 	NodeKind              string `json:"node_kind"`
@@ -46,6 +50,9 @@ type profileDeviceSettings struct {
 }
 
 type profileDeviceRequest struct {
+	DNSParallel  *bool                 `json:"dns_parallel,omitempty"`
+	DNSUpstreams *[]common.DNSUpstream `json:"dns_upstreams,omitempty"`
+
 	ProfileID        string  `json:"profile_id"`
 	ProfileToken     string  `json:"profile_token"`
 	HomeLANAccess    *bool   `json:"home_lan_access"`
@@ -168,7 +175,7 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 	if startup == "" {
 		startup = "smart-auto"
 	}
-	note := "Save while disconnected. Fixed MTU is a requested interface value, not a measured path result. Effective MTU is historical; use Retest on the connected path. This edit preserves independent entry policy, DNS, credentials and graph selection."
+	note := "Save while disconnected. Fixed MTU is a requested interface value, not a measured path result. Effective MTU is historical; use Retest on the connected path. Parallel DNS sends each application query through the final node to all selected resolvers."
 	if desktopTorProtocol(protocol) {
 		note = "Save while disconnected. Tor Auto starts with a 1280-byte virtual interface, then compares HTTPS response time and download/upload performance at tested MTUs. Retest repeats those measurements with fresh Tor and DNS proof; Cancel waits for the previous interface value to be restored. Default keeps 1280; Fixed applies your interface value. Interface readback is not a UDP path-MTU measurement. DNS, credentials and graph selection are preserved."
 		if profile.JumboTUN {
@@ -191,6 +198,8 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 	_ = json.NewEncoder(w).Encode(profileDeviceSettings{
 		ProfileID: profile.ID, ProfileToken: profileDeviceSettingsToken(profile, entry),
 		NodeKind: profile.NodeKind, Protocol: protocol,
+		DNSParallelSupported: supported && desktopExternalNativeProtocol(protocol),
+		DNSParallel:          profile.DNSParallel, DNSUpstreams: append([]common.DNSUpstream{}, profile.DNSUpstreams...),
 		DevicePolicySupported: supported, DevicePolicyReason: reason,
 		HomeLANAccess: profile.HomeLANAccess, KillSwitchPolicy: kill,
 		IPv6Mode: ipv6, MTUPolicy: mtu, ManualMTU: manual,
@@ -209,6 +218,16 @@ func applyProfileDeviceSettings(profile common.RouterProfile, request profileDev
 		return profile, errors.New("home_lan_access, kill_switch_policy, ipv6_mode, mtu_policy and manual_mtu are all required")
 	}
 	updated := cloneRouterProfile(profile)
+	if request.DNSParallel != nil || request.DNSUpstreams != nil {
+		if request.DNSParallel == nil || request.DNSUpstreams == nil || profile.External == nil || !desktopExternalNativeProtocol(profile.External.Protocol) {
+			return profile, errors.New("parallel DNS requires an explicit resolver list and a native external transport")
+		}
+		updated.DNSParallel = *request.DNSParallel
+		updated.DNSUpstreams = append([]common.DNSUpstream(nil), (*request.DNSUpstreams)...)
+		if err := common.NormalizeConnectionOptions(&updated); err != nil {
+			return profile, err
+		}
+	}
 	updated.HomeLANAccess = *request.HomeLANAccess
 	updated.KillSwitchPolicy = strings.ToLower(strings.TrimSpace(*request.KillSwitchPolicy))
 	switch updated.KillSwitchPolicy {
@@ -377,6 +396,11 @@ func validateExternalDeviceSettingsForPath(profile, entry common.RouterProfile) 
 	if supported, reason := externalDevicePolicySupportForPath(profile, entry); !supported {
 		return errors.New(reason)
 	}
+	if profile.DNSParallel {
+		if err := validateDesktopExternalDNSPolicy(profile, entry); err != nil {
+			return err
+		}
+	}
 	if desktopTorProtocol(profile.External.Protocol) && profile.MultihopEnabled && entry.External != nil {
 		kill := profile.KillSwitchPolicy
 		if kill == "" {
@@ -428,7 +452,7 @@ func (a *app) profileDeviceSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request profileDeviceRequest
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
 	fields, objectErr := applexray.Object(raw)
 	if err != nil || objectErr != nil {
 		http.Error(w, "device settings require one unambiguous JSON object", http.StatusBadRequest)
@@ -454,6 +478,18 @@ func (a *app) profileDeviceSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := number.Int64(); err != nil {
 			http.Error(w, "daita_rate_kbps must be a whole number when supplied", http.StatusBadRequest)
+			return
+		}
+	}
+	parallel, hasParallel := fields["dns_parallel"]
+	upstreams, hasUpstreams := fields["dns_upstreams"]
+	if hasParallel || hasUpstreams {
+		if _, flag := parallel.(bool); !flag {
+			http.Error(w, "the resolver list requires a boolean dns_parallel", http.StatusBadRequest)
+			return
+		}
+		if _, list := upstreams.([]any); !list {
+			http.Error(w, "dns_parallel requires an explicit dns_upstreams array", http.StatusBadRequest)
 			return
 		}
 	}
@@ -502,6 +538,9 @@ func (a *app) profileDeviceSettings(w http.ResponseWriter, r *http.Request) {
 	updated.KillSwitchPolicy, updated.KillSwitch = validated.KillSwitchPolicy, validated.KillSwitch
 	updated.IPv6Mode = validated.IPv6Mode
 	updated.MTUPolicy, updated.ManualMTU = validated.MTUPolicy, validated.ManualMTU
+	if request.DNSParallel != nil {
+		copyDNSPolicy(&updated, validated)
+	}
 	updated.JumboTUN = validated.JumboTUN
 	if request.DAITAEnabled != nil {
 		updated.DAITAEnabled, updated.DAITARateKbps = validated.DAITAEnabled, validated.DAITARateKbps

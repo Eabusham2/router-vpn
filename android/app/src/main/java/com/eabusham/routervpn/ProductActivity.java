@@ -830,7 +830,7 @@ public final class ProductActivity extends Activity {
         if(connection==null||!connection.isConnected()){if(externalTelemetry!=null)externalTelemetry.cancel();clearCurrentTelemetry();refreshMap();return;}
         if("external".equals(home.logicalMode)){refreshExternalTelemetry(force,home);return;}
         if(currentExternalReceipt!=null||externalTelemetry!=null&&externalTelemetry.isRunning()){externalTelemetry.cancel();clearCurrentTelemetry();refreshMap();}
-        if(currentPathReceipt!=null)try{currentPathReceipt.requireCurrent();}catch(Exception stale){clearCurrentTelemetry();}
+        if(currentPathReceipt!=null)try{currentPathReceipt.requireCurrent();}catch(Exception stale){clearCurrentTelemetry();refreshMap();}
         long now=android.os.SystemClock.elapsedRealtime();
         if(!resumed||telemetryBusy||AndroidMTUMeasurementGate.held()||AndroidViaEntryLatencyProbe.hasActiveOperation()||(!force&&now-lastTelemetryAt<4500))return;
         lastTelemetryAt=now;
@@ -1155,8 +1155,6 @@ public final class ProductActivity extends Activity {
                 }
             }
             List<String> mapOrder=new ArrayList<>();AndroidOrderedPathPresentation presentation=currentOrderedPresentation();boolean liveOrdered=presentation!=null&&presentation.live;
-            AndroidTelemetry.PathResult response = currentPathReceipt;
-            if (response != null) try { response.requireCurrent(); } catch (Exception stale) { response = null; }
             if(presentation!=null) {
                 for(AndroidOrderedPathPresentation.Member member:presentation.members)
                     mapOrder.add((member.imported?AndroidUnifiedNodeCatalog.KIND_EXTERNAL:AndroidUnifiedNodeCatalog.KIND_ROUTER_VPN)+":"+member.id);
@@ -1189,6 +1187,8 @@ public final class ProductActivity extends Activity {
                 } else if(!selectedId.isEmpty())mapOrder.add(selectedKind+":"+selectedId);
             }
             List<RouterVpnNodeMapView.Marker> markers=new ArrayList<>();AndroidUnifiedNodeCatalog.Item chosen=null;
+            java.util.Map<String,Double> liveHops=java.util.Collections.emptyMap();
+            if(liveOrdered&&currentPathReceipt!=null)try{currentPathReceipt.requireCurrent();liveHops=currentPathReceipt.hopMilliseconds;}catch(Exception stale){clearCurrentTelemetry();}
             for(AndroidUnifiedNodeCatalog.Item item:items) {
                 if(item.kind.equals(selectedKind)&&item.id.equals(selectedId))chosen=item;
                 if(!item.hasCoordinates())continue;
@@ -1203,10 +1203,14 @@ public final class ProductActivity extends Activity {
                 double ms=0;
                 String metric;
                 if(position>=0) {
-                    ms=presentation.members.get(position).httpResponseMs;
-                    metric=item.isRouterVpn()?"HTTP proof at startup":"public-path proof at startup";
-                    Double routed = liveOrdered && response != null ? response.routedNodes.get(presentation.members.get(position).profileId) : null;
-                    if (routed != null) { ms = routed; metric = item.isRouterVpn() ? "HTTP via node" : "HTTPS via node"; }
+                    Double measured=liveHops.get(item.kind+":"+item.id);
+                    if(measured!=null) {
+                        ms=measured;
+                        metric=item.isRouterVpn()?"live prefix HTTP":"live prefix HTTPS";
+                    } else {
+                        ms=presentation.members.get(position).httpResponseMs;
+                        metric=item.isRouterVpn()?"HTTP proof at startup":"public-path proof at startup";
+                    }
                 } else if(item.isRouterVpn()) {
                     if(!routedPair) {
                         ms=telemetry==null?0:telemetry.cachedMedian(item.id);
@@ -1359,7 +1363,7 @@ public final class ProductActivity extends Activity {
             }
             if(draft.unfinished()) {
                 if(draft.canAddPrefix()){labels.add("Add prefix node");actions.add(-2);}
-                if(!members.isEmpty()&&members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH){labels.add("Measure next node");actions.add(-4);}
+                if(!members.isEmpty()&&members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH&&!AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(members.get(members.size()-1).mode)){labels.add("Measure next node");actions.add(-4);}
                 if(!members.isEmpty()){labels.add("Choose final Router node");actions.add(-1);}
                 if(draft.canCompleteAppend()){labels.add("Use last "+AndroidOrderedPathSelection.finalModeTitle(members.get(members.size()-1).mode)+" node as final");actions.add(-5);}
             } else {
@@ -1369,7 +1373,7 @@ public final class ProductActivity extends Activity {
             }
             if(orderedEditorDialog!=null && orderedEditorDialog.isShowing())orderedEditorDialog.dismiss();
             String help=draft.unfinished()
-                    ?"This draft contains only the real prefix shown above. Choose the next paired WireGuard, AmneziaWG, Shadowsocks 2022 or Hysteria2 transport with Start Layer Off, or explicitly choose an imported Shadowsocks 2022 node, then measure candidates through this prefix, and apply a result after the temporary VPN has stopped. Choose a real final node before saving a complete path. The selected saved connection stays unchanged until Save."
+                    ?"This draft contains only the real prefix shown above. Choose a transport and measure saved candidates through this prefix. A paired WireGuard or AmneziaWG prefix can also measure a paired REALITY final with Start Layer Off. Apply the result after the temporary VPN stops. Choose a real final node before saving a complete path. The selected saved connection stays unchanged until Save."
                     :"Start with two nodes. Tap a hop to edit it or measure candidates through a supported prefix. Save path keeps your choice for Connect.\n\n"
                     +"Most paths support two to eight nodes. Longer Local paths can use paired WireGuard hops, or begin with paired WireGuard or AmneziaWG hops followed by imported and paired Shadowsocks 2022 streams. These paths end at a paired Shadowsocks 2022 node and require Start Layer Off. The native source, MTU and traversal limits apply.\n\n"
                     +"A three-node Local path can start with two distinct saved Shadowsocks 2022 nodes with literal IPs and Start Layer Off. It ends at a paired Shadowsocks 2022 node.";
@@ -1573,9 +1577,9 @@ public final class ProductActivity extends Activity {
             draft.requireCurrent();
             var members=draft.members();
             if(draft.unfinished()) {
-                if(inserted!=members.size()-1||!AndroidNodeCandidateAppendSource.supportsNextMode(members.get(inserted).mode))
+                if(inserted!=members.size()-1||!AndroidNodeCandidateAppendSource.supportsNext("router-vpn",members.get(inserted).mode))
                     throw new IllegalStateException("The measured append no longer ends this original prefix.");
-                if(members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH) {
+                if(members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH && !AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(members.get(inserted).mode)) {
                     startOrderedAppend(draft,draft.appendContinuation(),draft.revision());
                     return;
                 }

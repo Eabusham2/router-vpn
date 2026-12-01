@@ -62,6 +62,9 @@ final class AndroidOrderedPathSelection {
         List<AndroidNodeCandidateAppendSource.NextChoice> choices=new ArrayList<>(AndroidNodeCandidateAppendSource.nextChoices(proxyEntryPrefix()));
         List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
         for(Member member:members){sources.add(member.source);modes.add(member.mode);}
+        if(modes.stream().anyMatch(AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES::contains))return List.of();
+        if(AndroidNodeCandidateAppendSource.xrayPrefix(modes))for(String mode:AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES)
+            choices.add(new AndroidNodeCandidateAppendSource.NextChoice("router-vpn",mode));
         for(String mode:AndroidNodeCandidateAppendSource.EXECUTION_NEXT_MODES) {
             if(AndroidNodeCandidateAppendSource.permitsExecution(sources,modes,"router-vpn",mode,"server")) {
                 choices.add(new AndroidNodeCandidateAppendSource.NextChoice("router-vpn",mode,"server"));
@@ -178,7 +181,7 @@ final class AndroidOrderedPathSelection {
     }
 
     boolean canAddPrefix() throws Exception {
-        if(unfinished)return members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH-1&&!choices(false).isEmpty();
+        if(unfinished)return (members.isEmpty()||!AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(members.get(members.size()-1).mode))&&members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH-1&&!choices(false).isEmpty();
         return !members.isEmpty()&&(members.size()<8||canExtendOriginalRoute())&&members.size()<catalog.nodes.size()&&!choices(false).isEmpty();
     }
 
@@ -245,6 +248,7 @@ final class AndroidOrderedPathSelection {
     }
 
     static String prefixModeTitle(String mode) {
+        if(AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(mode))return finalModeTitle(mode);
         switch(mode) {
             case "shadowsocks":return "Shadowsocks 2022";
             case "hysteria2":return "Hysteria2";
@@ -289,6 +293,12 @@ final class AndroidOrderedPathSelection {
                 Member prefix=members.get(i);
                 packetPrefix=AndroidNodeChainCapture.pairedPacketWithoutStartLayer(prefix.source,prefix.mode);
             }
+            if("local".equals(execution)&&!imported&&List.of("","off").contains(source.profile().optString("start_layer","off"))) {
+                List<String> prefix=new ArrayList<>();
+                for(int i=0;i<members.size()-(unfinished?0:1);i++)prefix.add(members.get(i).mode);
+                if(AndroidNodeCandidateAppendSource.xrayPrefix(prefix))for(String mode:AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES)
+                    if(hasMode(source,mode))result.add(mode);
+            }
             boolean proxyPacketPrefix="local".equals(execution)&&members.size()-(unfinished?0:1)==2
                     &&PREFIX_MODES.contains(members.get(0).mode)&&AndroidNodeCandidateAppendSource.proxyEntryMode(members.get(1).mode);
             if(packetPrefix||proxyPacketPrefix)for(String mode:PREFIX_MODES) {
@@ -305,6 +315,9 @@ final class AndroidOrderedPathSelection {
 
     static String finalModeTitle(String mode) {
         if("shadowsocks".equals(mode))return "Shadowsocks 2022";
+        if("reality-vision".equals(mode))return "REALITY Vision";
+        if("reality-pq-vision".equals(mode))return "REALITY PQ Vision";
+        if("reality-xhttp".equals(mode))return "REALITY XHTTP";
         if("hysteria2".equals(mode))return "Hysteria2";
         if(PREFIX_MODES.contains(mode))return prefixModeTitle(mode);
         throw new IllegalArgumentException("Choose an exact supported final transport.");
@@ -571,6 +584,11 @@ final class AndroidOrderedPathSelection {
         if(!unfinished||!"local".equals(execution)||members.size()<2||members.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH)return false;
         Member last=members.get(members.size()-1);
         if(!last.source.imported&&List.of("shadowsocks","hysteria2").contains(last.mode))return true;
+        if(!last.source.imported&&AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(last.mode)) {
+            List<String> modes=new ArrayList<>();
+            for(Member member:members)modes.add(member.mode);
+            return AndroidNodeCandidateAppendSource.xrayFinal(modes);
+        }
         try{return pairedProxyPacketFinal(members);}catch(Exception unavailable){return false;}
     }
     AppendCompletion prepareAppendCompletion(Runnable current) throws Exception {
@@ -613,7 +631,11 @@ final class AndroidOrderedPathSelection {
             long bytes=0;Set<String> ids=new HashSet<>(),proofs=new HashSet<>();
             for(int i=0;i<members.size();i++) {
                 Member member=members.get(i);
-                AndroidNodeCandidateAppendSource.requirePrefixMember(member.source,member.mode,i,proxyEntryPrefix());
+                if(AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(member.mode)) {
+                    if(i!=members.size()-1||!canCompleteAppend()||!List.of("","off").contains(member.source.profile().optString("start_layer","off")))throw new IllegalStateException("REALITY requires the paired final after a captured packet prefix.");
+                    AndroidNumericAddress.parse(member.source.profile().getString("endpoint"));
+                    AndroidNodeChainCapture.memberInput(member.source,member.mode,member.source.profile());
+                } else AndroidNodeCandidateAppendSource.requirePrefixMember(member.source,member.mode,i,proxyEntryPrefix());
                 if(!ids.add(member.source.profileId)||!proofs.add(member.source.identityKey()))
                     throw new IllegalStateException("The unfinished prefix requires distinct original source identities.");
                 bytes+=member.source.bytes().length;

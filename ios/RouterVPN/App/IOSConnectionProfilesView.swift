@@ -783,7 +783,7 @@ private enum IOSConnectionProfileStore {
         }
         try IOSDNSUpstream.validate(p.dnsUpstreams ?? [], parallel: p.dnsParallel == true)
         if p.dnsParallel == true, let first = p.dnsUpstreams?.first {
-            guard !external, p.dnsMode == "custom", p.dnsProtocol == first.transport, p.dnsHost == first.host,
+            guard !tor, p.dnsMode == "custom", p.dnsProtocol == first.transport, p.dnsHost == first.host,
                   p.dnsPort == first.port, p.dnsServerName == (first.serverName ?? ""), p.dnsPath == (first.path ?? "") else {
                 throw issue("Saved parallel DNS does not match its primary resolver.")
             }

@@ -84,6 +84,7 @@ func (a *app) validateConnectionProfileSetupExpectationsLocked(expected desktopP
 // Path-token bounds remain unchanged; the independent device has its own token.
 const connectionProfileCompletionPurpose = "draft-last-ss-final"
 const connectionProfileHY2CompletionPurpose = "draft-last-hy2-final"
+const connectionProfileXrayCompletionPurpose = "draft-last-xray-final"
 const connectionProfilePacketCompletionPurpose = "draft-last-packet-final"
 
 func connectionProfileCompletionMode(purpose string, nodes []common.MultihopNodeSelection) string {
@@ -92,6 +93,16 @@ func connectionProfileCompletionMode(purpose string, nodes []common.MultihopNode
 		return "shadowsocks"
 	case connectionProfileHY2CompletionPurpose:
 		return "hysteria2"
+	case connectionProfileXrayCompletionPurpose:
+		if len(nodes) >= 2 && len(nodes) <= mobilemultihop.NodeChainMaximumNodes && mobilemultihop.XrayEntryMode(nodes[len(nodes)-1].Mode) {
+			for _, prefix := range nodes[:len(nodes)-1] {
+				if !mobilemultihop.NodeChainPrefixMode(prefix.Mode) {
+					return ""
+				}
+			}
+			return nodes[len(nodes)-1].Mode
+		}
+		return ""
 	case connectionProfilePacketCompletionPurpose:
 		if common.PairedHysteriaPacketFinalMultihopSelection(nodes) {
 			return nodes[2].Mode
@@ -171,9 +182,9 @@ func decodeConnectionProfileCompletion(raw []byte, saving bool) (connectionProfi
 	pairedProxyEntry := common.PairedProxyEntryLocalMultihopSelection(q.Nodes)
 	seen := map[string]bool{}
 	for position, node := range q.Nodes {
-		pairedHY2Final := q.Purpose == connectionProfileHY2CompletionPurpose && position == len(q.Nodes)-1 && node.Mode == "hysteria2"
+		finalStream := position == len(q.Nodes)-1 && (q.Purpose == connectionProfileHY2CompletionPurpose || q.Purpose == connectionProfileXrayCompletionPurpose)
 		if !validProfileID(node.ID) || seen[node.ID] ||
-			!mobilemultihop.NodeChainPrefixMode(node.Mode) && (position == 0 && !pairedProxyEntry || node.Mode != "shadowsocks" && !pairedHY2Final && !((pairedHysteria || pairedProxyEntry) && node.Mode == "hysteria2")) ||
+			!mobilemultihop.NodeChainPrefixMode(node.Mode) && (position == 0 && !pairedProxyEntry || node.Mode != "shadowsocks" && !finalStream && !((pairedHysteria || pairedProxyEntry) && node.Mode == "hysteria2")) ||
 			!validExternalProfileExpectationToken(q.ExpectedProfileTokens[node.ID]) {
 			return q, bad
 		}
@@ -238,7 +249,7 @@ func (a *app) validateConnectionProfileCompletionLocked(q connectionProfileCompl
 				return bad
 			}
 		} else if profile.NodeKind != "" && profile.NodeKind != "router-vpn" || !common.ValidNodeProofID(profile.NodeProofID) ||
-			!desktopCONNECTExecutionPairedLayer(profile.StartLayer) || (row.Mode == "shadowsocks" || row.Mode == "hysteria2") && profile.StartLayer != "" && profile.StartLayer != "off" {
+			!desktopCONNECTExecutionPairedLayer(profile.StartLayer) || (row.Mode == "shadowsocks" || row.Mode == "hysteria2" || mobilemultihop.XrayEntryMode(row.Mode)) && profile.StartLayer != "" && profile.StartLayer != "off" {
 			return bad
 		}
 	}

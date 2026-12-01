@@ -288,14 +288,17 @@ func captureDesktopCandidatePrefix(p *NodeChainCandidatePreparation, graph map[s
 	dns := graph["dns"].(map[string]any)
 	selected := predecessorText(dns, "final")
 	found := false
-	for _, raw := range dns["servers"].([]any) {
+	servers := dns["servers"].([]any)
+	for _, raw := range servers {
 		server := raw.(map[string]any)
 		if server["tag"] != selected {
 			continue
 		}
-		if found || server["detour"] != p.proofs[resolverPosition].Tag || collector.dns(ExternalDNSTag, server, false, false, selectedCapture.SelectedDNS.Port) != nil {
+		primary := selectedDNSPrimary(servers, server, p.proofs[resolverPosition].Tag)
+		if found || primary == nil || collector.dns(ExternalDNSTag, primary, false, false, selectedCapture.SelectedDNS.Port) != nil {
 			return bad()
 		}
+		collector.selected.ConfigSHA256 = desktopExternalObjectDigest(server)
 		collector.selected.Tag, collector.selected.Mode, found = selected, selectedCapture.SelectedDNS.Mode, true
 	}
 	if !found || len(collector.roots) == 0 || len(collector.roots) > 32 {

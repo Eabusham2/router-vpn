@@ -331,16 +331,19 @@ func captureDesktopNodeChainGraphWithCompleteProxy(originalConfig, projectedConf
 		selectedDetour = proofs[0].Tag
 	}
 	selectedFound := false
-	for _, raw := range graph["dns"].(map[string]any)["servers"].([]any) {
+	servers := graph["dns"].(map[string]any)["servers"].([]any)
+	for _, raw := range servers {
 		server := raw.(map[string]any)
 		if server["tag"] != dnsCapture.ResolverTag {
 			continue
 		}
-		if selectedFound || server["detour"] != selectedDetour ||
+		primary := selectedDNSPrimary(servers, server, selectedDetour)
+		if selectedFound || primary == nil ||
 			desktopExternalObjectDigest(server) != dnsCapture.ResolverSHA256 ||
-			collector.dns(ExternalDNSTag, server, false, false, finalCapture.SelectedDNS.Port) != nil {
+			collector.dns(ExternalDNSTag, primary, false, false, finalCapture.SelectedDNS.Port) != nil {
 			return bad()
 		}
+		collector.selected.ConfigSHA256 = dnsCapture.ResolverSHA256
 		collector.selected.Tag, collector.selected.Mode, selectedFound = dnsCapture.ResolverTag, finalCapture.SelectedDNS.Mode, true
 	}
 	if !selectedFound || len(collector.roots) == 0 || len(collector.roots) > 32 {

@@ -254,6 +254,16 @@ func NewNodeChain(sourceJSON string) (*NodeChain, error) {
 		}
 		c.nodes = append(c.nodes, node)
 	}
+	if final := c.nodes[len(c.nodes)-1]; final != nil && XrayEntryMode(final.mode) {
+		if source.Schema != 1 || source.Execution != "local" || len(c.nodes) > NodeChainMaximumNodes || len(source.IdentitySources) != len(c.nodes) {
+			return nil, nodeChainError
+		}
+		for _, prefix := range c.nodes[:len(c.nodes)-1] {
+			if prefix == nil || !NodeChainPrefixMode(prefix.mode) {
+				return nil, nodeChainError
+			}
+		}
+	}
 	if final := c.nodes[len(c.nodes)-1]; final != nil && NodeChainPrefixMode(final.mode) {
 		if source.Schema != 1 || len(c.nodes) > NodeChainMaximumNodes {
 			return nil, nodeChainError

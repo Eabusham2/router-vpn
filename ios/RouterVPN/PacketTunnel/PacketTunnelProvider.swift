@@ -602,8 +602,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
             }
             if selectedProfile["dns_parallel"] as? Bool == true {
-                guard provider["engine"] as? String == "libbox", selectedProfile["node_kind"] as? String != "external",
-                      selectedProfile["multihop_enabled"] as? Bool != true, selectedProfile["multihop_nodes"] == nil else {
+                let engine = provider["engine"] as? String ?? ""
+                let protocolName = (selectedProfile["external"] as? [String: Any])?["protocol"] as? String ?? ""
+                guard ["libbox", "multihop-libbox", "external-libbox"].contains(engine),
+                      !["tor", "tor-bridge"].contains(protocolName) else {
                     throw tunnelError(58, "The selected runtime cannot capture the complete parallel DNS policy.")
                 }
             }
@@ -907,7 +909,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var exitProfile = selectedProfile
         guard entryProfile["id"] as? String == entryID else { throw tunnelError(51, "The captured entry bundle belongs to another node.") }
         try RouterProfile.requireMultihopPolicy(entryProfile, mode: selectedProfile["multihop_entry_mode"] as? String ?? "wg")
-        try RouterProfile.requireMultihopPolicy(exitProfile, mode: exitMode)
+        try RouterProfile.requireMultihopPolicy(exitProfile, mode: exitMode, final: true)
         if entryProfile["node_kind"] as? String == "external" {
             try startImportedEntryMultihop(provider: provider, root: root, entryProfile: entryProfile,
                                           finalProfile: selectedProfile, completionHandler: completionHandler)

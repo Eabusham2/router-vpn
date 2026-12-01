@@ -813,6 +813,13 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
     }
     static let nativePrefixModes = ["wg", "awg2-fast", "awg2-strong"]
     static let nativeFinalModes = ["shadowsocks", "hysteria2"]
+    static let xrayFinalModes = ["reality-vision", "reality-pq-vision", "reality-xhttp"]
+    static func xrayPrefix(_ modes: [String]) -> Bool {
+        (1..<maximumNodes).contains(modes.count) && modes.allSatisfy(supportsNativePrefix)
+    }
+    static func xrayFinal(_ modes: [String]) -> Bool {
+        xrayFinalModes.contains(modes.last ?? "") && xrayPrefix(Array(modes.dropLast()))
+    }
 
     static func supportsLocalPacketRoute(_ nodes: [Self], execution: String?) -> Bool {
         execution == "local" && (2...maximumNodes).contains(nodes.count) && nodes.allSatisfy { supportsNativePrefix($0.mode) }
@@ -920,6 +927,9 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
         case "http-connect": return "HTTP CONNECT"
         case "https-connect": return "HTTPS CONNECT"
         case "openvpn": return "OpenVPN"
+        case "reality-vision": return "REALITY Vision"
+        case "reality-pq-vision": return "REALITY PQ Vision"
+        case "reality-xhttp": return "REALITY XHTTP"
         case "hysteria2": return "Hysteria2"
         default: return "Saved transport: \(mode)"
         }
@@ -1048,9 +1058,9 @@ struct RouterProfile: Identifiable, Codable, Hashable {
         }
     }
 
-    static func requireMultihopPolicy(_ profile: [String: Any], mode: String) throws {
-        guard profile["dns_parallel"] as? Bool != true else {
-            throw IOSMultihopNodeSelection.issue("Parallel DNS requires a single Router node.")
+    static func requireMultihopPolicy(_ profile: [String: Any], mode: String, final: Bool = false) throws {
+        guard final || profile["dns_parallel"] as? Bool != true else {
+            throw IOSMultihopNodeSelection.issue("Set parallel DNS on the final node for this route.")
         }
         guard profile["auto_require_pq"] as? Bool != true || hasPQ(mode) else {
             throw IOSMultihopNodeSelection.issue("A selected node requires a transport with post-quantum key exchange.")

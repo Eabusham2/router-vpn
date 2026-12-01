@@ -72,6 +72,9 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	// The entry's standalone DNS selection does not govern application DNS in
 	// this two-hop path. Validate its transport/layer using a private compiler
 	// projection; retain the exact original input in the source digest below.
+	if selection.Profile["dns_parallel"] == true {
+		return nil, errors.New("configure parallel DNS on the final node that owns application DNS")
+	}
 	transportSelection := selection
 	transportSelection.Profile = predecessorCopy(selection.Profile)
 	transportSelection.Profile["dns_mode"] = "rescue"
@@ -280,7 +283,7 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 		attachImportedNaiveBootstrap(last)
 	} else if layered != nil {
 		for _, resolver := range layered.resolvers {
-			if resolver["detour"] == nil {
+			if resolver["detour"] == nil && resolver["type"] != ParallelDNSType {
 				resolver["detour"] = "entry-wg"
 			}
 		}

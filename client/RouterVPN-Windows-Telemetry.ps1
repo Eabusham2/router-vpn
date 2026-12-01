@@ -238,7 +238,10 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
   $Dot.Stroke=if($Profile.node_kind -eq 'external'){'#F25BAC'}else{'#EAF3FF'}
   $Dot.StrokeThickness=if($Profile.node_kind -eq 'external'){2}else{1}
   $Dot.Tag=$ID;[Windows.Controls.Panel]::SetZIndex($Dot,2);$Dot.Cursor='Hand';$Dot.ToolTip="$($Profile.name) • real stored coordinate $Lat,$Lon";[Windows.Controls.Canvas]::SetLeft($Dot,$X-$Size/2);[Windows.Controls.Canvas]::SetTop($Dot,$Y-$Size/2);$Dot.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[void]$MapCanvas.Children.Add($Dot)
-  $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){'{0}  {1:N1} ms HTTPS'-f [string]$Profile.name,$Https}elseif($Ms -gt 0){'{0}  {1:N1} ms saved'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0 -and $IDs.Count -gt 1){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text);$routeLabels[$position]=@($Profile.name,$Label,$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
+  $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){'{0}  {1:N1} ms HTTPS'-f [string]$Profile.name,$Https}elseif($Ms -gt 0){'{0}  {1:N1} ms saved'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0 -and $IDs.Count -gt 1){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
+  if($routeID -and $IDs.Count -gt 1 -and $position -ge 0){
+   $Label.Uid='';$Label.Text=('{0}. {1}' -f ($position+1),$Profile.name);$routeLabels[$position]=@($ID,$Label,$Label.Text)
+  }
  }
  $segments=@{}
  $vertices=@(foreach($id in $IDs){if($Points.ContainsKey($id)){,$Points[$id]}else{,$null}})
@@ -290,7 +293,7 @@ function TickUnifiedMapAnimation{
   $route.applied=$receipt
   foreach($position in $route.labels.Keys){
    $marker=$route.labels[$position];$marker[1].Text=$marker[2]
-   if($receipt -and $receipt.nodes.ContainsKey($position)){$marker[1].Text=('{0}. {1}  {2:N1} ms via node' -f ($position+1),$marker[0],$receipt.nodes[$position])}
+   if($receipt -and $receipt.hops.ContainsKey($marker[0])){$marker[1].Text=('{0}  {1:N1} ms via path' -f $marker[2],$receipt.hops[$marker[0]])}
   }
  }
  if($route.count -le 0){return}
@@ -459,13 +462,21 @@ function CompleteUnifiedTelemetryRefresh{
     if($path){
      $script:UnifiedRoutePathMs=UnifiedLiveNumber $path 'median_ms'
      if($routeID -and $script:UnifiedRoutePathMs -gt 0 -and $freshSeconds -gt 0){
+      $hops=[Collections.Generic.Dictionary[string,double]]::new([StringComparer]::Ordinal)
       $ids=$script:UnifiedTelemetryBoundRoute.IDs
-      $nodes=@{};$nodes[$ids.Count-1]=$script:UnifiedRoutePathMs
-      $entry=ExternalComparisonValue $multihop 'entry';$entryMs=UnifiedLiveNumber $entry 'median_ms'
-      if((ExternalComparisonValue $entry 'id') -ceq $ids[0] -and $entryMs -gt 0 -and $entryMs -le 10000){$nodes[0]=$entryMs}
-      $prefix=ExternalComparisonValue $multihop 'prefix_response'
-      if($prefix){$pos=UnifiedLiveNumber $prefix 'position';$ms=UnifiedLiveNumber $prefix 'response_ms';if($pos -gt 0 -and $pos -lt $ids.Count-1 -and $pos -eq [int]$pos -and (ExternalComparisonValue $prefix 'node_id') -ceq $ids[[int]$pos] -and $ms -gt 0 -and $ms -le 10000){$nodes[[int]$pos]=$ms}}
-      $script:UnifiedMapLatency=@{token=$routeID;nodes=$nodes;ms=$script:UnifiedRoutePathMs;expires=[DateTimeOffset]::UtcNow.AddSeconds($freshSeconds)}
+      $rows=ExternalComparisonValue $multihop 'hops';$validHops=$null -ne $rows -and $rows.Count -eq $ids.Count
+      for($i=0;$validHops -and $i -lt $rows.Count;$i++){
+       $row=$rows[$i];$id=[string](ExternalComparisonValue $row 'router_id');$ms=UnifiedLiveNumber $row 'median_ms'
+       $validHops=$id -ceq $ids[$i] -and (ExternalComparisonValue $row 'connected') -eq $true -and (ExternalComparisonValue $row 'mode') -ceq 'multihop' -and (ExternalComparisonValue $row 'measured_at') -ceq (ExternalComparisonValue $path 'measured_at') -and (UnifiedLiveNumber $row 'samples') -eq 2 -and (UnifiedLiveNumber $row 'failed') -eq 0 -and $ms -gt 0 -and $ms -le 10000
+       if($validHops){$hops[$id]=$ms}
+      }
+      if(-not $validHops){$hops.Clear()}
+      if($null -eq $rows -and $ids.Count -eq 2){
+       $entry=ExternalComparisonValue $multihop 'entry';$entryMs=UnifiedLiveNumber $entry 'median_ms'
+       if((ExternalComparisonValue $entry 'id') -ceq $ids[0] -and $entryMs -gt 0 -and $entryMs -le 10000){$hops[$ids[0]]=$entryMs}
+       $hops[$ids[1]]=$script:UnifiedRoutePathMs
+      }
+      $script:UnifiedMapLatency=@{token=$routeID;ms=$script:UnifiedRoutePathMs;expires=[DateTimeOffset]::UtcNow.AddSeconds($freshSeconds);hops=$hops}
      }
      $Bits+=('PATH {0:N1} ms' -f $script:UnifiedRoutePathMs)
     }
@@ -1188,10 +1199,11 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
  }else{foreach($name in @('execution_source_sha256','execution_capture_sha256','winning_execution','selection')){if($name-cin$fields){return $false}}}
  $mode=ExternalComparisonValue $Value 'candidate_mode';$nodes=$null
  if($Value-is[Collections.IDictionary]){$nodes=$Value['response_source_nodes']}else{$property=$Value.PSObject.Properties['response_source_nodes'];if($null-ne$property){$nodes=$property.Value}}
- if($mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-or$mode-cne(ExternalComparisonValue $draft 'next_mode')-or
+ if(($mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-and-not(Test-RouterVPNOrderedXrayMode $mode))-or$mode-cne(ExternalComparisonValue $draft 'next_mode')-or
     $nodes-isnot[array]-or$nodes.Count-lt1-or$nodes.Count-ge96-or$draft.nodes-isnot[array]-or$draft.nodes.Count-ne$nodes.Count-or
     $S.Position-ne$nodes.Count-1-or(OrderedCandidateNumber $Value 'append_position')-ne$nodes.Count-or
     (OrderedCandidateNumber $draft 'append_position')-ne$nodes.Count){return $false}
+ if((Test-RouterVPNOrderedXrayMode $mode)-and($external-or$executionAppend-or-not(Test-RouterVPNOrderedXrayPrefix $nodes))){return $false}
  $revision=ExternalComparisonValue $draft 'draft_revision';$device=ExternalComparisonValue $draft 'expected_selected_node_id'
  $token=ExternalComparisonValue (ExternalComparisonValue $draft 'expected_profile_tokens') $device
  if($revision-isnot[string]-or$revision-cnotmatch'\A[0-9a-f]{32}\z'-or(ExternalComparisonValue $Value 'draft_revision')-cne$revision-or

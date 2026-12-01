@@ -11,7 +11,7 @@ import (
 func desktopNodeChainFinalSupported(mode, startLayer string) bool {
 	return mode == "shadowsocks" ||
 		mode == "hysteria2" && (startLayer == "" || startLayer == "off" || startLayer == "aes-256-gcm" || startLayer == "aes-256-gcm+xor-whitening") ||
-		mobilemultihop.NodeChainPrefixMode(mode) && (startLayer == "" || startLayer == "off")
+		(mobilemultihop.NodeChainPrefixMode(mode) || mobilemultihop.XrayEntryMode(mode)) && (startLayer == "" || startLayer == "off")
 }
 
 // Packet finals retain the bounded all-paired Local graph. This descriptive

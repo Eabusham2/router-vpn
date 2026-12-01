@@ -166,3 +166,39 @@ func (s *Connections) Close() error {
 	})
 	return s.closeErr
 }
+
+// DialPrefix lets the native opening call cancel an unfinished dial. The
+// published connection keeps the original bounded proof context until close.
+func DialPrefix(lifetime, opening context.Context, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	if lifetime == nil || opening == nil || dial == nil || lifetime.Err() != nil || opening.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	if _, bounded := lifetime.Deadline(); !bounded {
+		return nil, net.ErrClosed
+	}
+	owned, cancel := context.WithCancel(lifetime)
+	done := make(chan struct{})
+	stop := context.AfterFunc(opening, func() { cancel(); close(done) })
+	conn, err := dial(owned)
+	if !stop() {
+		<-done
+	}
+	if conn == nil || err != nil || owned.Err() != nil || opening.Err() != nil {
+		cancel()
+		if conn != nil {
+			err = errors.Join(err, conn.Close())
+		}
+		return nil, errors.Join(err, net.ErrClosed)
+	}
+	return &prefixConn{Conn: conn, cancel: cancel}, nil
+}
+
+type prefixConn struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c *prefixConn) Close() error {
+	c.cancel()
+	return c.Conn.Close()
+}

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +31,7 @@ type NodePhysicalOutbound struct {
 
 func RegisterNodePhysicalOutbound(registry *outbound.Registry) {
 	outbound.Register[NodeCaptureOptions](registry, mobilemultihop.DesktopNodePhysicalType, NewNodePhysicalOutbound)
+	outbound.Register[nodeAppTCPOptions](registry, mobilemultihop.DesktopAppTCPTag, newNodeAppTCP)
 }
 
 func NewNodePhysicalOutbound(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options NodeCaptureOptions) (adapter.Outbound, error) {
@@ -171,4 +174,98 @@ func (o *NodePhysicalOutbound) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return broker.Close(ctx)
+}
+
+type nodeAppTCPOptions struct {
+	NodeCaptureOptions
+	TUN  string   `json:"tun"`
+	Mode string   `json:"mode"`
+	Apps []string `json:"apps"`
+}
+
+type nodeAppTCP struct {
+	outbound.Adapter
+	ctx     context.Context
+	options nodeAppTCPOptions
+}
+
+// Each supported platform supplies a fresh OS lookup of this exact TCP four-tuple.
+var desktopTCPAppPath func(context.Context, netip.AddrPort, netip.AddrPort) string
+
+func newNodeAppTCP(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options nodeAppTCPOptions) (adapter.Outbound, error) {
+	if desktopTCPAppPath == nil || tag != mobilemultihop.DesktopAppTCPTag || options.TUN == "" ||
+		!networkSessionID.MatchString(options.SessionID) || !networkSourceID.MatchString(options.SourceSHA256) ||
+		(options.Mode != "include" && options.Mode != "exclude") || mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, options.Mode, options.Apps) != nil {
+		return nil, errors.New("invalid desktop application TCP policy")
+	}
+	return &nodeAppTCP{Adapter: outbound.NewAdapter(tag, tag, []string{"tcp"}, []string{"proxy", mobilemultihop.DesktopNodePhysicalTag}), ctx: ctx, options: options}, nil
+}
+
+func (o *nodeAppTCP) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
+	manager := service.FromContext[adapter.OutboundManager](o.ctx)
+	if manager == nil || o.ctx.Err() != nil || ctx == nil || ctx.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	fallback, ok, err := adapter.RouterVPNOutboundContext(ctx, manager, "proxy")
+	if err != nil || !ok {
+		return nil, errors.Join(err, net.ErrClosed)
+	}
+	in := adapter.ContextFrom(ctx)
+	if network != "tcp" && network != "tcp4" && network != "tcp6" || in == nil || in.Inbound != o.options.TUN || in.InboundType != "tun" ||
+		in.Source.Port == 0 || !in.Source.Addr.IsValid() || in.Destination != destination || !mobiletor.DesktopAppTCPDestination(destination.AddrPort()) || in.ProcessInfo == nil {
+		return fallback.DialContext(ctx, network, destination)
+	}
+	app := desktopTCPAppPath(ctx, netip.AddrPortFrom(in.Source.Addr, in.Source.Port), netip.AddrPortFrom(destination.Addr, destination.Port))
+	same := in.ProcessInfo.ProcessPath == app
+	if runtime.GOOS == "windows" {
+		same = strings.EqualFold(in.ProcessInfo.ProcessPath, app)
+	}
+	if app == "" || !same || !o.bypasses(app) {
+		return fallback.DialContext(ctx, network, destination)
+	}
+	item, found, err := adapter.RouterVPNOutboundContext(ctx, manager, mobilemultihop.DesktopNodePhysicalTag)
+	physical, valid := item.(*NodePhysicalOutbound)
+	if err != nil || !found || !valid || physical.options != o.options.NodeCaptureOptions {
+		return nil, errors.Join(err, net.ErrClosed)
+	}
+	if err := adapter.RouterVPNLockContext(ctx, &physical.mu); err != nil {
+		return nil, err
+	}
+	owner := physical.owner
+	physical.mu.Unlock()
+	self, registered, err := adapter.RouterVPNOutboundContext(ctx, manager, mobilemultihop.DesktopAppTCPTag)
+	if err != nil || !registered || self != o || owner == nil || owner.CurrentContext(ctx) != nil {
+		return nil, net.ErrClosed
+	}
+	if err := adapter.RouterVPNLockContext(ctx, &owner.mu); err != nil {
+		return nil, err
+	}
+	matches := owner.appTCP == o
+	broker := owner.broker
+	owner.mu.Unlock()
+	if !matches || broker == nil {
+		return nil, net.ErrClosed
+	}
+	if runtime.GOOS == "linux" {
+		return broker.DialAppTCP(ctx, destination.String())
+	}
+	return broker.DialContext(ctx, network, destination.String())
+}
+
+func (o *nodeAppTCP) bypasses(executable string) bool {
+	// Darwin groups helper executables inside their application bundle.
+	// Windows and Linux choices identify individual executables.
+	if runtime.GOOS == "darwin" && (!strings.HasPrefix(executable, "/") || !strings.Contains(executable, ".app/Contents/")) {
+		return false
+	}
+	for _, app := range o.options.Apps {
+		if runtime.GOOS == "darwin" && strings.HasPrefix(executable, app+"/Contents/") || runtime.GOOS == "windows" && strings.EqualFold(executable, app) || runtime.GOOS == "linux" && executable == app {
+			return o.options.Mode == "exclude"
+		}
+	}
+	return o.options.Mode == "include"
+}
+
+func (*nodeAppTCP) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
+	return nil, errors.New("desktop application egress supports TCP only")
 }

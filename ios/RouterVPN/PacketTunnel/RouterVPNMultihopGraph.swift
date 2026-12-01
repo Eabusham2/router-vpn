@@ -336,7 +336,7 @@ enum RouterVPNMultihopGraph {
         default: throw issue("Unknown saved native DNS policy.")
         }
         guard (1...65535).contains(port), serverIP(host) || hostname(host) else { throw issue("The selected DNS host or port is invalid.") }
-        if requireImportedMatch && type == "udp", port == 53, serverIP(host) {
+        if requireImportedMatch, profile["dns_parallel"] as? Bool != true, type == "udp", port == 53, serverIP(host) {
             guard host == importedDNS else { throw issue("WireGuard DNS does not match the frozen exit-node DNS selection.") }
         }
         var server: [String: Any] = ["type": type, "tag": "selected-dns", "server": host, "server_port": port, "detour": "proxy"]

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"router-vpn/internal/applexray"
 	"router-vpn/internal/hopmeasure"
 )
 
@@ -22,11 +23,50 @@ var wrapCandidateSS2022 func(context.Context, net.Conn, string, string, string) 
 // retains the original Local reader; no general-purpose dialer is accepted.
 var openCandidateHysteria2 func(context.Context, *NodeChainCandidatePacketRequest, string) (net.Conn, error)
 
+// The pinned native outbound keeps every outer VLESS connection on the selected prefix.
+var openCandidateXray func(context.Context, string, candidateResponseSource, func(context.Context) (net.Conn, error), string) (net.Conn, error)
+
 type candidateResponseSource struct {
 	Target                               hopmeasure.CandidateTarget
 	NodeID, API, Token, Method, Password string
+	XrayConfig, XrayUser                 string `json:",omitempty"`
 	Hysteria2Options                     string `json:",omitempty"`
 	PacketOptions, ClientKey, ServerKey  string `json:",omitempty"`
+}
+
+func (s *NodeChainCandidateAppendSource) candidateXrayResponse(input string) (candidateResponseSource, error) {
+	var empty candidateResponseSource
+	node, err := ParseNodeLaunchInput(input)
+	if err != nil || node == nil || node.mode != s.record.NextMode || !XrayEntryMode(node.mode) {
+		return empty, nodeChainCandidateAppendError
+	}
+	closure, err := nodeMultihopPredecessor(node)
+	if err != nil || !nodeChainFinalClosure(node, closure) {
+		return empty, nodeChainCandidateAppendError
+	}
+	config, proofs, err := s.candidateGraphConfig(node, nil)
+	if err != nil {
+		return empty, err
+	}
+	proof := proofs[len(s.proofs)]
+	projected, err := candidatePrefixClosure(config, proofs)
+	expected := predecessorCopy(closure.final)
+	expected["tag"], expected["detour"] = proof.Tag, s.proofs[len(s.proofs)-1].Tag
+	if err != nil || !reflect.DeepEqual(expected, projected["outbounds/"+proof.Tag]) || proof.SourceSHA256 != node.source || proof.StartLayer != "off" {
+		return empty, nodeChainCandidateAppendError
+	}
+	raw := predecessorText(closure.final, "config_json")
+	plan, err := applexray.Prepare(node.mode, []byte(raw))
+	if err != nil || !plan.Server.IsValid() {
+		return empty, nodeChainCandidateAppendError
+	}
+	api, err := privateAPI(predecessorText(node.profile, "router_api"))
+	token := predecessorText(node.profile, "api_token")
+	if err != nil || token == "" || !proofID.MatchString(proof.NodeID) {
+		return empty, nodeChainCandidateAppendError
+	}
+	return candidateResponseSource{Target: hopmeasure.CandidateTarget{ID: proof.ProfileID, SourceSHA256: node.source, Address: plan.Server.String()},
+		NodeID: proof.NodeID, API: strings.TrimRight(api.String(), "/"), Token: token, XrayConfig: raw, XrayUser: plan.UserID}, nil
 }
 
 func parseCandidateResponseSource(input string) (candidateResponseSource, error) {
@@ -1194,12 +1234,24 @@ func (p *NodeChainCandidatePlan) newService(ctx context.Context, engine hopmeasu
 		}
 		return hopmeasure.NewCapturedResponseCandidatesContext(ctx, engine, prefix, p.targets, NodeChainInputLimit, respond)
 	}
-	if p.measurement != hopmeasure.CandidatePrivateResponseMeasurement || wrapCandidateSS2022 == nil {
-		return nil, errors.New("authenticated candidate response requires its native Shadowsocks2022 transport")
+	xray := XrayEntryMode(p.responseMode)
+	if p.measurement != hopmeasure.CandidatePrivateResponseMeasurement || xray && (!appendStream || openCandidateXray == nil) || !xray && wrapCandidateSS2022 == nil {
+		return nil, errors.New("authenticated candidate response requires its original native stream transport")
 	}
 	respond := func(ctx context.Context, target hopmeasure.CandidateTarget, complete func() error) error {
 		for _, source := range p.responses {
 			if source.Target == target {
+				if xray {
+					nonce, err := randomHex(16)
+					if err != nil {
+						return err
+					}
+					return source.exchangeChallenge(ctx, func(call context.Context, tag, destination string) (net.Conn, error) {
+						return openCandidateXray(call, p.responseMode, source, func(outer context.Context) (net.Conn, error) {
+							return engine.Dial(outer, tag, target.Address)
+						}, destination)
+					}, p.prefix.Tag, nonce, func(string) error { return complete() })
+				}
 				return source.exchange(ctx, engine, p.prefix.Tag, complete)
 			}
 		}

@@ -55,11 +55,11 @@ func (s *NodeChainExecutionMeasurement) StartResponse(id, exitID string) error {
 func (s *NodeChainExecutionMeasurement) StartResponseContext(ctx context.Context, id, exitID string) error {
 	return s.start(ctx, id, func() error { return s.service.StartResponseContext(ctx, id, exitID) })
 }
-func (s *NodeChainExecutionMeasurement) StartOrderedResponseContext(ctx context.Context, id string, samples int, generation uint64) error {
+func (s *NodeChainExecutionMeasurement) StartOrderedResponseContext(ctx context.Context, id string, samples int) error {
 	if s == nil || s.self != s || s.service == nil || s.engine == nil {
 		return nodeChainExecutionError
 	}
-	return s.start(ctx, id, func() error { return s.service.StartOrderedResponseContext(ctx, id, samples, generation) })
+	return s.start(ctx, id, func() error { return s.service.StartOrderedResponseContext(ctx, id, samples) })
 }
 func (s *NodeChainExecutionMeasurement) CompletedOrderedResponseContext(ctx context.Context, request, capture string, samples int) (hopmeasure.Status, error) {
 	if s.VerifySelectedCaptureContext(ctx, capture) != nil {

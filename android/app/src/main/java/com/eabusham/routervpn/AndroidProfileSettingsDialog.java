@@ -97,14 +97,7 @@ final class AndroidProfileSettingsDialog {
                     profile.put("split_tunnel_mode",splitModes[split.getSelectedItemPosition()]);
                     if(!AndroidNativeProfilePolicy.splitPackages(profile).isEmpty() && (android.os.Build.VERSION.SDK_INT<29 || kill.getSelectedItemPosition()!=0))
                         throw new IllegalArgumentException("Per-app routing requires Android 10+ and the kill switch Off. Android lockdown always covers every app.");
-                    profile.put("dns_parallel",parallel.isChecked());
-                    if(parallel.isChecked()){
-                        org.json.JSONArray upstreams=profile.optJSONArray("dns_upstreams");
-                        if(upstreams==null || upstreams.length()<2)throw new IllegalArgumentException("Choose at least two DNS resolvers.");
-                        JSONObject first=upstreams.getJSONObject(0);
-                        profile.put("dns_mode","custom").put("dns_host",first.getString("host")).put("dns_protocol",first.getString("protocol"))
-                            .put("dns_port",first.getInt("port")).put("dns_server_name",first.getString("server_name")).put("dns_path",first.getString("path"));
-                    }
+                    applyDNSResolvers(profile,parallel.isChecked());
                     profile.put("start_layer",startLayerValue);
                     profile.put("mtu_policy",mtuPolicy); profile.put("manual_mtu",manualValue);
                     profile.put("daita_enabled",daita.isChecked()); profile.put("jumbo_tun",jumbo.isChecked()); profile.put("socks_enabled",socks.isChecked());
@@ -125,7 +118,18 @@ final class AndroidProfileSettingsDialog {
         }
     }
 
-    private static void editResolvers(Activity activity,JSONObject profile)throws Exception {
+    static void applyDNSResolvers(JSONObject profile, boolean parallel) throws Exception {
+        profile.put("dns_parallel",parallel);
+        if(!parallel)return;
+        org.json.JSONArray upstreams=profile.optJSONArray("dns_upstreams");
+        if(upstreams==null || upstreams.length()<2)throw new IllegalArgumentException("Choose at least two DNS resolvers.");
+        JSONObject first=upstreams.getJSONObject(0);
+        profile.put("dns_mode","custom").put("dns_host",first.getString("host")).put("dns_protocol",first.getString("protocol"))
+                .put("dns_port",first.getInt("port")).put("dns_server_name",first.optString("server_name")).put("dns_path",first.optString("path"));
+        profile.remove("dns_bootstrap");
+    }
+
+    static void editResolvers(Activity activity,JSONObject profile)throws Exception {
         String[] protocols={"udp","tcp","tls","https","h3"};
         LinearLayout list=new LinearLayout(activity);list.setOrientation(LinearLayout.VERTICAL);
         list.addView(label(activity,"Set two to four servers. The first valid answer wins; all requests stay inside the selected VPN."));

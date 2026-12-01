@@ -69,7 +69,7 @@ struct IOSDNSPolicyView: View {
     private var nativeExternal: Bool { ordinaryExternal || torExternal }
     private var canUseParallel: Bool {
         guard let p = selectedProfile() else { return false }
-        return p.normalizedNodeKind == "router-vpn" && p.multihopEnabled != true && p.multihopNodes == nil
+        return p.normalizedNodeKind == "router-vpn" || ordinaryExternal
     }
     private var externalDNSFields: [String] { [mode, protocolName, host, port, serverName, path] }
     private var encryptedDNS: Bool {
@@ -127,7 +127,7 @@ struct IOSDNSPolicyView: View {
                         if parallel { Text("Each query goes to every listed resolver through the VPN. The first valid answer wins.").font(.caption) }
                     }
                     if !canUseParallel {
-                        Text("Parallel DNS is available on single Router nodes. This path uses one selected resolver.").font(.caption)
+                        Text("This path uses one selected resolver.").font(.caption)
                     }
                     Button("Save DNS for next connection") { savePolicy() }
                         .disabled(model.profileMutationBlocked)
@@ -361,9 +361,9 @@ struct IOSDNSPolicyView: View {
             p.dnsPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         do {
-            if !nativeExternal || loadedDNSProfile?.dnsParallel == true {
+            if canUseParallel || loadedDNSProfile?.dnsParallel == true {
                 guard !parallel || canUseParallel else {
-                    throw IOSDNSUpstream.invalid("Parallel DNS requires a single Router node. Multihop and external paths currently use one selected resolver.")
+                    throw IOSDNSUpstream.invalid("This path cannot carry a parallel DNS group.")
                 }
                 try IOSDNSUpstream.validate(upstreams, parallel: parallel)
                 p.dnsUpstreams = upstreams; p.dnsParallel = parallel
@@ -379,7 +379,7 @@ struct IOSDNSPolicyView: View {
                 if let failure { throw failure }
                 guard valid else { throw NSError(domain: "RouterVPN.TorDNS", code: 1, userInfo: [NSLocalizedDescriptionKey: "Tor DNS policy validation did not complete."]) }
             } else if ordinaryExternal {
-                p.dnsBootstrap = useHostnameBootstrap ? bootstrap : nil
+                p.dnsBootstrap = !parallel && useHostnameBootstrap ? bootstrap : nil
                 var selectedBundle = bundle; selectedBundle.routerProfiles[index] = p
                 let entry = p.multihopEnabled == true ? try model.iosMultihopEntryBundle(for: selectedBundle) : nil
                 try IOSExternalDNSPolicy.validate(p, entry: entry.flatMap { IOSDNSRuntimePolicy.selectedProfile(in: $0) })

@@ -185,17 +185,23 @@ func validateXrayEntry(entry map[string]any, mode string) error {
 }
 
 func validateXrayEntryForSelection(entry map[string]any, mode string, allowHostname bool) error {
+	_, err := capturedXrayPlan(entry, mode, allowHostname)
+	return err
+}
+
+func capturedXrayPlan(entry map[string]any, mode string, allowHostname bool) (applexray.Plan, error) {
+	var empty applexray.Plan
 	bad := errors.New("Xray entry lost its exact native authentication or transport ownership")
 	if !XrayEntryMode(mode) || entry["type"] != applexray.Type || entry["mode"] != mode || len(entry) != 4 {
-		return bad
+		return empty, bad
 	}
 	tag, ok := entry["tag"].(string)
 	if !ok || !exactID.MatchString(tag) {
-		return bad
+		return empty, bad
 	}
 	raw, ok := entry["config_json"].(string)
 	if !ok {
-		return bad
+		return empty, bad
 	}
 	prepare := applexray.Prepare
 	if allowHostname {
@@ -203,7 +209,7 @@ func validateXrayEntryForSelection(entry map[string]any, mode string, allowHostn
 	}
 	plan, e := prepare(mode, []byte(raw))
 	if e != nil || (!wireGuardServerIP(plan.ServerHost) && !(allowHostname && applexray.ValidNodeHostname(plan.ServerHost))) {
-		return bad
+		return empty, bad
 	}
-	return nil
+	return plan, nil
 }

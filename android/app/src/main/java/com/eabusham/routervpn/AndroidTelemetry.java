@@ -31,12 +31,13 @@ final class AndroidTelemetry {
         final double medianMs; final int samples,failed; final String proof; AndroidTelemetryCapture capture;
         final long measuredAt=android.os.SystemClock.elapsedRealtime();
         private LayeredVpnService.HopMeasurementOwner orderedOwner;
+        private String orderedExitId="";
+        final java.util.Map<String,Double> hopMilliseconds=new java.util.HashMap<>();
         String publicExitId="";
-        final java.util.Map<String, Double> routedNodes = new java.util.HashMap<>();
         PathResult(double median,int samples,int failed,String proof){this.medianMs=median;this.samples=samples;this.failed=failed;this.proof=proof;}
         void requireCurrent()throws Exception{
             if(android.os.SystemClock.elapsedRealtime()-measuredAt>15000)throw new IllegalStateException("The live path response expired. Measure again.");
-            if(orderedOwner!=null){if(!publicExitId.equals(orderedOwner.orderedResponseEndpoints()[1]))throw new IllegalStateException("The measured final node changed.");}
+            if(orderedOwner!=null){List<AndroidNodeStore.ChainSource> nodes=orderedOwner.orderedResponseNodes();if(!orderedExitId.equals(nodes.get(nodes.size()-1).profileId))throw new IllegalStateException("The measured final node changed.");}
             else if(capture!=null)capture.requireCurrent();
             else throw new IllegalStateException("No captured live path response.");
         }
@@ -166,42 +167,34 @@ final class AndroidTelemetry {
 
     void currentPath(int samples,Callback<PathResult> callback){
         if(closed||AndroidMTUMeasurementGate.held()||!PATH_RUNNING.compareAndSet(false,true)){callback.finished(null,new IllegalStateException("Current RTT yields while another measurement is active."));return;}
-        if(LayeredVpnService.hasOrderedExternalFinal()){
+        if(LayeredVpnService.hasOrderedResponse()){
             final PathResult[] result={null};
             orderedResponse.runOrderedResponse(new AndroidNativeHopMeasurement.Callback(){
                 public void progress(String status){}
                 public void commit(LayeredVpnService.HopMeasurementOwner owner,String raw)throws Exception{
-                    String[] endpoints=owner.orderedResponseEndpoints();
-                    String exit=endpoints[1];
+                    List<AndroidNodeStore.ChainSource> nodes=owner.orderedResponseNodes();
                     org.json.JSONArray rows=new JSONObject(raw).getJSONArray("results");
-                    if(rows.length()!=2)throw new IllegalStateException("Incomplete ordered response.");
-                    JSONObject entry=rows.getJSONObject(0);
-                    if(!endpoints[0].equals(entry.getString("node_id"))||!"entry".equals(entry.getString("role"))
-                            ||!"private-node".equals(entry.getString("kind"))||!Boolean.TRUE.equals(entry.get("ready")))
-                        throw new IllegalStateException("The response lost the original private entry.");
-                    JSONObject row=rows.getJSONObject(1),response=row.getJSONObject("response"),stats=response.getJSONObject("distribution");
-                    double median=stats.getDouble("median_ms");
-                    if(!exit.equals(row.getString("node_id"))||!"exit".equals(row.getString("role"))||!"public-path".equals(row.getString("kind"))
-                            ||!row.getBoolean("ready")||response.getInt("schema")!=1||response.getInt("attempts")!=3||stats.getInt("samples")!=3
-                            ||!AndroidExternalNodeStatistics.MEASUREMENT.equals(response.getString("measurement"))
-                            ||!AndroidExternalNodeStatistics.ENDPOINT.equals(response.getString("endpoint"))
-                            ||!Double.isFinite(median)||median<=0||median>10000)
-                        throw new IllegalStateException("No complete current HTTPS response on the original ordered final.");
-                    PathResult measured=new PathResult(median,3,0,"Public HTTPS response through the original complete ordered route.");
-                    JSONObject first = entry.getJSONObject("response");
-                    double entryMs = first.getJSONObject("distribution").getDouble("median_ms");
-                    if ("routed-private-response-including-connection".equals(first.optString("measurement")) &&
-                            first.optInt("attempts") == 3 && first.getJSONObject("distribution").optInt("samples") == 3 &&
-                            entryMs > 0 && entryMs <= 10000) measured.routedNodes.put(endpoints[0], entryMs);
-                    JSONObject prefix = response.optJSONObject("prefix");
-                    if (prefix != null) {
-                        int position = prefix.getInt("position");
-                        double ms = prefix.getDouble("response_ms");
-                        if (owner.matchesLivePrefix(position, prefix.getString("node_id"), prefix.getString("kind")) &&
-                                ms > 0 && ms <= 10000) measured.routedNodes.put(prefix.getString("node_id"), ms);
+                    if(rows.length()!=nodes.size()||nodes.size()<2)throw new IllegalStateException("Incomplete ordered response.");
+                    java.util.Map<String,Double> latencies=new java.util.HashMap<>();
+                    double median=0;
+                    for(int i=0;i<nodes.size();i++){
+                        AndroidNodeStore.ChainSource node=nodes.get(i);
+                        JSONObject row=rows.getJSONObject(i),response=row.getJSONObject("response"),stats=response.getJSONObject("distribution");
+                        median=stats.getDouble("median_ms");
+                        if(!node.profileId.equals(row.getString("node_id"))||!(i==0?"entry":i==nodes.size()-1?"exit":"intermediate").equals(row.getString("role"))
+                                ||!(node.imported?"public-path":"private-node").equals(row.getString("kind"))||!Boolean.TRUE.equals(row.get("ready"))
+                                ||!row.optString("failure").isEmpty()||row.has("idle")||row.has("download")||row.has("upload")||row.has("benchmark")
+                                ||response.getInt("schema")!=1||response.getInt("attempts")!=3||stats.getInt("samples")!=3
+                                ||!(node.imported?AndroidExternalNodeStatistics.MEASUREMENT:"routed-private-response-including-connection").equals(response.getString("measurement"))
+                                ||!(node.imported?AndroidExternalNodeStatistics.ENDPOINT:"").equals(response.getString("endpoint"))
+                                ||!Double.isFinite(median)||median<=0||median>10000)
+                            throw new IllegalStateException("The response lost an original measured prefix.");
+                        latencies.put((node.imported?"external:":"router-vpn:")+node.id,median);
                     }
-                    measured.routedNodes.put(exit, median);
-                    measured.orderedOwner=owner;measured.publicExitId=exit;measured.requireCurrent();result[0]=measured;
+                    AndroidNodeStore.ChainSource last=nodes.get(nodes.size()-1);
+                    PathResult measured=new PathResult(median,3,0,"Three live responses through each original prefix; the final response covers the complete route.");
+                    measured.orderedOwner=owner;measured.orderedExitId=last.profileId;measured.publicExitId=last.imported?last.profileId:"";
+                    measured.hopMilliseconds.putAll(latencies);measured.requireCurrent();result[0]=measured;
                 }
                 public void finished(String status,Throwable error){
                     PATH_RUNNING.set(false);

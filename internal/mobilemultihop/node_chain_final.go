@@ -1,6 +1,9 @@
 package mobilemultihop
 
-import "reflect"
+import (
+	"net/netip"
+	"reflect"
+)
 
 // nodeChainFinalCapture retains the paired Local compiler's final choices.
 // Server/Compare checks also bind the original source family; imported-member
@@ -14,6 +17,8 @@ func nodeChainFinalCapture(node *NodeProfile) bool {
 	case "wg", "awg2-fast", "awg2-strong":
 		layer := predecessorText(node.profile, "start_layer")
 		return layer == "" || layer == "off"
+	case "reality-vision", "reality-pq-vision", "reality-xhttp":
+		return packetPairLayerOff(node)
 	case "shadowsocks":
 		return true
 	case "hysteria2":
@@ -31,6 +36,14 @@ func nodeChainFinalCapture(node *NodeProfile) bool {
 func nodeChainFinalClosure(node *NodeProfile, closure *externalPredecessor) bool {
 	if !nodeChainFinalCapture(node) || closure == nil || closure.final == nil {
 		return false
+	}
+	if XrayEntryMode(node.mode) {
+		if len(closure.nodes) != 1 {
+			return false
+		}
+		plan, err := capturedXrayPlan(closure.final, node.mode, false)
+		endpoint, ipErr := netip.ParseAddr(predecessorText(node.profile, "endpoint"))
+		return err == nil && ipErr == nil && plan.Server.Addr() == endpoint
 	}
 	if NodeChainPrefixMode(node.mode) {
 		peers, ok := closure.final["peers"].([]any)

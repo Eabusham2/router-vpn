@@ -99,7 +99,7 @@ func ApplyParallelDNS(dnsConfig, profile map[string]any, udp bool) error {
 			return errors.New("an IPv6 resolver requires IPv6 enabled")
 		}
 		name := fmt.Sprintf("%s-upstream-%d", tag, i)
-		row := map[string]any{"type": upstream.Protocol, "tag": name, "server": upstream.Host, "server_port": upstream.Port, "detour": detour}
+		row := map[string]any{"type": upstream.Protocol, "tag": name, "server": upstream.Host, "server_port": float64(upstream.Port), "detour": detour}
 		if upstream.ServerName != "" {
 			row["tls"] = map[string]any{"enabled": true, "server_name": upstream.ServerName}
 		}
@@ -112,6 +112,45 @@ func ApplyParallelDNS(dnsConfig, profile map[string]any, udp bool) error {
 	// Keep the final resolver first for existing graph capture consumers.
 	dnsConfig["servers"] = append([]any{map[string]any{"type": ParallelDNSType, "tag": tag, "servers": members}}, kept...)
 	return nil
+}
+
+// The group owns no socket. Its literal members must all use the same captured
+// final outbound. The native proof queries the group; the first member supplies
+// the original primary resolver fields for existing status views.
+func selectedDNSPrimary(servers []any, selected map[string]any, detour string) map[string]any {
+	if selected == nil || detour == "" {
+		return nil
+	}
+	if selected["type"] != ParallelDNSType {
+		if selected["detour"] != detour {
+			return nil
+		}
+		return selected
+	}
+	members, err := parallelDNSMembers(selected)
+	if err != nil || len(selected) != 3 {
+		return nil
+	}
+	var primary map[string]any
+	for i, tag := range members {
+		var member map[string]any
+		for _, raw := range servers {
+			row, _ := raw.(map[string]any)
+			if row["tag"] == tag {
+				if member != nil || externalDNSTransport(row, detour, true, true) != nil {
+					return nil
+				}
+				member = row
+			}
+		}
+		if member == nil {
+			return nil
+		}
+		if i == 0 {
+			primary = member
+		}
+	}
+	return primary
 }
 
 func parallelDNSMembers(server map[string]any) ([]string, error) {

@@ -269,6 +269,13 @@ func (owner *routerVPNLinuxNodeControl) prepare(ctx context.Context, policy mobi
 	if owner == nil || owner.control == nil || owner.policy != policy || owner.retiring.Load() || owner.original(ctx) != nil {
 		return nil, routerVPNExternalFailure
 	}
+	if single, ok := policy.(*mobilemultihop.DesktopNodePolicy); ok && single.Metadata().AppTCP {
+		key, err := owner.bootstrap.AppGrantKey(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ctx = mobiletor.WithDesktopLinuxAppGrantKey(ctx, key)
+	}
 	return routervpndesktoppt.WithNodeLinuxPhysicalBaseline(ctx, policy, owner.baseline, owner.admit)
 }
 

@@ -12,11 +12,11 @@ import java.util.List;
  * or rereads a private bundle. It grants no authority to launch a connection. */
 final class AndroidOrderedPathPresentation {
     static final class Member {
-        final String id, profileId, name, mode;
+        final String id, name, mode;
         final boolean imported, testing;
         final double httpResponseMs;
         Member(AndroidNodeStore.ChainSource source,String mode,double response,boolean testing)throws Exception {
-            id=source.id;profileId=source.profileId;imported=source.imported;name=imported?source.external().name:source.profile().optString("name",source.profileId);this.mode=mode;httpResponseMs=response;this.testing=testing;
+            id=source.id;imported=source.imported;name=imported?source.external().name:source.profile().optString("name",source.profileId);this.mode=mode;httpResponseMs=response;this.testing=testing;
         }
     }
     final List<Member> members;

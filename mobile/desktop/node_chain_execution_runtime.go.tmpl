@@ -67,7 +67,6 @@ type routerVPNNodeChainExecutionRuntime struct {
 	activity              atomic.Pointer[routerVPNDesktopExecutionActivity]
 	mtu                   atomic.Pointer[routerVPNDesktopExecutionMTU]
 	measurement           atomic.Pointer[routerVPNDesktopExecutionMeasurement]
-	responseGeneration    uint64
 	measurementGeneration uint64 // original command loop
 	measurementLast       string // original command loop
 	candidateGeneration   uint64 // original command loop

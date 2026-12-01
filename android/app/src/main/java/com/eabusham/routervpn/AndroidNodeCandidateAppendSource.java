@@ -13,6 +13,13 @@ import java.util.List;
 /** Source-only capture of a real unfinished prefix. The separately selected
  * control supplies device policy, never a fabricated route member or final. */
 final class AndroidNodeCandidateAppendSource {
+    static final List<String> XRAY_FINAL_MODES=List.of("reality-vision","reality-pq-vision","reality-xhttp");
+    static boolean xrayPrefix(List<String> modes) {
+        return !modes.isEmpty()&&modes.size()<8&&modes.stream().allMatch(m->List.of("wg","awg2-fast","awg2-strong").contains(m));
+    }
+    static boolean xrayFinal(List<String> modes) {
+        return !modes.isEmpty()&&XRAY_FINAL_MODES.contains(modes.get(modes.size()-1))&&xrayPrefix(modes.subList(0,modes.size()-1));
+    }
     static final List<String> NEXT_MODES=List.of("wg","awg2-fast","awg2-strong","shadowsocks","hysteria2");
     static boolean supportsNextMode(String mode){return mode!=null&&NEXT_MODES.contains(mode);}
     static final List<String> EXECUTION_NEXT_MODES=List.of("shadowsocks","wg","awg2-fast","awg2-strong","hysteria2");
@@ -35,7 +42,7 @@ final class AndroidNodeCandidateAppendSource {
     // This is only an append-choice hint. The exact native execution wrapper
     // independently validates the original Local source and whole inventory.
     static boolean permitsExecution(List<AndroidNodeStore.ChainSource> members,List<String> modes,String kind,String mode,String execution) {
-        if("local".equals(execution))return supportsNext(kind,mode,proxyEntry(modes));
+        if("local".equals(execution))return mode!=null&&modes.stream().noneMatch(XRAY_FINAL_MODES::contains)&&supportsNext(kind,mode,proxyEntry(modes))&&(!XRAY_FINAL_MODES.contains(mode)||xrayPrefix(modes));
         if(!List.of("server","auto").contains(execution)||!"router-vpn".equals(kind)||mode==null||!EXECUTION_NEXT_MODES.contains(mode)
                 ||members.isEmpty()||members.size()>95||members.size()!=modes.size())return false;
         try {
@@ -52,7 +59,7 @@ final class AndroidNodeCandidateAppendSource {
             return true;
         } catch(Exception unavailable){return false;}
     }
-    static boolean supportsNext(String kind,String mode){return "router-vpn".equals(kind)&&supportsNextMode(mode)||"external".equals(kind)&&"shadowsocks".equals(mode);}
+    static boolean supportsNext(String kind,String mode){return "router-vpn".equals(kind)&&mode!=null&&(supportsNextMode(mode)||XRAY_FINAL_MODES.contains(mode))||"external".equals(kind)&&"shadowsocks".equals(mode);}
     static String measurement(String kind){return "external".equals(kind)?"routed-public-candidate-response":"router-vpn".equals(kind)?"routed-candidate-response":"";}
     static void requireCandidate(AndroidNodeStore.ChainSource member,String kind,String mode)throws Exception {
         if(member==null||!supportsNext(kind,mode)||member.imported!="external".equals(kind))throw invalid();

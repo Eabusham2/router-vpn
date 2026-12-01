@@ -10,7 +10,9 @@ import (
 	"slices"
 
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/process"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
 	"github.com/sagernet/sing/service"
 )
@@ -53,7 +55,7 @@ func (n *NodeNetworkOwner) prepareNodePhysicalLinux(policy mobilemultihop.Deskto
 	if err != nil || meta.TargetOS != "linux" || !n.Matches(meta.SessionID, meta.SourceSHA256) {
 		return errors.New("Linux Router node physical sockets belong to another native target")
 	}
-	options := mobiletor.DesktopLinuxSocketOptions{HostProtectionOff: meta.KillSwitchPolicy == "off"}
+	options := mobiletor.DesktopLinuxSocketOptions{HostProtectionOff: meta.KillSwitchPolicy == "off", AppGrantKey: mobiletor.DesktopLinuxAppGrantKey(n.ctx)}
 	for _, destination := range captured.PrivateDestinations {
 		address, err := netip.ParseAddr(destination.Host)
 		if err != nil || address.String() != destination.Host || !(address.IsPrivate() || address.IsLinkLocalUnicast()) || destination.Port < 1 || destination.Port > 65535 ||
@@ -117,4 +119,19 @@ func (n *NodeNetworkOwner) prepareNodePhysicalLinux(policy mobilemultihop.Deskto
 		broker, err := mobiletor.NewDesktopSocketBroker(ctx, capture, owned, physicalCurrent, physicalCurrentContext)
 		return broker, owned, err
 	})
+}
+
+func init() {
+	desktopTCPAppPath = func(ctx context.Context, source, destination netip.AddrPort) string {
+		searcher, err := process.NewSearcher(process.Config{Logger: log.NewNOPFactory().Logger()})
+		if err != nil {
+			return ""
+		}
+		defer searcher.Close()
+		owner, err := searcher.FindProcessInfo(ctx, "tcp", source, destination)
+		if err != nil || owner == nil || owner.UserId < 1000 || ctx.Err() != nil {
+			return ""
+		}
+		return owner.ProcessPath
+	}
 }

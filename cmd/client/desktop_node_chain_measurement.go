@@ -422,7 +422,11 @@ func readDesktopNodeChainMeasurementResult(ctx context.Context, launch *desktopN
 		if !desktopNodeChainOrdinaryResultShape(raw) {
 			return nil, errors.New("ordered throughput result has foreign fields")
 		}
-	} else if len(raw) > multihoprelay.MaxControlResponseBytes || result.Schema != 2 && (result.Schema != 3 || !desktopNodeChainResponseResultShape(raw)) {
+	} else if result.Schema == 3 {
+		if !desktopNodeChainResponseResultShape(raw) {
+			return nil, errors.New("ordered live response has foreign fields")
+		}
+	} else if result.Schema != 2 || len(raw) > multihoprelay.MaxControlResponseBytes {
 		return nil, errors.New("ordered latency result has invalid size or fields")
 	}
 	return &result, nil

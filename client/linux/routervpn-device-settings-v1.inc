@@ -1,9 +1,13 @@
+static GtkWidget *linux_policy_resolver_rows(GtkWidget *box, JsonObject *settings, gboolean dns_supported);
+static char **linux_policy_read_lines(GtkWidget *view);
+static gboolean linux_policy_write_upstreams(JsonBuilder *builder, char **lines);
+
 /* Short, captured settings transactions. The controller validates the actual
  * native transport and repeats the idle/source checks under its persistence lock. */
 typedef struct {
     App *app;
     GtkWidget *dialog, *message, *lan, *kill, *ipv6, *mtu, *manual, *jumbo, *startup, *automatic;
-    GtkWidget *cover, *cover_rate;
+    GtkWidget *cover, *cover_rate, *parallel_dns, *dns_rows;
     char *profile, *token, *initial_startup, *original_startup;
     gboolean supported, idle, initial_automatic;
     gboolean jumbo_known, jumbo_supported, initial_jumbo;
@@ -207,6 +211,18 @@ static char *linux_device_payload_v1(LinuxDeviceSettingsV1 *s) {
     json_object_set_string_member(o, "ipv6_mode", ipv6);
     json_object_set_string_member(o, "mtu_policy", mtu);
     json_object_set_int_member(o, "manual_mtu", manual);
+    if (s->dns_rows != NULL) {
+        g_auto(GStrv) lines = linux_policy_read_lines(s->dns_rows);
+        g_autoptr(JsonBuilder) builder = json_builder_new();
+        json_builder_begin_object(builder);
+        if (!linux_policy_write_upstreams(builder, lines)) {
+            json_object_unref(o); linux_device_message_v1(s, "Each resolver needs a protocol, IP address and port."); return NULL;
+        }
+        json_builder_end_object(builder);
+        g_autoptr(JsonNode) root = json_builder_get_root(builder);
+        json_object_set_member(o, "dns_upstreams", json_node_copy(json_object_get_member(json_node_get_object(root), "dns_upstreams")));
+        json_object_set_boolean_member(o, "dns_parallel", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(s->parallel_dns)));
+    }
     if (jumbo_changed) json_object_set_boolean_member(o, "jumbo_tun", jumbo);
     if (cover_changed) {
         json_object_set_boolean_member(o, "daita_enabled", cover);
@@ -240,8 +256,7 @@ static gboolean linux_device_confirm_v1(LinuxDeviceSettingsV1 *s, const char *bo
             const char *key = item->data;
             if (g_strcmp0(key, "profile_token") == 0) continue;
             JsonNode *wanted = json_object_get_member(request, key), *actual = json_object_get_member(saved, key);
-            if (actual == NULL || !JSON_NODE_HOLDS_VALUE(actual) ||
-                json_node_get_value_type(wanted) != json_node_get_value_type(actual) || !json_node_equal(wanted, actual)) valid = FALSE;
+            if (actual == NULL || !json_node_equal(wanted, actual)) valid = FALSE;
         }
         g_list_free(members);
         if (!json_object_has_member(request, "startup_mode") &&
@@ -353,6 +368,15 @@ static gboolean linux_device_build_v1(LinuxDeviceSettingsV1 *s, App *app, JsonOb
     linux_device_row_v1(grid, 1, "Kill switch", s->kill); linux_device_row_v1(grid, 2, "IPv6", s->ipv6);
     linux_device_row_v1(grid, 3, "MTU", s->mtu); linux_device_row_v1(grid, 4, "Fixed MTU", s->manual);
     linux_device_row_v1(grid, 5, "Startup", s->startup);
+    gboolean dns_supported = FALSE, parallel = FALSE;
+    if (linux_device_bool_v1(captured, "dns_parallel_supported", &dns_supported) && dns_supported &&
+        linux_device_bool_v1(captured, "dns_parallel", &parallel)) {
+        s->parallel_dns = gtk_check_button_new_with_label("Query selected DNS resolvers in parallel");
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(s->parallel_dns), parallel);
+        gtk_widget_set_sensitive(s->parallel_dns, supported && s->idle);
+        gtk_box_pack_start(GTK_BOX(box), s->parallel_dns, FALSE, FALSE, 0);
+        s->dns_rows = linux_policy_resolver_rows(box, captured, supported && s->idle);
+    }
     s->jumbo = gtk_check_button_new_with_label("Jumbo virtual interface (9000)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(s->jumbo), jumbo);
     gtk_widget_set_sensitive(s->jumbo, supported && s->idle && jumbo_supported);

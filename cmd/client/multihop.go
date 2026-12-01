@@ -313,6 +313,9 @@ func resolveMultihopSelection(control common.RouterProfile, profiles []common.Ro
 	if exitMode != "shadowsocks" && exitMode != "hysteria2" {
 		return multihopSelection{}, errors.New("first native multihop runtime supports only Shadowsocks or Hysteria2 as the exit transport")
 	}
+	if control.DNSParallel || entry.DNSParallel || exit.DNSParallel {
+		return multihopSelection{}, errors.New("parallel DNS requires the native multihop connection")
+	}
 	return validateDesktopMultihopTransport(multihopSelection{Control: control, Entry: entry, Exit: exit, Base: base, EntryMode: entryMode, ExitMode: exitMode}, nil)
 }
 

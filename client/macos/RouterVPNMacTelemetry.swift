@@ -74,8 +74,8 @@ struct RouterVPNMacLiveRouteReceipt {
     let externalFinal: Bool
     let token: String
     let entry: Double?
-    let prefix: (position: Int, ms: Double)?
     let exit: Double
+    let hops: [String: Double]
     let deadline: TimeInterval
 
     static func decode(_ value: [String: Any], token: String, ids: [String], started: TimeInterval,
@@ -111,13 +111,20 @@ struct RouterVPNMacLiveRouteReceipt {
             // Longer original routes begin with the paired WireGuard node.
             return nil
         }
-        var prefix: (Int, Double)?
-        if let row = value["prefix_response"] as? [String: Any], let position = row["position"] as? Int,
-           position > 0, position < ids.count - 1, row["node_id"] as? String == ids[position],
-           let ms = RouterVPNLiveHTTPSReceipt.number(row, "response_ms"), ms > 0, ms <= 10_000 {
-            prefix = (position, ms)
+        var hops: [String: Double] = [:]
+        if let value = value["hops"] {
+            guard let rows = value as? [[String: Any]], rows.count == ids.count else { return nil }
+            for (position, row) in rows.enumerated() {
+                guard row["router_id"] as? String == ids[position], row["mode"] as? String == "multihop",
+                      row["connected"] as? Bool == true, row["measured_at"] as? String == measured,
+                      let ms = median(row) else { return nil }
+                hops[ids[position]] = ms
+            }
+        } else if ids.count == 2 {
+            if let entry { hops[first] = entry }
+            hops[last] = exit
         }
-        return Self(externalFinal: proof.hasSuffix(" · HTTPS response after TLS through the captured external exit"), token: token, entry: entry, prefix: prefix, exit: exit, deadline: uptime + remaining)
+        return Self(externalFinal: proof.hasSuffix(" · HTTPS response after TLS through the captured external exit"), token: token, entry: entry, exit: exit, hops: hops, deadline: uptime + remaining)
     }
 }
 
@@ -1732,8 +1739,9 @@ private enum RouterVPNOrderedCandidateDisplay {
                executionAppend || ["execution_source_sha256","execution_capture_sha256","winning_execution","selection"].allSatisfy({value[$0] == nil}),
               number(value,"schema") == 1, number(value,"prefix_position") == Double(position),
               value["measurement"] as? String == metric,
-              let mode=value["candidate_mode"] as? String, ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains(mode), mode == draft["next_mode"] as? String,
+              let mode=value["candidate_mode"] as? String, RouterVPNOrderedNodes.finalModes.contains(mode), mode == draft["next_mode"] as? String,
               let nodes=value["response_source_nodes"] as? [[String:String]], (1...95).contains(nodes.count), position == nodes.count-1,
+              !RouterVPNOrderedNodes.xrayModes.contains(mode) || !external && RouterVPNOrderedNodes.xrayPrefix(nodes.compactMap { $0["mode"] }),
               number(value,"append_position") == Double(nodes.count), number(draft,"append_position") == Double(nodes.count),
               let original=draft["nodes"] as? [[String:String]], original.count == nodes.count,
               let revision=value["draft_revision"] as? String, revision == draft["draft_revision"] as? String,

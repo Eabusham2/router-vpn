@@ -81,7 +81,13 @@ func (s *NodeChainCandidateAppendSource) newCandidatePlan(inventory string) (*No
 	for _, input := range record.Inputs {
 		var response candidateResponseSource
 		var err error
-		if p.isAppendStreamResponse() {
+		if XrayEntryMode(p.responseMode) {
+			response, err = s.candidateXrayResponse(input)
+			if err != nil || streamAddresses[response.Target.Address] || keys[response.XrayUser] {
+				return nil, nodeChainCandidateAppendError
+			}
+			keys[response.XrayUser], streamAddresses[response.Target.Address] = true, true
+		} else if p.isAppendStreamResponse() {
 			response, err = s.candidateSSResponse(input)
 			key := importedSS2022KeyIdentity(response.Method, response.Password)
 			if err != nil || key == "" || keys[key] || streamAddresses[response.Target.Address] {
@@ -172,7 +178,7 @@ func (p *NodeChainCandidatePlan) appendDigest() string {
 // This descriptive branch is admitted only after the append seal and the exact
 // preparation runtime have been checked. It never selects a packet factory.
 func (p *NodeChainCandidatePlan) isAppendStreamResponse() bool {
-	return p != nil && p.appendSource != nil && p.responseMode == "shadowsocks" && !p.preparedNativeResponse
+	return p != nil && p.appendSource != nil && (p.responseMode == "shadowsocks" || XrayEntryMode(p.responseMode)) && !p.preparedNativeResponse
 }
 
 func (p *NodeChainCandidatePlan) validateAppend() error {

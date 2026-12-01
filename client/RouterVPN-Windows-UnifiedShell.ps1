@@ -940,10 +940,10 @@ function ShowUnifiedOrderedNodes {
         $refresh={
             $dialog.FindName('CompletePrefix').Visibility=if($dialog.Tag.Append){'Visible'}else{'Collapsed'}
             $canComplete=$dialog.Tag.Append-and$rows.Count-ge2-and(Test-RouterVPNOrderedAppendNodes @($rows.ToArray()) $store.profiles 96)
-            if($canComplete){$last=$rows[$rows.Count-1];$source=@($store.profiles|Where-Object{[string]$_.id-ceq$last.id});$packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape @($rows.ToArray()))-and(Test-RouterVPNOrderedHysteriaLocalPath @($rows.ToArray()) 'local' (Get-RouterVPNOrderedProfileIndex $store.profiles));$canComplete=($last.mode-cin@('shadowsocks','hysteria2')-or$packetFinal)-and$source.Count-eq1-and(Test-RouterVPNOrderedPairedOff $source[0])}
+            if($canComplete){$last=$rows[$rows.Count-1];$source=@($store.profiles|Where-Object{[string]$_.id-ceq$last.id});$packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape @($rows.ToArray()))-and(Test-RouterVPNOrderedHysteriaLocalPath @($rows.ToArray()) 'local' (Get-RouterVPNOrderedProfileIndex $store.profiles));$canComplete=($last.mode-cin@('shadowsocks','hysteria2')-or(Test-RouterVPNOrderedXrayMode $last.mode)-or$packetFinal)-and$source.Count-eq1-and(Test-RouterVPNOrderedPairedOff $source[0])}
             $dialog.FindName('CompletePrefix').IsEnabled=$canComplete
             $completeMode=if($rows.Count){[string]$rows[$rows.Count-1].mode}else{''}
-            $dialog.FindName('CompletePrefix').Content=if(Test-RouterVPNOrderedPrefixMode $completeMode){'Use last '+(Get-RouterVPNOrderedModeTitle $completeMode)+' node as final'}elseif($completeMode-ceq'hysteria2'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
+            $dialog.FindName('CompletePrefix').Content=if(Test-RouterVPNOrderedPrefixMode $completeMode){'Use last '+(Get-RouterVPNOrderedModeTitle $completeMode)+' node as final'}elseif(Test-RouterVPNOrderedXrayMode $completeMode){'Use last REALITY node as final'}elseif($completeMode-ceq'hysteria2'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
             if($dialog.Tag.Append){
                 $dialog.FindName('Final').Text='Incomplete prefix — select a real final before using this path.'
                 $finalMode.Visibility='Collapsed';$appendMode.Visibility='Visible';$dialog.FindName('Apply').IsEnabled=$false
@@ -952,6 +952,7 @@ function ShowUnifiedOrderedNodes {
                 $proxyEntry=$rows.Count-gt0-and$rows[0].mode-cin@('shadowsocks','hysteria2')
                 $previousNext=[string]$appendMode.SelectedValue
                 $nextItems=@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2'|ForEach-Object{[pscustomobject]@{id=$_;display=(Get-RouterVPNOrderedModeTitle $_)}})
+                if(Test-RouterVPNOrderedXrayPrefix @($rows.ToArray())){$nextItems+=@('reality-vision','reality-pq-vision','reality-xhttp'|ForEach-Object{[pscustomobject]@{id=$_;display=(Get-RouterVPNOrderedModeTitle $_)}})}
                 if(-not$proxyEntry){$nextItems+=@([pscustomobject]@{id='external-shadowsocks';display='Imported Shadowsocks'})}
                 foreach($mode in @('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')){
                     $server='server-'+$mode;$compare='auto-'+$mode
@@ -960,6 +961,7 @@ function ShowUnifiedOrderedNodes {
                         $nextItems+=@([pscustomobject]@{id=$server;display=($title+' · Server')},[pscustomobject]@{id=$compare;display=($title+' · Compare')})
                     }
                 }
+                if($rows.Count-gt0-and(Test-RouterVPNOrderedXrayMode $rows[$rows.Count-1].mode)){$nextItems=@()}
                 $appendMode.ItemsSource=$nextItems;$appendMode.SelectedIndex=[Array]::IndexOf(@($nextItems|ForEach-Object{$_.id}),$previousNext)
                 $dialog.FindName('MeasureNext').IsEnabled=$appendMode.SelectedIndex-ge0-and(Test-RouterVPNOrderedAppendNodes @($rows.ToArray()) $store.profiles 95)-and((Get-RouterVPNOrderedAppendChoiceExecution ([string]$appendMode.SelectedValue))-ceq'local'-or(Test-RouterVPNOrderedAppendExecutionNodes @($rows.ToArray()) $store.profiles (Get-RouterVPNOrderedAppendChoiceMode ([string]$appendMode.SelectedValue))))
                 $index=$list.SelectedIndex;$labels=@()
@@ -1148,7 +1150,7 @@ if($dialog.FindName('Final').Tag -and ($list.SelectedIndex -ne 0 -or -not (Test-
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Use last paired node as final" Width="470" Height="260" MinWidth="420" MinHeight="240" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><StackPanel Margin="18"><TextBlock Text="The complete path compiled with every original node in order. Name this future profile, then Save explicitly. Load and Connect remain separate choices." TextWrapping="Wrap"/><TextBox Name="Name" Margin="0,12"/><TextBlock Name="Status" TextWrapping="Wrap" Foreground="#FFBD8D"/><StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"><Button Name="Cancel" Content="Back" Padding="12,6" Margin="4"/><Button Name="Save" Content="Save profile" Padding="12,6" Margin="4"/></StackPanel></StackPanel></Window>
 "@
             $completion=[Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $completeXaml));$completion.Owner=$dialog
-            $completion.Title=if($body.purpose-ceq'draft-last-packet-final'){'Use last '+(Get-RouterVPNOrderedModeTitle ([string]$body.nodes[-1].mode))+' node as final'}elseif($body.purpose-ceq'draft-last-hy2-final'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
+            $completion.Title='Use last '+(Get-RouterVPNOrderedModeTitle ([string]$body.nodes[-1].mode))+' node as final'
             $completion.FindName('Cancel').Add_Click({$completion.Close()})
             $completion.FindName('Save').Add_Click({
                 $name=$completion.FindName('Name').Text.Trim()

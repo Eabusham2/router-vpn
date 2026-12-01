@@ -4,6 +4,7 @@ package mobiletor
 
 import (
 	"context"
+	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"math"
@@ -18,6 +19,7 @@ import (
 // the sealed graph and original physical network before the tunnel starts.
 // It creates no socket, guardian, firewall ownership or admission capability.
 type DesktopLinuxNodeRunningSelection struct {
+	AppGrantKey   string `json:"-"`
 	Interfaces    []DesktopLinuxSocketInterface
 	Destinations  []DesktopLinuxSocketDestination
 	SOCKSControls []DesktopLinuxSocketDestination
@@ -107,7 +109,8 @@ func desktopLinuxRunningElement(raw any, kind string, selection DesktopLinuxNode
 		return result, bad
 	}
 	result.socket, result.comment, result.sequence, result.kind = parts[0], comment, sequence, kind
-	if len(parts) == 5 {
+	app := len(parts) == 5 && parts[2] == "app"
+	if len(parts) == 5 && !app {
 		parentSequence, valid := desktopLinuxRunningSequence(parts[4])
 		if kind[:3] != "udp" || parts[2] != "socks" || !desktopSocketHex(parts[3], 32) || parts[3] == parts[0] || !valid {
 			return result, bad
@@ -140,7 +143,7 @@ func desktopLinuxRunningElement(raw any, kind string, selection DesktopLinuxNode
 	remoteText, remoteOK := tuple[3].(string)
 	local, localErr := netip.ParseAddr(localText)
 	remote, remoteErr := netip.ParseAddr(remoteText)
-	_, localPortOK := desktopLinuxRunningPort(tuple[2])
+	localPort, localPortOK := desktopLinuxRunningPort(tuple[2])
 	remotePort, remotePortOK := desktopLinuxRunningPort(tuple[4])
 	if !nameOK || !localOK || !remoteOK || localErr != nil || remoteErr != nil || local.String() != localText || remote.String() != remoteText || !localPortOK || !remotePortOK || local.Is4() != (kind[3] == '4') || remote.Is4() != local.Is4() {
 		return result, bad
@@ -159,7 +162,16 @@ func desktopLinuxRunningElement(raw any, kind string, selection DesktopLinuxNode
 			break
 		}
 	}
-	if !physical || result.parent == "" && !result.static || result.parent != "" && (!desktopSocketSOCKSAddress(local) || !desktopSocketSOCKSAddress(remote)) {
+	if app {
+		issued, err := strconv.ParseInt(parts[3], 10, 64)
+		age := time.Now().Unix() - issued
+		if !desktopSocketHex(selection.AppGrantKey, 64) || kind[:3] != "tcp" || err != nil || issued <= 0 || age < 0 || age > 11 ||
+			age+int64(math.Ceil(expires)) > 12 || !DesktopAppTCPDestination(result.remote) ||
+			!hmac.Equal([]byte(parts[4]), []byte(desktopLinuxAppMAC(selection.AppGrantKey, parts[0]+":"+parts[1], name, netip.AddrPortFrom(local, localPort), result.remote, parts[3]))) {
+			return result, bad
+		}
+	}
+	if !physical || result.parent == "" && !result.static && !app || result.parent != "" && (!desktopSocketSOCKSAddress(local) || !desktopSocketSOCKSAddress(remote)) {
 		return result, bad
 	}
 	encoded, err := json.Marshal(tuple)
@@ -201,7 +213,7 @@ func desktopLinuxRunningSOCKS(entries []desktopLinuxRunningTuple, selection Desk
 }
 
 func desktopLinuxRunningRowsWithLAN(n *desktopLinuxNFT, rows []map[string]any, selection DesktopLinuxNodeRunningSelection, homeLAN bool) error {
-	if n == nil || selection.validate() != nil {
+	if n == nil || selection.validate() != nil || selection.AppGrantKey != "" && !n.HostProtectionOff {
 		return errors.New("Linux running inventory lacks its original native selection")
 	}
 	// Validate live elements before removing them from a shallow read-only

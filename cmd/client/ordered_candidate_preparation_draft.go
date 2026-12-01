@@ -385,6 +385,7 @@ func (q *orderedCandidateAppendRequest) validate() error {
 	if q == nil || q.Schema != 1 || !orderedCandidateAppendPurpose(q.Purpose) || q.Execution != "local" ||
 		!validViaEntryRequestID(q.DraftRevision) || len(q.Nodes) < 1 || len(q.Nodes) >= mobilemultihop.NodeChainExtendedLocalMaximumNodes ||
 		q.AppendPosition != len(q.Nodes) || !mobilemultihop.NodeChainCandidateAppendNextMode(q.NextMode) ||
+		mobilemultihop.XrayEntryMode(q.NextMode) && len(q.Nodes) >= mobilemultihop.NodeChainMaximumNodes ||
 		q.NextKind != "" && (q.NextKind != "external" || q.NextMode != "shadowsocks") ||
 		q.ExpectedSelectedNodeID == nil || !validProfileID(*q.ExpectedSelectedNodeID) || q.ExpectedProfileTokens == nil {
 		return bad
@@ -421,7 +422,7 @@ func (q *orderedCandidateAppendRequest) validate() error {
 	seen := map[string]bool{}
 	for position, node := range q.Nodes {
 		if !validProfileID(node.ID) || seen[node.ID] ||
-			!mobilemultihop.NodeChainPrefixMode(node.Mode) && (position == 0 && !pairedProxyEntry || node.Mode != "shadowsocks" && node.Mode != "hysteria2") {
+			!mobilemultihop.NodeChainPrefixMode(node.Mode) && (mobilemultihop.XrayEntryMode(q.NextMode) || position == 0 && !pairedProxyEntry || node.Mode != "shadowsocks" && node.Mode != "hysteria2") {
 			return bad
 		}
 		seen[node.ID] = true

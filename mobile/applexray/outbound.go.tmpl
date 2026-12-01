@@ -79,11 +79,97 @@ func NewOutbound(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag
 	if err != nil {
 		return nil, err
 	}
+	return newOutbound(ctx, tag, options.Detour, plan, d), nil
+}
+
+func newOutbound(ctx context.Context, tag, detour string, plan applexray.Plan, d N.Dialer) *Outbound {
 	owned, cancel := context.WithCancel(ctx)
 	b := &binding{ctx: owned, dialer: d, server: plan.Server, sockets: map[*ownedConn]bool{}}
 	owned = context.WithValue(owned, bindingKey{}, b)
-	return &Outbound{Adapter: outbound.NewAdapterWithDialerOptions(applexray.Type, tag, []string{N.NetworkTCP, N.NetworkUDP}, option.DialerOptions{Detour: options.Detour}), ctx: owned, cancel: cancel, binding: b, plan: plan}, nil
+	return &Outbound{Adapter: outbound.NewAdapterWithDialerOptions(applexray.Type, tag, []string{N.NetworkTCP, N.NetworkUDP}, option.DialerOptions{Detour: detour}), ctx: owned, cancel: cancel, binding: b, plan: plan}
 }
+
+// OpenPrefixResponse creates one Xray instance for a private proof stream.
+// XHTTP may open several outer TCP connections. Every one uses the supplied
+// prefix dial and the original server, and joins before the instance retires.
+func OpenPrefixResponse(ctx context.Context, mode, config string, peer, destination netip.AddrPort, dial func(context.Context) (net.Conn, error)) (net.Conn, error) {
+	if ctx == nil || ctx.Err() != nil || !applexray.SingleTransportMode(mode) || dial == nil || !destination.IsValid() || destination.Port() == 0 {
+		return nil, net.ErrClosed
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		return nil, errors.New("Xray response needs a bounded prefix request")
+	}
+	plan, err := applexray.Prepare(mode, []byte(config))
+	if err != nil || !peer.IsValid() || peer != plan.Server {
+		return nil, errors.New("Xray candidate lost its original outer peer")
+	}
+	lifetime, cancel := context.WithCancel(ctx)
+	d := &prefixResponseDialer{peer: peer, dial: dial, lifetime: lifetime}
+	h := newOutbound(lifetime, "routervpn-candidate-xray", "", plan, d)
+	closeAll := sync.OnceValue(func() error {
+		d.mu.Lock()
+		d.closed = true
+		d.mu.Unlock()
+		cancel()
+		err := h.Close()
+		d.opening.Wait()
+		return err
+	})
+	if err := h.Start(adapter.StartStateStart); err != nil {
+		return nil, errors.Join(err, closeAll())
+	}
+	callbackDone := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = closeAll(); close(callbackDone) })
+	retire := sync.OnceValue(func() error {
+		if !stop() {
+			<-callbackDone
+		}
+		return closeAll()
+	})
+	stream, err := h.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddr(destination.String()))
+	if err != nil || stream == nil || ctx.Err() != nil {
+		return nil, errors.Join(err, ctx.Err(), retire(), net.ErrClosed)
+	}
+	return &prefixResponseStream{Conn: stream, retire: retire}, nil
+}
+
+type prefixResponseDialer struct {
+	peer     netip.AddrPort
+	lifetime context.Context
+	dial     func(context.Context) (net.Conn, error)
+	mu       sync.Mutex
+	closed   bool
+	opening  sync.WaitGroup
+}
+
+func (d *prefixResponseDialer) begin() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return false
+	}
+	d.opening.Add(1)
+	return true
+}
+
+func (d *prefixResponseDialer) DialContext(ctx context.Context, network string, address M.Socksaddr) (net.Conn, error) {
+	if network != N.NetworkTCP || address.String() != d.peer.String() {
+		return nil, net.ErrClosed
+	}
+	return applexray.DialPrefix(d.lifetime, ctx, d.dial)
+}
+
+func (*prefixResponseDialer) ListenPacket(context.Context, M.Socksaddr) (net.PacketConn, error) {
+	return nil, net.ErrClosed
+}
+
+type prefixResponseStream struct {
+	net.Conn
+	retire func() error
+}
+
+func (s *prefixResponseStream) Close() error { return s.retire() }
+
 func (h *Outbound) Start(stage adapter.StartStage) error {
 	if stage != adapter.StartStateStart {
 		return nil
@@ -311,6 +397,14 @@ func (systemDialer) Dial(ctx context.Context, source xnet.Address, dest xnet.Des
 	}
 	if sockopt != nil {
 		return nil, errors.New("Xray cannot override the native tunnel socket policy")
+	}
+	// A private proof joins the complete outer callback, including publication
+	// or late-close of its socket under the original Xray binding.
+	if d, ok := b.dialer.(*prefixResponseDialer); ok {
+		if !d.begin() {
+			return nil, net.ErrClosed
+		}
+		defer d.opening.Done()
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()

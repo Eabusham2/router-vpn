@@ -218,6 +218,19 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 	if fresh := status(t, s); !fresh.Complete || !fresh.Drained || fresh.Stage != "complete" || len(fresh.Results) != len(s.hops) {
 		t.Fatal("expired reader destroyed the original completed measurement", fresh)
 	}
+	id = strings.Repeat("3", 32)
+	if err := s.StartOrderedResponseContext(context.Background(), id, PathResponseSamples); err != nil {
+		t.Fatal(err)
+	}
+	live := wait(t, s)
+	values, err := OrderedResponseLatencies(live, id, PathResponseSamples, s.hops, false)
+	if err != nil || len(values) != len(s.hops) {
+		t.Fatal("live responses did not measure every original prefix", live, err)
+	}
+	live.Results[1].ID = live.Results[0].ID
+	if _, err := OrderedResponseLatencies(live, id, PathResponseSamples, s.hops, false); err == nil {
+		t.Fatal("live responses accepted a substituted intermediate node")
+	}
 	engine.mu.Lock()
 	engine.generation = "different-original-owner"
 	engine.mu.Unlock()

@@ -26,7 +26,6 @@ struct IOSSessionIdentity: Equatable, Sendable {
     }
     let localPublicResponseSource: LocalPublicResponseSource?
     let selectedMeasurementSource: SelectedMeasurementSource?
-    var hasPublicFinalResponse: Bool { localPublicResponseSource != nil || selectedMeasurementSource?.externalFinal == true }
     let hopMeasurementRows: Int
     private static let physicalTraversalDepth = 96
 

@@ -116,8 +116,8 @@ func externalRuntimePolicy(profile common.RouterProfile) (common.RouterProfile, 
 	if err := desktopRequiredTransport(policy, "external"); err != nil {
 		return common.RouterProfile{}, err
 	}
-	if policy.DNSParallel {
-		return common.RouterProfile{}, errors.New("parallel DNS requires a single paired native Router VPN node")
+	if policy.DNSParallel && (policy.External == nil || !desktopExternalNativeProtocol(policy.External.Protocol)) {
+		return common.RouterProfile{}, errors.New("parallel DNS requires a captured native external transport")
 	}
 	if policy.NodeKind != "external" {
 		return common.RouterProfile{}, errors.New("selected profile is not an external node")
@@ -408,6 +408,10 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		}
 	} else if execution != "local" {
 		http.Error(w, "this external protocol needs a paired server credential adapter before Server/Compare can execute", http.StatusBadRequest)
+		return
+	}
+	if policy.DNSParallel && native == nil {
+		http.Error(w, "parallel DNS requires a captured native DNS owner", http.StatusBadRequest)
 		return
 	}
 	var nativeRetained desktopExternalRetainedRuntime

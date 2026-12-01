@@ -1,5 +1,25 @@
 import Foundation
 
+struct MacDNSUpstream: Codable, Sendable, Equatable {
+    var protocolName: String
+    var host: String
+    var port: Int
+    var serverName: String?
+    var path: String?
+    enum CodingKeys: String, CodingKey {
+        case protocolName = "protocol", host, port, serverName = "server_name", path
+    }
+    var line: String { [protocolName, host, String(port), serverName, path].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
+    static func parse(_ line: String) throws -> Self {
+        let fields = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard (3...5).contains(fields.count), let port = Int(fields[2]) else {
+            throw MacProfileDeviceSettings.issue("Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.")
+        }
+        return Self(protocolName: fields[0], host: fields[1], port: port, serverName: fields.count > 3 ? fields[3] : nil, path: fields.count > 4 ? fields[4] : nil)
+    }
+}
+
+
 // This projection contains only editable common policy and public readback.
 // The source token also binds the private entry policy; no private node object
 // is copied into the editor or reconstructed from its disabled controls.
@@ -15,6 +35,9 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
     let ipv6Mode: String
     let mtuPolicy: String
     let manualMTU: Int
+    let dnsParallel: Bool?
+    let dnsParallelSupported: Bool?
+    let dnsUpstreams: [MacDNSUpstream]?
     let jumboTUN: Bool?
     let jumboTUNSupported: Bool?
     let daitaEnabled: Bool?
@@ -33,6 +56,7 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         case devicePolicyReason = "device_policy_reason", homeLANAccess = "home_lan_access"
         case killSwitchPolicy = "kill_switch_policy", ipv6Mode = "ipv6_mode", mtuPolicy = "mtu_policy"
         case manualMTU = "manual_mtu", effectiveMTU = "effective_mtu", mtuSource = "mtu_source"
+        case dnsParallel = "dns_parallel", dnsParallelSupported = "dns_parallel_supported", dnsUpstreams = "dns_upstreams"
         case jumboTUN = "jumbo_tun", jumboTUNSupported = "jumbo_tun_supported"
         case daitaEnabled = "daita_enabled", daitaRateKbps = "daita_rate_kbps"
         case torCoverSupported = "tor_cover_supported", torCoverNote = "tor_cover_note"
@@ -85,6 +109,8 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         var manualMTUText: String
         var startupMode: String
         var autoConnect: Bool
+        var dnsParallel: Bool? = nil
+        var dnsUpstreams: [MacDNSUpstream]? = nil
         var jumboTUN: Bool? = nil
         var daitaEnabled: Bool? = nil
         var daitaRateKbpsText: String? = nil
@@ -127,6 +153,11 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
             "home_lan_access": edits.homeLANAccess, "kill_switch_policy": edits.killSwitchPolicy,
             "ipv6_mode": edits.ipv6Mode, "mtu_policy": edits.mtuPolicy, "manual_mtu": fixed
         ]
+        if let parallel = edits.dnsParallel, let upstreams = edits.dnsUpstreams {
+            guard dnsParallelSupported == true else { throw Self.issue("The selected path cannot capture a parallel DNS group.") }
+            body["dns_parallel"] = parallel
+            body["dns_upstreams"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(upstreams))
+        }
         if edits.startupMode != displayedStartup || edits.autoConnect != autoConnect {
             body["startup_mode"] = edits.startupMode == displayedStartup ? startupMode : edits.startupMode
             body["auto_connect"] = edits.autoConnect
@@ -175,6 +206,7 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         let saved = try Self.capture(response, displayedProfileID: profileID)
         let request = try JSONSerialization.jsonObject(with: body) as? [String: Any]
         guard saved.devicePolicySupported,
+              edits.dnsParallel == nil || (saved.dnsParallel == edits.dnsParallel && saved.dnsUpstreams == edits.dnsUpstreams),
               saved.homeLANAccess == edits.homeLANAccess, saved.killSwitchPolicy == edits.killSwitchPolicy,
               saved.ipv6Mode == edits.ipv6Mode, saved.mtuPolicy == edits.mtuPolicy,
               saved.manualMTU == (request?["manual_mtu"] as? Int),

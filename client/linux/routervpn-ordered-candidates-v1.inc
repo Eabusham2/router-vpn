@@ -27,6 +27,9 @@ static const char*linux_oc_measurement_kind(const char*measurement){
 static gboolean linux_oc_response_measurement(const char *measurement) {
     return !strcmp(measurement,"routed-candidate-response") || !strcmp(measurement,"routed-public-candidate-response");
 }
+static gboolean linux_oc_xray_mode(const char *mode) {
+    return !strcmp(mode,"reality-vision") || !strcmp(mode,"reality-pq-vision") || !strcmp(mode,"reality-xhttp");
+}
 static gboolean linux_oc_packet_mode(const char *mode) {
     return !strcmp(mode,"wg") || !strcmp(mode,"awg2-fast") || !strcmp(mode,"awg2-strong");
 }
@@ -359,7 +362,7 @@ static JsonArray *linux_oc_append_source(JsonObject *view, JsonObject *draft, in
         linux_ec_number(view,"schema")!=1 || linux_ec_number(view,"prefix_position")!=position ||
         strcmp(linux_ec_string(view,"measurement"),external?"routed-public-candidate-response":"routed-candidate-response") ||
         (!linux_oc_packet_mode(linux_ec_string(view,"candidate_mode")) && strcmp(linux_ec_string(view,"candidate_mode"),"shadowsocks") &&
-          strcmp(linux_ec_string(view,"candidate_mode"),"hysteria2")) ||
+          strcmp(linux_ec_string(view,"candidate_mode"),"hysteria2") && !linux_oc_xray_mode(linux_ec_string(view,"candidate_mode"))) ||
         strcmp(linux_ec_string(view,"candidate_mode"),linux_ec_string(draft,"next_mode"))) return NULL;
     if (execution_append) {
         if (kind || external || (!linux_oc_packet_mode(linux_ec_string(draft,"next_mode")) && strcmp(linux_ec_string(draft,"next_mode"),"shadowsocks") && strcmp(linux_ec_string(draft,"next_mode"),"hysteria2")) ||
@@ -388,7 +391,8 @@ static JsonArray *linux_oc_append_source(JsonObject *view, JsonObject *draft, in
     JsonObject *first=linux_oc_root(json_array_get_element(nodes,0));
     gboolean proxy_entry=!strcmp(linux_ec_string(first,"kind"),"router-vpn") &&
         (!strcmp(linux_ec_string(first,"mode"),"shadowsocks") || !strcmp(linux_ec_string(first,"mode"),"hysteria2"));
-    if(proxy_entry && external)return NULL;
+    gboolean xray=linux_oc_xray_mode(linux_ec_string(view,"candidate_mode"));
+    if((proxy_entry && external) || (xray && (count>7 || execution_append || external)))return NULL;
     gboolean server_proxy_entry=execution_append && proxy_entry;
     g_autoptr(GHashTable) ids=g_hash_table_new(g_str_hash,g_str_equal);
     for (guint i=0;i<count;i++) {
@@ -399,7 +403,7 @@ static JsonArray *linux_oc_append_source(JsonObject *view, JsonObject *draft, in
         gboolean hy2=(i>0 || proxy_entry) && !strcmp(mode,"hysteria2") && !strcmp(kind,"router-vpn");
         if (!node || json_object_get_size(node)!=3 || !row || json_object_get_size(row)!=2 ||
             !linux_oc_response_id(linux_ec_string(node,"id")) ||
-            !g_hash_table_add(ids,(gpointer)linux_ec_string(node,"id")) || (!packet && !stream && !hy2) || (proxy_entry && strcmp(kind,"router-vpn")) ||
+            !g_hash_table_add(ids,(gpointer)linux_ec_string(node,"id")) || (!packet && !stream && !hy2) || (xray && !packet) || (proxy_entry && strcmp(kind,"router-vpn")) ||
             strcmp(linux_ec_string(row,"id"),linux_ec_string(node,"id")) || strcmp(linux_ec_string(row,"mode"),linux_ec_string(node,"mode"))) return NULL;
         if (execution_append) {
             if (strcmp(kind,"router-vpn") || (!server_proxy_entry && i==0 && !packet)) return NULL;

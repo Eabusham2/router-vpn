@@ -272,7 +272,8 @@ func newNodeChainExecutionPreparationOwnedFamilies(localSource, execution string
 	}
 	final := local.FinalTag()
 	var selected map[string]any
-	for _, value := range graph["dns"].(map[string]any)["servers"].([]any) {
+	servers := graph["dns"].(map[string]any)["servers"].([]any)
+	for _, value := range servers {
 		row := value.(map[string]any)
 		if row["detour"] == final {
 			row["detour"] = SelectorTag
@@ -281,7 +282,7 @@ func newNodeChainExecutionPreparationOwnedFamilies(localSource, execution string
 			selected = row
 		}
 	}
-	if selected == nil || selected["detour"] != externalFinal.resolverTag() {
+	if selectedDNSPrimary(servers, selected, externalFinal.resolverTag()) == nil {
 		return nil, nodeChainExecutionError
 	}
 	raw, err = json.Marshal(graph)

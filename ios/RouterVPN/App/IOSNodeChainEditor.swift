@@ -24,7 +24,8 @@ struct IOSNodeChainDraft {
     }
 
     func appendMeasurementPath(profiles: [RouterProfile]) throws -> [IOSMultihopNodeSelection] {
-        try appendSourcePath(profiles: profiles, maximum: IOSMultihopNodeSelection.physicalTraversalDepth - 1)
+        guard !nodes.contains(where: { IOSMultihopNodeSelection.xrayFinalModes.contains($0.mode) }) else { throw IOSNodeCandidateAppendSource.issue() }
+        return try appendSourcePath(profiles: profiles, maximum: IOSMultihopNodeSelection.physicalTraversalDepth - 1)
     }
 
     func appendCompletionPath(profiles: [RouterProfile]) throws -> [IOSMultihopNodeSelection] {
@@ -33,6 +34,7 @@ struct IOSNodeChainDraft {
 
     private func appendSourcePath(profiles: [RouterProfile], maximum: Int) throws -> [IOSMultihopNodeSelection] {
         guard unfinished, (1...maximum).contains(nodes.count),
+              !nodes.contains(where: { IOSMultihopNodeSelection.xrayFinalModes.contains($0.mode) }) || IOSMultihopNodeSelection.xrayFinal(nodes.map(\.mode)),
               Set(nodes.map(\.id)).count == nodes.count, nodes.enumerated().allSatisfy({ position, node in
                   let originals = profiles.filter { $0.id == node.id }
                   return !node.id.isEmpty && originals.count == 1 &&
@@ -45,7 +47,8 @@ struct IOSNodeChainDraft {
                                 original: [IOSMultihopNodeSelection], draftRevision: String, mode: String) throws {
         guard unfinished, revision == draftRevision, nodes == original, !candidate.isEmpty,
               nodes.count < IOSMultihopNodeSelection.physicalTraversalDepth,
-              !nodes.contains(where: { $0.id == candidate }), IOSNodeCandidateAppendSource.supportsNextMode(mode),
+              !nodes.contains(where: { $0.id == candidate }), IOSNodeCandidateAppendSource.supportsNext(kind: "router-vpn", mode: mode),
+              !IOSMultihopNodeSelection.xrayFinalModes.contains(mode) || IOSMultihopNodeSelection.xrayPrefix(nodes.map(\.mode)),
               compiled == nodes + [.init(id: candidate, mode: mode)] else { throw IOSNodeCandidateAppendSource.issue() }
         nodes = compiled
     }
@@ -91,7 +94,7 @@ struct IOSNodeChainDraft {
             (nodes.first?.mode != "shadowsocks" || IOSMultihopNodeSelection.usesLocalImportedEntry(nodes) || IOSMultihopNodeSelection.pairedProxyEntryLocalModes(nodes.map(\.mode), execution: "local")) &&
             (IOSMultihopNodeSelection.pairedHysteriaLocalModes(nodes.map(\.mode), execution: "local") || IOSMultihopNodeSelection.pairedProxyEntryLocalModes(nodes.map(\.mode), execution: "local") ||
              nodes.dropLast().enumerated().allSatisfy({ position, node in IOSMultihopNodeSelection.supportsNativePrefix(node.mode) || (IOSMultihopNodeSelection.supportsImportedMiddle(node.mode, position: position, count: nodes.count) || IOSMultihopNodeSelection.supportsLocalImportedNode(node.mode, position: position, count: nodes.count, importedEntry: IOSMultihopNodeSelection.usesLocalImportedEntry(nodes))) && nodes.last?.mode == "shadowsocks" })) &&
-            (IOSMultihopNodeSelection.nativeFinalModes.contains(nodes.last?.mode ?? "") ||
+            (IOSMultihopNodeSelection.nativeFinalModes.contains(nodes.last?.mode ?? "") || IOSMultihopNodeSelection.xrayFinal(nodes.map(\.mode)) ||
              IOSMultihopNodeSelection.supportsLocalPacketRoute(nodes, execution: "local") ||
              IOSMultihopNodeSelection.pairedProxyPacketFinalModes(nodes.map(\.mode), execution: "local"))
     }
@@ -277,7 +280,7 @@ struct IOSNodeChainDraft {
     }
 
     func canAppend(execution: String) -> Bool {
-        if unfinished { return execution == "local" && nodes.count < IOSMultihopNodeSelection.physicalTraversalDepth - 1 }
+        if unfinished { return execution == "local" && !IOSMultihopNodeSelection.xrayFinalModes.contains(nodes.last?.mode ?? "") && nodes.count < IOSMultihopNodeSelection.physicalTraversalDepth - 1 }
         return nodes.count < IOSMultihopNodeSelection.maximumNodes ||
             IOSMultihopNodeSelection.extendedOriginalModes(nodes.map(\.mode) + ["shadowsocks"], execution: execution) ||
             IOSMultihopNodeSelection.extendedPairedModes(nodes.dropLast().map(\.mode) + ["wg", nodes.last?.mode ?? ""], execution: execution)
@@ -303,7 +306,7 @@ struct IOSNodeChainDraft {
 
     mutating func chooseFinalMode(_ mode: String, execution: String = "local") throws {
         let proposed = nodes.dropLast().map(\.mode) + [mode]
-        guard !unfinished, !nodes.isEmpty, IOSMultihopNodeSelection.nativeFinalModes.contains(mode) || execution == "local" && IOSMultihopNodeSelection.supportsNativePrefix(mode),
+        guard !unfinished, !nodes.isEmpty, IOSMultihopNodeSelection.nativeFinalModes.contains(mode) || execution == "local" && (IOSMultihopNodeSelection.supportsNativePrefix(mode) || IOSMultihopNodeSelection.xrayFinal(proposed)),
               mode == "shadowsocks" || IOSMultihopNodeSelection.pairedHysteriaLocalModes(proposed, execution: execution) ||
               IOSMultihopNodeSelection.pairedProxyEntryLocalModes(proposed, execution: execution) ||
               nodes.count <= IOSMultihopNodeSelection.maximumNodes && nodes.dropLast().allSatisfy({ IOSMultihopNodeSelection.supportsNativePrefix($0.mode) }) else {
@@ -353,7 +356,7 @@ struct IOSNodeChainAppendCompletion {
     let stamp: IOSCandidateCatalogPublication.Stamp
     let deviceMTU: IOSDeviceMTUPreference
     let idleGeneration: UUID
-    var usesLastNodeAsFinal: Bool { prefix.last?.id == finalID && (["shadowsocks", "hysteria2"].contains(prefix.last?.mode ?? "") || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(prefix.map(\.mode), execution: "local")) }
+    var usesLastNodeAsFinal: Bool { prefix.last?.id == finalID && (["shadowsocks", "hysteria2"].contains(prefix.last?.mode ?? "") || IOSMultihopNodeSelection.xrayFinal(prefix.map(\.mode)) || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(prefix.map(\.mode), execution: "local")) }
 }
 
 @MainActor
@@ -439,7 +442,7 @@ extension RouterVPNModel {
               !iosSpeedLabOwnership.active, !IOSMTUMeasurementGate.held,
               IOSNodeCandidatePreparation.retained == nil else { throw CancellationError() }
         try requireIOSNodeChainAppendSources(owner, nodes: prefix)
-        let keepsLast = prefix.count >= 2 && prefix.last?.id == finalID && (["shadowsocks", "hysteria2"].contains(prefix.last?.mode ?? "") || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(prefix.map(\.mode), execution: "local"))
+        let keepsLast = prefix.count >= 2 && prefix.last?.id == finalID && (["shadowsocks", "hysteria2"].contains(prefix.last?.mode ?? "") || IOSMultihopNodeSelection.xrayFinal(prefix.map(\.mode)) || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(prefix.map(\.mode), execution: "local"))
         guard keepsLast || !prefix.contains(where: { $0.id == finalID }),
               let expected = owner.fingerprints[finalID], try iosNodeChainEditorFingerprint(finalID) == expected,
               allNodeProfiles.filter({ $0.id == finalID }).count == 1 else {
@@ -456,8 +459,8 @@ extension RouterVPNModel {
         let snapshot = try IOSNodeBundleStore.shared.candidateSnapshot()
         let deviceMTU = try IOSDeviceMTUPreference.current(), idleGeneration = iosConnectGeneration
         let finalMode = prefix.last?.id == finalID ? (prefix.last?.mode ?? "") : "shadowsocks"
-        let finalAsset = finalMode == "wg" ? "wg.conf" : IOSMultihopNodeSelection.supportsNativePrefix(finalMode) ? "awg.conf" : "sing-box.json"
-        guard ["shadowsocks", "hysteria2"].contains(finalMode) || prefix.last?.id == finalID && IOSMultihopNodeSelection.pairedProxyPacketFinalModes(prefix.map(\.mode), execution: "local"), snapshot.stamp.ready,
+        let finalAsset = IOSMultihopNodeSelection.xrayFinalModes.contains(finalMode) ? "xray.json" : finalMode == "wg" ? "wg.conf" : IOSMultihopNodeSelection.supportsNativePrefix(finalMode) ? "awg.conf" : "sing-box.json"
+        guard ["shadowsocks", "hysteria2"].contains(finalMode) || prefix.last?.id == finalID && IOSMultihopNodeSelection.xrayFinal(prefix.map(\.mode)) || prefix.last?.id == finalID && IOSMultihopNodeSelection.pairedProxyPacketFinalModes(prefix.map(\.mode), execution: "local"), snapshot.stamp.ready,
               let raw = IOSNodeBundleStore.shared.bundleData(containing: finalID, current: bundle),
               var value = try? JSONDecoder().decode(ClientBundle.self, from: raw),
               value.routerProfiles.filter({ $0.id == finalID }).count == 1,
@@ -602,6 +605,11 @@ enum IOSNodeChainEditorVisible {
         if IOSImportedShadowsocksSource.eligibleLiteral(profile) && IOSMultihopNodeSelection.supportsNativePrefix(nodes.first?.mode ?? "") { return ["shadowsocks"] }
         guard profile.normalizedNodeKind == "router-vpn", profile.external == nil else { return [] }
         var modes = ["shadowsocks"]
+        if execution == "local", IOSMultihopNodeSelection.xrayPrefix(nodes.dropLast().map(\.mode)),
+           [nil, "", "off"].contains(profile.startLayer), IOSImportedShadowsocksSource.literal(profile.endpoint),
+           let bundle, bundle.selectedRouterID == profile.id {
+            modes += IOSMultihopNodeSelection.xrayFinalModes.filter { bundle.profiles[$0]?["xray.json"]?.isEmpty == false }
+        }
         if nodes.count <= IOSMultihopNodeSelection.maximumNodes, [nil, "", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(profile.startLayer) &&
             nodes.dropLast().allSatisfy({ IOSMultihopNodeSelection.supportsNativePrefix($0.mode) }) {
             modes.append("hysteria2")

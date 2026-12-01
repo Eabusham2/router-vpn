@@ -4,6 +4,7 @@ typedef struct {
     App *app;
     cairo_path_t *land;
     JsonObject *route_owner;
+    double hop_ms[ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH];
     GPtrArray *route_ids;
     GtkWidget *location_button;
     GCancellable *location_request;
@@ -93,6 +94,26 @@ static void linux_globe_load_route(LinuxGlobeV10 *g, JsonObject *status, JsonObj
     if (path && !strcmp(obj_string(receipt, "active_route_id"), token) && json_object_has_member(path, "median_ms")) {
         double ms = json_object_get_double_member(path, "median_ms");
         if (isfinite(ms) && ms > 0) g->path_ms = ms;
+        JsonArray *hops = linux_ordered_array_v1(receipt, "hops");
+        gboolean valid = hops && json_array_get_length(hops) == count;
+        for (guint i = 0; valid && i < count; i++) {
+            JsonObject *row = json_array_get_object_element(hops, i);
+            double value = linux_ec_number(row, "median_ms");
+            valid = row && !strcmp(obj_string(row, "router_id"), json_array_get_string_element(active, i)) &&
+                !strcmp(obj_string(row, "measured_at"), obj_string(path, "measured_at")) &&
+                !strcmp(obj_string(row, "mode"), "multihop") && linux_ec_bool(row, "connected") &&
+                linux_ec_number(row, "samples") == 2 && linux_ec_number(row, "failed") == 0 &&
+                isfinite(value) && value > 0 && value <= 10000;
+            if (valid) g->hop_ms[i] = value;
+        }
+        if (!valid) memset(g->hop_ms, 0, sizeof(g->hop_ms));
+        if (!json_object_has_member(receipt, "hops") && count == 2) {
+            JsonObject *entry = linux_ec_object(receipt, "entry");
+            double entry_ms = linux_ec_number(entry, "median_ms");
+            if (!strcmp(linux_ec_string(entry, "id"), json_array_get_string_element(active, 0)) && entry_ms > 0 && entry_ms <= 10000)
+                g->hop_ms[0] = entry_ms;
+            g->hop_ms[1] = g->path_ms;
+        }
     }
 }
 
@@ -103,6 +124,7 @@ static gboolean linux_globe_refresh_v10(gpointer data) {
     if (!telemetry || !linux_telemetry_same_route_v9(g->route_owner, telemetry->map_status)) g->phase = 0;
     g->connected = FALSE; g->path_ms = 0;
     g_clear_pointer(&g->route_owner, json_object_unref);
+    memset(g->hop_ms, 0, sizeof(g->hop_ms));
     g_ptr_array_set_size(g->route_ids, 0); g_hash_table_remove_all(g->external_ids);
     if (!linux_async_busy_v16(g->app) && telemetry && telemetry->map_status) {
         g->path_expires = telemetry->map_latency_expires;
@@ -228,9 +250,6 @@ static void linux_globe_paint_v10(App *app, cairo_t *cr, double width, double he
         g_autofree char *path = g->path_ms > 0 && g_get_monotonic_time() < g->path_expires ? g_strdup_printf("PATH %.1f ms", g->path_ms) : g_strdup("Connected route • direction");
         cairo_set_source_rgb(cr,.86,.94,1); cairo_move_to(cr,20,42); cairo_show_text(cr,path);
     }
-    LinuxTelemetryV9 *telemetry = g_object_get_data(G_OBJECT(app->window), "linux-telemetry-v9");
-    JsonObject *receipt = live && g->path_ms > 0 && g_get_monotonic_time() < g->path_expires && telemetry ? telemetry->map_latency : NULL;
-    JsonObject *prefix = linux_ec_object(receipt, "prefix_response");
     guint plotted = 0;
     for (guint i=0; i<app->nodes->len; i++) {
         MapNode *node = g_ptr_array_index(app->nodes,i);
@@ -247,17 +266,12 @@ static void linux_globe_paint_v10(App *app, cairo_t *cr, double width, double he
         }
         const char *name = node->name[0] ? node->name : node->id;
         g_autofree char *title = position >= 0 && count > 1 ? g_strdup_printf("%d. %s",position+1,name) : g_strdup(name);
-        double https_ms = linux_live_map_ms(app,node->id);
-        double routed_ms = NAN;
-        if (receipt && count > 1 && position >= 0) {
-            if (!position) {
-                JsonObject *entry = linux_ec_object(receipt, "entry");
-                if (!strcmp(node->id, linux_ec_string(entry, "id"))) routed_ms = linux_ec_number(entry, "median_ms");
-            } else if ((guint)position == count - 1) routed_ms = g->path_ms;
-            else if (linux_ec_number(prefix, "position") == position && !strcmp(node->id, linux_ec_string(prefix, "node_id")))
-                routed_ms = linux_ec_number(prefix, "response_ms");
-        }
-        g_autofree char *label = routed_ms > 0 && routed_ms <= 10000 ? g_strdup_printf("%s  %.1f ms via node",title,routed_ms) : https_ms>0 ? g_strdup_printf("%s  %.1f ms HTTPS",title,https_ms) :
+        double https_ms = linux_live_map_ms(app,node->id), prefix_ms = 0;
+        if (live && position >= 0 && g->path_ms > 0 && g_get_monotonic_time() < g->path_expires)
+            prefix_ms = g->hop_ms[position];
+        g_autofree char *label = prefix_ms>0 ? g_strdup_printf("%s  %.1f ms via path",title,prefix_ms) :
+                                 live && position>=0 && count>1 ? g_strdup(title) :
+                                 https_ms>0 ? g_strdup_printf("%s  %.1f ms HTTPS",title,https_ms) :
                                  node->latency>0 ? g_strdup_printf("%s  %.1f ms saved",title,node->latency) : g_strdup(title);
         cairo_set_source_rgb(cr,.92,.96,1); cairo_set_font_size(cr,10.5);
         cairo_move_to(cr,x+size+5,y-5); cairo_show_text(cr,label); plotted++;

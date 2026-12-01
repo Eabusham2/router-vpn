@@ -393,6 +393,19 @@ func (s *trial) Verify(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	if c.parallelDNS {
+		engine, ok := c.engine.(importedDNSEngine)
+		selected, err := c.selectionContext(ctx)
+		if !ok || err != nil || selected != s.tag {
+			return errors.New("parallel DNS has no selected trial owner")
+		}
+		if err := engine.DNSProof(ctx); err != nil {
+			return err
+		}
+		if selected, err := c.selectionContext(ctx); err != nil || selected != s.tag {
+			return errors.New("parallel DNS owner changed during proof")
+		}
+	}
 	return s.checkOpenVPNRemote(ctx)
 }
 func (s *trial) ProbeLast(ctx context.Context) (time.Duration, error) {
@@ -484,7 +497,7 @@ func (d driver) Open(ctx context.Context, candidate routechoice.Candidate) (rout
 			return s, e
 		}
 	}
-	if c.external != nil {
+	if c.external != nil || c.parallelDNS {
 		if err := c.selectContext(ctx, s.tag); err != nil {
 			return s, err
 		}
@@ -493,7 +506,7 @@ func (d driver) Open(ctx context.Context, candidate routechoice.Candidate) (rout
 			return s, err
 		}
 		if selected != s.tag {
-			return s, errors.New("external candidate selection retired")
+			return s, errors.New("candidate selection retired")
 		}
 		if err := c.requireValidContext(ctx); err != nil {
 			return s, err

@@ -17,7 +17,7 @@ struct IOSNodeCandidateAppendSource {
     }
     static let nextChoices = nextModes.map { NextChoice(kind: "router-vpn", mode: $0) } + [NextChoice(kind: "external", mode: "shadowsocks")]
     static func supportsNext(kind: String, mode: String) -> Bool {
-        kind == "router-vpn" && supportsNextMode(mode) || kind == "external" && mode == "shadowsocks"
+        kind == "router-vpn" && (supportsNextMode(mode) || IOSMultihopNodeSelection.xrayFinalModes.contains(mode)) || kind == "external" && mode == "shadowsocks"
     }
     static func proxyEntryMode(_ mode: String) -> Bool { ["shadowsocks", "hysteria2"].contains(mode) }
     static func proxyEntry(_ nodes: [IOSMultihopNodeSelection]) -> Bool { proxyEntryMode(nodes.first?.mode ?? "") }
@@ -44,7 +44,10 @@ struct IOSNodeCandidateAppendSource {
     }
     static func permitsExecution(nodes: [IOSMultihopNodeSelection], profiles: [RouterProfile], choice: NextChoice) -> Bool {
         guard supportsNext(kind: choice.kind, mode: choice.mode, proxyEntry: proxyEntry(nodes)) else { return false }
-        if choice.execution == "local" { return true }
+        if choice.execution == "local" {
+            return !nodes.contains(where: { IOSMultihopNodeSelection.xrayFinalModes.contains($0.mode) }) &&
+                (!IOSMultihopNodeSelection.xrayFinalModes.contains(choice.mode) || IOSMultihopNodeSelection.xrayPrefix(nodes.map(\.mode)))
+        }
         guard ["server", "auto"].contains(choice.execution), choice.kind == "router-vpn",
               executionSourceSchema(nodes.map(\.mode), nextMode: choice.mode) != nil, Set(nodes.map(\.id)).count == nodes.count else { return false }
         return nodes.allSatisfy { node in
@@ -59,7 +62,8 @@ struct IOSNodeCandidateAppendSource {
         let remote = executionNextModes.flatMap { mode in
             ["server", "auto"].map { NextChoice(kind: "router-vpn", mode: mode, execution: $0) }
         }
-        return availableNextChoices(proxyEntry: proxyEntry(nodes)) + remote.filter { permitsExecution(nodes: nodes, profiles: profiles, choice: $0) }
+        let xray = IOSMultihopNodeSelection.xrayFinalModes.map { NextChoice(kind: "router-vpn", mode: $0) }
+        return (availableNextChoices(proxyEntry: proxyEntry(nodes)) + xray + remote).filter { permitsExecution(nodes: nodes, profiles: profiles, choice: $0) }
     }
     func requireExecution(_ requested: String) throws {
         try requireDeviceCurrent()
@@ -251,7 +255,7 @@ struct IOSNodeCandidateAppendSource {
             return position > 0 && IOSImportedShadowsocksSource.eligible(profile) ? ["shadowsocks"] : []
         }
         guard profile.normalizedNodeKind == "router-vpn", profile.external == nil else { return [] }
-        return IOSMultihopNodeSelection.nativePrefixModes +
+        return (position > 0 && [nil, "", "off"].contains(profile.startLayer) && IOSImportedShadowsocksSource.literal(profile.endpoint) ? IOSMultihopNodeSelection.xrayFinalModes : []) + IOSMultihopNodeSelection.nativePrefixModes +
             (position > 0 && [nil, "", "off"].contains(profile.startLayer) ? ["shadowsocks", "hysteria2"] : [])
     }
     static func memberInput(profile: [String: Any], assets: [String: [String: String]], mode: String) throws -> String {
@@ -265,10 +269,10 @@ struct IOSNodeCandidateAppendSource {
             return input
         }
         guard profile["node_kind"] as? String == "router-vpn", profile["external"] == nil,
-              IOSMultihopNodeSelection.supportsNativePrefix(mode) || ["shadowsocks", "hysteria2"].contains(mode),
+              IOSMultihopNodeSelection.supportsNativePrefix(mode) || ["shadowsocks", "hysteria2"].contains(mode) || IOSMultihopNodeSelection.xrayFinalModes.contains(mode),
               let files = assets[mode], !files.isEmpty else { throw issue() }
         let layer = try IOSMultihopStartLayer.capture(profile: profile, profiles: assets)
-        guard !["shadowsocks", "hysteria2"].contains(mode) || layer.mode == "off" else { throw issue() }
+        guard IOSMultihopNodeSelection.supportsNativePrefix(mode) || layer.mode == "off" else { throw issue() }
         var start = ""
         if layer.mode != "off" {
             guard let source = layer.source,

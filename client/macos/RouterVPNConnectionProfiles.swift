@@ -15,7 +15,10 @@ func macCustomPresetName(in mode: String) -> String? {
 
 enum RouterVPNOrderedNodes {
     static let prefixModes = ["wg", "awg2-fast", "awg2-strong"]
-    static let finalModes = ["shadowsocks", "hysteria2"] + prefixModes
+    static let xrayModes = ["reality-vision", "reality-pq-vision", "reality-xhttp"]
+    static let finalModes = ["shadowsocks", "hysteria2"] + prefixModes + xrayModes
+    static func xrayPrefix(_ modes: [String]) -> Bool { (1..<8).contains(modes.count) && modes.allSatisfy { prefixModes.contains($0) } }
+    static func xrayFinal(_ modes: [String]) -> Bool { xrayModes.contains(modes.last ?? "") && xrayPrefix(Array(modes.dropLast())) }
     static let editorModes = prefixModes + ["shadowsocks", "hysteria2"] + ["socks5", "http-connect", "https-connect", "openvpn"]
     static func finalProfile(_ profile: [String: Any], mode: String) -> Bool {
         guard finalModes.contains(mode), profile["external"] == nil else { return false }
@@ -23,6 +26,7 @@ enum RouterVPNOrderedNodes {
             guard let kind = kind as? String, ["", "router-vpn"].contains(kind) else { return false }
         }
         if mode == "shadowsocks" { return true }
+        if xrayModes.contains(mode) { return pairedLiteralOff(profile) }
         if prefixModes.contains(mode) { return startLayerOff(profile) }
         guard let raw = profile["start_layer"] else { return true }
         guard let hysteriaFinalLayer = raw as? String else { return false }
@@ -352,6 +356,9 @@ enum RouterVPNOrderedNodes {
     }
     static func modeName(_ mode: String) -> String {
         switch mode {
+        case "reality-vision": return "REALITY Vision"
+        case "reality-pq-vision": return "REALITY PQ Vision"
+        case "reality-xhttp": return "REALITY XHTTP"
         case "wg": return "WireGuard"
         case "awg2-fast": return "AWG2 Fast"
         case "awg2-strong": return "AWG2 Strong"
@@ -393,7 +400,7 @@ enum RouterVPNOrderedNodes {
     static func appendPrefixModes(_ profile: [String: Any], position: Int, pairedProxyEntry: Bool = false) -> [String] {
         guard position >= 0, !pairedProxyEntry || finalProfile(profile, mode: "shadowsocks") && startLayerOff(profile) else { return [] }
         if externalFinalEntry(profile) {
-            return prefixModes + ((position > 0 && startLayerOff(profile) && (!pairedProxyEntry || pairedLiteralOff(profile)) || position == 0 && pairedLiteralOff(profile)) ? ["shadowsocks", "hysteria2"] : [])
+            return (position > 0 && !pairedProxyEntry && pairedLiteralOff(profile) ? xrayModes : []) + prefixModes + ((position > 0 && startLayerOff(profile) && (!pairedProxyEntry || pairedLiteralOff(profile)) || position == 0 && pairedLiteralOff(profile)) ? ["shadowsocks", "hysteria2"] : [])
         }
         return !pairedProxyEntry && position > 0 && appendExternal(profile) ? ["shadowsocks"] : []
     }
@@ -561,6 +568,7 @@ struct RouterVPNOrderedNodeDraft {
         let proxyEntry = ["shadowsocks", "hysteria2"].contains(rows.first?["mode"] ?? "")
         return rows.enumerated().allSatisfy { position,row in
             guard row.count == 2, let id=row["id"], let mode=row["mode"] else { return false }
+            if RouterVPNOrderedNodes.xrayModes.contains(mode) && (position != rows.count-1 || !RouterVPNOrderedNodes.xrayFinal(rows.compactMap { $0["mode"] })) { return false }
             let originals=capturedCatalog.filter{$0["id"] as? String == id}
             return originals.count == 1 && RouterVPNOrderedNodes.appendPrefixModes(originals[0],position:position,pairedProxyEntry:proxyEntry).contains(mode)
         }
@@ -598,7 +606,9 @@ struct RouterVPNOrderedNodeDraft {
     func appendBody(mode: String, kind: String = "router-vpn", requestedExecution: String = "local", revision: UUID, current: [String:Any]) throws -> [String:Any] {
         guard ["local","server","auto"].contains(requestedExecution),
               requestedExecution == "local" || kind == "router-vpn" && acceptsExecutionAppend(mode: mode),
-              prefixOnly, execution == "local", externalExit == nil, ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains(mode),
+              prefixOnly, execution == "local", externalExit == nil, RouterVPNOrderedNodes.finalModes.contains(mode),
+              !modes.contains(where: RouterVPNOrderedNodes.xrayModes.contains),
+              !RouterVPNOrderedNodes.xrayModes.contains(mode) || RouterVPNOrderedNodes.xrayPrefix(modes),
               kind == "router-vpn" || !pairedProxyEntryPrefix && kind == "external" && mode == "shadowsocks",
               validAppendPrefix(prefixNodes,maximum:95), current["selected_id"] as? String == control,
               let profiles=current["profiles"] as? [[String:Any]] else { throw RouterVPNOrderedNodes.issue("Recapture the original Local prefix and device selection.") }
@@ -623,7 +633,7 @@ struct RouterVPNOrderedNodeDraft {
     var canCompleteWithLastPairedFinal: Bool {
         guard prefixOnly, execution == "local", externalExit == nil, prefixes.count >= 2,
               validAppendPrefix(prefixNodes),
-              ["shadowsocks","hysteria2"].contains(modes.last ?? "") ||
+              ["shadowsocks","hysteria2"].contains(modes.last ?? "") || RouterVPNOrderedNodes.xrayFinal(modes) ||
                 RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(prefixNodes) &&
                 RouterVPNOrderedNodes.pairedHysteriaLocalPath(prefixNodes, execution: execution, profiles: capturedCatalog),
               let id=prefixes.last,
@@ -634,6 +644,7 @@ struct RouterVPNOrderedNodeDraft {
         if let mode=modes.last, RouterVPNOrderedNodes.prefixModes.contains(mode) {
             return "Use last \(RouterVPNOrderedNodes.modeName(mode)) node as final"
         }
+        if RouterVPNOrderedNodes.xrayFinal(modes) { return "Use last REALITY node as final" }
         return modes.last == "hysteria2" ? "Use last Hysteria2 node as final" : "Use last Shadowsocks node as final"
     }
     func completionBody(revision: UUID, current: [String:Any]) throws -> [String:Any] {
@@ -659,7 +670,7 @@ struct RouterVPNOrderedNodeDraft {
             if id == final && (!RouterVPNOrderedNodes.externalFinalEntry(matches[0]) || !RouterVPNOrderedNodes.startLayerOff(matches[0])) { throw RouterVPNOrderedNodes.issue("Keep the eligible actual last paired node with Start Layer Off.") }
         }
         let purpose = RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(prefixNodes) ? "draft-last-packet-final" :
-            modes.last == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
+            RouterVPNOrderedNodes.xrayFinal(modes) ? "draft-last-xray-final" : modes.last == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
         return ["schema":1,"purpose":purpose,"execution":"local",
                 "draft_revision":revision.uuidString.replacingOccurrences(of:"-",with:"").lowercased(),
                 "device_id":control,"device_revision":deviceToken,"final_id":final,"nodes":prefixNodes,
@@ -668,11 +679,11 @@ struct RouterVPNOrderedNodeDraft {
     static func validateCompletion(_ value:[String:Any], body:[String:Any], saved:Bool=false) throws {
         guard let original=body["nodes"] as? [[String:String]], original.count >= 2,
               let finalMode=original.last?["mode"],
-              ["shadowsocks","hysteria2"].contains(finalMode) || RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(original) else {
+              ["shadowsocks","hysteria2"].contains(finalMode) || RouterVPNOrderedNodes.xrayFinal(original.compactMap { $0["mode"] }) || RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(original) else {
             throw RouterVPNOrderedNodes.issue("The completion lost its actual final transport.")
         }
         let purpose = RouterVPNOrderedNodes.pairedHysteriaPacketFinalShape(original) ? "draft-last-packet-final" :
-            finalMode == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
+            RouterVPNOrderedNodes.xrayModes.contains(finalMode) ? "draft-last-xray-final" : finalMode == "hysteria2" ? "draft-last-hy2-final" : "draft-last-ss-final"
         var fields=Set(["schema","purpose","compiled","draft_revision","device_id","device_revision","final_id","nodes",
                         "source_sha256","device_source_sha256","device_mtu_revision","completion_sha256","active_path_changed"])
         if saved { fields.formUnion(["profile_id","profile_name"]) }
@@ -713,7 +724,9 @@ struct RouterVPNOrderedNodeDraft {
         guard body["next_kind"] == nil || external && body["next_mode"] as? String == "shadowsocks",
               external ? response["candidate_kind"] as? String == "external":response["candidate_kind"] == nil,
               response["measurement"] as? String == metric,
-              prefixOnly, let mode=body["next_mode"] as? String, ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains(mode),
+              prefixOnly, let mode=body["next_mode"] as? String, RouterVPNOrderedNodes.finalModes.contains(mode),
+              !modes.contains(where: RouterVPNOrderedNodes.xrayModes.contains),
+              !RouterVPNOrderedNodes.xrayModes.contains(mode) || RouterVPNOrderedNodes.xrayPrefix(modes),
               let revision=body["draft_revision"] as? String,
               let expected=body["expected_profile_tokens"] as? [String:String],
               body["nodes"] as? [[String:String]] == prefixNodes,
@@ -808,7 +821,8 @@ struct RouterVPNOrderedNodeDraft {
         if index == prefixes.count {
             let packetFinal = RouterVPNOrderedNodes.supportsPacketFinal(prefixNodes + [["id":control, "mode":"wg"]], execution: execution, profiles: capturedCatalog)
             return finalModes.filter { mode in
-                RouterVPNOrderedNodes.prefixModes.contains(mode) ? packetFinal : mode == "shadowsocks" || importedIDs.isDisjoint(with: prefixes)
+                if RouterVPNOrderedNodes.xrayModes.contains(mode) { return execution == "local" && RouterVPNOrderedNodes.xrayPrefix(modes) && importedIDs.isDisjoint(with: prefixes) }
+                return RouterVPNOrderedNodes.prefixModes.contains(mode) ? packetFinal : mode == "shadowsocks" || importedIDs.isDisjoint(with: prefixes)
             }
         }
         return []
@@ -1813,7 +1827,8 @@ final class RouterVPNOrderedNodeEditor: NSWindowController, NSMenuDelegate {
         appendMode.isHidden = !draft.prefixOnly;applyButton.isEnabled = !draft.prefixOnly
         let originalNext=appendMode.selectedItem?.representedObject as? String
         appendMode.removeAllItems()
-        for mode in ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"] { appendMode.addItem(withTitle:RouterVPNOrderedNodes.modeName(mode));appendMode.lastItem?.representedObject=mode }
+        let localModes = ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"] + (RouterVPNOrderedNodes.xrayPrefix(draft.modes) ? RouterVPNOrderedNodes.xrayModes : [])
+        for mode in localModes { appendMode.addItem(withTitle:RouterVPNOrderedNodes.modeName(mode));appendMode.lastItem?.representedObject=mode }
         if !draft.pairedProxyEntryPrefix { appendMode.addItem(withTitle:"Imported Shadowsocks");appendMode.lastItem?.representedObject="external-shadowsocks" }
         for mode in ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"] {
             let server="server-"+mode, compare="auto-"+mode
@@ -1824,6 +1839,7 @@ final class RouterVPNOrderedNodeEditor: NSWindowController, NSMenuDelegate {
                 }
             }
         }
+        if RouterVPNOrderedNodes.xrayFinal(draft.modes) { appendMode.removeAllItems() }
         appendMode.selectItem(at:appendMode.itemArray.firstIndex(where:{$0.representedObject as? String == originalNext}) ?? -1)
         completePrefixButton.isHidden = !draft.prefixOnly;completePrefixButton.isEnabled = draft.canCompleteWithLastPairedFinal
         completePrefixButton.title = draft.completionTitle

@@ -30,6 +30,7 @@ type bootstrapMessage struct {
 // durable journal acknowledgment; the caller still owns its captured policy,
 // original controller lifetime, created command, and journal transaction.
 type Bootstrap struct {
+	appGrantKey   [32]byte
 	gate          chan struct{}
 	channel       *Channel
 	parent        *Witness
@@ -189,6 +190,7 @@ func bindCreatedChild(ctx context.Context, channel *Channel, parent *Witness, cl
 	if actual, err := parent.Current(ctx); err != nil || actual != b.parentRecord || ctx.Err() != nil {
 		return b, errors.Join(err, ctx.Err(), errors.New("Linux child bootstrap changed during its acknowledgment"))
 	}
+	b.appGrantKey = sha256.Sum256([]byte("routervpn-linux-app-tcp-v1\x00" + message.CaptureSHA256 + "\x00" + message.Challenge))
 	b.complete = true
 	return b, nil
 }
@@ -289,6 +291,7 @@ func bindInheritedParent(ctx context.Context, channel *Channel, parentDirectory 
 	if actual, err := b.self.Current(ctx); err != nil || actual != b.childRecord || ctx.Err() != nil {
 		return b, errors.Join(err, ctx.Err(), errors.New("Linux child changed its native task during acknowledgment"))
 	}
+	b.appGrantKey = sha256.Sum256([]byte("routervpn-linux-app-tcp-v1\x00" + message.CaptureSHA256 + "\x00" + message.Challenge))
 	b.complete = true
 	return b, nil
 }
@@ -339,6 +342,19 @@ func (b *Bootstrap) Current(ctx context.Context) error {
 	}
 	defer func() { b.gate <- struct{}{} }()
 	return b.current(ctx)
+}
+
+// AppGrantKey authenticates application TCP permits between these original
+// participants. Its private challenge never enters the launch or journal.
+func (b *Bootstrap) AppGrantKey(ctx context.Context) (string, error) {
+	if err := b.enter(ctx); err != nil {
+		return "", err
+	}
+	defer func() { b.gate <- struct{}{} }()
+	if err := b.current(ctx); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b.appGrantKey[:]), nil
 }
 
 // Observations returns comparison copies only after observing the original
@@ -479,6 +495,7 @@ func (b *Bootstrap) Close(ctx context.Context) error {
 	if b.closeErr != nil {
 		return b.closeErr
 	}
+	clear(b.appGrantKey[:])
 	b.closed = true
 	return nil
 }

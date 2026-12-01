@@ -5,11 +5,14 @@ package mobiletor
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"reflect"
@@ -21,6 +24,7 @@ import (
 )
 
 type desktopLinuxNFT struct {
+	appGrantKey       string                       // Only the original guardian receives this private bootstrap-derived key.
 	tupleNetlink      *desktopLinuxBaselineNetlink // Held only by the creating guardian; never serialized.
 	HostProtectionOff bool                         `json:",omitempty"`
 	DenyHandle        uint64                       `json:",omitempty"`
@@ -270,7 +274,7 @@ func desktopLinuxNewNFT(c DesktopSocketCapture, uid uint32, options DesktopLinux
 		return nil, err
 	}
 	n := desktopLinuxNFTForCapture(c, node)
-	n.HostProtectionOff = options.HostProtectionOff
+	n.HostProtectionOff, n.appGrantKey = options.HostProtectionOff, options.AppGrantKey
 	if n.HostProtectionOff && !node {
 		return nil, errors.New("nonblocking baseline requires a Node owner")
 	}
@@ -513,11 +517,33 @@ func (n *desktopLinuxNFT) installElement(ctx context.Context, grant, previous De
 	if found {
 		old := grant
 		old.Sequence = previous.Sequence
-		if previous != old || previous.Sequence == 0 || previous.Sequence >= grant.Sequence || !desktopLinuxElementOwned(element, previous, parent, true) {
+		if previous != old || previous.Sequence == 0 || previous.Sequence >= grant.Sequence || !n.elementOwned(element, previous, parent, true) {
 			return errors.New("Linux physical tuple renewal lost its original socket and sequence")
 		}
 	}
 	return n.mutateElement(ctx, grant, generation, found, seconds, comment)
+}
+
+// The existing nft timeout remains the enforcement lifetime. This annotation
+// lets the independent parent distinguish a fresh application grant from an
+// inserted or replayed grant to a destination outside the sealed node roots.
+func desktopLinuxAppMAC(key, prefix, iface string, local, remote netip.AddrPort, issued string) string {
+	mac := hmac.New(sha256.New, []byte(key))
+	fmt.Fprintf(mac, "%s\x00%s\x00%s\x00%s\x00%s", prefix, iface, local, remote, issued)
+	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+func (n *desktopLinuxNFT) elementOwned(element map[string]any, g DesktopSocketGrant, parent string, renewal bool) bool {
+	if !g.AppTCP {
+		return desktopLinuxElementOwned(element, g, parent, renewal)
+	}
+	comment, _ := element["comment"].(string)
+	parts := strings.Split(comment, ":")
+	if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" || parent != "" || len(parts) != 5 || parts[0] != g.SocketID || parts[2] != "app" {
+		return false
+	}
+	seq, ok := desktopLinuxRunningSequence(parts[1])
+	return ok && seq <= g.Sequence && (!renewal || seq == g.Sequence) && hmac.Equal([]byte(parts[4]), []byte(desktopLinuxAppMAC(n.appGrantKey, parts[0]+":"+parts[1], g.Binding.InterfaceName, g.Local, g.Remote, parts[3])))
 }
 
 func desktopLinuxElementOwned(element map[string]any, grant DesktopSocketGrant, parent string, renewal bool) bool {
@@ -540,6 +566,13 @@ func desktopLinuxElementOwned(element map[string]any, grant DesktopSocketGrant, 
 func (n *desktopLinuxNFT) grant(ctx context.Context, g, previous DesktopSocketGrant) (DesktopSocketReceipt, error) {
 	started := time.Now()
 	comment := g.SocketID + ":" + strconv.FormatUint(g.Sequence, 10)
+	if g.AppTCP {
+		if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" || !DesktopAppTCPDestination(g.Remote) {
+			return DesktopSocketReceipt{}, errors.New("Linux application permit has no scoped public TCP authority")
+		}
+		issued := strconv.FormatInt(started.Unix(), 10)
+		comment += ":app:" + issued + ":" + desktopLinuxAppMAC(n.appGrantKey, comment, g.Binding.InterfaceName, g.Local, g.Remote, issued)
+	}
 	if err := n.installElement(ctx, g, previous, 9, comment, nil); err != nil {
 		return DesktopSocketReceipt{}, err
 	}
@@ -581,7 +614,7 @@ func (n *desktopLinuxNFT) revoke(ctx context.Context, g DesktopSocketGrant) erro
 	// The immediately preceding sequence can remain when an atomic renewal
 	// was refused. Only a tuple stamped by the same still-owned socket may be
 	// revoked. A concurrent natural expiry is accepted by independent absence.
-	if !desktopLinuxElementOwned(element, g, "", false) {
+	if !n.elementOwned(element, g, "", false) {
 		return errors.New("Linux physical revocation found a different tuple owner")
 	}
 	removal := n.mutateElement(ctx, g, generation, true, 0, "")

@@ -96,6 +96,7 @@ type Progress struct {
 }
 
 type Controller struct {
+	parallelDNS         bool
 	meta                Metadata
 	config              string
 	proposal            multihoprelay.Request
@@ -403,6 +404,22 @@ func New(config, metadata string) (*Controller, error) {
 		}
 	}
 	c := &Controller{meta: meta, progress: Progress{Stage: "prepared", Measurements: []routechoice.Measurement{}}}
+	dns, _ := root["dns"].(map[string]any)
+	servers, _ := dns["servers"].([]any)
+	for _, raw := range servers {
+		row, _ := raw.(map[string]any)
+		if row["tag"] == dns["final"] && row["type"] == ParallelDNSType {
+			if raw, present := dns["rules"]; present {
+				if rules, ok := raw.([]any); !ok || len(rules) != 0 {
+					return nil, errors.New("parallel DNS requires the selected resolver for every application query")
+				}
+			}
+			if selectedDNSPrimary(servers, row, "proxy") == nil {
+				return nil, errors.New("parallel DNS members must use the final path selector")
+			}
+			c.parallelDNS = true
+		}
+	}
 	c.generation.Store(1)
 	nonce, e := randomHex(16)
 	if e != nil {

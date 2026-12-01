@@ -692,6 +692,13 @@ final class AndroidNodeChainCapture implements AutoCloseable {
 
     static void requireCompleteShape(List<AndroidNodeStore.ChainSource> members,List<String> modes,String execution) throws Exception {
         int schema=sourceSchema(members,modes);
+        if(!modes.isEmpty()&&AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(modes.get(modes.size()-1))) {
+            if(!"local".equals(execution)||schema!=1||!AndroidNodeCandidateAppendSource.xrayFinal(modes)||members.stream().anyMatch(member->member.imported))
+                throw new IllegalStateException("REALITY requires a Local route with a paired packet prefix.");
+            AndroidNodeStore.ChainSource last=members.get(members.size()-1);
+            if(!List.of("","off").contains(last.profile().optString("start_layer","off")))throw new IllegalStateException("REALITY final requires Start Layer Off.");
+            AndroidNumericAddress.parse(last.profile().getString("endpoint"));
+        }
         if(pairedProxyEntryLocalModes(modes,"local")&&!members.get(0).imported) {
             if(schema!=1||!pairedProxyEntryLocalSource(members,modes,execution))
                 throw new IllegalStateException("A paired proxy entry requires its complete Local source with every original node paired and Start Layer Off.");
@@ -741,7 +748,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         boolean packetFinal=schema==1&&NativeSingBoxController.nativeWireGuardFamily(modes.get(modes.size()-1));
         boolean pairedHysteria=pairedHysteriaLocalSource(members,modes,"local");
         boolean pairedProxy=pairedProxyEntryLocalSource(members,modes,"local");
-        if(!packetFinal&&!pairedHysteria&&!pairedProxy&&schema!=6 && schema!=7 && schema!=8)throw new IllegalStateException("A complete staged Local source is required.");
+        if(!packetFinal&&!pairedHysteria&&!pairedProxy&&!AndroidNodeCandidateAppendSource.xrayFinal(modes)&&schema!=6 && schema!=7 && schema!=8)throw new IllegalStateException("A complete staged Local source is required.");
         JSONObject control=members.get(schema == 8 ? 0 : members.size()-1).profile();
         JSONArray selected=AndroidNodeStore.orderedSelection(control),inputs=new JSONArray(),identities=new JSONArray();
         if(!"local".equals(control.getString("multihop_execution"))||selected.length()!=members.size())

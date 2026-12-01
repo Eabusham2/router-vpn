@@ -46,7 +46,7 @@ func importedNaiveDNS(graph, final map[string]any, mode string, lowerUDP bool) e
 		return bad
 	}
 	servers, ok := dns["servers"].([]any)
-	if !ok || len(servers) != 2 && len(servers) != 4 {
+	if !ok || len(servers) < 2 || len(servers) > 10 || len(servers)%2 != 0 {
 		return bad
 	}
 	count := len(servers) / 2
@@ -84,9 +84,10 @@ func importedNaiveDNS(graph, final map[string]any, mode string, lowerUDP bool) e
 		// lower resolver. The inner literal/SNI mapping cannot provide it.
 		dormantH2DNS = importedNaiveLiteralStartLayer(layer)
 	}
-	names := map[string]string{ExternalDNSTag: "routervpn-predecessor-bootstrap-0"}
-	if count == 2 {
-		names["external-dns-bootstrap"] = "routervpn-predecessor-bootstrap-1"
+	names := map[string]string{}
+	for index, raw := range servers[:count] {
+		server, _ := raw.(map[string]any)
+		names[predecessorText(server, "tag")] = "routervpn-predecessor-bootstrap-" + strconv.Itoa(index)
 	}
 	expectedQuery := map[string]any{"server": names[ExternalDNSTag]}
 	if strategy, exists := dns["strategy"]; exists {
@@ -117,17 +118,14 @@ func importedNaiveDNS(graph, final map[string]any, mode string, lowerUDP bool) e
 		expected := predecessorCopy(original)
 		expected["tag"] = name
 		delete(expected, "detour")
-		if detour != "" {
+		if detour != "" && expected["type"] != ParallelDNSType {
 			expected["detour"] = detour
 		}
-		if selection, exists := expected["domain_resolver"]; exists {
-			query, err := predecessorResolverSelection(selection)
-			if err != nil || names[predecessorText(query, "server")] == "" {
-				return bad
-			}
-			query["server"] = names[predecessorText(query, "server")]
-			expected["domain_resolver"] = query
+		if err := predecessorRelabelResolver(expected, names); err != nil {
+			return err
 		}
+		// Compare JSON forms to normalize the relabeled string slice.
+		expected = predecessorCopy(expected)
 		if !reflect.DeepEqual(bootstrap[name], expected) {
 			return bad
 		}
@@ -155,7 +153,7 @@ func attachImportedNaiveBootstrap(graph map[string]any) {
 	servers := graph["dns"].(map[string]any)["servers"].([]any)
 	for _, raw := range servers[len(servers)/2:] {
 		server := raw.(map[string]any)
-		if server["detour"] == nil {
+		if server["type"] != ParallelDNSType && server["detour"] == nil {
 			server["detour"] = "entry-wg"
 		}
 	}

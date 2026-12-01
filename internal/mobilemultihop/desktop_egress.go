@@ -548,6 +548,25 @@ func (p *nodeEgressProjection) recordDormantNaiveDNS(tag, lower string, depth in
 		return nodePhysicalEgressError
 	}
 	server := p.resolvers[tag]
+	if depth == 0 && server["type"] == ParallelDNSType {
+		members, err := parallelDNSMembers(server)
+		if err != nil || len(server) != 3 {
+			return nodePhysicalEgressError
+		}
+		for i, name := range members {
+			member := p.resolvers[name]
+			if name != "routervpn-predecessor-bootstrap-"+strconv.Itoa(i+1) || externalDNSTransport(member, lower, true, true) != nil {
+				return nodePhysicalEgressError
+			}
+			if err := p.desktop.dns(name, member, true, false, int(member["server_port"].(float64))); err != nil {
+				return err
+			}
+		}
+		primary := p.desktop.bootstrap[members[0]]
+		primary.Tag, primary.ConfigSHA256 = tag, desktopExternalObjectDigest(server)
+		p.desktop.bootstrap[tag] = primary
+		return nil
+	}
 	if server == nil || server["detour"] != lower || !externalPort(server["server_port"]) {
 		return nodePhysicalEgressError
 	}

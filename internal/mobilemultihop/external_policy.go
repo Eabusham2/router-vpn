@@ -115,8 +115,8 @@ func NewExternalPolicy(config, capture string) (*ExternalPolicy, error) {
 	if err := requireCapturedQuantum(selection.Profile, selection.Protocol); err != nil {
 		return nil, err
 	}
-	if selection.Profile["dns_parallel"] == true || selection.Entry["dns_parallel"] == true {
-		return nil, errors.New("parallel DNS requires a single paired native Router VPN node")
+	if selection.Entry["dns_parallel"] == true {
+		return nil, errors.New("configure parallel DNS on the final node that owns application DNS")
 	}
 	entryMode := predecessorText(selection.Profile, "multihop_entry_mode")
 	if selection.PredecessorConfig == "" || selection.Entry["node_kind"] == "external" {

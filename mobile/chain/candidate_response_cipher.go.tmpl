@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	boxtls "github.com/sagernet/sing-box/common/tls"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/routervpnxray"
 	wg "github.com/sagernet/sing-box/transport/wireguard"
 	qtls "github.com/sagernet/sing-quic"
 	"github.com/sagernet/sing-quic/hysteria"
@@ -30,6 +32,15 @@ func init() {
 			return nil, err
 		}
 		return method.DialConn(raw, M.ParseSocksaddr(destination))
+	}
+	openCandidateXray = func(ctx context.Context, mode string, source candidateResponseSource, dial func(context.Context) (net.Conn, error), destination string) (net.Conn, error) {
+		api, err := privateAPI(source.API)
+		peer, peerErr := netip.ParseAddrPort(source.Target.Address)
+		private, privateErr := netip.ParseAddrPort(destination)
+		if err != nil || api.Host != destination || peerErr != nil || privateErr != nil || source.XrayConfig == "" {
+			return nil, nodeChainCandidatePreparationError
+		}
+		return routervpnxray.OpenPrefixResponse(ctx, mode, source.XrayConfig, peer, private, dial)
 	}
 	openCandidateHysteria2 = openNativeCandidateHysteria2
 }

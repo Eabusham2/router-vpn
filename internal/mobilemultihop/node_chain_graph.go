@@ -86,9 +86,9 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	fail := func(err error) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 		return "", nil, NodeChainDNSCapture{}, nil, err
 	}
-	for _, node := range nodes {
-		if node.profile["dns_parallel"] == true {
-			return fail(errors.New("parallel DNS currently requires a single Router node"))
+	for i, node := range nodes {
+		if node.profile["dns_parallel"] == true && i != len(nodes)-1 {
+			return fail(errors.New("configure parallel DNS on the final node that owns application DNS"))
 		}
 	}
 	// A literal imported intermediate has no application resolver. A closed
@@ -197,7 +197,7 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 					return fail(bad)
 				}
 				server["detour"] = names[tag]
-			} else if position != 0 {
+			} else if position != 0 && server["type"] != ParallelDNSType {
 				server["detour"] = proofs[position-1].Tag
 			}
 			if err := predecessorRelabelResolver(server, dnsNames); err != nil {
@@ -290,7 +290,7 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	for _, raw := range servers {
 		row := raw.(map[string]any)
 		if row["tag"] == selected {
-			if resolver != nil || row["detour"] != resolverDetour {
+			if resolver != nil || selectedDNSPrimary(servers, row, resolverDetour) == nil {
 				return fail(bad)
 			}
 			resolver = row

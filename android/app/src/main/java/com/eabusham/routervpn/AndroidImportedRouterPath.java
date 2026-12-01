@@ -180,7 +180,6 @@ final class AndroidImportedRouterPath {
         }
         AndroidNodeStore.validateBundle(exit);
         JSONObject profile = new JSONObject(AndroidProfileSelection.selectedRouterProfile(exit).toString());
-        if(profile.optBoolean("dns_parallel"))throw new IllegalStateException("Parallel DNS requires a single Router VPN node with the Libbox TUN.");
         AndroidNativeProfilePolicy.requireQuantum(profile,exitMode);
         String identity = AndroidNodeStore.stableNodeIdentity(exit);
         if (!identity.matches("[0-9a-f]{64}") || !identity.equals(profile.optString("node_proof_id"))

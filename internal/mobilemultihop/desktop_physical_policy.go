@@ -18,7 +18,7 @@ type DesktopPhysicalMetadata struct {
 	Kind, SessionID, TargetOS, SourceSHA256, ConfigSHA256 string
 	ProfileID, NodeID, Mode, StartLayer                   string
 	KillSwitchPolicy, IPv6Mode                            string
-	HomeLANAccess                                         bool
+	HomeLANAccess, AppTCP                                 bool
 	RestoredMTU                                           int
 	DeviceFixedMTU                                        int
 	DeviceRevision                                        string `json:"device_mtu_revision,omitempty"`
@@ -90,7 +90,7 @@ func (p *DesktopNodePolicy) PhysicalReadValidated() (string, DesktopPhysicalMeta
 			Kind: "node", SessionID: meta.SessionID, TargetOS: meta.TargetOS,
 			SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256, ProfileID: meta.ProfileID,
 			NodeID: meta.NodeID, Mode: meta.Mode, StartLayer: meta.StartLayer,
-			KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess,
+			KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Mode: meta.IPv6Mode, HomeLANAccess: meta.HomeLANAccess, AppTCP: meta.AppTCP,
 			RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision,
 		}, DesktopPhysicalCapture{
 			TUNTag: capture.TUNTag, IPv6Mode: capture.IPv6Mode, ConfiguredMTU: capture.ConfiguredMTU,

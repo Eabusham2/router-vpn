@@ -28,11 +28,9 @@ production-approval job in the same source commit and workflow attempt. See
 
 ## Current source repairs
 
-- Live latency on supported ordered desktop routes rotates through one intermediate
-  node per refresh. The result measures the cumulative route to that node.
-  Android and iOS also show this result on supported ordered routes with an
-  external exit. Private-final mobile routes retain the live final response,
-  startup proof and manual per-hop measurements.
+- Live latency on supported ordered routes measures every retained prefix on
+  desktop, Android and iOS. Each result measures the cumulative route to that
+  node, remains bound to its original session and expires before reuse.
 - Setup Center sends authenticated Stop, Emergency Stop and Resume requests
   through the admin proxy. Update recovery matches the request ID and full
   commit SHA across a controller restart or a reload of the same browser tab.
@@ -42,6 +40,8 @@ production-approval job in the same source commit and workflow attempt. See
   a native packet candidate also cancels an admitted socket open and joins its
   cancellation owner before release. Android binds draft adoption and its next
   measurement continuation before the previous review can retire.
+  Unix candidate cleanup restores the captured idle Home after its own command
+  and graph join, so a measured draft can be adopted without changing another owner.
 - Complete-route desktop measurements accept the native throughput envelope,
   retain cancellation ownership until cleanup finishes, and allow subsequent
   live latency updates to read past the previous throughput result.
@@ -100,11 +100,23 @@ include an optional quantum-resistance requirement that also applies to manual
 mode selection.
 
 Parallel DNS supports two to four explicitly configured resolvers on a supported
-single paired Router node. Queries follow the selected tunnel and the first
-valid reply wins. Multihop and imported paths refuse this option. Android can
-include or exclude installed apps with its system VPN service. Personal iOS
-installs use device-wide routing. Apple per-app routing requires an
-administrator-managed VPN configuration. Desktop per-app selection is unavailable.
+paired or ordinary imported node and at the final DNS owner of an ordered route.
+Queries follow that captured tunnel and the first valid reply wins. Transport
+restrictions still apply; Tor retains its separate circuit DNS policy.
+
+Android can include or exclude installed apps with its system VPN service.
+Windows, macOS and Linux provide native application pickers for public TCP
+routing on a single paired node with kill switch Off. A fresh native socket-owner
+check is required before bypass; DNS, UDP and unrecognized applications stay on
+the VPN. Personal iOS installs use device-wide routing; Apple per-app routing
+requires an administrator-managed VPN configuration.
+
+Live ordered-route telemetry measures every retained prefix and expires with
+its exact route. These cumulative HTTP/HTTPS responses are not isolated
+router-to-router link RTTs. Legacy mobile two-node profiles retain endpoint-only
+live responses. Local candidate selection also supports paired
+REALITY Vision, REALITY PQ Vision and XHTTP finals after WG/AWG prefixes;
+Naive, composite and PQ packet candidate lifetimes remain separate work.
 
 Registered Server and Compare next-hop measurements require literal transport
 addresses and Start Layer Off. Protected Linux imported-entry routes still lack native handling

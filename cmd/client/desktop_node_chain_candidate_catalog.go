@@ -288,14 +288,14 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		var err error
 		if result.candidateMode != "" {
 			input, _, identitySource, err = capture.compileMember(ctx, desktopNodeChainMember{Profile: p, Mode: result.candidateMode}, &total, nil)
-			if err == nil && appendSource != nil && result.candidateMode == "shadowsocks" {
+			if err == nil && appendSource != nil && (result.candidateMode == "shadowsocks" || mobilemultihop.XrayEntryMode(result.candidateMode)) {
 				if !appendSource.CandidateInputFitsSource(input) {
-					return nil, errors.New("SS candidate changed its exact append prefix, identity or prospective closure")
+					return nil, errors.New("candidate changed its exact append prefix, identity or prospective closure")
 				}
 				// Public append has only its original source/whole-inventory seal.
 				// Keep the ordinary literal-only parser and its cache absent; it
 				// cannot describe an append-owned hostname resolver.
-				if !publicAppend {
+				if !publicAppend && result.candidateMode == "shadowsocks" {
 					parsed, err = mobilemultihop.ParseNodeChainCandidateInput(input)
 				}
 			} else if err == nil {

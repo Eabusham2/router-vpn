@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"runtime"
 	"strings"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/mobilemultihop"
 )
 
 type profileSettingsRequest struct {
@@ -290,10 +292,12 @@ func applyProfileSettings(profile common.RouterProfile, q profileSettingsRequest
 		return profile, err
 	}
 	if updated.SplitTunnelMode != "off" {
-		return profile, errors.New("app split tunneling is not available in this desktop connection engine; turn it off before loading this profile")
-	}
-	if updated.DNSParallel && (updated.MultihopEnabled || len(updated.MultihopNodes) > 1) {
-		return profile, errors.New("parallel DNS currently requires a single Router node; turn it off for a multi-hop profile")
+		if !desktopAppPolicySupported(updated) {
+			return profile, errors.New("per-app TCP routing requires a supported single paired node and kill switch Off")
+		}
+		if err := mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, updated.SplitTunnelMode, updated.SplitTunnelApps); err != nil {
+			return profile, err
+		}
 	}
 	if updated.AutoConnect && updated.StartupMode == "manual" {
 		return profile, errors.New("auto_connect requires startup_mode auto, smart-auto, or last; Manual intentionally leaves Router VPN disconnected")
@@ -306,13 +310,17 @@ func writeProfileSettings(w http.ResponseWriter, p common.RouterProfile) {
 	if err != nil {
 		startLayer = common.StartLayerOff
 	}
+	splitReason := "Desktop app selection is unavailable on this platform."
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux" {
+		splitReason = "On a supported single Router node with the kill switch off, app selection applies to public TCP connections. System DNS, UDP and unidentified apps use the VPN; LAN destinations keep the saved LAN policy."
+	}
 	response := profileSettingsResponse{
 		AutoRequirePQ: p.AutoRequirePQ, DNSParallel: p.DNSParallel,
 		DNSUpstreams:         append([]common.DNSUpstream{}, p.DNSUpstreams...),
-		DNSParallelSupported: !p.MultihopEnabled && len(p.MultihopNodes) < 2,
-		DNSParallelReason:    "Available through the native engine for a single Router node. All selected resolvers use that same VPN path.",
+		DNSParallelSupported: true,
+		DNSParallelReason:    "All selected resolvers use the final node's native VPN path.",
 		SplitTunnelMode:      p.SplitTunnelMode, SplitTunnelApps: append([]string{}, p.SplitTunnelApps...),
-		SplitTunnelSupported: false, SplitTunnelReason: "This desktop connection engine cannot yet bind app bypass rules to its protected physical connection. Android supports app selection; managed iOS uses assigned per-app VPN rules.",
+		SplitTunnelSupported: desktopAppPolicySupported(p), SplitTunnelReason: splitReason,
 		ProfileID: p.ID, ProfileToken: publicProfileToken(p),
 		HomeLANAccess: p.HomeLANAccess, KillSwitchPolicy: p.KillSwitchPolicy,
 		IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect,

@@ -8,15 +8,11 @@ import (
 
 	"router-vpn/internal/common"
 	"router-vpn/internal/hopmeasure"
+	"router-vpn/internal/mobilemtu"
 )
 
-type orderedLivePathResponse struct {
-	Endpoints [2]connectionLatencyResult
-	Prefix    *hopmeasure.PrefixResponse
-}
-
-func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGraph, entry, exit common.RouterProfile, samples int) (orderedLivePathResponse, error) {
-	var output orderedLivePathResponse
+func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGraph, entry, exit common.RouterProfile, samples int) ([]connectionLatencyResult, error) {
+	var output []connectionLatencyResult
 	ctx, cancel := context.WithTimeout(parent, hopmeasure.PathResponseTimeout)
 	defer cancel()
 	identity, _, err := captureSpeedLabIdentityContext(ctx, a)
@@ -24,9 +20,8 @@ func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGr
 		return output, errors.Join(err, errors.New("ordered live response lost the original running route"))
 	}
 	launch := identity.Ordered.launch
-	profiles := [2]common.RouterProfile{entry, exit}
 	frozen := launch.chain.selection.Nodes
-	if len(frozen) != graph.ChainNodes || frozen[0].Profile.ID != entry.ID || frozen[len(frozen)-1].Profile.ID != exit.ID {
+	if len(frozen) < 2 || len(frozen) != graph.ChainNodes || frozen[0].Profile.ID != entry.ID || frozen[len(frozen)-1].Profile.ID != exit.ID {
 		return output, errors.New("ordered live response changed its original private endpoints")
 	}
 	current := func(call context.Context) error { return validateSpeedLabIdentityContext(call, a, identity) }
@@ -50,10 +45,21 @@ func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGr
 	var status hopmeasure.Status
 	var nonce string
 	var at int64
-	var prefix string
-	var selectedPublic *hopmeasure.Hop
-	var serverPublic bool
+	endpoints := make([]hopmeasure.Hop, len(frozen))
+	var server bool
 	if launch.chain.execution == nil {
+		_, meta, _, err := launch.chain.readLaunchPolicy()
+		if err != nil || !desktopNodeChainMetadataMatchesSelection(meta, launch.chain.selection) || len(meta.Prefixes) != len(frozen) {
+			hold(true)
+			return nil, errors.Join(err, errors.New("ordered live response lost its original prefixes"))
+		}
+		for i, member := range frozen {
+			kind, label := "private-node", fmt.Sprintf("Cumulative path through node %d of %d", i+1, len(frozen))
+			if member.Profile.NodeKind == "external" {
+				kind, label = "public-path", fmt.Sprintf("Cumulative path through custom node %d of %d → Cloudflare edge", i+1, len(frozen))
+			}
+			endpoints[i] = hopmeasure.Hop{ID: member.Profile.ID, Kind: kind, Label: label, Tag: meta.Prefixes[i].Tag}
+		}
 		result, exchangeErr := exchangeDesktopNodeChainOperation(ctx, launch, current, nil, samples)
 		if errors.Is(exchangeErr, errDesktopNodeChainMeasurementPending) && result.Request != "" {
 			go func() { waitDesktopOrderedLatencyDrain(launch, result.desktopNodeChainMeasurementRequest); hold(true) }()
@@ -107,71 +113,43 @@ func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGr
 		if err := selectedCurrent(ctx); err != nil {
 			return output, err
 		}
-		if capture.ExternalFinal != nil {
-			public := capture.ExternalFinal.Public
-			last := nodes[len(nodes)-1]
-			if len(public) != len(nodes)-1 || public[len(public)-1].Position != last.Position || last.Role != "exit" || last.Kind != "public-path" || last.NodeID != exit.ID {
-				return output, errors.New("selected public exit response changed its original last hop")
-			}
-			selectedPublic = &hopmeasure.Hop{ID: last.NodeID, Kind: last.Kind, Tag: public[len(public)-1].Tag, Label: last.Label}
-			serverPublic = capture.Execution == "server"
+		execution := launch.chain.execution
+		if err := mobilemtu.LockContext(ctx, &execution.mu); err != nil {
+			return nil, err
 		}
-		prefix = " " + capture.Execution
+		projection := execution.projection
+		execution.mu.Unlock()
+		if projection == nil {
+			return nil, errors.New("selected live response lost its original projection")
+		}
+		proofs, err := projection.ProofInventory(capture.Execution)
+		if err != nil || len(proofs) != len(nodes) {
+			return nil, errors.Join(err, errors.New("selected live response lost its original prefixes"))
+		}
+		server = capture.Execution == "server"
+		for i, node := range nodes {
+			if node.NodeID != frozen[i].Profile.ID || proofs[i].ProfileID != node.NodeID || proofs[i].Position != i {
+				return nil, errors.New("selected live response changed a retained node")
+			}
+			endpoints[i] = hopmeasure.Hop{ID: node.NodeID, Kind: node.Kind, Label: node.Label, Tag: proofs[i].Tag}
+		}
 		status, at = result.Status, result.CompletedAt
 	}
-	endpoints := [2]hopmeasure.Hop{
-		{ID: entry.ID, Kind: "private-node", Label: fmt.Sprintf("Cumulative%s path through node 1 of %d", prefix, len(frozen))},
-		{ID: exit.ID, Kind: "private-node", Label: fmt.Sprintf("Cumulative%s path through node %d of %d", prefix, len(frozen), len(frozen))},
-	}
-	if frozen[0].Profile.NodeKind == "external" {
-		endpoints[0].Kind = "public-path"
-	}
-	if selectedPublic != nil {
-		endpoints[1] = *selectedPublic
-	} else if frozen[len(frozen)-1].Profile.NodeKind == "external" {
-		_, meta, _, err := launch.chain.readLaunchPolicy()
-		if err != nil || launch.chain.execution != nil || !desktopNodeChainMetadataMatchesSelection(meta, launch.chain.selection) ||
-			meta.ExternalFinal == nil || launch.chain.selection.Native == nil || launch.chain.selection.Native.chain == nil ||
-			launch.chain.selection.Native.chain.chain == nil || !launch.chain.selection.Native.chain.chain.HasExternalFinal() {
-			return output, errors.Join(err, errors.New("ordered public response lost its original external exit"))
-		}
-		endpoints[1].Kind, endpoints[1].Tag = "public-path", meta.FinalTag
-		endpoints[1].Label = fmt.Sprintf("Cumulative path through custom node %d of %d → Cloudflare edge", len(frozen), len(frozen))
-	}
-	read := hopmeasure.OrderedResponseLatencies
-	if serverPublic {
-		read = hopmeasure.OrderedExternalFinalServerResponseLatencies
-	}
-	measured, err := read(status, nonce, samples, endpoints)
+	measured, err := hopmeasure.OrderedResponseLatencies(status, nonce, samples, endpoints, server)
 	if err != nil {
 		return output, err
 	}
+	output = make([]connectionLatencyResult, len(measured))
 	for i, d := range measured {
-		if i == 0 && endpoints[i].Kind == "public-path" {
-			continue
-		}
 		proof := endpoints[i].Label + " · authenticated private HTTP response"
 		if endpoints[i].Kind == "public-path" {
-			proof = endpoints[i].Label + " · HTTPS response after TLS through the captured external exit"
+			proof = endpoints[i].Label + " · HTTPS response after TLS through the captured prefix"
+			if i == len(measured)-1 {
+				proof = endpoints[i].Label + " · HTTPS response after TLS through the captured external exit"
+			}
 		}
-		output.Endpoints[i] = connectionLatencyResult{Connected: true, Mode: "multihop", RouterID: profiles[i].ID, Name: profiles[i].Name, Samples: samples,
+		output[i] = connectionLatencyResult{Connected: true, Mode: "multihop", RouterID: frozen[i].Profile.ID, Name: frozen[i].Profile.Name, Samples: samples,
 			MinMs: d.Min, MedianMs: d.Median, AverageMs: d.Average, P90Ms: d.P90, MaxMs: d.Max, MeasuredAt: time.UnixMilli(at).UTC(), Proof: proof}
 	}
-	prefixResponse := status.Results[len(status.Results)-1].Response.Prefix
-	if prefixResponse != nil {
-		pos := prefixResponse.Position
-		if pos < 1 || pos >= len(frozen)-1 {
-			return output, errors.New("live response prefix is outside the captured path")
-		}
-		member := frozen[pos].Profile
-		kind := "private-node"
-		if member.NodeKind == "external" {
-			kind = "public-path"
-		}
-		if !prefixResponse.Matches(pos, member.ID, kind) {
-			return output, errors.New("live response prefix changed its captured node")
-		}
-	}
-	output.Prefix = prefixResponse
 	return output, current(ctx)
 }

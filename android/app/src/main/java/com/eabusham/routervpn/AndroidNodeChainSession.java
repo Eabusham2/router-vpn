@@ -111,7 +111,7 @@ final class AndroidNodeChainSession {
         for(int i=0;i<source.members.size();i++){
             JSONObject policy=source.members.get(i).profile();
             AndroidNativeProfilePolicy.requireQuantum(policy,source.modes.get(i));
-            if(policy.optBoolean("dns_parallel"))throw new IllegalStateException("Parallel DNS requires a single Router VPN node with the Libbox TUN.");
+            if(i < source.members.size()-1 && policy.optBoolean("dns_parallel"))throw new IllegalStateException("Set parallel DNS on the final node for this route.");
         }
         requireSelection(this.context,source,selectionDigest);
         if (!AndroidHomeStateStore.ownsNodeChain(this.context, home)) throw new IllegalStateException("The ordered launch lost its original Home selection.");

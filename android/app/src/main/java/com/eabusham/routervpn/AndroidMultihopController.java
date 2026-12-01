@@ -358,7 +358,7 @@ final class AndroidMultihopController {
         makeMultihopConfig(config, wg, entryPrivate, constructionExit, packetEntry);
         JSONObject a=selectedRouterProfile(entry),b=selectedRouterProfile(exit);
         if(a==null||b==null)throw new IllegalArgumentException("Both paired node profiles are required.");
-        if(a.optBoolean("dns_parallel")||b.optBoolean("dns_parallel"))throw new IllegalStateException("Parallel DNS requires a single Router VPN node with the Libbox TUN.");
+        if(a.optBoolean("dns_parallel"))throw new IllegalStateException("Set parallel DNS on the final node for this route.");
         AndroidNativeProfilePolicy.requireQuantum(a,entryMode);
         AndroidNativeProfilePolicy.requireQuantum(b,exitMode);
         JSONObject metadata=new JSONObject().put("entry_id",a.getString("id")).put("exit_id",b.getString("id"))

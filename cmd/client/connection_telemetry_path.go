@@ -101,7 +101,7 @@ func (a *app) connectedMultihopLiveLatency(w http.ResponseWriter, r *http.Reques
 		"note": "independent cryptographic node-identity HTTP RTTs through the actual entry and exit proof lanes; current_path is the measured exit path, never an arithmetic hop estimate",
 	}
 	if graph.ChainNodes > 0 {
-		response, err := a.orderedLiveResponse(measured, graph, entry, exit, samples)
+		measuredEndpoints, err := a.orderedLiveResponse(measured, graph, entry, exit, samples)
 		if err != nil || validate() != nil {
 			if !asyncMeasurementRequestError(w, r.Context(), measured, "ordered private path latency") {
 				http.Error(w, "The original ordered private response is unavailable.", http.StatusConflict)
@@ -113,19 +113,13 @@ func (a *app) connectedMultihopLiveLatency(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "The ordered path changed during measurement.", http.StatusConflict)
 			return
 		}
-		measuredEndpoints := response.Endpoints
-		if prefix := response.Prefix; prefix != nil {
-			payload["prefix_response"] = map[string]any{"position": prefix.Position, "node_id": prefix.ID, "kind": prefix.Kind, "response_ms": prefix.Milliseconds}
-		}
 		if measuredEndpoints[0].Connected {
 			payload["entry"] = hopLatencyForNativeUI(entry, measuredEndpoints[0])
 		}
-		payload["exit"], payload["current_path"] = hopLatencyForNativeUI(exit, measuredEndpoints[1]), measuredEndpoints[1]
-		payload["measured_at"], payload["active_route_id"] = measuredEndpoints[1].MeasuredAt, graph.mapRouteID()
-		payload["note"] = "Fresh private HTTP responses through the retained ordered route."
-		if graph.ControlID != "" {
-			payload["note"] = "Fresh authenticated entry HTTP and external-exit HTTPS responses through the retained ordered route."
-		}
+		last := measuredEndpoints[len(measuredEndpoints)-1]
+		payload["exit"], payload["current_path"], payload["hops"] = hopLatencyForNativeUI(exit, last), last, measuredEndpoints
+		payload["measured_at"], payload["active_route_id"] = last.MeasuredAt, graph.mapRouteID()
+		payload["note"] = "Fresh responses through each retained prefix: authenticated HTTP for Router nodes and public HTTPS for custom nodes."
 		w.Header().Set("content-type", "application/json")
 		w.Header().Set("cache-control", "no-store")
 		_ = json.NewEncoder(w).Encode(payload)

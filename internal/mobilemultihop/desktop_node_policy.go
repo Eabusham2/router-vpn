@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path"
+	"regexp"
+	"strings"
 
 	"router-vpn/internal/mobilemtu"
 )
@@ -13,6 +16,7 @@ const (
 	DesktopNodeNetworkTag   = "routervpn-node-network-owner"
 	DesktopNodePhysicalType = "routervpn-desktop-node-physical"
 	DesktopNodePhysicalTag  = "routervpn-node-physical-egress"
+	DesktopAppTCPTag        = "routervpn-desktop-app-tcp"
 )
 
 type DesktopNodeRootMetadata struct {
@@ -49,6 +53,7 @@ type DesktopNodeMetadata struct {
 	IPv6Mode               string                    `json:"ipv6_mode"`
 	HomeLANAccess          bool                      `json:"home_lan_access"`
 	RestoredMTU            int                       `json:"restored_mtu,omitempty"`
+	AppTCP                 bool                      `json:"app_tcp,omitempty"`
 	DeviceRevision         string                    `json:"device_mtu_revision,omitempty"`
 	DeviceFixedMTU         int                       `json:"device_fixed_mtu,omitempty"`
 }
@@ -155,7 +160,7 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 			for _, raw := range rows {
 				value, ok := raw.(map[string]any)
 				if !ok || value["tag"] == DesktopNodePhysicalTag || value["tag"] == DesktopNodeNetworkTag ||
-					value["type"] == DesktopNodePhysicalType || value["type"] == DesktopNodeNetworkType {
+					value["type"] == DesktopNodePhysicalType || value["type"] == DesktopNodeNetworkType || value["tag"] == DesktopAppTCPTag || value["type"] == DesktopAppTCPTag {
 					return nil, desktopNodePolicyError
 				}
 			}
@@ -178,6 +183,8 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 		KillSwitchPolicy: capture.KillSwitchPolicy, IPv6Mode: capture.IPv6Mode, HomeLANAccess: capture.HomeLANAccess,
 		RestoredMTU: restoredMTU, DeviceRevision: inputs.deviceRevision, DeviceFixedMTU: inputs.deviceFixed,
 	}
+	appMode := predecessorText(original.profile, "split_tunnel_mode")
+	meta.AppTCP = appMode != "" && appMode != "off"
 	physical := make([]map[string]any, 0, len(capture.PhysicalRoots))
 	for _, root := range capture.PhysicalRoots {
 		if (root.Family != "endpoints" && root.Family != "outbounds") || root.DynamicSOCKSUDP ||
@@ -237,6 +244,9 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 		"type": DesktopNodePhysicalType, "tag": DesktopNodePhysicalTag,
 		"session_id": sessionID, "source_sha256": meta.SourceSHA256,
 	})
+	if err := adaptDesktopAppTCP(graph, original.profile, meta); err != nil {
+		return nil, err
+	}
 	services, _ := graph["services"].([]any)
 	graph["services"] = append(services, map[string]any{
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
@@ -256,6 +266,81 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 		*captured = capture
 	}
 	return policy, nil
+}
+
+// Desktop app choices identify bundles, including their nested helper executables.
+// The paired graph keeps normal DNS, private control and IPv6 rules ahead of app routing.
+func ValidateDesktopAppChoices(target, mode string, apps []string) error {
+	if mode == "" || mode == "off" {
+		return nil
+	}
+	if target != "darwin" && target != "windows" && target != "linux" || mode != "exclude" && mode != "include" || len(apps) == 0 || len(apps) > 64 {
+		return errors.New("per-app TCP routing requires a supported desktop and one to 64 applications")
+	}
+	seen := make(map[string]bool)
+	for _, app := range apps {
+		key := app
+		valid := path.IsAbs(app) && path.Clean(app) == app && strings.HasSuffix(app, ".app")
+		if target == "linux" {
+			valid = path.IsAbs(app) && path.Clean(app) == app && len(app) > 1
+		}
+		if target == "windows" {
+			key = strings.ToLower(app)
+			slashes := strings.ReplaceAll(key, "\\", "/")
+			valid = len(slashes) > 3 && slashes[0] >= 'a' && slashes[0] <= 'z' && slashes[1:3] == ":/" && path.Clean(slashes) == slashes &&
+				!strings.Contains(app, "/") && !strings.ContainsAny(app[2:], `<>:"|?*`) && strings.HasSuffix(key, ".exe")
+		}
+		if !valid || len(app) > 1024 || strings.ContainsAny(app, "\x00\r\n") || seen[key] {
+			return errors.New("choose each installed application once by its full path")
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+func adaptDesktopAppTCP(graph, profile map[string]any, meta DesktopNodeMetadata) error {
+	mode := predecessorText(profile, "split_tunnel_mode")
+	if mode == "" || mode == "off" {
+		return nil
+	}
+	rawApps, _ := profile["split_tunnel_apps"].([]any)
+	var apps, patterns []string
+	for _, value := range rawApps {
+		app, ok := value.(string)
+		if !ok {
+			return desktopNodePolicyError
+		}
+		apps = append(apps, app)
+		pattern := "^" + regexp.QuoteMeta(app) + "/Contents/"
+		if meta.TargetOS == "linux" {
+			pattern = "^" + regexp.QuoteMeta(app) + "$"
+		}
+		if meta.TargetOS == "windows" {
+			pattern = "(?i)^" + regexp.QuoteMeta(app) + "$"
+		}
+		patterns = append(patterns, pattern)
+	}
+	if meta.KillSwitchPolicy != "off" || ValidateDesktopAppChoices(meta.TargetOS, mode, apps) != nil {
+		return desktopNodePolicyError
+	}
+	route := graph["route"].(map[string]any)
+	rules := route["rules"].([]any)
+	if mode == "include" {
+		rules = append(rules, map[string]any{"inbound": meta.TUNTag, "network": "tcp", "process_path_regex": patterns, "action": "route", "outbound": meta.FinalTag})
+		patterns = []string{`^/.+\.app/Contents/`}
+		if meta.TargetOS == "linux" {
+			patterns = []string{`^/.+`}
+		}
+		if meta.TargetOS == "windows" {
+			patterns = []string{`(?i)^[a-z]:\\.+\.exe$`}
+		}
+	}
+	route["rules"] = append(rules, map[string]any{"inbound": meta.TUNTag, "network": "tcp", "process_path_regex": patterns, "action": "route", "outbound": DesktopAppTCPTag})
+	graph["outbounds"] = append(graph["outbounds"].([]any), map[string]any{
+		"type": DesktopAppTCPTag, "tag": DesktopAppTCPTag, "session_id": meta.SessionID,
+		"source_sha256": meta.SourceSHA256, "tun": meta.TUNTag, "mode": mode, "apps": apps,
+	})
+	return nil
 }
 
 func adaptDesktopNodeDNS(graph map[string]any, capture NodeDesktopCapture) error {

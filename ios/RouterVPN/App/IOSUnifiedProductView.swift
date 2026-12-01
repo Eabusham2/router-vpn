@@ -168,10 +168,12 @@ struct IOSUnifiedMap: UIViewRepresentable {
             selected?.multihopEnabled != true && !selectedID.isEmpty ? [selectedID] : [])
         let proofs = model.currentOrderedMapProofs
         let owner = model.connected && !model.tunnelTransitioning && !model.iosCandidateTesting ? model.activeSessionIdentity : nil
-        let publicFinal = IOSExternalLiveTelemetry.supported(model)
+        let nativeResponses = IOSExternalLiveTelemetry.supported(model)
+        let publicFinal = ordered?.last?.kind == "external" || selected?.normalizedNodeKind == "external"
+        let liveHops = IOSExternalLiveTelemetry.shared.currentHopMilliseconds(model: model)
         var pathMS: Double?
         if owner != nil, !routeIDs.isEmpty {
-            pathMS = publicFinal ? IOSExternalLiveTelemetry.shared.currentMilliseconds(model: model)
+            pathMS = nativeResponses ? IOSExternalLiveTelemetry.shared.currentMilliseconds(model: model)
                 : IOSUnifiedTelemetry.shared.currentMilliseconds(model: model)
         }
         var coordinatesByID: [String: CLLocationCoordinate2D] = [:]
@@ -192,10 +194,9 @@ struct IOSUnifiedMap: UIViewRepresentable {
             if profile.id == routeIDs.last, let ms = pathMS {
                 detail.append(String(format: "%.1f ms live route total (%@)", ms, publicFinal ? "public HTTPS" : "final node HTTP"))
             }
-            if publicFinal, pathMS != nil, let ms = IOSExternalLiveTelemetry.shared.routedNodes[profile.id] {
-                detail.append(String(format: "%.1f ms via this node (%@)", ms, profile.kind == "external" ? "public HTTPS" : "private HTTP"))
-            }
-            if let ms = proofs?[profile.id] {
+            if let ms = liveHops[profile.id] {
+                detail.append(String(format: "%.1f ms live prefix %@", ms, profile.kind == "external" ? "HTTPS" : "HTTP"))
+            } else if let ms = proofs?[profile.id] {
                 let metric = profile.kind == "external" ? "public-path verification" : "routed HTTP verification"
                 detail.append(String(format: "%.1f ms %@ at startup", ms, metric))
             } else if !model.tunnelTransitioning, !model.iosCandidateTesting,
@@ -513,7 +514,7 @@ struct IOSUnifiedProductView: View {
 
     private var selectedProfile: RouterProfile? { model.unifiedSelectedProfile }
     private var livePathMilliseconds: Double? { IOSExternalLiveTelemetry.supported(model) ? externalLive.currentMilliseconds(model: model) : telemetry.currentMilliseconds(model: model) }
-    private var livePathLabel: String { IOSExternalLiveTelemetry.supported(model) ? "HTTPS" : "HTTP" }
+    private var livePathLabel: String { model.iosVisibleMapPath?.last?.kind == "external" || selectedProfile?.normalizedNodeKind == "external" ? "HTTPS" : "HTTP" }
     private var linkedRouters: [RouterProfile] { model.allNodeProfiles.filter { $0.normalizedNodeKind == "router-vpn" } }
     private var routerProfiles: [RouterProfile] {
         linkedRouters.filter { !IOSViaEntryTCP.endpointHost($0.endpoint).isEmpty }
@@ -1015,10 +1016,10 @@ private struct IOSUnifiedPerformanceView: View {
             Form {
                 Section("Current path") {
                     if model.unifiedSelectedProfile?.normalizedNodeKind == "external" || IOSExternalLiveTelemetry.supported(model) {
-                        LabeledContent("External path HTTPS response", value: externalLive.currentMilliseconds(model: model).map { String(format: "%.1f ms", $0) } ?? "No current measurement")
-                        Button("Measure live external HTTPS response") { runExternalLive() }
+                        LabeledContent("Live path response", value: externalLive.currentMilliseconds(model: model).map { String(format: "%.1f ms", $0) } ?? "No current measurement")
+                        Button("Measure live path responses") { runExternalLive() }
                             .disabled(!IOSExternalLiveTelemetry.supported(model) || busy || externalLive.running || telemetry.measuring || externalBenchmark.running || externalComparison.running || model.iosSpeedLabOwnership.active || IOSMTUMeasurementGate.held)
-                        Text("Median of three HTTPS responses from the Cloudflare speed endpoint through this proved external path and its selected DNS. Timing starts after DNS, TCP and TLS preparation. These live values expire and do not replace saved 50-sample statistics or direct TCP rankings.").font(.caption).foregroundStyle(.secondary)
+                        Text("Three responses through each proved prefix. Router nodes use authenticated HTTP; custom nodes use Cloudflare HTTPS after TLS. Live values expire and leave saved rankings unchanged.").font(.caption).foregroundStyle(.secondary)
                     } else {
                         LabeledContent("Private node response", value: telemetry.currentMilliseconds(model: model).map { String(format: "%.1f ms", $0) } ?? "No current measurement")
                         Button("Measure private node response") { runLive() }.disabled(!model.connected || busy || telemetry.measuring || externalBenchmark.running || externalComparison.running)
@@ -1102,7 +1103,7 @@ private struct IOSUnifiedPerformanceView: View {
         }
     }
     private func cancelMeasurement() { operation?.cancel(); telemetry.cancel(); externalLive.cancel(); externalBenchmark.cancel(); externalComparison.cancel() }
-    private func runExternalLive() { busy = true; operation = Task { do { output = String(format: "Current external path HTTPS response: %.1f ms (three samples).", try await externalLive.measure(model: model)) } catch { output = error.localizedDescription }; busy = false } }
+    private func runExternalLive() { busy = true; operation = Task { do { output = String(format: "Current path response: %.1f ms (three samples per prefix).", try await externalLive.measure(model: model)) } catch { output = error.localizedDescription }; busy = false } }
     private func runLive() { busy = true; operation = Task { do { output = String(format: "Current private tunnel median response time: %.1f ms", try await telemetry.measureCurrentRTT(model: model)) } catch { output = error.localizedDescription }; busy = false } }
     private func runSpeed() { busy = true; operation = Task { do { output = try await telemetry.speedTest(model: model).detail } catch { output = error.localizedDescription }; busy = false } }
     private func runSelected() { guard let p = model.unifiedSelectedProfile else { return }; busy = true; operation = Task { do { output = try await telemetry.measureOne(p, model: model, samples: 50).detail + "\nSaved to this node." } catch { output = error.localizedDescription }; busy = false } }

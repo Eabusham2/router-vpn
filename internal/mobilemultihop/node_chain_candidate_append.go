@@ -13,7 +13,7 @@ const nodeChainCandidateAppendPurpose = "draft-prefix-append"
 // NodeChainCandidateAppendNextMode is only a source classifier for the distinct
 // incomplete Local append purpose. It grants no complete or selected route.
 func NodeChainCandidateAppendNextMode(mode string) bool {
-	return NodeChainPrefixMode(mode) || nodeChainAppendProxyMode(mode)
+	return NodeChainPrefixMode(mode) || nodeChainAppendProxyMode(mode) || XrayEntryMode(mode)
 }
 
 // The device source is captured separately from the forwarding prefix. It
@@ -68,6 +68,7 @@ func NewNodeChainCandidateAppendSource(input string) (*NodeChainCandidateAppendS
 		!NodeChainCandidateAppendNextMode(record.NextMode) || record.NextKind != "" && (record.NextKind != "external" || record.NextMode != "shadowsocks") || len(record.Nodes) < 1 || len(record.Nodes) >= NodeChainExtendedLocalMaximumNodes ||
 		record.AppendPosition != len(record.Nodes) || len(record.IdentitySources) != len(record.Nodes) ||
 		record.Schema == 3 && record.NextKind != "" ||
+		XrayEntryMode(record.NextMode) && (record.Schema != 1 || len(record.Nodes) >= NodeChainMaximumNodes) ||
 		record.DeviceMTURevision != "" && (!nodeChainIdentityText(record.DeviceMTURevision) || len(record.DeviceMTURevision) > 256) ||
 		record.DeviceFixedMTU != 0 && (record.DeviceMTURevision == "" || record.DeviceFixedMTU < 1280 || record.DeviceFixedMTU > 9000) {
 		return nil, nodeChainCandidateAppendError

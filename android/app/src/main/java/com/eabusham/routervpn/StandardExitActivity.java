@@ -543,6 +543,10 @@ public final class StandardExitActivity extends Activity {
         form.addView(text("Common resolver for custom DNS", 14, true)); form.addView(resolver);
         name.setText(policy.optString("dns_server_name",""));path.setText(policy.optString("dns_path",""));form.addView(host);form.addView(port);form.addView(name);form.addView(path);
         dns.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(android.widget.AdapterView<?> parent){}public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){boolean custom=position>=2&&position<=6;resolver.setEnabled(custom);host.setEnabled(custom);port.setEnabled(custom);name.setEnabled(position>=4&&position<=6);path.setEnabled(position==5||position==6);}});
+        CheckBox parallel = new CheckBox(this); parallel.setText("Query selected DNS resolvers in parallel");
+        parallel.setChecked(policy.optBoolean("dns_parallel")); form.addView(parallel);
+        Button resolvers = new Button(this); resolvers.setText("Edit DNS resolvers"); form.addView(resolvers);
+        resolvers.setOnClickListener(v->{try{AndroidProfileSettingsDialog.editResolvers(this,policy);}catch(Exception e){toast(e.getMessage());}});
         CheckBox bootstrapEnabled=new CheckBox(this);bootstrapEnabled.setText("Use an explicit bootstrap resolver for the selected DNS hostname");bootstrapEnabled.setChecked(policy.has("dns_bootstrap"));form.addView(bootstrapEnabled);
         Spinner bootstrapType=choice(new String[]{"UDP","TCP","DoT","DoH","DoH3"});form.addView(bootstrapType);
         EditText bootstrapHost=field("Bootstrap resolver literal IP",false),bootstrapPort=field("Bootstrap port",false),bootstrapName=field("Bootstrap certificate name",false),bootstrapPath=field("Bootstrap DoH path",false);
@@ -608,21 +612,27 @@ public final class StandardExitActivity extends Activity {
             try{
                 if(draft!=null)draft.requireSource(exitStore.get(draft.nodeID));
                 AndroidStandardExitStore.Entry next=AndroidStandardExitStore.copy(captured);JSONObject p=new JSONObject(policy.toString());int n=dns.getSelectedItemPosition();
-                // An unrelated settings edit must retain the exact Home/Fastest
-                // resolver, transport and port already selected for this node.
-                if(n!=selected||(n>=2&&n<=6))for(String key:new String[]{"dns_protocol","dns_host","dns_port","dns_server_name","dns_path"})p.remove(key);
-                for(String key:new String[]{"dns_bootstrap","effective_mtu","manual_mtu"})p.remove(key);
-                p.put("dns_mode",n==0?"home":n==1?"rescue":n==7?"fastest":"custom");
-                if(n==selected&&n==0){if(!captured.policy.has("dns_mode"))p.remove("dns_mode");else if(captured.policy.optString("dns_mode","").isEmpty())p.put("dns_mode","");}
-                if(n>=2&&n<=6){String transport=new String[]{"","","udp","tcp","tls","https","h3"}[n];String address=host.getText().toString().trim();if(address.isEmpty())throw new IllegalArgumentException("Enter the selected DNS address.");String number=port.getText().toString().trim();int value=number.isEmpty()?0:Integer.parseInt(number);if(value<0||value>65535)throw new IllegalArgumentException("DNS port must be 1–65535 or blank.");p.put("dns_protocol",transport).put("dns_host",address).put("dns_port",value);if(n>=4)p.put("dns_server_name",name.getText().toString().trim());if(n>=5)p.put("dns_path",path.getText().toString().trim());}
-                if(n==7&&(p.optString("fastest_dns_host","").isEmpty()||!p.has("dns_results")&&!p.has("fastest_dns_latency_ms")))throw new IllegalArgumentException("This node has no legacy Fastest setting. Use a completed comparison to choose an explicit resolver for the next connection.");
-                if(bootstrapEnabled.isChecked()){
-                    if(n<2||n>6)throw new IllegalArgumentException("Bootstrap belongs to an explicitly selected DNS hostname.");
-                    String t=new String[]{"udp","tcp","tls","https","h3"}[bootstrapType.getSelectedItemPosition()];String address=bootstrapHost.getText().toString().trim();AndroidNumericAddress.parse(address);
-                    String number=bootstrapPort.getText().toString().trim();int value=number.isEmpty()?("tls".equals(t)?853:("https".equals(t)||"h3".equals(t))?443:53):Integer.parseInt(number);if(value<1||value>65535)throw new IllegalArgumentException("Bootstrap port must be 1–65535.");
-                    JSONObject server=new JSONObject().put("type",t).put("tag","external-dns-bootstrap").put("server",address).put("server_port",value).put("detour","custom-exit");
-                    if(bootstrapType.getSelectedItemPosition()>=2)server.put("tls",new JSONObject().put("enabled",true).put("server_name",bootstrapName.getText().toString().trim()));if(bootstrapType.getSelectedItemPosition()>=3){String route=bootstrapPath.getText().toString().trim();server.put("path",route.isEmpty()?"/dns-query":route);}
-                    JSONObject query=policy.has("dns_bootstrap")?new JSONObject(policy.getJSONObject("dns_bootstrap").getJSONObject("query").toString()):new JSONObject().put("server","external-dns-bootstrap");p.put("dns_bootstrap",new JSONObject().put("server",server).put("query",query));
+                if (parallel.isChecked()) {
+                    AndroidProfileSettingsDialog.applyDNSResolvers(p,true);
+                    p.remove("effective_mtu");p.remove("manual_mtu");
+                } else {
+                    p.remove("dns_parallel");
+                    // An unrelated settings edit must retain the exact Home/Fastest
+                    // resolver, transport and port already selected for this node.
+                    if(n!=selected||(n>=2&&n<=6))for(String key:new String[]{"dns_protocol","dns_host","dns_port","dns_server_name","dns_path"})p.remove(key);
+                    for(String key:new String[]{"dns_bootstrap","effective_mtu","manual_mtu"})p.remove(key);
+                    p.put("dns_mode",n==0?"home":n==1?"rescue":n==7?"fastest":"custom");
+                    if(n==selected&&n==0){if(!captured.policy.has("dns_mode"))p.remove("dns_mode");else if(captured.policy.optString("dns_mode","").isEmpty())p.put("dns_mode","");}
+                    if(n>=2&&n<=6){String transport=new String[]{"","","udp","tcp","tls","https","h3"}[n];String address=host.getText().toString().trim();if(address.isEmpty())throw new IllegalArgumentException("Enter the selected DNS address.");String number=port.getText().toString().trim();int value=number.isEmpty()?0:Integer.parseInt(number);if(value<0||value>65535)throw new IllegalArgumentException("DNS port must be 1–65535 or blank.");p.put("dns_protocol",transport).put("dns_host",address).put("dns_port",value);if(n>=4)p.put("dns_server_name",name.getText().toString().trim());if(n>=5)p.put("dns_path",path.getText().toString().trim());}
+                    if(n==7&&(p.optString("fastest_dns_host","").isEmpty()||!p.has("dns_results")&&!p.has("fastest_dns_latency_ms")))throw new IllegalArgumentException("This node has no legacy Fastest setting. Use a completed comparison to choose an explicit resolver for the next connection.");
+                    if(bootstrapEnabled.isChecked()){
+                        if(n<2||n>6)throw new IllegalArgumentException("Bootstrap belongs to an explicitly selected DNS hostname.");
+                        String t=new String[]{"udp","tcp","tls","https","h3"}[bootstrapType.getSelectedItemPosition()];String address=bootstrapHost.getText().toString().trim();AndroidNumericAddress.parse(address);
+                        String number=bootstrapPort.getText().toString().trim();int value=number.isEmpty()?("tls".equals(t)?853:("https".equals(t)||"h3".equals(t))?443:53):Integer.parseInt(number);if(value<1||value>65535)throw new IllegalArgumentException("Bootstrap port must be 1–65535.");
+                        JSONObject server=new JSONObject().put("type",t).put("tag","external-dns-bootstrap").put("server",address).put("server_port",value).put("detour","custom-exit");
+                        if(bootstrapType.getSelectedItemPosition()>=2)server.put("tls",new JSONObject().put("enabled",true).put("server_name",bootstrapName.getText().toString().trim()));if(bootstrapType.getSelectedItemPosition()>=3){String route=bootstrapPath.getText().toString().trim();server.put("path",route.isEmpty()?"/dns-query":route);}
+                        JSONObject query=policy.has("dns_bootstrap")?new JSONObject(policy.getJSONObject("dns_bootstrap").getJSONObject("query").toString()):new JSONObject().put("server","external-dns-bootstrap");p.put("dns_bootstrap",new JSONObject().put("server",server).put("query",query));
+                    }
                 }
                 p.put("ipv6_mode",new String[]{"on","auto","off"}[ipv6.getSelectedItemPosition()]).put("home_lan_access",!blockLAN.isChecked()).put("home_lan_cidrs",new JSONArray(csv(lan.getText().toString())));
                 String fixed=mtu.getText().toString().trim();p.put("mtu_policy",fixed.isEmpty()?"auto":"fixed");if(!fixed.isEmpty())p.put("manual_mtu",Integer.parseInt(fixed));AndroidExternalPolicy.checkPolicy(p);next.policy=p;

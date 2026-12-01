@@ -2287,9 +2287,10 @@ final class RouterVPNLibboxEngine {
                 maximumBytes: max(16384, Int(nodeChainExecution?.capture.plan.extendedOriginalStatusLimit() ?? nodeChain?.extendedLocalStatusLimit() ?? 0)))
         }
         if operation == "hop-measure-response-start", nodeCandidatePrefix == nil,
-           nodeChainExecution?.capture.isExternalFinal == true || nodeChainExecution == nil && nodeChainDelivery != nil && nodeChain?.hasExternalFinal() == true {
+           nodeChainExecution != nil || nodeChainDelivery != nil && nodeChain != nil || nodeChainSOCKS != nil || nodeChainCONNECT != nil {
             guard !starting, hopMeasurementExitID == nil, !platform.mtu.hasOwner || platform.mtu.measurementReady else { return nil }
-            return Self.retiredMeasurements.start(probe, request: request, session: session, liveResponse: true, requiresLiveOwner: true)
+            return Self.retiredMeasurements.start(probe, request: request, session: session, liveResponse: true, requiresLiveOwner: true,
+                maximumBytes: max(16384, Int(nodeChainExecution?.capture.plan.extendedOriginalStatusLimit() ?? nodeChain?.extendedLocalStatusLimit() ?? 0)))
         }
         if operation == "hop-measure-latency-start" || operation == "hop-measure-response-start" {
             guard let exitID = hopMeasurementExitID,

@@ -35,16 +35,28 @@ type DesktopLinuxSocketDestination struct {
 
 type DesktopLinuxSocketOptions struct {
 	// Only a Node-scoped original owner may select a nonblocking host baseline.
-	HostProtectionOff   bool `json:",omitempty"`
+	HostProtectionOff   bool   `json:",omitempty"`
+	AppGrantKey         string `json:",omitempty"`
 	Interfaces          []DesktopLinuxSocketInterface
 	PrivateDestinations []DesktopLinuxSocketDestination
 	LANPrefixes         []netip.Prefix
 }
 
+type desktopLinuxAppGrantKey struct{}
+
+func WithDesktopLinuxAppGrantKey(ctx context.Context, key string) context.Context {
+	return context.WithValue(ctx, desktopLinuxAppGrantKey{}, key)
+}
+
+func DesktopLinuxAppGrantKey(ctx context.Context) string {
+	key, _ := ctx.Value(desktopLinuxAppGrantKey{}).(string)
+	return key
+}
+
 var desktopLinuxInterfaceName = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,15}$`)
 
 func (o DesktopLinuxSocketOptions) validate() error {
-	if len(o.Interfaces) < 1 || len(o.Interfaces) > 2 || len(o.PrivateDestinations) > 64 || len(o.LANPrefixes) > 32 {
+	if o.AppGrantKey != "" && (!o.HostProtectionOff || !desktopSocketHex(o.AppGrantKey, 64)) || len(o.Interfaces) < 1 || len(o.Interfaces) > 2 || len(o.PrivateDestinations) > 64 || len(o.LANPrefixes) > 32 {
 		return errors.New("Linux physical policy has an invalid captured bound")
 	}
 	families := make(map[bool]bool)

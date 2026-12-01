@@ -26,6 +26,7 @@ type Plan struct {
 	JSON         []byte
 	Server       netip.AddrPort
 	ListenerPort int
+	UserID       string `json:"-"`
 	ServerHost   string
 	ServerPort   uint16
 }
@@ -248,6 +249,7 @@ func prepare(mode string, raw []byte, allowHostname bool) (Plan, error) {
 	if id := text(user["id"]); len(id) != 36 || strings.Count(id, "-") != 4 {
 		return plan, errors.New("invalid generated VLESS user identity")
 	}
+	plan.UserID = strings.ToLower(text(user["id"]))
 	enc := text(user["encryption"])
 	if enc == "" {
 		return plan, errors.New("VLESS encryption policy missing")

@@ -903,23 +903,13 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 requireCurrent();
             }
         }
-        String[] orderedResponseEndpoints(){
+        java.util.List<AndroidNodeStore.ChainSource> orderedResponseNodes(){
             synchronized(service.lock){
                 requireCurrent();
-                if(!orderedExternalFinal(chain)||
+                if(chain==null||chain.candidatePrefix!=null||
                         !nodeChainReady(chain)||!AndroidHomeStateStore.ownsNodeChain(service,chain.home))
-                    throw new IllegalStateException("No captured ordered external final.");
-                AndroidNodeStore.ChainSource last=chain.source.members.get(chain.source.members.size()-1);
-                if(!last.imported)throw new IllegalStateException("The original final node is not external.");
-                return new String[]{chain.source.members.get(0).profileId,last.profileId};
-            }
-        }
-        boolean matchesLivePrefix(int position, String id, String kind) {
-            synchronized(service.lock) {
-                requireCurrent();
-                if (!orderedExternalFinal(chain) || position < 1 || position >= chain.source.members.size()-1) return false;
-                AndroidNodeStore.ChainSource member = chain.source.members.get(position);
-                return member.profileId.equals(id) && (member.imported ? "public-path" : "private-node").equals(kind);
+                    throw new IllegalStateException("No captured complete ordered path.");
+                return chain.source.members;
             }
         }
         void startResponse()throws Exception{
@@ -931,12 +921,12 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         }
         void requireResponseIdle(){
             synchronized(service.lock){
-                requireCurrent();if(exitID.isEmpty())orderedResponseEndpoints();
+                requireCurrent();if(exitID.isEmpty())orderedResponseNodes();
                 if(service.mtuSession!=null&&service.mtuSession.running())throw new IllegalStateException("Live HTTPS responses wait for the captured MTU operation.");
             }
         }
         void resumeResponseMTU(){
-            synchronized(service.lock){requireCurrent();if(exitID.isEmpty())orderedResponseEndpoints();if(mtu!=null)mtu.resumeAfterResponse();}
+            synchronized(service.lock){requireCurrent();if(exitID.isEmpty())orderedResponseNodes();if(mtu!=null)mtu.resumeAfterResponse();}
         }
         boolean started(){return started;}
         int maximumRows(){
@@ -1008,14 +998,10 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         String configIdentity()throws Exception{return AndroidTorProfile.digest(config.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
         String networkIdentity()throws Exception{return AndroidTorProfile.digest(network.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
     }
-    static boolean hasOrderedExternalFinal(){
+    static boolean hasOrderedResponse(){
         LayeredVpnService service=currentService.get();
         AndroidNodeChainSession chain=service==null?null:service.nodeChainSession;
-        return orderedExternalFinal(chain);
-    }
-    private static boolean orderedExternalFinal(AndroidNodeChainSession chain){
-        return chain!=null&&chain.capture.externalFinal&&chain.candidatePrefix==null&&
-                (chain.execution!=null||"local".equals(chain.source.execution)&&chain.capture.plan!=null&&chain.capture.plan.hasExternalFinal());
+        return chain!=null&&chain.candidatePrefix==null&&service.hopMeasurement!=null;
     }
     static HopMeasurementOwner captureHopMeasurement(String request)throws Exception{
         LayeredVpnService service=currentService.get();if(service==null||request==null||!request.matches("[0-9a-f]{32}"))throw new IllegalStateException("No captured path measurement session.");

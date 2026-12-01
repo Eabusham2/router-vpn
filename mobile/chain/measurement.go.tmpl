@@ -38,27 +38,23 @@ func (m *RouterNodeChain) newHopMeasurementContext(ctx context.Context, server *
 		service.Invalidate()
 		return nil, err
 	}
-	probe := &RouterHopMeasurement{service: service}
-	if m.chain.HasExternalFinal() {
-		probe.localResponse = &routerNodeChainLocalResponse{service: service, owner: m}
-	}
-	return probe, nil
+	return &RouterHopMeasurement{service: service, localResponse: &routerNodeChainLocalResponse{service: service, capture: func() func() bool {
+		state := m.state.Load()
+		return func() bool {
+			return state != nil && !state.revoked.Load() && !m.retired.Load() && m.state.Load() == state && m.measurement.Load() == service
+		}
+	}}}, nil
 }
 
 // Keep the actual Service on RouterHopMeasurement for the original per-hop
-// benchmark. Only this Local public-final factory installs the live-response reader.
+// benchmark. Live responses also retain the exact native proof state.
 type routerNodeChainLocalResponse struct {
 	mu          sync.Mutex
 	service     *hopmeasure.Service
 	request     string
-	owner       *RouterNodeChain
-	state       *routerNodeChainProofState
+	capture     func() func() bool
+	current     func() bool
 	invalidated bool
-}
-
-func (l *routerNodeChainLocalResponse) current(state *routerNodeChainProofState) bool {
-	return state != nil && !state.revoked.Load() && !l.owner.retired.Load() &&
-		l.owner.state.Load() == state && l.owner.measurement.Load() == l.service
 }
 
 func (l *routerNodeChainLocalResponse) begin(request string, start func() error) error {
@@ -70,15 +66,15 @@ func (l *routerNodeChainLocalResponse) begin(request string, start func() error)
 	defer l.mu.Unlock()
 	// A new request may observe a completed MTU reader change on the original
 	// plan. An admitted request keeps the exact proof state it began with.
-	state := l.owner.state.Load()
-	if request != "" && !l.current(state) {
-		return errors.New("original Local public-final response owner changed")
+	current := l.capture()
+	if request != "" && !current() {
+		return errors.New("original Local response owner changed")
 	}
 	if err := start(); err != nil {
 		return err
 	}
-	l.request, l.state, l.invalidated = request, state, false
-	if request != "" && !l.current(state) {
+	l.request, l.current, l.invalidated = request, current, false
+	if request != "" && !current() {
 		l.invalidated = true
 		l.service.Cancel(request)
 	}
@@ -108,15 +104,15 @@ func (l *routerNodeChainLocalResponse) statusJSON() string {
 	}
 	status.Results = []hopmeasure.Result{}
 	if status.Complete && status.Drained && status.Stage == "complete" && status.Failure == "" {
-		if !l.invalidated && l.current(l.state) {
+		if !l.invalidated && l.current != nil && l.current() {
 			verified, err := l.service.CompletedOrderedResponseContext(ctx, l.request, hopmeasure.PathResponseSamples)
-			if err == nil && l.current(l.state) {
+			if err == nil && l.current() {
 				encoded, _ := json.Marshal(verified)
 				return string(encoded)
 			}
 		}
 		l.invalidated = true
-		status.Stage, status.Failure = "invalidated", "The original Local public-final response changed."
+		status.Stage, status.Failure = "invalidated", "The original Local response changed."
 	}
 	encoded, _ := json.Marshal(status)
 	return string(encoded)

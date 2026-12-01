@@ -129,7 +129,7 @@ final class IOSNodeChainCONNECTCapture {
                 guard profile["node_kind"] as? String == "router-vpn", profile["external"] == nil else { throw Self.issue() }
                 mode = selected; files = assets
             }
-            try RouterProfile.requireMultihopPolicy(profile, mode: mode)
+            try RouterProfile.requireMultihopPolicy(profile, mode: mode, final: position == nodes.count - 1)
             guard let id = profile["id"] as? String else { throw Self.issue() }
             members.append(.init(id: id, mode: mode, profileJSON: try Self.json(profile), filesJSON: files, profile: profile, startFilesJSON: node["start"] as? String))
         }

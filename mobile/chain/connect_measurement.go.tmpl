@@ -37,7 +37,12 @@ func (m *RouterNodeChainCONNECT) newHopMeasurementContext(ctx context.Context, s
 		service.Invalidate()
 		return nil, err
 	}
-	return &RouterHopMeasurement{service: service}, nil
+	return &RouterHopMeasurement{service: service, localResponse: &routerNodeChainLocalResponse{service: service, capture: func() func() bool {
+		original := m.state.Load()
+		return func() bool {
+			return original != nil && original.lifetime.Err() == nil && !m.retired.Load() && m.state.Load() == original && m.native.Load() == native && m.measurement.Load() == service
+		}
+	}}}, nil
 }
 
 func (m *RouterNodeChainCONNECT) MeasurementCONNECTContext(ctx context.Context) (*mobilemultihop.NodeChainCONNECTRuntime, error) {

@@ -205,6 +205,16 @@ func externalDNSSelection(selection externalPolicyCapture, ipv6 string, udp bool
 	if err := externalDNSValidateTransport(server, result.detour, false, udp, unresolvedHome); err != nil {
 		return nil, result, err
 	}
+	if profile["dns_parallel"] == true {
+		upstreams, _, err := parallelDNSProfile(profile)
+		if err != nil {
+			return nil, result, err
+		}
+		primary := DNSUpstream{Protocol: result.protocol, Host: result.host, Port: result.port, ServerName: result.serverName, Path: result.path}
+		if result.mode != "custom" || result.detour != ExternalFinalTag || upstreams[0] != primary {
+			return nil, result, errors.New("parallel DNS requires the first saved resolver as the final transport's selected DNS")
+		}
+	}
 	if unresolvedHome {
 		if selection.DNSBootstrap != nil {
 			return nil, result, errors.New("an unresolved Home DNS draft cannot adopt a hostname bootstrap resolver")
@@ -237,9 +247,6 @@ func externalDNSSelection(selection externalPolicyCapture, ipv6 string, udp bool
 	dns := map[string]any{"servers": servers, "final": ExternalDNSTag}
 	if ipv6 == "off" {
 		dns["strategy"] = "ipv4_only"
-	}
-	if profile["dns_parallel"] == true && scope != pairedDNSRuntime {
-		return nil, result, errors.New("parallel DNS currently requires a single Router node")
 	}
 	if err := ApplyParallelDNS(dns, profile, udp); err != nil {
 		return nil, result, err

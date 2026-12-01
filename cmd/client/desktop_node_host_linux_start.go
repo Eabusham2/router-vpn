@@ -76,6 +76,16 @@ func (h *desktopLinuxNodeHost) startWithVerifier(ctx context.Context, journal *d
 	if h.process == nil || !h.process.Started() || h.launch.command == nil {
 		return errors.New("Linux Node start returned no original created command")
 	}
+	if h.policy != nil && h.policy.Metadata().AppTCP {
+		peer, err := h.process.Bootstrap(ctx)
+		if err != nil {
+			return err
+		}
+		h.physical.AppGrantKey, err = peer.AppGrantKey(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	if err := h.publishStarting(ctx); err != nil {
 		return err
 	}

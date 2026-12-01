@@ -35,8 +35,8 @@ func NodeMultihopConfig(entry, exit *NodeProfile) (string, error) {
 		entry.profile["id"] == exit.profile["id"] || entry.profile["node_proof_id"] == exit.profile["node_proof_id"] {
 		return "", bad
 	}
-	if entry.profile["dns_parallel"] == true || exit.profile["dns_parallel"] == true {
-		return "", errors.New("parallel DNS currently requires a single Router node")
+	if entry.profile["dns_parallel"] == true {
+		return "", errors.New("configure parallel DNS on the final node that owns application DNS")
 	}
 	predecessor, err := nodeMultihopPredecessor(entry)
 	if err != nil {
@@ -91,7 +91,7 @@ func NodeMultihopConfig(entry, exit *NodeProfile) (string, error) {
 	// entry instead of letting DNS escape on the physical network. Resolvers
 	// already owned by the exit or its Start Layer retain those exact routes.
 	for _, resolver := range last.resolvers {
-		if resolver["detour"] == nil {
+		if resolver["detour"] == nil && resolver["type"] != ParallelDNSType {
 			resolver["detour"] = "entry-wg"
 		}
 	}

@@ -45,6 +45,7 @@ type NodeNetworkOwner struct {
 	broker    *mobiletor.DesktopSocketBroker
 	source    mobiletor.DesktopSocketSource
 	physical  *NodePhysicalOutbound
+	appTCP    *nodeAppTCP
 	nextStage adapter.StartStage
 	sockets   bool
 	ready     bool
@@ -118,6 +119,15 @@ func (n *NodeNetworkOwner) PrepareNodePhysicalBroker(policy mobilemultihop.Deskt
 	if !exists || !ok || physical == nil || physical.options != n.capture {
 		return errors.New("Router node desktop physical preparation found another native lower object")
 	}
+	var appTCP *nodeAppTCP
+	if meta.AppTCP {
+		selected, exists := manager.Outbound(mobilemultihop.DesktopAppTCPTag)
+		appTCP, ok = selected.(*nodeAppTCP)
+		if !exists || !ok || appTCP == nil || meta.Kind != "node" || meta.KillSwitchPolicy != "off" ||
+			appTCP.options.NodeCaptureOptions != n.capture || appTCP.options.TUN != capture.TUNTag {
+			return errors.New("desktop application TCP route has another original policy")
+		}
+	}
 	if err := prepareNodeImportedSOCKS(policy, n, physical); err != nil {
 		return err
 	}
@@ -129,7 +139,7 @@ func (n *NodeNetworkOwner) PrepareNodePhysicalBroker(policy mobilemultihop.Deskt
 	if err := physical.prepare(n, allowed); err != nil {
 		return err
 	}
-	n.policy, n.factory, n.physical = policy, factory, physical
+	n.policy, n.factory, n.physical, n.appTCP = policy, factory, physical, appTCP
 	return nil
 }
 

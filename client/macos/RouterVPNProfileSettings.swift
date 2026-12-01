@@ -5,25 +5,6 @@ private let macConnectionModeKey = "routervpn.unified.selected-mode.v1"
 private let macConnectionCustomPresetsKey = "routervpn.unified.custom-presets.v1"
 private let macConnectionMultihopEnabledKey = "routervpn.unified.multihop-enabled.v1"
 
-private struct MacDNSUpstream: Codable {
-    var protocolName: String
-    var host: String
-    var port: Int
-    var serverName: String?
-    var path: String?
-    enum CodingKeys: String, CodingKey {
-        case protocolName = "protocol", host, port, serverName = "server_name", path
-    }
-    var line: String { [protocolName, host, String(port), serverName, path].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ") }
-    static func parse(_ line: String) throws -> Self {
-        let fields = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        guard (3...5).contains(fields.count), let port = Int(fields[2]) else {
-            throw MacProfileDeviceSettings.issue("Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.")
-        }
-        return Self(protocolName: fields[0], host: fields[1], port: port, serverName: fields.count > 3 ? fields[3] : nil, path: fields.count > 4 ? fields[4] : nil)
-    }
-}
-
 private struct RouterVPNProfileSettingsPayloadV2: Codable {
     var profileID: String
     var profileToken: String
@@ -144,6 +125,24 @@ private func macMutationBusy(_ api: ProductAPI) -> Bool {
         return false
     } catch {
         return true
+    }
+}
+
+private final class MacSplitAppPicker: NSObject {
+    let apps: NSTextView
+    init(_ apps: NSTextView) { self.apps = apps }
+    @objc func choose() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedFileTypes = ["app"]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        var paths = apps.string.split(whereSeparator: \.isNewline).map(String.init)
+        for url in panel.urls {
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            if !paths.contains(path) { paths.append(path) }
+        }
+        apps.string = paths.joined(separator: "\n")
     }
 }
 
@@ -402,13 +401,13 @@ extension ProductWindowController {
             let data: Data? = displayedNodeKind == "router-vpn" ? (try? self.api.request("/api/profile/settings", timeout: 5)) : nil
             let decoded = data.flatMap { try? JSONDecoder().decode(RouterVPNProfileSettingsPayloadV2.self, from: $0) }
             let capabilities = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-            let supportsDNS = capabilities?["dns_parallel_supported"] as? Bool == true
             let supportsSplit = capabilities?["split_tunnel_supported"] as? Bool == true
             let supportsNodeSettings = !displayedProfileID.isEmpty && decoded?.profileID == displayedProfileID &&
                 MacProfileDeviceSettings.validToken(decoded?.profileToken ?? "")
             let deviceData: Data? = displayedNodeKind == "external" ? (try? self.api.request("/api/profile/device", timeout: 5)) : nil
             let capturedDevice = deviceData.flatMap { try? MacProfileDeviceSettings.capture($0, displayedProfileID: displayedProfileID) }
             let supportsDeviceSettings = capturedDevice?.devicePolicySupported == true
+            let supportsDNS = capabilities?["dns_parallel_supported"] as? Bool == true || capturedDevice?.dnsParallelSupported == true
             let supportsCommonSettings = supportsNodeSettings || supportsDeviceSettings
             // Unsupported protocols retain their separate startup transaction.
             // Its source token is different from the device-plus-entry token.
@@ -427,6 +426,8 @@ extension ProductWindowController {
                 settings.ipv6Mode = capturedDevice.ipv6Mode
                 settings.mtuPolicy = capturedDevice.mtuPolicy
                 settings.manualMTU = capturedDevice.manualMTU
+                settings.dnsParallel = capturedDevice.dnsParallel
+                settings.dnsUpstreams = capturedDevice.dnsUpstreams
                 settings.jumboTUN = capturedDevice.jumboTUN ?? false
                 settings.daitaEnabled = capturedDevice.daitaEnabled ?? false
                 settings.effectiveMTU = capturedDevice.effectiveMTU
@@ -496,7 +497,7 @@ extension ProductWindowController {
                     let heading = NSTextField(wrappingLabelWithString: title); form.addArrangedSubview(heading)
                     let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
                     let text = NSTextView(frame: .zero); text.isRichText = false; text.isAutomaticQuoteSubstitutionEnabled = false
-                    text.isEditable = editable && supportsNodeSettings && !settingsMutationBusy; text.string = rows.joined(separator: "\n")
+                    text.isEditable = editable && supportsCommonSettings && !settingsMutationBusy; text.string = rows.joined(separator: "\n")
                     text.isVerticallyResizable = true; text.autoresizingMask = [.width]
                     scroll.documentView = text; form.addArrangedSubview(scroll)
                     scroll.widthAnchor.constraint(equalToConstant: 545).isActive = true
@@ -504,9 +505,13 @@ extension ProductWindowController {
                     return text
                 }
                 let resolvers = listEditor("One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query", rows: (settings.dnsUpstreams ?? []).map(\.line), editable: supportsDNS)
-                let split = popup("Per-app split tunneling", values: [("Off", "off"), ("Only these apps use VPN", "include"), ("These apps bypass VPN", "exclude")], selected: settings.splitMode ?? "off")
-                let apps = listEditor("One executable path or name per line", rows: settings.splitApps ?? [], editable: supportsSplit)
-                parallel.isEnabled = supportsNodeSettings && !settingsMutationBusy && (supportsDNS || settings.dnsParallel == true)
+                let split = popup("Per-app split tunneling", values: [("Off", "off"), ("Keep these apps on VPN for TCP", "include"), ("Bypass VPN for these apps’ TCP", "exclude")], selected: settings.splitMode ?? "off")
+                let apps = listEditor("Application bundles, one path per line", rows: settings.splitApps ?? [], editable: supportsSplit)
+                let appPicker = MacSplitAppPicker(apps)
+                let chooseApps = NSButton(title: "Choose applications…", target: appPicker, action: #selector(MacSplitAppPicker.choose))
+                chooseApps.isEnabled = supportsNodeSettings && !settingsMutationBusy && supportsSplit
+                form.addArrangedSubview(chooseApps)
+                parallel.isEnabled = supportsCommonSettings && !settingsMutationBusy && (supportsDNS || settings.dnsParallel == true)
                 split.isEnabled = supportsNodeSettings && !settingsMutationBusy && (supportsSplit || settings.splitMode.map { $0 != "off" } == true)
                 for key in ["dns_parallel_reason", "split_tunnel_reason"] {
                     if let reason = capabilities?[key] as? String, !reason.isEmpty { form.addArrangedSubview(NSTextField(wrappingLabelWithString: reason)) }
@@ -563,7 +568,7 @@ extension ProductWindowController {
                 scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
                 form.frame.size = NSSize(width: 560, height: max(800, form.fittingSize.height))
                 scroll.documentView = form; form.scroll(NSPoint(x: 0, y: form.frame.height)); alert.accessoryView = scroll
-                let response = withExtendedLifetime((connectionProfiles, policyControls)) { alert.runModal() }
+                let response = withExtendedLifetime((connectionProfiles, policyControls, appPicker)) { alert.runModal() }
                 if response == .alertFirstButtonReturn && supportsStartupSettings && !settingsMutationBusy {
                     guard (self.routerPopup.selectedItem?.representedObject as? String ?? "") == displayedProfileID else {
                         validationError = "The selected node changed before Save. Reopen Settings."; return
@@ -575,11 +580,13 @@ extension ProductWindowController {
                     settings.baseFallback = fallback.state == .on
                     settings.autoRequireEncrypted = autoEncrypted.state == .on
                     settings.autoRequireObfuscation = autoObfuscated.state == .on
-                    if supportsNodeSettings {
-                        settings.autoRequirePQ = pq.state == .on
+                    if supportsDNS {
                         settings.dnsParallel = parallel.state == .on
                         do { settings.dnsUpstreams = try resolvers.string.split(whereSeparator: \.isNewline).map { try MacDNSUpstream.parse(String($0)) } }
                         catch { validationError = error.localizedDescription; return }
+                    }
+                    if supportsNodeSettings {
+                        settings.autoRequirePQ = pq.state == .on
                         settings.splitMode = split.selectedItem?.representedObject as? String ?? "off"
                         settings.splitApps = apps.string.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                     }
@@ -598,6 +605,7 @@ extension ProductWindowController {
                             killSwitchPolicy: settings.killSwitchPolicy, ipv6Mode: settings.ipv6Mode,
                             mtuPolicy: settings.mtuPolicy, manualMTUText: manual.stringValue,
                             startupMode: settings.startupMode, autoConnect: settings.autoConnect,
+                            dnsParallel: supportsDNS ? settings.dnsParallel : nil, dnsUpstreams: supportsDNS ? settings.dnsUpstreams : nil,
                             jumboTUN: capturedDevice.jumboTUN == nil ? nil : settings.jumboTUN,
                             daitaEnabled: torCoverKnown ? settings.daitaEnabled : nil,
                             daitaRateKbpsText: torCoverKnown ? torCoverRate.stringValue : nil)

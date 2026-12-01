@@ -185,7 +185,7 @@ import Libbox
         })
     }
     static func member(profile: [String: Any], files: [String: [String: String]], mode: String = "shadowsocks") throws -> String {
-        guard ["shadowsocks", "hysteria2"].contains(mode) || IOSMultihopNodeSelection.supportsNativePrefix(mode) else { throw issue() }
+        guard IOSNodeCandidateAppendSource.supportsNext(kind: "router-vpn", mode: mode) else { throw issue() }
         guard profile["start_layer"] == nil || profile["start_layer"] is String else { throw issue() }
         let layer = profile["start_layer"] as? String ?? "off"
         guard ["", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(layer),

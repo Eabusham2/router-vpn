@@ -70,6 +70,7 @@ private final class IOSCandidateReply: @unchecked Sendable {
             IOSNodeCandidateAppendSource.supportsNext(kind: appendCandidateKind ?? "router-vpn", mode: responseMode ?? "") &&
             (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(responseNodes.count) &&
             Set(responseNodes.map(\.id)).count == responseNodes.count &&
+            (!IOSMultihopNodeSelection.xrayFinalModes.contains(responseMode ?? "") || IOSMultihopNodeSelection.xrayPrefix(responseNodes.map(\.mode))) &&
             responseNodes.first?.kind == "router-vpn" &&
             (appendProxySource || IOSMultihopNodeSelection.supportsNativePrefix(responseNodes.first?.mode ?? "") &&
             responseNodes.enumerated().allSatisfy { index, row in

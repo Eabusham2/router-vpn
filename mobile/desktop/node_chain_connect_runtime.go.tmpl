@@ -54,7 +54,6 @@ type routerVPNDesktopCONNECTRuntime struct {
 	activity              atomic.Pointer[routerVPNDesktopCONNECTActivity]
 	mtu                   atomic.Pointer[routerVPNDesktopCONNECTMTU]
 	measurement           *routerVPNDesktopCONNECTMeasurement
-	responseGeneration    uint64
 	measurementGeneration uint64
 	measurementLast       string
 	measurementHold       atomic.Bool

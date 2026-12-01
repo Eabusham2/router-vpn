@@ -271,6 +271,10 @@ func (s *NodeChainCandidateAppendSource) compileGraphCandidate(candidate *NodePr
 				return fail(nil)
 			}
 			streams = append(streams, closure)
+		} else if candidate != nil && node == candidate && XrayEntryMode(node.mode) {
+			if s.record.Schema != 1 || i != len(nodes)-1 || !nodeChainFinalClosure(node, closure) {
+				return fail(nil)
+			}
 		} else if node == nil || !NodeChainPrefixMode(node.mode) || closure.final["type"] != nodeChainPrefixType(node.mode) {
 			return fail(nil)
 		} else if withStreams {

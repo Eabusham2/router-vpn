@@ -12,7 +12,7 @@ import (
 // The original Local schema-3 capture owns the real TCP/UDP or QUIC entry.
 // Its companion identifies the node but is never an active packet pin.
 func nodeChainPrefixProxyEntrySchemas(nodes []*NodeProfile, nextMode string) (int, int, error) {
-	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || !NodeChainCandidateAppendNextMode(nextMode) {
+	if len(nodes) < 1 || len(nodes) > multihoprelay.NodeChainPrefixMaximumMembers || (!NodeChainPrefixMode(nextMode) && !nodeChainAppendProxyMode(nextMode)) {
 		return 0, 0, errNodeChainAppendExecution
 	}
 	for position, node := range nodes {

@@ -72,7 +72,7 @@ struct IOSNodeChainEditorView: View {
     }
     private var lastPairedFinal: RouterProfile? {
         guard draft.unfinished, draft.nodes.count >= 2, let last = draft.nodes.last,
-              ["shadowsocks", "hysteria2"].contains(last.mode) || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(draft.nodes.map(\.mode), execution: execution) &&
+              ["shadowsocks", "hysteria2"].contains(last.mode) || IOSMultihopNodeSelection.xrayFinal(draft.nodes.map(\.mode)) || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(draft.nodes.map(\.mode), execution: execution) &&
                 IOSMultihopNodeSelection.pairedHysteriaLocalSource(draft.nodes, execution: execution, profiles: available) else { return nil }
         let originals = available.filter { $0.id == last.id }
         guard originals.count == 1, originals[0].normalizedNodeKind == "router-vpn", originals[0].external == nil,
@@ -462,6 +462,7 @@ struct IOSNodeChainEditorView: View {
         finalChoiceRequest = nil; completedDraft = nil
         if draft.unfinished {
             guard position == draft.nodes.count - 1 else { return }
+            if IOSMultihopNodeSelection.xrayFinal(draft.nodes.map(\.mode)) { request = nil; return }
             do {
                 guard execution == "local", let owner else { throw CancellationError() }
                 let nodes = try draft.appendMeasurementPath(profiles: available)

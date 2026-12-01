@@ -104,6 +104,21 @@ func importedCONNECTDNS(graph map[string]any, udp bool) error {
 		return bad
 	}
 	servers, ok := dns["servers"].([]any)
+	if ok && len(servers) >= 3 {
+		group, _ := servers[0].(map[string]any)
+		members, err := parallelDNSMembers(group)
+		if group["tag"] != ExternalDNSTag || group["type"] != ParallelDNSType || err != nil ||
+			len(servers) != len(members)+1 || selectedDNSPrimary(servers, group, "proxy") == nil {
+			return bad
+		}
+		for _, raw := range servers[1:] {
+			row := raw.(map[string]any)
+			if err := externalDNSTransport(row, "proxy", true, udp); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if !ok || len(servers) < 1 || len(servers) > 2 {
 		return bad
 	}

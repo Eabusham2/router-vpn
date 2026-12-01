@@ -390,7 +390,7 @@ func (p *NodeChainExecutionPolicy) compile() error {
 			selected = row
 		}
 	}
-	if selected == nil || selected["detour"] != p.externalFinal.resolverTag() {
+	if selectedDNSPrimary(dns["servers"].([]any), selected, p.externalFinal.resolverTag()) == nil {
 		return nodeChainExecutionError
 	}
 	raw, err := json.Marshal(graph)

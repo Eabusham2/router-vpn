@@ -240,7 +240,7 @@ func (p *DesktopNodeChainExecutionPhysicalPolicy) physicalReadValidated() (strin
 			if row["tag"] != dns.Tag {
 				continue
 			}
-			if found || row["detour"] != SelectorTag {
+			if found || selectedDNSPrimary(servers, row, SelectorTag) == nil {
 				return nodeChainExecutionError
 			}
 			dns.Detour, dns.ConfigSHA256, found = SelectorTag, desktopExternalObjectDigest(row), true

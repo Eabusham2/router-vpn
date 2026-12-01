@@ -37,10 +37,8 @@ private final class RouterVPNMacRouteChromeView: NSView {
 
     func update(ids: [String]?, coordinates: [CLLocationCoordinate2D?], routeID: String, pathMs: Double, deadline: Double, receipt: RouterVPNMacLiveRouteReceipt? = nil) {
         measuredNodes.removeAll()
-        if let receipt, let ids, !ids.isEmpty {
-            measuredNodes[0] = receipt.entry
-            measuredNodes[ids.count - 1] = receipt.exit
-            if let prefix = receipt.prefix { measuredNodes[prefix.position] = prefix.ms }
+        if let receipt, receipt.token == routeID, let ids {
+            for (position, id) in ids.enumerated() { measuredNodes[position] = receipt.hops[id] }
         }
         latencyDeadline = deadline
         if self.routeID != routeID { phase = 0 }
@@ -120,7 +118,7 @@ private final class RouterVPNMacRouteChromeView: NSView {
             for (position, ms) in measuredNodes {
                 guard coordinates.indices.contains(position), let coord = coordinates[position] else { continue }
                 let point = mapView.convert(coord, toPointTo: self)
-                let text = String(format: "%.1f ms via node", ms) as NSString
+                let text = String(format: "%.1f ms via path", ms) as NSString
                 text.draw(at: NSPoint(x: point.x + 9, y: point.y + 4), withAttributes: attrs)
             }
         }

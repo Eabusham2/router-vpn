@@ -61,8 +61,21 @@ function global:Get-RouterVPNProfileDevice {
     return $captured
 }
 
+function global:ConvertFrom-RouterVPNResolverRows([string]$Text) {
+    foreach($line in ($Text -split '\r?\n')){
+        if(-not $line.Trim()){continue}
+        $fields=$line.Trim() -split '\s+'
+        $port=0
+        if($fields.Count -lt 3 -or $fields.Count -gt 5 -or -not [int]::TryParse($fields[2],[ref]$port)){throw 'Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.'}
+        $up=@{protocol=$fields[0];host=$fields[1];port=$port}
+        if($fields.Count -gt 3){$up.server_name=$fields[3]}
+        if($fields.Count -gt 4){$up.path=$fields[4]}
+        $up
+    }
+}
+
 function global:New-RouterVPNProfileDevicePayload {
-    param($Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps)
+    param($Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams)
     Assert-RouterVPNProfileDeviceCapture -Captured $Captured -DisplayedProfileID $DisplayedProfileID
     if(-not $Captured.device_policy_supported){throw 'This node cannot apply common device settings through its native runtime.'}
     if($HomeLANAccess -isnot [bool]){throw 'LAN access must be an explicit Boolean.'}
@@ -89,6 +102,10 @@ function global:New-RouterVPNProfileDevicePayload {
         throw 'Jumbo uses a 9000-byte virtual interface. Choose Fixed 9000 or disable Jumbo; no MTU choice was changed.'
     }
     $body=@{profile_id=$DisplayedProfileID;profile_token=[string]$Captured.profile_token;home_lan_access=$HomeLANAccess;kill_switch_policy=$KillSwitchPolicy;ipv6_mode=$IPv6Mode;mtu_policy=$MTUPolicy;manual_mtu=$manualValue}
+    if($PSBoundParameters.ContainsKey('DNSParallel')){
+        if(-not $Captured.dns_parallel_supported -or $DNSParallel -isnot [bool]){throw 'This node cannot capture a parallel DNS group.'}
+        $body.dns_parallel=$DNSParallel;$body.dns_upstreams=@($DNSUpstreams)
+    }
     if($jumboChanged){$body.jumbo_tun=$JumboTUN}
     $hasCover=$PSBoundParameters.ContainsKey('DAITAEnabled');$hasRate=$PSBoundParameters.ContainsKey('DAITARateKbps')
     if($hasCover-ne$hasRate){throw 'Outgoing Tor cover On/Off and budget must be edited together.'}
@@ -124,11 +141,11 @@ function global:New-RouterVPNProfileDevicePayload {
 }
 
 function global:Save-RouterVPNProfileDevice {
-    param([string]$BaseUrl,$Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps)
+    param([string]$BaseUrl,$Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams)
     $arguments=@{};foreach($key in $PSBoundParameters.Keys){if($key -cne 'BaseUrl'){$arguments[$key]=$PSBoundParameters[$key]}}
     $body=New-RouterVPNProfileDevicePayload @arguments
     if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){throw 'Disconnect Router VPN before saving device settings.'}
-    $saved=Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/profile/device') -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Compress) -TimeoutSec 8
+    $saved=Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/profile/device') -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 5 -Compress) -TimeoutSec 8
     Assert-RouterVPNProfileDeviceCapture -Captured $saved -DisplayedProfileID $DisplayedProfileID
     if(-not $saved.device_policy_supported){throw 'The controller did not confirm native device support.'}
     foreach($key in @('home_lan_access')){
@@ -145,6 +162,15 @@ function global:Save-RouterVPNProfileDevice {
     if($null -ne $originalJumbo){
         $expectedJumbo=if($body.ContainsKey('jumbo_tun')){$body.jumbo_tun}else{$originalJumbo.Value}
         if($null -eq $savedJumbo -or $savedJumbo.Value -ne $expectedJumbo){throw 'The controller did not confirm the captured Jumbo setting.'}
+    }
+    if($body.ContainsKey('dns_upstreams')){
+        $actual=@($saved.dns_upstreams);$wanted=@($body.dns_upstreams)
+        if($saved.dns_parallel -ne $body.dns_parallel -or $actual.Count -ne $wanted.Count){throw 'The controller did not confirm the resolver group.'}
+        for($i=0;$i -lt $wanted.Count;$i++){
+            foreach($field in @('protocol','host','port','server_name','path')){
+                if([string](Get-RouterVPNOrderedValue $actual[$i] $field '') -cne [string](Get-RouterVPNOrderedValue $wanted[$i] $field '')){throw 'The controller returned a different DNS resolver.'}
+            }
+        }
     }
     if($body.ContainsKey('jumbo_tun') -and -not $saved.jumbo_tun_supported){throw 'The controller did not confirm native Jumbo support.'}
     if($null-ne$Captured.PSObject.Properties['daita_enabled']){
@@ -307,13 +333,21 @@ function global:Test-RouterVPNOrderedPrefixMode {
 
 function global:Test-RouterVPNOrderedFinalMode {
     param($Mode)
-    return $Mode -is [string] -and ($Mode -cin @('shadowsocks','hysteria2') -or (Test-RouterVPNOrderedPrefixMode $Mode))
+    return $Mode -is [string] -and ($Mode -cin @('shadowsocks','hysteria2') -or (Test-RouterVPNOrderedXrayMode $Mode) -or (Test-RouterVPNOrderedPrefixMode $Mode))
 }
 
+function global:Test-RouterVPNOrderedXrayMode($Mode){
+    return $Mode -cin @('reality-vision','reality-pq-vision','reality-xhttp')
+}
+function global:Test-RouterVPNOrderedXrayPrefix($Nodes){
+    $rows=@($Nodes)
+    return $rows.Count -ge 1 -and $rows.Count -lt 8 -and @($rows | Where-Object {-not (Test-RouterVPNOrderedPrefixMode $_.mode)}).Count -eq 0
+}
 function global:Get-RouterVPNOrderedFinalModes {
     param($Profile,$Prefixes,[string]$Execution,$ProfileIndex)
     if($null-eq$Profile-or[string](Get-RouterVPNOrderedValue $Profile 'node_kind' '')-cnotin@('','router-vpn')){return @()}
     $choices=@('shadowsocks')
+    if($Execution -ceq 'local' -and (Test-RouterVPNOrderedXrayPrefix $Prefixes) -and (Test-RouterVPNOrderedPairedLiteralOff $Profile)){$choices+=@('reality-vision','reality-pq-vision','reality-xhttp')}
     $retained=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='hysteria2'})
     $packet=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='wg'})
     $packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape $packet) -and (Test-RouterVPNOrderedHysteriaLocalPath $packet $Execution $ProfileIndex)
@@ -338,6 +372,9 @@ function global:Get-RouterVPNOrderedFinalModes {
 function global:Get-RouterVPNOrderedModeTitle {
     param($Mode)
     switch -CaseSensitive ($Mode) {
+        'reality-vision' {return 'REALITY Vision'}
+        'reality-pq-vision' {return 'REALITY PQ Vision'}
+        'reality-xhttp' {return 'REALITY XHTTP'}
         'wg' {return 'WireGuard'}
         'awg2-fast' {return 'AmneziaWG Fast'}
         'awg2-strong' {return 'AmneziaWG Strong'}
@@ -1381,14 +1418,16 @@ function global:Show-RouterVPNProfileSettingsDialog {
 <TextBlock Text="WG / AWG base preference"/><ComboBox Name="Base" Margin="0,3,0,5"><ComboBoxItem Content="Auto" Tag="auto"/><ComboBoxItem Content="WireGuard" Tag="wg"/><ComboBoxItem Content="AmneziaWG" Tag="awg"/></ComboBox><CheckBox Name="Fallback" Content="Allow compatible WG/AWG base fallback" Margin="0,0,0,10"/>
 <TextBlock Text="AUTO / SMART AUTO filters" FontWeight="SemiBold" Margin="0,8,0,2"/><CheckBox Name="RequireEncrypted" Content="Require encrypted AUTO candidates" Margin="0,3"/><CheckBox Name="RequireObfuscation" Content="Require obfuscation for AUTO candidates" Margin="0,3"/><TextBlock Text="These filters default to Off. Enabled filters remove non-matching candidates before AUTO tries them; SMART cannot simplify below the selected requirements." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
 <CheckBox Name="RequirePQ" Content="Require quantum resistance" Margin="0,3"/>
+<TextBlock Text="Per-app split tunneling" Margin="0,6,0,2"/><ComboBox Name="SplitMode"><ComboBoxItem Content="Off" Tag="off"/><ComboBoxItem Content="Keep these apps on VPN for TCP" Tag="include"/><ComboBoxItem Content="Bypass VPN for these apps’ TCP" Tag="exclude"/></ComboBox>
+<Button Name="ChooseSplitApps" Content="Choose executable files…" HorizontalAlignment="Left"/><TextBlock Text="One full executable path per line"/><TextBox Name="SplitApps" AcceptsReturn="True" Height="48" VerticalScrollBarVisibility="Auto"/>
+<TextBlock Name="SplitSupport" TextWrapping="Wrap" Foreground="#A8B6D5"/>
+<TextBlock Text="Start encryption / obfuscation layer" FontWeight="SemiBold"/><ComboBox Name="StartLayer" Margin="0,3,0,4"><ComboBoxItem Content="Off — default" Tag="off"/><ComboBoxItem Content="AES-256-GCM — authenticated" Tag="aes-256-gcm"/><ComboBoxItem Content="AES-256-GCM + XOR whitening" Tag="aes-256-gcm+xor-whitening"/></ComboBox><TextBlock Name="StartLayerTruth" Text="AES uses vetted Shadowsocks 2022 AES-256-GCM. XOR is reversible whitening of already-authenticated ciphertext only; it is never counted as encryption. Unsupported runtime graphs fail closed." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
+</StackPanel>
+<StackPanel Name="DnsSettings">
 <CheckBox Name="ParallelDNS" Content="Query multiple DNS upstreams in parallel" Margin="0,3"/>
 <TextBlock Text="One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query" TextWrapping="Wrap"/>
 <TextBox Name="DnsUpstreams" AcceptsReturn="True" Height="58" VerticalScrollBarVisibility="Auto"/>
 <TextBlock Name="DnsSupport" TextWrapping="Wrap" Foreground="#A8B6D5"/>
-<TextBlock Text="Per-app split tunneling" Margin="0,6,0,2"/><ComboBox Name="SplitMode"><ComboBoxItem Content="Off" Tag="off"/><ComboBoxItem Content="Only these apps use VPN" Tag="include"/><ComboBoxItem Content="These apps bypass VPN" Tag="exclude"/></ComboBox>
-<TextBlock Text="One executable path or name per line"/><TextBox Name="SplitApps" AcceptsReturn="True" Height="48" VerticalScrollBarVisibility="Auto"/>
-<TextBlock Name="SplitSupport" TextWrapping="Wrap" Foreground="#A8B6D5"/>
-<TextBlock Text="Start encryption / obfuscation layer" FontWeight="SemiBold"/><ComboBox Name="StartLayer" Margin="0,3,0,4"><ComboBoxItem Content="Off — default" Tag="off"/><ComboBoxItem Content="AES-256-GCM — authenticated" Tag="aes-256-gcm"/><ComboBoxItem Content="AES-256-GCM + XOR whitening" Tag="aes-256-gcm+xor-whitening"/></ComboBox><TextBlock Name="StartLayerTruth" Text="AES uses vetted Shadowsocks 2022 AES-256-GCM. XOR is reversible whitening of already-authenticated ciphertext only; it is never counted as encryption. Unsupported runtime graphs fail closed." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
 </StackPanel>
 <TextBlock Text="MTU policy"/><ComboBox Name="MTUPolicy" Margin="0,3,0,5"><ComboBoxItem Content="Auto — default" Tag="auto"/><ComboBoxItem Content="Fixed / manual" Tag="manual"/><ComboBoxItem Content="Runtime default" Tag="default"/></ComboBox><TextBox Name="ManualMTU" Margin="0,0,0,5" ToolTip="Fixed MTU 576–9000; ignored for Auto/Runtime default"/><TextBlock Name="Effective" TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
 <CheckBox Name="Jumbo" Content="Jumbo virtual interface (9000)" Margin="0,5"/>
@@ -1424,19 +1463,22 @@ function global:Show-RouterVPNProfileSettingsDialog {
     if($null -ne $current){
         $lan.IsChecked=[bool]$current.home_lan_access;SetTag $kill ([string]$current.kill_switch_policy);SetTag $ipv6 $(if([string]::IsNullOrWhiteSpace([string]$current.ipv6_mode)){'on'}else{[string]$current.ipv6_mode});SetTag $base ([string]$current.base_tunnel);$fallback.IsChecked=[bool]$current.base_fallback;$requireEncrypted.IsChecked=[bool]$current.auto_require_encrypted;$requireObfuscation.IsChecked=[bool]$current.auto_require_obfuscation;SetTag $startLayer $(if([string]::IsNullOrWhiteSpace([string]$current.start_layer)){'off'}else{[string]$current.start_layer});SetTag $mtuPolicy $(if([string]::IsNullOrWhiteSpace([string]$current.mtu_policy)){'auto'}else{[string]$current.mtu_policy});$manual.Text=if([int]$current.manual_mtu-gt0){[string]$current.manual_mtu}else{''};$daita.IsChecked=[bool]$current.daita_enabled;$jumbo.IsChecked=[bool]$current.jumbo_tun;$socks.IsChecked=[bool]$current.socks_enabled;SetTag $startup $(if([string]::IsNullOrWhiteSpace([string]$current.startup_mode)){'smart-auto'}else{[string]$current.startup_mode});$autoConnect.IsChecked=[bool]$current.auto_connect;$effective.Text="Current effective MTU: $(if([int]$current.effective_mtu-gt0){$current.effective_mtu}else{'not measured yet'}) • $(if([string]::IsNullOrWhiteSpace([string]$current.effective_mtu_source)){'Auto will use a valid path/config-specific value'}else{$current.effective_mtu_source})"
         $dialog.FindName('RequirePQ').IsChecked=[bool](Get-RouterVPNOrderedValue $current 'auto_require_pq' $false)
-        $dnsParallel=$dialog.FindName('ParallelDNS');$dnsRows=$dialog.FindName('DnsUpstreams')
-        $dnsOn=[bool](Get-RouterVPNOrderedValue $current 'dns_parallel' $false)
-        $dnsSupported=[bool](Get-RouterVPNOrderedValue $current 'dns_parallel_supported' $false)
-        $dnsParallel.IsChecked=$dnsOn;$dnsParallel.IsEnabled=$dnsSupported -or $dnsOn
-        $dnsRows.IsEnabled=$dnsSupported
-        $dnsRows.Text=(@(foreach($u in @(Get-RouterVPNOrderedValue $current 'dns_upstreams' @())){if($u){(@($u.protocol,$u.host,$u.port,(Get-RouterVPNOrderedValue $u 'server_name' ''),(Get-RouterVPNOrderedValue $u 'path' '')) -join ' ').Trim()}}) -join [Environment]::NewLine)
-        $dialog.FindName('DnsSupport').Text=[string](Get-RouterVPNOrderedValue $current 'dns_parallel_reason' '')
         $splitMode=$dialog.FindName('SplitMode');$appRows=$dialog.FindName('SplitApps')
         $split=[string](Get-RouterVPNOrderedValue $current 'split_tunnel_mode' 'off');if(-not $split){$split='off'}
         $splitSupported=[bool](Get-RouterVPNOrderedValue $current 'split_tunnel_supported' $false)
         SetTag $splitMode $split
         $splitMode.IsEnabled=$splitSupported -or $split -cne 'off'
         $appRows.IsEnabled=$splitSupported
+        $chooseApps=$dialog.FindName('ChooseSplitApps');$chooseApps.IsEnabled=$splitSupported
+        $chooseApps.Add_Click({
+            $picker=New-Object Microsoft.Win32.OpenFileDialog
+            $picker.Filter='Applications (*.exe)|*.exe';$picker.Multiselect=$true
+            if($picker.ShowDialog($dialog)) {
+                $paths=@($appRows.Text -split '\r?\n' | Where-Object {$_})
+                foreach($file in $picker.FileNames) {if($paths -notcontains $file){$paths += $file}}
+                $appRows.Text=$paths -join [Environment]::NewLine
+            }
+        }.GetNewClosure())
         $appRows.Text=(@(Get-RouterVPNOrderedValue $current 'split_tunnel_apps' @()) -join [Environment]::NewLine)
         $dialog.FindName('SplitSupport').Text=[string](Get-RouterVPNOrderedValue $current 'split_tunnel_reason' '')
         if($null -eq $startCaps){$startLayer.IsEnabled=$false;$startLayerTruth.Text='Start Layer capability check failed closed: '+$startCapsError}
@@ -1467,6 +1509,18 @@ function global:Show-RouterVPNProfileSettingsDialog {
             $dialog.FindName('TorCoverNote').Text=[string]$externalDevice.tor_cover_note
         }
     }
+    $dnsSupported=$false
+    $dnsCapture=if($null -ne $current){$current}else{$externalDevice}
+    if($null -ne $dnsCapture){
+        $dnsParallel=$dialog.FindName('ParallelDNS');$dnsRows=$dialog.FindName('DnsUpstreams')
+        $dnsOn=[bool](Get-RouterVPNOrderedValue $dnsCapture 'dns_parallel' $false)
+        $dnsSupported=[bool](Get-RouterVPNOrderedValue $dnsCapture 'dns_parallel_supported' $false)
+        $dnsParallel.IsChecked=$dnsOn;$dnsParallel.IsEnabled=$dnsSupported -or $dnsOn
+        $dnsRows.IsEnabled=$dnsSupported
+        $dnsRows.Text=(@(foreach($u in @(Get-RouterVPNOrderedValue $dnsCapture 'dns_upstreams' @())){if($u){(@($u.protocol,$u.host,$u.port,(Get-RouterVPNOrderedValue $u 'server_name' ''),(Get-RouterVPNOrderedValue $u 'path' '')) -join ' ').Trim()}}) -join [Environment]::NewLine)
+        $dialog.FindName('DnsSupport').Text=[string](Get-RouterVPNOrderedValue $dnsCapture 'dns_parallel_reason' '')
+    }
+    if($null -eq $current -and -not $dnsSupported){$dialog.FindName('DnsSettings').Visibility='Collapsed'}
     $startupCapture=if($null -ne $externalStartup){$externalStartup}else{$externalDevice}
     if($null -ne $startupCapture){
         $startup.Items.Clear()
@@ -1535,6 +1589,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
     if($null -ne $externalDevice -and $externalDevice.device_policy_supported){
         $externalManual=if([string]$mtuPolicy.SelectedItem.Tag -ceq 'manual'){$manual.Text.Trim()}else{0}
         $jumboArguments=@{};if($null -ne $externalDevice.PSObject.Properties['jumbo_tun']){$jumboArguments.JumboTUN=[bool]$jumbo.IsChecked}
+        if($dnsSupported){$jumboArguments.DNSParallel=[bool]$dnsParallel.IsChecked;$jumboArguments.DNSUpstreams=@(ConvertFrom-RouterVPNResolverRows $dnsRows.Text)}
         if([string]$externalDevice.protocol-cin@('tor','tor-bridge')-and$null-ne$externalDevice.PSObject.Properties['daita_enabled']){
             $jumboArguments.DAITAEnabled=[bool]$dialog.FindName('TorCover').IsChecked
             $jumboArguments.DAITARateKbps=$dialog.FindName('TorCoverRate').Text.Trim()
@@ -1555,16 +1610,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
     $body=@{home_lan_access=[bool]$lan.IsChecked;kill_switch_policy=[string]$kill.SelectedItem.Tag;ipv6_mode=[string]$ipv6.SelectedItem.Tag;base_tunnel=[string]$base.SelectedItem.Tag;base_fallback=[bool]$fallback.IsChecked;auto_require_encrypted=[bool]$requireEncrypted.IsChecked;auto_require_obfuscation=[bool]$requireObfuscation.IsChecked;start_layer=[string]$startLayer.SelectedItem.Tag;mtu_policy=[string]$mtuPolicy.SelectedItem.Tag;manual_mtu=$manualValue;daita_enabled=[bool]$daita.IsChecked;jumbo_tun=[bool]$jumbo.IsChecked;socks_enabled=[bool]$socks.IsChecked;startup_mode=[string]$startup.SelectedItem.Tag;auto_connect=[bool]$autoConnect.IsChecked}
     $body.auto_require_pq=[bool]$dialog.FindName('RequirePQ').IsChecked
     $body.dns_parallel=[bool]$dnsParallel.IsChecked
-    $body.dns_upstreams=@(foreach($line in ($dnsRows.Text -split '\r?\n')){
-        if(-not $line.Trim()){continue}
-        $fields=$line.Trim() -split '\s+'
-        $port=0
-        if($fields.Count -lt 3 -or $fields.Count -gt 5 -or -not [int]::TryParse($fields[2],[ref]$port)){throw 'Each DNS resolver needs a protocol, IP and port, plus a TLS name and path if required.'}
-        $up=@{protocol=$fields[0];host=$fields[1];port=$port}
-        if($fields.Count -gt 3){$up.server_name=$fields[3]}
-        if($fields.Count -gt 4){$up.path=$fields[4]}
-        $up
-    })
+    $body.dns_upstreams=@(ConvertFrom-RouterVPNResolverRows $dnsRows.Text)
     $body.split_tunnel_mode=[string]$splitMode.SelectedItem.Tag
     $body.split_tunnel_apps=@($appRows.Text -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_})
     $body.profile_id=$DisplayedProfileID
@@ -1611,10 +1657,11 @@ function Test-RouterVPNOrderedAppendNodes($Nodes,$Profiles,[int]$Maximum=96){
  $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i-lt$rows.Count;$i++){
   $node=$rows[$i]
+  $xray=(Test-RouterVPNOrderedXrayMode $node.mode)-and$i-eq$rows.Count-1-and$i-gt0-and(Test-RouterVPNOrderedXrayPrefix @($rows[0..($i-1)]))-and(Test-RouterVPNOrderedPairedLiteralOff $index[[string]$node.id])
   $keys=if($node-is[Collections.IDictionary]){@($node.Keys)}else{@($node.PSObject.Properties.Name)}
   if($keys.Count-ne2-or[string]$node.id-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or
      -not$seen.Add([string]$node.id)-or
-     [string]$node.mode-cnotin@(Get-RouterVPNOrderedAppendModes $index[[string]$node.id] $i $proxyEntry)){return $false}
+     (-not$xray-and[string]$node.mode-cnotin@(Get-RouterVPNOrderedAppendModes $index[[string]$node.id] $i $proxyEntry))){return $false}
  }
  return $true
 }
@@ -1666,7 +1713,8 @@ function New-RouterVPNOrderedAppendPayload($Draft,$Store){
  if($null-ne$nextKind-and($nextKind-isnot[string]-or$nextKind-cne'external'-or$Draft.next_mode-cne'shadowsocks')){throw 'Choose the original paired or imported next-node source.'}
  if(-not$requested-or$Draft.execution-cne'local'-or
     $Draft.draft_revision-cnotmatch'\A[0-9a-f]{32}\z'-or
-    [string]$Draft.next_mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-or
+    ([string]$Draft.next_mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-and-not((Test-RouterVPNOrderedXrayMode $Draft.next_mode)-and(Test-RouterVPNOrderedXrayPrefix $nodes)))-or
+    ($nodes.Count-gt0-and(Test-RouterVPNOrderedXrayMode $nodes[-1].mode))-or
     [string]$Store.selected_id-cne$id-or-not(Test-RouterVPNOrderedAppendNodes $nodes $Store.profiles 95)){throw 'Recapture the original Local prefix and device selection.'}
  if($remote-and($null-ne$nextKind-or-not(Test-RouterVPNOrderedAppendExecutionNodes $nodes $Store.profiles ([string]$Draft.next_mode)))){throw 'Server and Compare require paired WireGuard, AmneziaWG, Shadowsocks or Hysteria2 nodes and NEXT, with literal addresses and Start Layer Off. A proxy entry also requires matching authenticated private API discovery.'}
  if($null-ne$nextKind-and$nodes[0].mode-cin@('shadowsocks','hysteria2')){throw 'A paired Shadowsocks or Hysteria2 entry requires a paired next node.'}
@@ -1730,9 +1778,9 @@ function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
  }
  $index=Get-RouterVPNOrderedProfileIndex $Store.profiles;$last=$nodes[-1]
  $packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape $nodes)-and(Test-RouterVPNOrderedHysteriaLocalPath $nodes 'local' $index)
- if(($last.mode-cnotin@('shadowsocks','hysteria2')-and-not$packetFinal)-or-not(Test-RouterVPNOrderedPairedOff $index[[string]$last.id])-or
+ if(($last.mode-cnotin@('shadowsocks','hysteria2')-and-not(Test-RouterVPNOrderedXrayMode $last.mode)-and-not$packetFinal)-or-not(Test-RouterVPNOrderedPairedOff $index[[string]$last.id])-or
     -not(Test-RouterVPNOrderedPairedLayer $index[$id] -AllowAuthenticated)){throw 'Keep an eligible actual last paired node and the original device selection.'}
- $purpose=if($packetFinal){'draft-last-packet-final'}elseif($last.mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
+ $purpose=if($packetFinal){'draft-last-packet-final'}elseif(Test-RouterVPNOrderedXrayMode $last.mode){'draft-last-xray-final'}elseif($last.mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
  $device=[string](Get-RouterVPNOrderedValue $Draft.profile_tokens $id)
  if($device-cnotmatch'\A[0-9a-f]{64}\z'-or$device-cne[string](Get-RouterVPNOrderedValue $index[$id] 'profile_token')){throw 'The original device profile changed.'}
  $tokens=[Collections.Hashtable]::new([StringComparer]::Ordinal)
@@ -1750,8 +1798,8 @@ function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
 function Confirm-RouterVPNOrderedCompletion($Body,$Reply,[switch]$Saved){
  $original=@($Body.nodes)
  $packetFinal=Test-RouterVPNOrderedHysteriaPacketFinalShape $original
- if($original.Count-lt2-or($original[-1].mode-cnotin@('shadowsocks','hysteria2')-and-not$packetFinal)){throw 'The completion lost its actual final transport.'}
- $purpose=if($packetFinal){'draft-last-packet-final'}elseif($original[-1].mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
+ if($original.Count-lt2-or($original[-1].mode-cnotin@('shadowsocks','hysteria2')-and-not(Test-RouterVPNOrderedXrayMode $original[-1].mode)-and-not$packetFinal)){throw 'The completion lost its actual final transport.'}
+ $purpose=if($packetFinal){'draft-last-packet-final'}elseif(Test-RouterVPNOrderedXrayMode $original[-1].mode){'draft-last-xray-final'}elseif($original[-1].mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
  if($Body.purpose-cne$purpose){throw 'The completion request changed its final purpose.'}
  $fields=@('schema','purpose','compiled','draft_revision','device_id','device_revision','final_id','nodes','source_sha256','device_source_sha256','device_mtu_revision','completion_sha256','active_path_changed')
  if($Saved){$fields+=@('profile_id','profile_name')}

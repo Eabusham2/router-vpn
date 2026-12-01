@@ -154,7 +154,7 @@ func (f *routerVPNExternalFiles) publish(name string, value any) error {
 		return routerVPNExternalFailure
 	}
 	limit := 64 << 10
-	if result, ok := value.(routerVPNNodeChainMeasurementResult); ok && name == "node-chain-measure-result.json" && result.Schema == 1 {
+	if result, ok := value.(routerVPNNodeChainMeasurementResult); ok && name == "node-chain-measure-result.json" && (result.Schema == 1 || result.Schema == 3) {
 		limit = hopmeasure.OrderedThroughputMailboxLimit(len(result.Status.Results))
 	}
 	raw, err := json.Marshal(value)

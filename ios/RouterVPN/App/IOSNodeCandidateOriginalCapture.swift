@@ -101,6 +101,7 @@ struct IOSNodeCandidatePrefix: Decodable, Equatable {
         let pairedIDs = proofs.map(\.node_id).filter { !$0.isEmpty }
         let proxyEntry = IOSNodeCandidateAppendSource.proxyEntryMode(proofs[0].mode)
         guard Set(pairedIDs).count == pairedIDs.count, !proofs[0].node_id.isEmpty,
+              !IOSMultihopNodeSelection.xrayFinalModes.contains(candidate_mode ?? "") || IOSMultihopNodeSelection.xrayPrefix(proofs.map(\.mode)) && pairedIDs.count == proofs.count,
               proxyEntry ? kind == "router-vpn" && pairedIDs.count == proofs.count : IOSMultihopNodeSelection.supportsNativePrefix(proofs[0].mode) else { return false }
         return proofs.enumerated().allSatisfy { index, row in
             row.position == index && !row.profile_id.isEmpty &&
