@@ -53,6 +53,21 @@ type desktopNodeCandidatePrefixFailure struct {
 	worker *hopmeasure.CandidateFailureObservation
 }
 
+func desktopNodeCandidatePrefixWorkerFailure(worker *hopmeasure.CandidateFailureObservation) error {
+	if worker == nil {
+		return nil
+	}
+	if worker.CompletedSamples < 0 || worker.CompletedSamples > hopmeasure.LatencyBenchmarkSamples || worker.Control != nil {
+		return errors.New("candidate worker failure observation is invalid")
+	}
+	switch worker.Stage {
+	case "initial-boundary", "response-open", "sample-phase", "sample-response", "sample-boundary", "response-retirement", "final-boundary", "final-source", "request":
+		return &desktopNodeCandidatePrefixFailure{errors.New("The native candidate worker could not certify all fifty responses."), worker}
+	default:
+		return errors.New("candidate worker failure stage is invalid")
+	}
+}
+
 // Only the dedicated execution command returns the enriched raw status. Its
 // original request echo remains the existing Local prefix request plus the two
 // separately retained discovery fields.
@@ -325,6 +340,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 		return &result, nil
 	}
 	var cancelInfo os.FileInfo
+	var retiredResult *desktopNodeCandidatePrefixResult
 	retirement := &desktopNodeCandidatePrefixRetirement{launch: launch, request: request.Request}
 	retireFiles := func(call context.Context, stopped bool) error {
 		var requestErr error
@@ -338,6 +354,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 			return cleanup(call)
 		}
 		if result, err := read(call); err == nil && result != nil {
+			retiredResult = result
 			return retireFiles(call, false)
 		}
 		if stopped, _ := readDesktopNodeStoppedContext(call, launch); stopped {
@@ -366,6 +383,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 		defer poll.Stop()
 		for {
 			if result, err := read(call); err == nil && result != nil {
+				retiredResult = result
 				return retireFiles(call, false)
 			}
 			if stopped, _ := readDesktopNodeStoppedContext(call, launch); stopped {
@@ -398,6 +416,13 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 		if err := finishDesktopNodeCandidatePrefixRetirement(joined, retirement); err != nil {
 			return empty, &desktopNodeCandidatePrefixPendingError{retirement, errors.Join(cause, err)}
 		}
+		// A deadline cannot admit a result, but joined retirement may have
+		// read the original worker's fixed failure observation.
+		if retiredResult != nil {
+			if workerFailure := desktopNodeCandidatePrefixWorkerFailure(retiredResult.WorkerFailure); workerFailure != nil {
+				return empty, errors.Join(cause, workerFailure)
+			}
+		}
 		return empty, cause
 	}
 	if err := pulse(ctx); err != nil {
@@ -427,16 +452,8 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 			if err := finishDesktopNodeCandidatePrefixRetirement(ctx, retirement); err != nil {
 				return empty, &desktopNodeCandidatePrefixPendingError{retirement, err}
 			}
-			if worker := result.WorkerFailure; worker != nil {
-				if worker.CompletedSamples < 0 || worker.CompletedSamples > hopmeasure.LatencyBenchmarkSamples || worker.Control != nil {
-					return empty, errors.New("candidate worker failure observation is invalid")
-				}
-				switch worker.Stage {
-				case "initial-boundary", "response-open", "sample-phase", "sample-response", "sample-boundary", "response-retirement", "final-boundary", "final-source", "request":
-					return empty, &desktopNodeCandidatePrefixFailure{errors.New("The native candidate worker could not certify all fifty responses."), worker}
-				default:
-					return empty, errors.New("candidate worker failure stage is invalid")
-				}
+			if workerFailure := desktopNodeCandidatePrefixWorkerFailure(result.WorkerFailure); workerFailure != nil {
+				return empty, workerFailure
 			}
 			if result.CompletedAt > request.Deadline || result.Status.Failure != "" {
 				failure := errors.New("candidate timing failed, changed, or expired")

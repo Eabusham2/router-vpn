@@ -103,6 +103,12 @@ func linuxNetworkFraming(data []byte, messages []syscall.NetlinkMessage) error {
 	return nil
 }
 
+type linuxDumpBuffer [256 << 10]byte
+
+// Each dump has exclusive use of its receive buffer. Validated datagrams are
+// copied into the caller's result before this buffer returns to the pool.
+var linuxDumpBuffers = sync.Pool{New: func() any { return new(linuxDumpBuffer) }}
+
 func linuxReceiveDump(ctx context.Context, file *os.File, port uint32) (result []byte, failure error) {
 	if ctx == nil || file == nil || port == 0 {
 		return nil, errors.New("Linux network dump has no original bounded socket")
@@ -123,7 +129,11 @@ func linuxReceiveDump(ctx context.Context, file *os.File, port uint32) (result [
 	if err != nil {
 		return nil, err
 	}
-	buffer := make([]byte, 256<<10)
+	buffer := linuxDumpBuffers.Get().(*linuxDumpBuffer)
+	defer func() {
+		clear(buffer[:])
+		linuxDumpBuffers.Put(buffer)
+	}()
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -132,7 +142,7 @@ func linuxReceiveDump(ctx context.Context, file *os.File, port uint32) (result [
 		var sender syscall.Sockaddr
 		var received error
 		err = raw.Read(func(fd uintptr) bool {
-			size, _, flags, sender, received = syscall.Recvmsg(int(fd), buffer, nil, syscall.MSG_DONTWAIT)
+			size, _, flags, sender, received = syscall.Recvmsg(int(fd), buffer[:], nil, syscall.MSG_DONTWAIT)
 			return received != syscall.EAGAIN && received != syscall.EWOULDBLOCK && received != syscall.EINTR
 		})
 		if err == nil {
