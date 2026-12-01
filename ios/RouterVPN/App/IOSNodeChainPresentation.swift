@@ -96,13 +96,15 @@ enum IOSNodeChainPresentation {
         let streams = IOSMultihopNodeSelection.localStreamLayout(nodes, execution: selected.multihopExecution, profiles: catalog)
         let pairedStreams = streams?.paired ?? []
         let packetRoute = IOSMultihopNodeSelection.supportsLocalPacketRoute(nodes, execution: selected.multihopExecution)
+        let xrayRoute = selected.multihopExecution == "local" && IOSMultihopNodeSelection.xrayFinal(nodes.map(\.mode)) &&
+            [nil, "", "off"].contains(selected.startLayer) && IOSImportedShadowsocksSource.literal(selected.endpoint)
         var points: [IOSNodePathPoint] = []
         for (position, node) in nodes.enumerated() {
             let matches = catalog.filter { $0.id == node.id }
             guard matches.count == 1, let profile = matches.first,
                   (profile.normalizedNodeKind == "router-vpn" && profile.external == nil && (!publicExit || position == 0) &&
                    (!packetRoute || [nil, "", "off"].contains(profile.startLayer)) &&
-                   (pairedHysteria || pairedProxy || (position == nodes.count - 1 ? packetRoute || node.mode == "shadowsocks" || node.mode == "hysteria2" &&
+                   (pairedHysteria || pairedProxy || (position == nodes.count - 1 ? packetRoute || xrayRoute || node.mode == "shadowsocks" || node.mode == "hysteria2" &&
                     ["", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(profile.startLayer ?? "") &&
                     points.allSatisfy({ $0.kind == "router-vpn" && IOSMultihopNodeSelection.supportsNativePrefix($0.mode ?? "") }) : IOSMultihopNodeSelection.supportsNativePrefix(node.mode) || pairedStreams.contains(position))) ||
                    (publicExit ? position > 0 && IOSImportedShadowsocksSource.eligibleLiteral(profile) : independentImports ? IOSMultihopNodeSelection.supportsLocalImportedNode(node.mode, position: position, count: nodes.count, importedEntry: importedEntry) && IOSImportedShadowsocksSource.eligibleIndependent(profile, position: position, hostnamePosition: streams?.hostname) : IOSMultihopNodeSelection.supportsImportedMiddle(node.mode, position: position, count: nodes.count)) && (node.mode == "shadowsocks" && IOSImportedShadowsocksSource.eligible(profile) || node.mode == "socks5" && IOSImportedSOCKSSource.eligible(profile) || node.mode == profile.external?.protocolName && (IOSImportedCONNECTSource.eligible(profile) || IOSImportedOpenVPNSource.eligible(profile)))) else { return nil }
@@ -208,6 +210,10 @@ enum IOSNodeChainPresentation {
                 guard launch.identity_sources?[position].isEmpty == (profile.normalizedNodeKind == "external") else { return nil }
             }
             profiles.append(profile); nodes.append(.init(id: profile.id, mode: mode))
+        }
+        if IOSMultihopNodeSelection.xrayFinalModes.contains(nodes.last?.mode ?? "") {
+            guard launch.schema == 1, let identities = launch.identity_sources, identities.count == nodes.count,
+                  identities.allSatisfy({ !$0.isEmpty }), IOSMultihopNodeSelection.xrayFinal(nodes.map(\.mode)) else { return nil }
         }
         if nodes.first.map({ IOSNodeCandidateAppendSource.proxyEntryMode($0.mode) }) == true, profiles.first?.normalizedNodeKind == "router-vpn" {
             guard launch.schema == 1, let identities = launch.identity_sources, identities.count == nodes.count, identities.allSatisfy({ !$0.isEmpty }),

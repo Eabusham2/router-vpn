@@ -79,7 +79,8 @@ import Foundation
         let ordered = capture.identity.selectedMeasurementSource.flatMap { $0.externalFinal ? $0 : nil }
         let local = capture.identity.localPublicResponseSource
         let orderedPath = IOSNodeChainPresentation.active(capture.identity)
-        let requested = try ordered?.requested ?? (orderedPath != nil ? "local" : IOSExternalNodeStatistics.requestedExecution(node: capture.nodeID, bundle: capture.identity.bundleData))
+        let privateSource = capture.identity.privateResponseSource
+        let requested = try privateSource?.requested ?? ordered?.requested ?? (orderedPath != nil ? "local" : IOSExternalNodeStatistics.requestedExecution(node: capture.nodeID, bundle: capture.identity.bundleData))
         running = true; progress = "Measuring three live responses through each proved prefix…"
         defer { running = false; transaction = nil; worker = nil }
         let task = Task { @MainActor [self] in
@@ -111,16 +112,20 @@ import Foundation
                               execution.nodes == ordered.ids.count, ["local", "server"].contains(execution.selected),
                               requested == "auto" || requested == execution.selected else { throw CancellationError() }
                         path = nil
-                    } else if orderedPath != nil {
-                        guard initial.node_id == nil, initial.execution == nil,
-                              initial.local_public_final == nil,
-                              initial.ordered_execution == nil || captured.identity.selectedMeasurementSource != nil else { throw CancellationError() }
-                        if let original = captured.identity.selectedMeasurementSource, let selected = initial.ordered_execution {
-                            guard selected.source_sha256 == original.source, selected.config_sha256 == original.config,
-                                  selected.nodes == original.ids.count, selected.requested == original.requested,
-                                  ["local", "server"].contains(selected.selected),
-                                  selected.requested == "auto" || selected.requested == selected.selected else { throw CancellationError() }
-                        } else if captured.identity.selectedMeasurementSource != nil { throw CancellationError() }
+                    } else if let orderedPath {
+                        guard initial.node_id == nil, initial.execution == nil, initial.local_public_final == nil else { throw CancellationError() }
+                        if let privateSource {
+                            guard let bound = initial.private_response ?? initial.ordered_execution,
+                                  bound.source_sha256 == privateSource.source, bound.config_sha256 == privateSource.config,
+                                  bound.requested == requested, ["local", "server"].contains(bound.selected),
+                                  requested == "auto" || requested == bound.selected,
+                                  requested == "local" ? bound.nodes == nil : bound.nodes == orderedPath.count else { throw CancellationError() }
+                        } else {
+                            // Local SOCKS/CONNECT retain a distinct native owner and raw typed launch source.
+                            guard captured.identity.nodeChainSource != nil, initial.private_response == nil, initial.ordered_execution == nil,
+                                  orderedPath.contains(where: { $0.kind == "external" && ["socks5", "http-connect", "https-connect"].contains($0.mode ?? "") })
+                            else { throw CancellationError() }
+                        }
                         path = nil
                     } else {
                         guard initial.node_id == captured.nodeID else { throw CancellationError() }
@@ -155,7 +160,8 @@ import Foundation
                           let response = result.response, response.valid(kind: result.kind) else { throw CancellationError() }
                     var measuredHops: [String: Double] = [:]
                     if let orderedPath {
-                        guard final.ordered_execution == initial.ordered_execution, final.local_public_final == initial.local_public_final,
+                        guard final.ordered_execution == initial.ordered_execution, final.private_response == initial.private_response,
+                              final.local_public_final == initial.local_public_final,
                               final.node_id == nil, final.execution == nil, status.results.count == orderedPath.count else { throw CancellationError() }
                         for (position, row) in status.results.enumerated() {
                             let point = orderedPath[position]

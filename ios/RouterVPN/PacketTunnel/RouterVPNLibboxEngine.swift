@@ -2286,7 +2286,7 @@ final class RouterVPNLibboxEngine {
             return Self.retiredMeasurements.start(probe, request: request, session: session, requiresLiveOwner: ordered,
                 maximumBytes: max(16384, Int(nodeChainExecution?.capture.plan.extendedOriginalStatusLimit() ?? nodeChain?.extendedLocalStatusLimit() ?? 0)))
         }
-        if operation == "hop-measure-response-start", nodeCandidatePrefix == nil,
+        if operation == "hop-measure-response-start", nodeCandidatePrefix == nil, nodeCandidate == nil,
            nodeChainExecution != nil || nodeChainDelivery != nil && nodeChain != nil || nodeChainSOCKS != nil || nodeChainCONNECT != nil {
             guard !starting, hopMeasurementExitID == nil, !platform.mtu.hasOwner || platform.mtu.measurementReady else { return nil }
             return Self.retiredMeasurements.start(probe, request: request, session: session, liveResponse: true, requiresLiveOwner: true,
@@ -2315,20 +2315,26 @@ final class RouterVPNLibboxEngine {
               status["ack_id"] as? String == request, let mtuSession = status["session_id"] as? String,
               UUID(uuidString: mtuSession) != nil else { return nil }
         var information: [String: Any] = ["request_id": request, "session_id": settingsEpoch, "mtu_session_id": mtuSession]
-        if let executionHost, executionHost.capture.isExternalFinal || executionHost.capture.plan.extendedOriginalStatusLimit() > 0 {
+        if let executionHost {
             let capture = executionHost.capture
             guard let original = try? JSONSerialization.jsonObject(with: Data(capture.ordinaryLaunchInput.utf8)) as? [String: Any],
                   let config = original["config_sha256"] as? String, original["source_sha256"] as? String == capture.sourceSHA256 else { return nil }
             do {
                 try executionHost.observe {
                     guard capture.healthy() else { throw CancellationError() }
-                    information["ordered_execution"] = ["source_sha256": capture.sourceSHA256, "config_sha256": config,
+                    let key = capture.isExternalFinal || capture.plan.extendedOriginalStatusLimit() > 0 ? "ordered_execution" : "private_response"
+                    information[key] = ["source_sha256": capture.sourceSHA256, "config_sha256": config,
                         "requested": capture.requested, "selected": try capture.execution(), "nodes": capture.members.count] as [String: Any]
                 }
             } catch { return nil }
-        } else if executionHost == nil, let localPlan, localPlan.hasExternalFinal() {
-            guard localDelivery != nil, prefix == nil, localPlan.healthy() else { return nil }
-            information["local_public_final"] = ["source_sha256": localPlan.sourceSHA256(), "config_sha256": localPlan.configSHA256()]
+        } else if let localPlan, localDelivery != nil, prefix == nil {
+            guard localPlan.healthy() else { return nil }
+            if localPlan.hasExternalFinal() {
+                information["local_public_final"] = ["source_sha256": localPlan.sourceSHA256(), "config_sha256": localPlan.configSHA256()]
+            } else {
+                information["private_response"] = ["source_sha256": localPlan.sourceSHA256(), "config_sha256": localPlan.configSHA256(),
+                                                   "requested": "local", "selected": "local"]
+            }
         }
         if let exitID {
             guard (external != nil) != (tor != nil), !config.isEmpty,

@@ -20,12 +20,13 @@ struct IOSHopMeasurementBinding: Decodable {
     let execution: IOSHopExecutionReceipt?
     struct OrderedExecution: Decodable, Equatable {
         let source_sha256: String, config_sha256: String, requested: String, selected: String
-        let nodes: Int
+        let nodes: Int?
     }
     struct LocalPublicFinal: Decodable, Equatable {
         let source_sha256: String, config_sha256: String
     }
     let ordered_execution: OrderedExecution?
+    let private_response: OrderedExecution?
     let local_public_final: LocalPublicFinal?
 
     static func decode(_ data: Data, request: String, mtuSession: String) throws -> Self {

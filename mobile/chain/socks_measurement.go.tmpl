@@ -16,7 +16,7 @@ func RouterNodeChainSOCKSNewHopMeasurement(plan *RouterNodeChainSOCKS, server *C
 	return plan.newHopMeasurementContext(ctx, server)
 }
 func (m *RouterNodeChainSOCKS) newHopMeasurementContext(ctx context.Context, server *CommandServer) (*RouterHopMeasurement, error) {
-	if m == nil || ctx == nil || server == nil {
+	if m == nil || m.self != m || ctx == nil || server == nil {
 		return nil, errRouterNodeChainSOCKS()
 	}
 	if err := adapter.RouterVPNLockContext(ctx, &m.mu); err != nil {

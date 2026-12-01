@@ -24,6 +24,10 @@ struct IOSSessionIdentity: Equatable, Sendable {
     struct LocalPublicResponseSource: Equatable, Sendable {
         let source: String, config: String, ids: [String]
     }
+    struct PrivateResponseSource: Equatable, Sendable {
+        let source: String, config: String, requested: String
+    }
+    let privateResponseSource: PrivateResponseSource?
     let localPublicResponseSource: LocalPublicResponseSource?
     let selectedMeasurementSource: SelectedMeasurementSource?
     let hopMeasurementRows: Int
@@ -39,10 +43,10 @@ struct IOSSessionIdentity: Equatable, Sendable {
         }
         guard nodeChainSource == nil || nodeChainExecutionSource == nil else { throw Self.invalid() }
         var capturedRows = 8, selectedSource: SelectedMeasurementSource?
-        var localResponse: LocalPublicResponseSource?
+        var localResponse: LocalPublicResponseSource?, privateResponse: PrivateResponseSource?
         if let nodeChainExecutionSource {
             guard engine == "multihop-libbox", ["shadowsocks", "hysteria2"].contains(rawProfile), entryBundleData == nil, entryMode == nil,
-                  Self.executionSource(nodeChainExecutionSource, rawProfile: rawProfile, capturedRows: &capturedRows, selectedSource: &selectedSource) else { throw Self.invalid() }
+                  Self.executionSource(nodeChainExecutionSource, rawProfile: rawProfile, capturedRows: &capturedRows, selectedSource: &selectedSource, privateResponse: &privateResponse) else { throw Self.invalid() }
         } else if let nodeChainSource {
             guard engine == "multihop-libbox", entryBundleData == nil, entryMode == nil,
                   !nodeChainSource.isEmpty, nodeChainSource.count <= 40 * 1024 * 1024,
@@ -64,6 +68,11 @@ struct IOSSessionIdentity: Equatable, Sendable {
                       let ids = Self.externalFinalIDs(nodes) else { throw Self.invalid() }
                 localResponse = LocalPublicResponseSource(source: digest, config: config, ids: ids)
                 capturedRows = nodes.count
+            } else if source["kind"] as? String == "routervpn-node-chain-launch-input",
+                      let digest = source["source_sha256"] as? String, let config = source["config_sha256"] as? String,
+                      source["original_config_sha256"] as? String == config,
+                      [digest, config].allSatisfy({ $0.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil }) {
+                privateResponse = PrivateResponseSource(source: digest, config: config, requested: "local")
             }
         } else if engine == "multihop-libbox" || engine == "external-libbox" && entryBundleData != nil {
             guard let entryBundleData, !entryBundleData.isEmpty,
@@ -80,6 +89,7 @@ struct IOSSessionIdentity: Equatable, Sendable {
                   UUID(uuidString: providerSession) != nil,
                   UUID(uuidString: runtimeEpoch) != nil else { throw Self.invalid() }
         }
+        self.privateResponseSource = privateResponse
         self.localPublicResponseSource = localResponse
         self.selectedMeasurementSource = selectedSource
         self.hopMeasurementRows = capturedRows
@@ -152,7 +162,7 @@ struct IOSSessionIdentity: Equatable, Sendable {
     /// This is a private equality identity, not a native proof. The complete
     /// ordinary source is recompiled before startup; typed restore authority
     /// stays in PacketTunnel and is never reconstructed from these bytes.
-    private static func executionSource(_ data: Data, rawProfile: String, capturedRows: inout Int, selectedSource: inout SelectedMeasurementSource?) -> Bool {
+    private static func executionSource(_ data: Data, rawProfile: String, capturedRows: inout Int, selectedSource: inout SelectedMeasurementSource?, privateResponse: inout PrivateResponseSource?) -> Bool {
         guard !data.isEmpty, data.count <= 40 * 1024 * 1024,
               let launch = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(launch.keys) == Set(["kind", "schema", "source", "source_sha256", "config_sha256"]),
@@ -297,7 +307,9 @@ struct IOSSessionIdentity: Equatable, Sendable {
                 }
             }
         }
-        return schema != 6 || hasImportedInterior
+        guard schema != 6 || hasImportedInterior, let requested = source["execution"] as? String else { return false }
+        privateResponse = PrivateResponseSource(source: digest, config: config, requested: requested)
+        return true
     }
 
     private static func externalFinalIDs(_ nodes: [String]) -> [String]? {

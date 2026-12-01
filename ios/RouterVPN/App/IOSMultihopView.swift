@@ -321,9 +321,9 @@ struct IOSMultihopView: View {
 
     private var totalResponse: String {
         guard model.connected, !model.iosCandidateTesting else { return "Connect to measure" }
-        let external = IOSExternalLiveTelemetry.supported(model)
-        let value = external ? externalLive.currentMilliseconds(model: model) : telemetry.currentMilliseconds(model: model)
-        return value.map { String(format: "%.1f ms • %@", $0, external ? "public HTTPS" : "final node HTTP") } ?? "Awaiting a current response"
+        let value = IOSExternalLiveTelemetry.supported(model) ? externalLive.currentMilliseconds(model: model) : telemetry.currentMilliseconds(model: model)
+        let publicExit = model.iosVisibleMapPath?.last?.kind == "external" || model.unifiedSelectedProfile?.normalizedNodeKind == "external"
+        return value.map { String(format: "%.1f ms • %@", $0, publicExit ? "public HTTPS" : "final node HTTP") } ?? "Awaiting a current response"
     }
     private var nodes: [RouterProfile] {
         model.allNodeProfiles.filter { $0.normalizedNodeKind == "router-vpn" ||

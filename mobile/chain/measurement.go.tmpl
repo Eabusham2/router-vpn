@@ -19,7 +19,7 @@ func RouterNodeChainNewHopMeasurement(plan *RouterNodeChain, server *CommandServ
 }
 
 func (m *RouterNodeChain) newHopMeasurementContext(ctx context.Context, server *CommandServer) (*RouterHopMeasurement, error) {
-	if m == nil || server == nil || m.chain == nil {
+	if m == nil || m.self != m || server == nil || m.chain == nil {
 		return nil, errors.New("ordered measurement has no original native owner")
 	}
 	if err := adapter.RouterVPNLockContext(ctx, &m.mu); err != nil {

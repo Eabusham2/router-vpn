@@ -906,7 +906,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         java.util.List<AndroidNodeStore.ChainSource> orderedResponseNodes(){
             synchronized(service.lock){
                 requireCurrent();
-                if(chain==null||chain.candidatePrefix!=null||
+                if(chain==null||chain.source.measurementOnly()||chain.candidatePrefix!=null||
                         !nodeChainReady(chain)||!AndroidHomeStateStore.ownsNodeChain(service,chain.home))
                     throw new IllegalStateException("No captured complete ordered path.");
                 return chain.source.members;
@@ -1001,7 +1001,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     static boolean hasOrderedResponse(){
         LayeredVpnService service=currentService.get();
         AndroidNodeChainSession chain=service==null?null:service.nodeChainSession;
-        return chain!=null&&chain.candidatePrefix==null&&service.hopMeasurement!=null;
+        return chain!=null&&!chain.source.measurementOnly()&&chain.candidatePrefix==null&&service.hopMeasurement!=null;
     }
     static HopMeasurementOwner captureHopMeasurement(String request)throws Exception{
         LayeredVpnService service=currentService.get();if(service==null||request==null||!request.matches("[0-9a-f]{32}"))throw new IllegalStateException("No captured path measurement session.");
