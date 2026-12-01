@@ -261,7 +261,14 @@ func (p *nodeEgressProjection) node(tag, payload string) error {
 	}
 	// The qualified native Xray compiler checks the full nested protocol, not
 	// just the outer type label or an arbitrary recursively found address.
-	if p.desktop != nil && value["type"] == "naive" && value["domain_resolver"] != nil {
+	if value["routervpn_enrolled_peer"] != nil {
+		if predecessorText(value, "detour") == "" {
+			return nodePhysicalEgressError
+		}
+		if err := p.resolve(value); err != nil {
+			return err
+		}
+	} else if p.desktop != nil && value["type"] == "naive" && value["domain_resolver"] != nil {
 		// Naive retains an explicit native resolver even for a literal server.
 		// The desktop wrapper must preserve that compiled bootstrap dependency;
 		// the legacy fixed-tuple projection keeps its existing behavior.

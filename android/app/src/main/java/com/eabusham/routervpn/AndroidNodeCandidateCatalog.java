@@ -240,7 +240,7 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                     Libbox.routerNodeChainConnectedPacketSuccessorCandidateMode(originalPlan,prefix);
             if(!responseMode.equals(expected))throw new IllegalStateException("The original candidate measurement purpose changed.");
         }
-        boolean companionInventory="hysteria2".equals(responseMode)&&(appendSource==null||source.appendExecutionDraft()) || connectedProxyAWGFinal();
+        boolean companionInventory=appendSource!=null && appendSource.plan.requiresCandidateGraphIdentity() || "hysteria2".equals(responseMode)&&(appendSource==null||source.appendExecutionDraft()) || connectedProxyAWGFinal();
         boolean publicResponse="routed-public-candidate-response".equals(metric);
         if(publicResponse && appendSource==null && (!java.util.List.of("local","server","auto").contains(source.execution) || !source.members.get(source.members.size()-1).imported))throw new IllegalStateException("A public exit response requires the original imported exit.");
         if(!publicResponse&&!"routed-candidate-response".equals(metric)&&!"routed-tcp-connect".equals(metric))throw new IllegalStateException("This prefix has no supported candidate measurement; no score is available.");
@@ -270,19 +270,19 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                 if(rawLayer!=null&&!(rawLayer instanceof String))throw new IllegalStateException("Candidate Start Layer must be an exact string");
                 String layer=rawLayer==null?"off":(String)rawLayer;
                 if(!java.util.Arrays.asList("","off","aes-256-gcm","aes-256-gcm+xor-whitening").contains(layer)
-                        ||candidate.imported&&!layer.isEmpty()&&!"off".equals(layer))throw new IllegalStateException("Candidate Start Layer has no captured TCP owner");
+                        ||appendSource==null&&candidate.imported&&!layer.isEmpty()&&!"off".equals(layer))throw new IllegalStateException("Candidate Start Layer has no captured TCP owner");
                 if(publicResponse) {
                     if(!candidate.imported)throw new IllegalStateException(appendSource!=null?"Choose a saved imported Shadowsocks 2022 node.":"Choose a saved literal imported Shadowsocks 2022 node.");
-                    if(appendSource!=null)AndroidNodeCandidateAppendSource.requireImportedShadowsocks(candidate);
+                    if(appendSource!=null)AndroidNodeCandidateAppendSource.requireCandidate(candidate,"external",source.appendMode);
                     else AndroidNodeChainCapture.requireLiteralImportedSS(candidate);
                 }
                 if(companionInventory) {
-                    if(candidate.imported||!List.of("","off").contains(layer))throw new IllegalStateException("This final candidate requires a paired source with Start Layer Off.");
-                    if ("hysteria2".equals(responseMode)) AndroidNumericAddress.parse(profile.getString("endpoint"));
+                    if(candidate.imported||appendSource==null&&!List.of("","off").contains(layer))throw new IllegalStateException("This final candidate requires a paired source with Start Layer Off.");
+                    if (appendSource==null && "hysteria2".equals(responseMode)) AndroidNumericAddress.parse(profile.getString("endpoint"));
                     identitySource=AndroidNodeChainCapture.identityInput(candidate);
                     if(identitySource.isEmpty())throw new IllegalStateException("The candidate lost its original paired WireGuard identity.");
                 }
-                input=AndroidNodeChainCapture.memberInput(candidate,measuredMode(candidate),profile);
+                input=AndroidNodeChainCapture.memberInput(candidate,measuredMode(candidate),profile,appendSource!=null&&candidate.imported);
                 boolean supported;
                 if(appendSource!=null)supported=appendSource.fits(input);
                 else if(!responseMode.isEmpty()&&selectedPacketOwner!=null)

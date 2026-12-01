@@ -90,9 +90,13 @@ final class AndroidNodeStore {
             if(importedGeneration!=AndroidStandardExitStore.publicationGeneration())throw new IllegalStateException("The imported node changed during capture.");
         }
         static void requireImported(AndroidStandardExitStore.Entry entry) throws Exception {
-            if(entry==null||!java.util.Arrays.asList("shadowsocks","socks5","http-connect","https-connect","openvpn").contains(AndroidExternalPolicy.protocol(entry.protocol))
-                    ||entry.startLayer!=null||entry.policy!=null&&!"off".equals(entry.policy.optString("start_layer","off")))throw new IllegalStateException("This ordered custom position requires an original Shadowsocks 2022, SOCKS5, HTTP/HTTPS CONNECT or OpenVPN node with Start Layer Off.");
+            if (entry == null || !AndroidExternalPolicy.supports(entry.protocol))
+                throw new IllegalStateException("The imported node lost its original transport.");
             AndroidStandardExitStore.validate(entry);
+            if (AndroidNodeChainCapture.registeredInputRequired(entry)) {
+                AndroidNodeChainCapture.importedInput(entry);
+                return;
+            }
             if("openvpn".equals(entry.protocol)) {
                 AndroidExternalPolicy.Captured original=AndroidExternalPolicy.captureImportedEntry(entry);
                 String member=io.nekohasekai.libbox.Libbox.routerNodeChainImportedOpenVPNMemberInput(original.source,original.capture);
@@ -538,8 +542,8 @@ final class AndroidNodeStore {
             if (source == null || !proofs.add(source.identityKey())) throw new IllegalStateException("An ordered member is missing or shares another node's paired identity.");
             String mode = reference.getString("mode");
             if(source.imported) {
-                boolean variablePrefix="shadowsocks".equals(mode)||"socks5".equals(mode)||"http-connect".equals(mode)||"https-connect".equals(mode)||"openvpn".equals(mode);
-                if(selected.length()<3||!variablePrefix&&selected.length()!=3||!mode.equals(AndroidExternalPolicy.protocol(source.external().protocol)))throw new IllegalStateException("A custom ordered node requires its supported penultimate position before the paired final node.");
+                if (!mode.equals(AndroidExternalPolicy.protocol(source.external().protocol)))
+                    throw new IllegalStateException("The saved node changed its original transport.");
                 ChainSource.requireImported(source.external());
             } else {
                 source.requirePairedIdentity();
@@ -758,62 +762,17 @@ final class AndroidNodeStore {
         if (selected.length() < 2 || selected.length() > PHYSICAL_TRAVERSAL_DEPTH) {
             throw new IllegalStateException("This ordered path exceeds the available traversal depth for the selected execution.");
         }
-        List<String> selectedModes=new ArrayList<>();
-        for(int i=0;i<selected.length();i++)selectedModes.add(selected.getJSONObject(i).optString("mode"));
-        boolean pairedHysteria=AndroidNodeChainCapture.pairedHysteriaLocalModes(selectedModes,profile.getString("multihop_execution"))
-                ||AndroidNodeChainCapture.pairedProxyEntryLocalModes(selectedModes,profile.getString("multihop_execution"));
-        int firstStream=0;
-        if(selected.length()>8&&!pairedHysteria){
-            while(firstStream<selected.length()-1 && !"shadowsocks".equals(selected.getJSONObject(firstStream).optString("mode")))firstStream++;
-            if(firstStream==0 || !"local".equals(profile.getString("multihop_execution")) && (firstStream!=1 || !List.of("wg","awg2-fast","awg2-strong").contains(selected.getJSONObject(0).optString("mode"))))
-                throw new IllegalStateException("The longer mixed packet and stream route requires Local execution.");
-        }
         Set<String> ids = new HashSet<>();
         for (int i = 0; i < selected.length(); i++) {
-            JSONObject member = selected.getJSONObject(i);
-            String mode=member.optString("mode");
-            if (selected.length()>8 && !pairedHysteria && (i>=firstStream ? !"shadowsocks".equals(mode)
-                    : firstStream==selected.length()-1 ? !"wg".equals(mode) : !java.util.Arrays.asList("wg","awg2-fast","awg2-strong").contains(mode))) {
-                throw new IllegalStateException("Retain the selected packet nodes followed by the original Shadowsocks stream.");
-            }
-            if (member.length() != 2 || !(member.get("id") instanceof String) || !(member.get("mode") instanceof String)
-                    || !member.getString("id").matches("[A-Za-z0-9_-]{1,64}") || !member.getString("mode").matches("[a-z0-9-]{1,64}")
-                    || !ids.add(member.getString("id"))) throw new IllegalStateException("Every ordered position needs a distinct canonical node and exact mode.");
+            JSONObject ref = selected.getJSONObject(i);
+            if (ref.length() != 2 || !(ref.get("id") instanceof String) || !(ref.get("mode") instanceof String)
+                    || !ref.getString("id").matches("[A-Za-z0-9_-]{1,64}") || !ids.add(ref.getString("id"))
+                    || !NativeSingBoxController.nativeMultihopEntry(ref.getString("mode")) && !AndroidNodeChainCapture.importedMode(ref.getString("mode")))
+                throw new IllegalStateException("Each ordered position needs its distinct original node and exact transport.");
         }
-        if (!profile.getString("id").equals(selected.getJSONObject(selected.length() - 1).getString("id"))) {
-            if (selected.length() < 3
-                    || !profile.getString("id").equals(selected.getJSONObject(0).getString("id"))
-                    || !List.of("wg","awg2-fast","awg2-strong").contains(selected.getJSONObject(0).getString("mode")))
-                throw new IllegalStateException("The selected control must own the final Router or the paired packet entry of an imported exit.");
-            for (int i=1;i<selected.length();i++) if (!"shadowsocks".equals(selected.getJSONObject(i).getString("mode")))
-                throw new IllegalStateException("Every node after the original paired packet entry must use Shadowsocks 2022.");
-        }
-        if (!"local".equals(profile.getString("multihop_execution"))) {
-            boolean hysteriaFinal="hysteria2".equals(selected.getJSONObject(selected.length()-1).getString("mode"));
-            Object finalLayer=profile.opt("start_layer");
-            if (hysteriaFinal && finalLayer!=null && (!(finalLayer instanceof String)
-                    || !java.util.Arrays.asList("", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening").contains((String)finalLayer)))
-                throw new IllegalStateException("Paired Hysteria2 execution requires its original authenticated Start Layer choice.");
-            if (!hysteriaFinal&&!"shadowsocks".equals(selected.getJSONObject(selected.length()-1).getString("mode")))
-                throw new IllegalStateException("Ordered Server and Compare require an original Shadowsocks 2022 or paired Hysteria2 final.");
-            boolean independentImports=false;
-            for(int i=1;i<selected.length()-2;i++)
-                independentImports|="shadowsocks".equals(selected.getJSONObject(i).getString("mode"));
-            for (int i=0;i<selected.length()-1;i++) {
-                String mode=selected.getJSONObject(i).getString("mode");
-                if(independentImports){
-                    if(!java.util.Arrays.asList("wg","awg2-fast","awg2-strong").contains(mode)
-                            && (hysteriaFinal || i==0 || !"shadowsocks".equals(mode)))
-                        throw new IllegalStateException("Independent imported execution requires paired packet nodes and original Shadowsocks interiors.");
-                    continue;
-                }
-                if (!java.util.Arrays.asList("wg", "awg2-fast", "awg2-strong").contains(mode)
-                        && !(!hysteriaFinal && selected.length()>=3 && i==selected.length()-2 && ("shadowsocks".equals(mode)
-                            || java.util.Arrays.asList("http-connect","https-connect").contains(mode)
-                            || "socks5".equals(mode) || "openvpn".equals(mode))))
-                    throw new IllegalStateException("This ordered transport has no supported Server or Compare graph.");
-            }
-        }
+        String control = profile.getString("id");
+        if (!control.equals(selected.getJSONObject(0).getString("id")) && !control.equals(selected.getJSONObject(selected.length()-1).getString("id")))
+            throw new IllegalStateException("The paired control must own an endpoint of the ordered path.");
         return new JSONArray(selected.toString());
     }
 

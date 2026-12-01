@@ -26,8 +26,14 @@ type NodeChainServerPrefixSource struct {
 	CandidateIdentitySources []string                                             `json:"candidate_identity_sources"`
 	PacketCandidatePairs     []multihoprelay.NodeChainPrefixPacketCandidatePair   `json:"packet_candidate_pairs,omitempty"`
 	HysteriaCandidatePairs   []multihoprelay.NodeChainPrefixHysteriaCandidatePair `json:"hysteria_candidate_pairs,omitempty"`
+	GraphCandidatePairs      []multihoprelay.NodeChainPrefixGraphCandidatePair    `json:"graph_candidate_pairs,omitempty"`
+	EntryHomeDNS             string                                               `json:"entry_home_dns,omitempty"`
+	EntryHomeDNSAddresses    []string                                             `json:"entry_home_dns_addresses,omitempty"`
+	EntryBlockIPv6           bool                                                 `json:"entry_block_ipv6,omitempty"`
+	EntryBlockedCIDRs        []string                                             `json:"entry_blocked_cidrs,omitempty"`
 }
 type NodeChainServerPrefixPolicy struct {
+	registered                                 *registeredServerPrefixGraph
 	self                                       *NodeChainServerPrefixPolicy
 	record                                     NodeChainServerPrefixSource
 	nodes, originalNodes                       []*NodeProfile
@@ -53,9 +59,15 @@ func nodeChainPrefixPacketMember(node *NodeProfile, position int) (multihoprelay
 }
 func NewNodeChainServerPrefixPolicy(input string) (*NodeChainServerPrefixPolicy, error) {
 	var source NodeChainServerPrefixSource
-	if exactJSON([]byte(input), &source, NodeChainInputLimit) != nil || source.Kind != nodeChainServerPrefixSourceKind || (source.Schema != 1 && source.Schema != 2 && source.Schema != 3 && source.Schema != 4 && source.Schema != 5 && source.Schema != 6 && source.Schema != 7) ||
+	if exactJSON([]byte(input), &source, NodeChainInputLimit) != nil || source.Kind != nodeChainServerPrefixSourceKind || source.Schema < 1 || source.Schema > 8 ||
 		source.Nodes == nil || source.IdentitySources == nil || len(source.LocalPrefix) < 1 || len(source.LocalPrefix) > multihoprelay.NodeChainPrefixMaximumMembers ||
 		len(source.Nodes) != len(source.LocalPrefix)-1 || len(source.IdentitySources) != len(source.Nodes) || len(source.Candidates) < 1 || len(source.Candidates) > multihoprelay.NodeChainPrefixMaximumCandidates || len(source.Candidates) != len(source.CandidateIdentitySources) {
+		return nil, errNodeChainAppendExecution
+	}
+	if source.Schema == 8 {
+		return newRegisteredServerPrefix(source)
+	}
+	if source.GraphCandidatePairs != nil || source.EntryHomeDNS != "" || source.EntryHomeDNSAddresses != nil || source.EntryBlockIPv6 || source.EntryBlockedCIDRs != nil {
 		return nil, errNodeChainAppendExecution
 	}
 	packetCandidates := nodeChainPrefixHasPacketCandidates(source)
@@ -360,6 +372,9 @@ func (p *NodeChainServerPrefixPolicy) digest() string {
 	if p == nil || p.self != p {
 		return ""
 	}
+	if p.registered != nil {
+		return desktopExternalObjectDigest([]any{"routervpn-server-prefix-policy-seal-v2", p.record, p.descriptor, p.source, p.sourceSHA, p.config, p.configSHA, p.proofs})
+	}
 	seals := make([]string, 0, len(p.nodes)+len(p.candidates))
 	for _, node := range append(append([]*NodeProfile(nil), p.nodes...), p.candidates...) {
 		if node == nil || node.validateNodeDesktopCapture() != nil {
@@ -382,6 +397,12 @@ func (p *NodeChainServerPrefixPolicy) digest() string {
 	return externalDigest(raw)
 }
 func (p *NodeChainServerPrefixPolicy) validate() error {
+	if p != nil && p.registered != nil {
+		if p.registered.current(p) {
+			return nil
+		}
+		return errNodeChainAppendExecution
+	}
 	if p == nil || p.self != p || p.seal == "" || p.seal != p.digest() || p.descriptor.Validate() != nil || len(p.nodes) != len(p.record.Nodes) || len(p.originalNodes) != len(p.nodes) || len(p.originalCandidates) != len(p.candidates) || len(p.candidates) != len(p.responses) || len(p.proofs) != len(p.nodes) {
 		return errNodeChainAppendExecution
 	}
@@ -501,8 +522,11 @@ func (p *NodeChainServerPrefixPolicy) candidatePhysical(c multihoprelay.NodeChai
 // independent server peer, then publishes only commitments and private suffixes.
 func NewNodeChainServerPrefixPlan(input string) (*NodeChainServerPrefixPolicy, error) {
 	var plan map[string]any
-	if exactJSON([]byte(input), &plan, NodeChainInputLimit) != nil || !nodeChainPlanKeys(plan, []string{"schema", "purpose", "entry_node_id", "entry", "members", "candidates"}, nil) || (plan["schema"] != float64(1) && plan["schema"] != float64(2) && plan["schema"] != float64(3) && plan["schema"] != float64(4) && plan["schema"] != float64(5) && plan["schema"] != float64(6) && plan["schema"] != float64(7)) || plan["purpose"] != multihoprelay.NodeChainPrefixPurpose {
+	if exactJSON([]byte(input), &plan, NodeChainInputLimit) != nil || !nodeChainPlanKeys(plan, []string{"schema", "purpose", "entry_node_id", "entry", "members", "candidates"}, nil) || (plan["schema"] != float64(1) && plan["schema"] != float64(2) && plan["schema"] != float64(3) && plan["schema"] != float64(4) && plan["schema"] != float64(5) && plan["schema"] != float64(6) && plan["schema"] != float64(7) && plan["schema"] != float64(8)) || plan["purpose"] != multihoprelay.NodeChainPrefixPurpose {
 		return nil, errNodeChainAppendExecution
+	}
+	if plan["schema"] == float64(8) {
+		return newRegisteredServerPrefixPlan(plan)
 	}
 	schema := int(plan["schema"].(float64))
 	entryRaw, ok := plan["entry"].(map[string]any)
@@ -764,6 +788,14 @@ func (p *NodeChainServerPrefixPolicy) PacketRuntimeKeys() ([]string, error) {
 		return nil, errNodeChainAppendExecution
 	}
 	keys := make([]string, 0, 2*len(p.nodes))
+	if p.registered != nil {
+		for _, member := range p.descriptor.Members {
+			if member.ClientPublicKey != "" {
+				keys = append(keys, member.ClientPublicKey, member.ServerPublicKey)
+			}
+		}
+		return keys, nil
+	}
 	seen := map[string]bool{}
 	for _, node := range p.nodes {
 		if (p.record.Schema == 2 || p.record.Schema == 4 || p.record.Schema == 5 || p.record.Schema == 6 || p.record.Schema == 7) && node.mode == "shadowsocks" || (p.record.Schema == 5 || p.record.Schema == 6 || p.record.Schema == 7) && node.mode == "hysteria2" {

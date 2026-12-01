@@ -69,7 +69,7 @@ final class AndroidNodeCandidateProfile {
         if(selected==null)throw new IllegalStateException("The measured original source is missing.");
         AndroidNodeStore.ChainSource candidate=catalog.source(selected.localID);
         String candidateMode=catalog.measuredMode(candidate);
-        String actual=AndroidNodeChainCapture.memberInput(candidate,candidateMode,candidate.profile());
+        String actual=AndroidNodeChainCapture.memberInput(candidate,candidateMode,candidate.profile(),catalog.originalSource.appendDraft()&&candidate.imported);
         if(!selected.input.equals(actual))throw new IllegalStateException("The measured source changed before proposal.");
         AndroidNodeStore.ChainCapture original=catalog.originalSource;
         int replacement=catalog.prefix+1;

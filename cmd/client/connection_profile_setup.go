@@ -741,7 +741,11 @@ func (a *app) captureConnectionProfileCompletion(ctx context.Context, q connecti
 		return nil, err
 	}
 	device, _ := profileByID(catalog.Profiles, q.DeviceID)
-	future, _ := profileByID(catalog.Profiles, q.FinalID)
+	controlID := q.FinalID
+	if q.Purpose == connectionProfileImportedCompletionPurpose {
+		controlID = q.Nodes[0].ID
+	}
+	future, _ := profileByID(catalog.Profiles, controlID)
 	future = cloneRouterProfile(future)
 	future.MultihopEnabled, future.MultihopExecution = true, "local"
 	future.MultihopNodes = append([]common.MultihopNodeSelection(nil), q.Nodes...)

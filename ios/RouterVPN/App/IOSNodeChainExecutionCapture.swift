@@ -13,10 +13,11 @@ enum IOSNodeChainExecutionLocalSource {
     case socks(IOSNodeChainSOCKSCapture)
 
     var isExternalFinal: Bool { if case .externalFinal = self { return true }; return false }
-    var controlMember: IOSNodeChainCapture.Member { isExternalFinal ? members[0] : members[members.count - 1] }
+    var controlMember: IOSNodeChainCapture.Member { members.last?.profile["node_kind"] as? String == "external" ? members[0] : members[members.count - 1] }
     var isMultipleImported: Bool { if case .multipleImported = self { return true }; return false }
     var lastRecordLimit: Int {
         let count = members.count
+        if registered { return min(512*1024,max(IOSOrderedLastBounds.ordinary,4096+3072*count)) }
         guard count > 8 else { return IOSOrderedLastBounds.ordinary }
         if isExternalFinal { return IOSOrderedLastBounds.record(registered: true, members: count) }
         guard isMultipleImported, IOSMultihopNodeSelection.supportsNativePrefix(members[0].mode),
@@ -25,6 +26,10 @@ enum IOSNodeChainExecutionLocalSource {
               let layout = IOSMultihopNodeSelection.localStreamLayout(members.map { .init(id: $0.id, mode: $0.mode) },
                   execution: selectionExecution, profiles: profiles), layout.paired.isEmpty, layout.hostname == nil else { return IOSOrderedLastBounds.ordinary }
         return IOSOrderedLastBounds.record(registered: true, members: count)
+    }
+    var registered: Bool {
+        if case .ordinary(let value) = self { return Int(value.plan.registeredGraphNodeCount()) == members.count || Int(value.plan.originalPairedGraphNodeCount()) == members.count }
+        return false
     }
     var isOpenVPN: Bool { if case .openvpn = self { return true }; return false }
     var isCONNECT: Bool { if case .connect = self { return true }; return false }
@@ -39,6 +44,10 @@ enum IOSNodeChainExecutionLocalSource {
     func close() throws { switch self { case .ordinary(let v), .openvpn(let v), .multipleImported(let v), .externalFinal(let v): try v.plan.close(); case .connect(let v): try v.plan.close(); case .socks(let v): try v.plan.close() } }
 
     static func compile(bundles: [Data], requested: String) throws -> Self {
+        do { return try legacy(bundles: bundles,requested:requested) }
+        catch { return .ordinary(try IOSNodeChainCapture.registered(bundles:bundles,execution:requested)) }
+    }
+    private static func legacy(bundles: [Data], requested: String) throws -> Self {
         guard let last = bundles.last, let root = try JSONSerialization.jsonObject(with: last) as? [String: Any],
               let id = root["selectedRouterID"] as? String, let profiles = root["routerProfiles"] as? [[String: Any]],
               profiles.filter({ $0["id"] as? String == id }).count == 1,
@@ -138,6 +147,7 @@ final class IOSNodeChainExecutionCapture {
     var isOpenVPN: Bool { local.isOpenVPN }
     var isMultipleImported: Bool { local.isMultipleImported }
     var isExternalFinal: Bool { local.isExternalFinal }
+    var registered: Bool { local.registered }
     var controlMember: IOSNodeChainCapture.Member { local.controlMember }
     var candidatePositions: [Int] {
         return members.indices.filter { position in
@@ -221,17 +231,18 @@ final class IOSNodeChainExecutionCapture {
     /// The parser compares read-only metadata with the independently reproduced sealed Local registry.
     /// Only the live latency facade can validate its own selection epoch and joined native receipt.
     var multipleImportedBenchmarkValidator: (([String]) throws -> Void)? {
-        guard isMultipleImported || isExternalFinal else { return nil }
-        let sealed = local.launchInput, externalFinal = isExternalFinal
-        return { captures in try Self.validateMultipleImportedBenchmark(sealed, captures: captures, externalFinal: externalFinal) }
+        guard isMultipleImported || isExternalFinal || registered else { return nil }
+        let sealed = local.launchInput, externalFinal = isExternalFinal, graph=registered
+        return { captures in try Self.validateMultipleImportedBenchmark(sealed, captures: captures, externalFinal: externalFinal, registered:graph) }
     }
-    private static func validateMultipleImportedBenchmark(_ localLaunch: String, captures: [String], externalFinal: Bool) throws {
+    private static func validateMultipleImportedBenchmark(_ localLaunch: String, captures: [String], externalFinal: Bool, registered: Bool) throws {
         var failure: NSError?
         let returned = LibboxRouterNodeChainLaunch(localLaunch, &failure)
         guard let plan = returned, failure == nil else { try? returned?.close(); throw failure ?? issue("The original imported route could not be reopened.") }
         do {
             for capture in captures {
-                if externalFinal { try plan.validateExternalFinalLatencyCapture(capture) }
+                if registered { try plan.validateRegisteredGraphLatencyCapture(capture) }
+                else if externalFinal { try plan.validateExternalFinalLatencyCapture(capture) }
                 else { try plan.validateMultipleImportedLatencyCapture(capture) }
             }
         }
@@ -309,7 +320,7 @@ final class IOSNodeChainExecutionCapture {
         // Embedded Local schema two identifies the imported SS member. It is
         // independent of the ordinary execution and saved Last launch schemas.
         guard Set(returned.keys) == Set(["schema", "execution", "nodes", "identity_sources"]),
-              let schema = original["schema"] as? Int, local.isExternalFinal ? schema == 8 : local.isMultipleImported ? schema == 6 : local.isOpenVPN ? schema == 5 : local.isSOCKS ? schema == 3 : local.isCONNECT ? schema == 4 : (schema == 1 || schema == 2),
+              let schema = original["schema"] as? Int, local.isExternalFinal ? schema == 8 : local.isMultipleImported ? schema == 6 : local.isOpenVPN ? schema == 5 : local.isSOCKS ? schema == 3 : local.isCONNECT ? schema == 4 : (schema == 1 || schema == 2 || schema == 9),
               returned["schema"] as? Int == schema, returned["execution"] as? String == "local",
               let nodes = returned["nodes"] as? [String], schema != 3 || (3...IOSMultihopNodeSelection.maximumNodes).contains(nodes.count),
               schema != 4 || (3...IOSMultihopNodeSelection.maximumNodes).contains(nodes.count),

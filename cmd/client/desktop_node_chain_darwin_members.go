@@ -27,14 +27,18 @@ func newDesktopMacOSNodeChainSelection(chain *desktopNodeChainLaunch) (desktopMa
 		schema, err := desktopNodeChainSourceSchema(chain.selection.Nodes)
 		family := chain.macOSFamily()
 		if err != nil || !(schema == 6 || schema == 1 && family == macosprocess.NodeChainFamily ||
-			schema == 8 && (family == macosprocess.NodeChainFamily || family == macosprocess.NodeChainExecutionFamily)) {
+			(schema == 8 || schema == 9 || schema == 1 && desktopRegisteredMembers(chain.selection.Nodes)) && (family == macosprocess.NodeChainFamily || family == macosprocess.NodeChainExecutionFamily)) {
 			return empty, bad
 		}
+	}
+	registered := chain.policy != nil && chain.policy.OriginalChain().RegisteredGraphNodeCount() == len(chain.selection.Nodes)
+	if registered && (!chain.metadataMatchesSelection(meta) || len(meta.Prefixes) != len(chain.selection.Nodes)) {
+		return empty, bad
 	}
 	rows := make([][]any, 0, len(chain.selection.Nodes))
 	kill, ipv6, lan := "off", "on", true
 	seen := map[string]bool{}
-	for _, member := range chain.selection.Nodes {
+	for position, member := range chain.selection.Nodes {
 		p := common.CloneRouterProfile(member.Profile)
 		if common.NormalizeRouterProfile(&p) != nil || p.ID == "" || seen[p.ID] {
 			return empty, bad
@@ -51,7 +55,21 @@ func newDesktopMacOSNodeChainSelection(chain *desktopNodeChainLaunch) (desktopMa
 		if policy != "off" && policy != "on-connect" && policy != "always" {
 			return empty, bad
 		}
-		rows = append(rows, []any{p.ID, member.Mode, kind, policy, p.IPv6Mode, p.HomeLANAccess})
+		row := []any{p.ID, member.Mode, kind, policy, p.IPv6Mode, p.HomeLANAccess}
+		if registered {
+			proof := meta.Prefixes[position]
+			layer := p.StartLayer
+			if layer == "" {
+				layer = "off"
+			}
+			external := kind == "external"
+			if proof.ProfileID != p.ID || proof.Mode != member.Mode || proof.NodeID != p.NodeProofID || proof.StartLayer != layer ||
+				external != (proof.NodeKind == "external" && proof.Kind == "public-path") {
+				return empty, bad
+			}
+			row = append(row, layer)
+		}
+		rows = append(rows, row)
 		if policy == "always" || kill == "off" && policy == "on-connect" {
 			kill = policy
 		}
@@ -71,7 +89,9 @@ func newDesktopMacOSNodeChainSelection(chain *desktopNodeChainLaunch) (desktopMa
 	capture := desktopMacOSNodeChainSelection{Schema: 3, Family: chain.macOSFamily(), ProfileID: meta.ProfileID,
 		Session: meta.SessionID, Source: meta.SourceSHA256, Config: meta.ConfigSHA256, HomeLAN: meta.HomeLANAccess, Policy: meta.KillSwitchPolicy,
 		MembersJSON: string(raw), MembersSHA256: hex.EncodeToString(digest[:])}
-	if meta.ExternalFinal != nil {
+	if registered {
+		capture.Schema, capture.ControlProfileID = 6, chain.selection.Control.ID
+	} else if meta.ExternalFinal != nil {
 		if !chain.metadataMatchesSelection(meta) || len(meta.Prefixes) != len(chain.selection.Nodes) {
 			return empty, bad
 		}

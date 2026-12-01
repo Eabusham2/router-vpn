@@ -66,11 +66,11 @@ final class AndroidConnectionProfileStore {
         if(sources==null||modes==null||sources.size()!=modes.size()||sources.size()<2||sources.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH||!java.util.Arrays.asList("local","server","auto").contains(execution))throw new IllegalStateException("Incomplete candidate path.");
         requireCurrent.run();JSONArray rows=readRows();if(rows.length()>=MAX_PROFILES)throw new IllegalStateException("Connection profile limit reached.");
         JSONArray members=new JSONArray();for(int i=0;i<sources.size();i++)members.put(orderedSavedMember(sources.get(i),modes.get(i)));
-        int controlPosition = AndroidNodeChainCapture.sourceSchema(sources, modes) == 8 ? 0 : sources.size()-1;
+        int controlPosition = sources.get(sources.size()-1).imported ? 0 : sources.size()-1;
         AndroidNodeStore.ChainSource last=sources.get(controlPosition);
         JSONObject row=new JSONObject().put("id",newId()).put("name",cleanName(name)).put("node_kind","router-vpn")
                 .put("node_id",last.id).put("node_profile_id",last.profileId).put("policy",members.getJSONObject(controlPosition).getJSONObject("policy"))
-                .put("mode",modes.get(modes.size()-1)).put("custom_layers",new JSONArray()).put("multihop_enabled",true).put("multihop_execution",execution)
+                .put("mode",modes.get(controlPosition)).put("custom_layers",new JSONArray()).put("multihop_enabled",true).put("multihop_execution",execution)
                 .put(MULTI_ENTRY_KIND,"router-vpn").put("multihop_entry_id","").put("multihop_entry_mode","").put("multihop_exit_id","").put("multihop_exit_mode","").put(MULTI_NODES,members);
         validateOrderedRow(row,SCHEMA_VERSION);requireCurrent.run();rows.put(row);writeRows(rows);return toRecord(row);
     }
@@ -229,7 +229,7 @@ final class AndroidConnectionProfileStore {
                     if(!java.util.Arrays.equals(source.bytes(),original.bytes()))throw new IllegalStateException("An ordered editor member differs from its original complete source.");
                     members.put(orderedSavedMember(source,modes.get(i)));
                 }
-                int controlPosition = AndroidNodeChainCapture.sourceSchema(sources, modes) == 8 ? 0 : sources.size()-1;
+                int controlPosition = sources.get(sources.size()-1).imported ? 0 : sources.size()-1;
                 AndroidNodeStore.ChainSource control=sources.get(controlPosition);
                 if (controlPosition == 0 && !control.id.equals(catalog.selectedId))
                     throw new IllegalStateException("The imported exit requires the originally selected paired packet entry.");
@@ -348,11 +348,7 @@ final class AndroidConnectionProfileStore {
                 source.policy=AndroidConnectionProfilePolicy.external(member.getJSONObject("policy"),source.protocol);
                 AndroidNodeStore.ChainSource.requireImported(source);
                 if(!source.id.equals(member.getString("id"))||!AndroidExternalPolicy.protocol(source.protocol).equals(member.getString("mode"))||!source.expectedPublicIp.equals(member.getString("expected_public_ip")))throw new IllegalStateException("The saved custom middle node changed its original external identity.");
-                AndroidExternalPolicy.Captured input=AndroidExternalPolicy.captureImportedEntry(source);
-                if("socks5".equals(source.protocol))io.nekohasekai.libbox.Libbox.routerNodeChainImportedSOCKSMemberInput(input.source,input.capture);
-                else if("http-connect".equals(AndroidExternalPolicy.protocol(source.protocol))||"https-connect".equals(AndroidExternalPolicy.protocol(source.protocol)))io.nekohasekai.libbox.Libbox.routerNodeChainImportedCONNECTMemberInput(input.source,input.capture);
-                else if("openvpn".equals(source.protocol))io.nekohasekai.libbox.Libbox.routerNodeChainImportedOpenVPNMemberInput(input.source,input.capture);
-                else io.nekohasekai.libbox.Libbox.routerNodeChainImportedMemberInput(input.source,input.capture);
+                AndroidNodeChainCapture.importedInput(source);
                 if(imported.put(id,new ImportedUpdate(original,source))!=null)throw new IllegalStateException("A saved imported source occupies more than one position.");
                 total+=AndroidStandardExitStore.snapshot(source).getBytes(StandardCharsets.UTF_8).length;
                 if(total>AndroidNodeStore.MAX_CHAIN_SOURCE)throw new IllegalStateException("Complete saved ordered sources exceed their aggregate bound.");
@@ -401,13 +397,7 @@ final class AndroidConnectionProfileStore {
         String execution=row.getString("multihop_execution");
         AndroidNodeChainCapture.requireCompleteShape(sources,modes,execution);
         if(!"local".equals(execution))AndroidNodeChainCapture.validateExecutionSources(sources,modes,execution);
-        else {
-            int schema=AndroidNodeChainCapture.sourceSchema(sources,modes);
-            if(schema==6 || schema==7 || schema==8 || schema==1&&NativeSingBoxController.nativeWireGuardFamily(modes.get(modes.size()-1))
-                    || AndroidNodeCandidateAppendSource.xrayFinal(modes) || AndroidNodeChainCapture.pairedHysteriaLocalSource(sources,modes,execution)
-                    || AndroidNodeChainCapture.pairedProxyEntryLocalSource(sources,modes,execution))
-                AndroidNodeChainCapture.validateLocalSources(sources,modes);
-        }
+        else AndroidNodeChainCapture.validateLocalSources(sources,modes);
     }
 
     private static JSONArray orderedReferences(JSONArray members) throws Exception {
@@ -425,59 +415,26 @@ final class AndroidConnectionProfileStore {
         JSONArray members=row.getJSONArray(MULTI_NODES);Set<String> local=new HashSet<>();
         if(members.length()<2||members.length()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH)
             throw new IllegalStateException("The saved ordered path exceeds its native traversal budget.");
-        int importedCount=0,importedPosition=-1;
-        for(int i=0;i<members.length();i++)if("external".equals(members.getJSONObject(i).optString("node_kind"))){importedCount++;importedPosition=i;}
-        boolean customEntry=members.length()==3 && importedCount==2 && importedPosition==1
-                && "external".equals(members.getJSONObject(0).optString("node_kind"));
-        boolean independent=importedCount>1||importedCount==1&&importedPosition!=members.length()-2;
-        String requested=row.getString("multihop_execution");
-        boolean externalFinal="external".equals(members.getJSONObject(members.length()-1).optString("node_kind"));
-        if (externalFinal && (members.length()<3 || !List.of("local","server","auto").contains(requested) || importedCount!=members.length()-1
-                || "external".equals(members.getJSONObject(0).optString("node_kind"))
-                || !List.of("wg","awg2-fast","awg2-strong").contains(members.getJSONObject(0).getString("mode"))))
-            throw new IllegalStateException("A saved imported exit requires its original paired packet entry and literal Shadowsocks sources.");
-        if (members.length() > 8) {
-            int last=members.length()-1;
-            boolean localExecution="local".equals(requested),stream=false;
-            List<String> modes = new ArrayList<>();
-            List<Boolean> imports = new ArrayList<>();
-            for (int i = 0; i <= last; i++) {
-                JSONObject member = members.getJSONObject(i);
-                modes.add(member.getString("mode"));
-                imports.add("external".equals(member.optString("node_kind")));
-            }
-            boolean pairedRoute = importedCount == 0 && (AndroidNodeChainCapture.pairedProxyEntryLocalModes(modes, requested)
-                    || AndroidNodeChainCapture.pairedHysteriaLocalModes(modes, requested));
-            boolean selectedStreams = AndroidNodeChainCapture.selectedStreamLayout(modes, imports);
-            if(!java.util.Arrays.asList("local","server","auto").contains(requested))throw new IllegalStateException("Unknown saved execution.");
-            for(int i=0;i<=last;i++){
-                JSONObject member=members.getJSONObject(i);String mode=member.getString("mode");
-                boolean imported="external".equals(member.optString("node_kind"));
-                if(!imported && !(externalFinal && i==0) && !java.util.Arrays.asList("","off").contains(member.getJSONObject("policy").optString("start_layer","off")))
-                    throw new IllegalStateException("The saved longer route lost its original Off layer.");
-                if (pairedRoute) continue;
-                if("shadowsocks".equals(mode)){
-                    if(i==0||i<last&&!imported&&(importedCount==0||!localExecution && !selectedStreams))
-                        throw new IllegalStateException("The saved stream lost its original private or imported owner.");
-                    stream=true;
-                }else if(i==last||stream||imported||!java.util.Arrays.asList("wg","awg2-fast","awg2-strong").contains(mode)
-                        ||importedCount==0&&!"wg".equals(mode)||!localExecution&&(i!=0||!List.of("wg","awg2-fast","awg2-strong").contains(mode)))
-                    throw new IllegalStateException("The saved longer mixed route lost its Local execution or packet entry.");
-            }
-        }
-        if(independent&&(!("local".equals(requested)||!customEntry&&java.util.Arrays.asList("server","auto").contains(requested))
-                ||!"shadowsocks".equals(members.getJSONObject(members.length()-1).getString("mode"))))
-            throw new IllegalStateException("The saved imported route requires a paired Shadowsocks final. A custom entry requires Local.");
+        String requested = row.getString("multihop_execution");
+        boolean externalFinal = "external".equals(members.getJSONObject(members.length()-1).optString("node_kind"));
+        if (!List.of("local","server","auto").contains(requested)) throw new IllegalStateException("Unknown ordered execution.");
+        if ("external".equals(members.getJSONObject(0).optString("node_kind"))
+                && (!"local".equals(requested) || members.length()!=3 || externalFinal
+                || !"external".equals(members.getJSONObject(1).optString("node_kind"))
+                || !List.of(0,1,2).stream().allMatch(i->"shadowsocks".equals(members.optJSONObject(i).optString("mode")))))
+            throw new IllegalStateException("A custom entry needs its original three-node Local route.");
         for(int i=0;i<members.length();i++) {
             JSONObject member=members.getJSONObject(i);
             if("external".equals(member.optString("node_kind"))) {
-                boolean variablePrefix=java.util.Arrays.asList("shadowsocks","socks5","http-connect","https-connect","openvpn").contains(member.getString("mode"));
-                if(member.length()!=6||members.length()<3||i==0&&!customEntry||i==members.length()-1&&!externalFinal||independent&&!"shadowsocks".equals(member.getString("mode"))||!independent&&i!=members.length()-2||!variablePrefix&&members.length()!=3||!java.util.Arrays.asList("shadowsocks","socks5","http-connect","https-connect","openvpn").contains(member.getString("mode"))||!member.getString("id").equals(member.getString("node_id"))
-                        ||!member.getString("id").matches("[A-Za-z0-9_-]{1,64}")||!local.add(member.getString("node_id"))||!(member.get("expected_public_ip") instanceof String))throw new IllegalStateException("A saved imported node requires its original middle position and external identity.");
+                if(member.length()!=6 || !AndroidNodeChainCapture.importedMode(member.getString("mode"))
+                        || !member.getString("id").equals(member.getString("node_id"))
+                        || !member.getString("id").matches("[A-Za-z0-9_-]{1,64}") || !local.add(member.getString("node_id"))
+                        || !(member.get("expected_public_ip") instanceof String))
+                    throw new IllegalStateException("A saved import lost its original node identity or transport.");
                 String mode=member.getString("mode"),protocol="http-connect".equals(mode)?"http":"https-connect".equals(mode)?"https":mode;
                 AndroidConnectionProfilePolicy.external(member.getJSONObject("policy"),protocol);continue;
             }
-            if(member.length()!=4||!(member.get("id") instanceof String)||!(member.get("mode") instanceof String)
+            if(member.length()!=4||!(member.get("id") instanceof String)||!(member.get("mode") instanceof String)||!NativeSingBoxController.nativeMultihopEntry(member.getString("mode"))
                     ||!(member.get("node_id") instanceof String)||!member.getString("node_id").matches("[0-9a-f]{32}")
                     ||!local.add(member.getString("node_id")))throw new IllegalStateException("An ordered saved member lost its distinct local source reference.");
             AndroidConnectionProfilePolicy.router(member.getJSONObject("policy"),POLICY_KEYS);

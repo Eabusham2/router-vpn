@@ -940,7 +940,9 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         private static org.json.JSONArray captureLocalRoles(AndroidNodeChainSession chain)throws Exception {
             org.json.JSONArray roles=new org.json.JSONArray();
             for(AndroidNodeStore.ChainSource member:chain.source.members)roles.put(member.imported?"public-path":"private-node");
-            if(roles.length()>8&&(chain.capture.plan.extendedLocalNodeCount()!=roles.length()||
+            int count=roles.length();
+            boolean graph=chain.capture.plan.registeredGraphNodeCount()==count || chain.capture.plan.originalPairedGraphNodeCount()==count;
+            if((count>8||graph)&&(!graph && chain.capture.plan.extendedLocalNodeCount()!=count ||
                     !roles.toString().equals(chain.capture.plan.extendedLocalRolesJSON())))
                 throw new IllegalStateException("The native measurement inventory differs from the original Local path.");
             return roles;
@@ -1026,6 +1028,13 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         final AndroidNodeChainExecutionCapture execution;
         final int position,count,extendedCount,pairedPrefixNodes;final String originalRoles;
         void requireOriginal(AndroidOrderedExecutionLatencyCapture captured)throws Exception {
+            if(captured.registered) {
+                if (chain.capture.plan==null || chain.capture.plan.registeredGraphNodeCount()!=count && chain.capture.plan.originalPairedGraphNodeCount()!=count
+                        || !source.equals(captured.originalSource) || captured.externalFinal!=chain.source.members.get(count-1).imported)
+                    throw new IllegalStateException("The selected benchmark changed its original registered inventory.");
+                chain.capture.plan.validateRegisteredGraphLatencyCapture(captured.raw);
+                return;
+            }
             if(captured.externalFinal!=chain.capture.externalFinal || (captured.originalSource!=null)!=(chain.capture.multipleImported||chain.capture.externalFinal))
                 throw new IllegalStateException("The selected benchmark changed its original source family.");
             if(chain.capture.multipleImported||chain.capture.externalFinal){
@@ -1059,13 +1068,16 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             java.util.List<OrderedLatencyTarget> targets=new java.util.ArrayList<>();
             int count=chain.source.members.size(),extendedCount=0;
             if(count>8){
-                if(chain.candidatePrefix!=null||chain.capture.plan==null||chain.capture.plan.extendedLocalNodeCount()!=count
+                if(chain.candidatePrefix!=null||chain.capture.plan==null||chain.capture.plan.extendedLocalNodeCount()!=count && chain.capture.plan.registeredGraphNodeCount()!=count && chain.capture.plan.originalPairedGraphNodeCount()!=count
                         ||(chain.execution==null ? !"local".equals(chain.source.execution) : chain.execution.plan.extendedOriginalNodeCount()!=count))
                     throw new IllegalStateException("The sealed original plan does not own this extended benchmark inventory.");
                 extendedCount=count;
             }
             int packets=0;String roles="";
-            if(chain.execution==null && chain.source.members.get(count-1).imported) {
+            if (chain.execution==null && chain.capture.plan!=null &&
+                    (chain.capture.plan.registeredGraphNodeCount()==count || chain.capture.plan.originalPairedGraphNodeCount()==count)) {
+                roles=HopMeasurementOwner.captureLocalRoles(chain).toString();
+            } else if(chain.execution==null && chain.source.members.get(count-1).imported) {
                 roles=HopMeasurementOwner.captureLocalRoles(chain).toString();
                 packets=1;
             } else if(extendedCount>8&&chain.execution==null){

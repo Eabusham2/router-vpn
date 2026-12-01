@@ -120,6 +120,9 @@ func nodeChainPrefixPlanEntry(entry *nodeChainPlanNode, proxy bool) (multihoprel
 }
 
 func nodeChainPrefixCatalogDomain(schema int) string {
+	if schema == 3 {
+		return "routervpn-node-chain-prefix-selection-catalog-v3"
+	}
 	if schema == 2 {
 		return "routervpn-node-chain-prefix-selection-catalog-v2"
 	}

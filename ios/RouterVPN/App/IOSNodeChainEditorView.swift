@@ -71,12 +71,10 @@ struct IOSNodeChainEditorView: View {
         return model.iosNodeChainAppendFinalChoices(owner: owner, prefix: draft.nodes)
     }
     private var lastPairedFinal: RouterProfile? {
-        guard draft.unfinished, draft.nodes.count >= 2, let last = draft.nodes.last,
-              ["shadowsocks", "hysteria2"].contains(last.mode) || IOSMultihopNodeSelection.xrayFinal(draft.nodes.map(\.mode)) || IOSMultihopNodeSelection.pairedProxyPacketFinalModes(draft.nodes.map(\.mode), execution: execution) &&
-                IOSMultihopNodeSelection.pairedHysteriaLocalSource(draft.nodes, execution: execution, profiles: available) else { return nil }
-        let originals = available.filter { $0.id == last.id }
-        guard originals.count == 1, originals[0].normalizedNodeKind == "router-vpn", originals[0].external == nil,
-              IOSNodeCandidateAppendSource.prefixModes(originals[0], position: draft.nodes.count - 1, proxyEntry: proxyEntry).contains(last.mode) else { return nil }
+        guard draft.unfinished,draft.nodes.count>=2,let last=draft.nodes.last,
+              owner?.modes[last.id]?.contains(last.mode) == true else { return nil }
+        let originals=available.filter { $0.id==last.id }
+        guard originals.count==1 else { return nil }
         return originals[0]
     }
     private func visibleNodes(at position: Int) -> [RouterProfile] {
@@ -90,9 +88,8 @@ struct IOSNodeChainEditorView: View {
     }
 
     private var finalModes: [String] {
-        let linked = available
-        return IOSNodeChainEditorVisible.finalModes(linked.first(where: { $0.id == draft.nodes.last?.id }), nodes: draft.nodes,
-                                                    execution: execution, linked: linked, bundle: model.bundle)
+        guard let id = draft.nodes.last?.id else { return [] }
+        return owner?.modes[id] ?? []
     }
 
     var body: some View {
@@ -203,7 +200,7 @@ struct IOSNodeChainEditorView: View {
                             if !draft.unfinished && IOSNodeChainEditorVisible.pairedStreamChoice(draft.nodes, at: position, execution: execution, profiles: available) {
                                 Text("Paired Shadowsocks 2022").tag("shadowsocks")
                             }
-                            ForEach(draft.unfinished ? IOSNodeCandidateAppendSource.prefixModes(available.first(where: { $0.id == node.id }), position: position, proxyEntry: proxyEntry) : IOSNodeChainEditorVisible.modes(available.first(where:{$0.id==node.id}), nodeCount: draft.nodes.count, mixedPacket: node.mode != "shadowsocks" && execution == "local" && draft.nodes.dropLast().contains(where: { $0.mode == "shadowsocks" }), selectedPacket: execution != "local" && position == 0 && IOSMultihopNodeSelection.extendedSelectedModeShape(draft.nodes.map(\.mode)), proxyEntry: execution == "local" && proxyEntry, position: position), id: \.self) { mode in
+                            ForEach(owner?.modes[node.id] ?? [], id: \.self) { mode in
                                 Text(IOSMultihopNodeSelection.transportName(mode)).tag(mode)
                             }
                             if !IOSMultihopNodeSelection.supportsNativePrefix(node.mode) && !["shadowsocks", "socks5", "http-connect", "https-connect", "openvpn"].contains(node.mode) && !((draft.unfinished || proxyEntry) && node.mode == "hysteria2") {
@@ -316,11 +313,7 @@ struct IOSNodeChainEditorView: View {
             Section("Execution") {
                 Picker("Execution", selection: $execution) {
                     Text("Local").tag("local")
-                    if draft.externalExecutionEligible(profiles: available, bundle: model.bundle) ||
-                        !draft.hasExternalFinal && IOSMultihopNodeSelection.supportsServerExecution(draft.nodes) &&
-                        (IOSMultihopNodeSelection.pairedStreamPositions(draft.nodes, execution: "local", profiles: available).isEmpty ||
-                         !IOSMultihopNodeSelection.pairedStreamPositions(draft.nodes, execution: "server", profiles: available).isEmpty) &&
-                        !IOSMultihopNodeSelection.hasIndependentHostname(draft.nodes, profiles: available) {
+                    if draft.canSave && available.first(where: { $0.id == draft.nodes.first?.id })?.normalizedNodeKind == "router-vpn" {
                         Text("Server").tag("server")
                         Text("Compare").tag("auto")
                     } else if execution != "local" {
@@ -462,7 +455,6 @@ struct IOSNodeChainEditorView: View {
         finalChoiceRequest = nil; completedDraft = nil
         if draft.unfinished {
             guard position == draft.nodes.count - 1 else { return }
-            if IOSMultihopNodeSelection.xrayFinal(draft.nodes.map(\.mode)) { request = nil; return }
             do {
                 guard execution == "local", let owner else { throw CancellationError() }
                 let nodes = try draft.appendMeasurementPath(profiles: available)

@@ -22,6 +22,7 @@ import Combine
         let captured = try model.captureIOSOrderedRoute(bundle)
         defer { try? captured.close() }
         var extendedCount = 0, pairedPrefixNodes = 0, publicExit = false
+        var registered = false
         var provedKinds: [String]?
         var requested: String?, validate: (([String]) throws -> Void)?
         switch captured {
@@ -30,8 +31,9 @@ import Combine
                   Data(original.ordinaryLaunchInput.utf8) == active else { throw CancellationError() }
             source = original.sourceSHA256; config = original.configSHA256; ids = original.members.map(\.id)
             requested = original.requested
-            publicExit = original.isExternalFinal
-            if path.count > 8 || publicExit {
+            registered = original.registered
+            publicExit = original.members.last?.profile["node_kind"] as? String == "external"
+            if path.count > 8 || publicExit || registered {
                 extendedCount = path.count > 8 ? original.extendedOriginalNodeCount : original.members.count
                 provedKinds = original.members.map { $0.profile["node_kind"] as? String == "external" ? "public-path" : "private-node" }
             }
@@ -45,8 +47,12 @@ import Combine
         case .ordinary(let original):
             guard original.members.count == path.count, original.selectionExecution == "local", Data(original.launchInput.utf8) == active else { throw CancellationError() }
             source = original.sourceSHA256; config = original.configSHA256; ids = original.members.map(\.id)
-            publicExit = original.sourceSchema == 8
-            if publicExit && path.count <= 8 {
+            registered = Int(original.plan.registeredGraphNodeCount()) == path.count || Int(original.plan.originalPairedGraphNodeCount()) == path.count
+            publicExit = original.members.last?.profile["node_kind"] as? String == "external"
+            if registered {
+                extendedCount = path.count
+                provedKinds = try JSONDecoder().decode([String].self,from:Data(original.plan.extendedLocalRolesJSON().utf8))
+            } else if publicExit && path.count <= 8 {
                 extendedCount = path.count
                 provedKinds = original.members.map { $0.profile["node_kind"] as? String == "external" ? "public-path" : "private-node" }
             } else if path.count > 8 {
@@ -57,9 +63,9 @@ import Combine
         }
         requestedExecution = requested; validateMultipleImported = validate
         kinds = captured.members.map { $0.profile["node_kind"] as? String == "external" ? "public-path" : "private-node" }
-        if path.count > 8 || publicExit {
+        if path.count > 8 || publicExit || registered {
             guard path.map(\.id) == ids else { throw CancellationError() }
-            extended = try IOSOrderedLatencyExtendedLocal(source: source, config: config, ids: ids, kinds: kinds, provedCount: extendedCount, pairedPrefixNodes: pairedPrefixNodes, provedKinds: provedKinds, externalFinal: publicExit)
+            extended = try IOSOrderedLatencyExtendedLocal(source: source, config: config, ids: ids, kinds: kinds, provedCount: extendedCount, pairedPrefixNodes: pairedPrefixNodes, provedKinds: provedKinds, externalFinal: publicExit, registered:registered)
         } else { extended = nil }
         self.identity = identity; selection = model.iosConnectGeneration
         snapshot = try Self.bytes(model); profile = RouterVPNModel.iosStrategyDigest(snapshot)

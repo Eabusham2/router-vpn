@@ -24,6 +24,14 @@ func (s *NodeChainCandidateAppendSource) CandidateInputFitsSource(input string) 
 	if s.validate() != nil || len(input) == 0 || len(input) > NodeChainInputLimit {
 		return false
 	}
+	if s.graph != nil {
+		_, d, e := s.registeredCandidate(input, "")
+		if e != nil {
+			return false
+		}
+		used, e := s.graph.identities()
+		return e == nil && claimGraphIdentities(used, d)
+	}
 	raw, err := json.Marshal(NodeChainCandidateInventory{Schema: 1, Revision: "append-candidate-row-preflight",
 		Inputs: []string{input}, ResponseMode: s.record.NextMode})
 	if err != nil {
@@ -41,8 +49,11 @@ func (s *NodeChainCandidateAppendSource) newCandidatePlan(inventory string) (*No
 	var record NodeChainCandidateInventory
 	if exactJSON([]byte(inventory), &record, NodeChainInputLimit) != nil || record.Schema != 1 ||
 		!nodeChainIdentityText(record.Revision) || len(record.Inputs) == 0 || record.ResponseMode != s.record.NextMode ||
-		record.IdentitySources != nil && (s.record.NextKind != "" || s.record.NextMode != "hysteria2" || len(record.IdentitySources) != len(record.Inputs)) {
+		s.graph == nil && record.IdentitySources != nil && (s.record.NextKind != "" || s.record.NextMode != "hysteria2" || len(record.IdentitySources) != len(record.Inputs)) {
 		return nil, nodeChainCandidateAppendError
+	}
+	if s.graph != nil {
+		return s.newRegisteredPlan(inventory, record)
 	}
 	if s.record.NextKind == "external" {
 		return s.newPublicAppendCandidatePlan(inventory, record)
@@ -157,7 +168,11 @@ func (p *NodeChainCandidatePlan) appendDigest() string {
 	}
 	fields := []any{nodeChainCandidateAppendPurpose, p.appendSource.seal, p.inventory, p.revision,
 		p.prefix, p.targets, p.responses, p.measurement, p.preparedNativeResponse, p.responseMode, p.capture}
-	if p.appendSource.record.NextKind == "external" {
+	if p.graphCandidates != nil {
+		for _, c := range p.graphCandidates {
+			fields = append(fields, c.graph, c.proof, c.expectedIP)
+		}
+	} else if p.appendSource.record.NextKind == "external" {
 		seals := make([]string, len(p.appendImportSeals))
 		for i, original := range p.appendImportSeals {
 			if original == nil {
@@ -184,10 +199,21 @@ func (p *NodeChainCandidatePlan) isAppendStreamResponse() bool {
 func (p *NodeChainCandidatePlan) validateAppend() error {
 	if p == nil || p.appendSource == nil || p.appendSource.validate() != nil ||
 		p.chain != nil || p.multiple != nil || p.multipleSeal != nil || p.connectedCapture ||
-		p.preparedNativeResponse != nodeChainNativeResponseMode(p.responseMode) ||
+		p.graphCandidates == nil && p.preparedNativeResponse != nodeChainNativeResponseMode(p.responseMode) ||
 		p.responseMode != p.appendSource.record.NextMode || p.prefix != p.appendSource.proofs[len(p.appendSource.proofs)-1] ||
 		len(p.targets) == 0 || p.seal == "" || p.seal != p.appendDigest() {
 		return nodeChainCandidateAppendError
+	}
+	if p.appendSource.graph != nil {
+		if len(p.graphCandidates) != len(p.targets) || p.measurement != p.appendSource.CandidateMeasurement() {
+			return nodeChainCandidateAppendError
+		}
+		for i, c := range p.graphCandidates {
+			if c.proof.Target != p.targets[i] {
+				return nodeChainCandidateAppendError
+			}
+		}
+		return nil
 	}
 	if p.appendSource.record.NextKind == "external" {
 		return p.validatePublicAppend()

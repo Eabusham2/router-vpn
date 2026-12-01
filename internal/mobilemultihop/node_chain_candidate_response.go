@@ -1134,6 +1134,9 @@ func (p *NodeChainCandidatePreparation) ExtendedPacketDepth() int {
 
 func (p *NodeChainCandidatePlan) newService(ctx context.Context, engine hopmeasure.CandidateEngine, capture string) (*hopmeasure.CandidateService, error) {
 	prefix := hopmeasure.CandidatePrefix{Position: p.prefix.Position, ID: p.prefix.ProfileID, Tag: p.prefix.Tag, CaptureSHA256: capture}
+	if p.graphCandidates != nil {
+		return p.registeredGraphService(ctx, engine, prefix)
+	}
 	if p.measurement == "" {
 		if p.prefix.Position > 7 {
 			return hopmeasure.NewExtendedPacketCandidatesContext(ctx, engine, prefix, p.targets, NodeChainInputLimit, p)

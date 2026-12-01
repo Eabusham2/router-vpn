@@ -837,15 +837,15 @@ _NODE_CHAIN_CAPTURE_FIELDS = ('schema', 'family', 'profile_id', 'session_id', 's
 
 def _darwin_node_chain_capture(value):
     schema = value.get('schema') if type(value) is dict else None
-    fields = _NODE_CHAIN_CAPTURE_FIELDS + (('members_json', 'members_sha256') if schema in (3, 4, 5) else ())
-    if schema in (4, 5):
+    fields = _NODE_CHAIN_CAPTURE_FIELDS + (('members_json', 'members_sha256') if schema in (3, 4, 5, 6) else ())
+    if schema in (4, 5, 6):
         fields += ('control_profile_id',)
-        if 'entry_start_layer' in value or schema == 5:
+        if schema != 6 and ('entry_start_layer' in value or schema == 5):
             if not _linux._darwin_external_entry_layer(value):
                 raise RuntimeError('macOS ordered baseline lost its captured entry Start Layer')
             fields += ('entry_start_layer',)
     _darwin._baseline._fields(value, fields)
-    if (type(schema) is not int or schema not in (2, 3, 4, 5)
+    if (type(schema) is not int or schema not in (2, 3, 4, 5, 6)
             or type(value['family']) is not str or value['family'] not in _NODE_CHAIN_FAMILIES
             or type(value['home_lan_access']) is not bool
             or value['policy'] not in ('off', 'on-connect', 'always')
@@ -854,9 +854,9 @@ def _darwin_node_chain_capture(value):
                    for key in ('source_sha256', 'config_sha256'))):
         raise RuntimeError('macOS ordered baseline lost its exact complete policy capture')
     _linux.validate_profile_id(value['profile_id'], 'native ordered control profile id')
-    if schema in (4, 5):
+    if schema in (4, 5, 6):
         _linux.validate_profile_id(value['control_profile_id'], 'native ordered entry control profile id')
-    if schema in (3, 4, 5):
+    if schema in (3, 4, 5, 6):
         _darwin_node_chain_rows(value)
     return {key: value[key] for key in fields}
 
@@ -876,6 +876,10 @@ def _darwin_node_chain_rows(capture):
             or json.dumps(rows, separators=(',', ':'), ensure_ascii=True) != raw
             or hashlib.sha256(('routervpn-ordered-protection-members-v1\n'+raw).encode('utf-8')).hexdigest() != digest):
         raise RuntimeError(fail)
+    if capture['schema'] == 6:
+        if not _linux._darwin_registered_rows(capture, rows):
+            raise RuntimeError(fail)
+        return rows
     extended = len(rows) > 8
     external_final = capture['schema'] in (4, 5)
     if external_final and (not _linux._darwin_external_final_roles(capture['schema'], capture['family'], rows)
@@ -928,7 +932,7 @@ def _darwin_node_chain_rows(capture):
 
 
 def _darwin_node_chain_control(capture):
-    return capture['control_profile_id'] if capture['schema'] in (4, 5) else capture['profile_id']
+    return capture['control_profile_id'] if capture['schema'] in (4, 5, 6) else capture['profile_id']
 
 
 def _darwin_node_chain_profile(profile, runtime_id, control_id, capture, store=None):
@@ -953,7 +957,9 @@ def _darwin_node_chain_profile(profile, runtime_id, control_id, capture, store=N
                 raise RuntimeError(fail)
             member = matches[0]
             expected_layer = capture.get('entry_start_layer', 'off') if position == 0 else 'off'
-            if (paired_hysteria or paired_proxy or len(rows) > 8 or capture['schema'] in (4, 5)) and (member.get('start_layer', '') or 'off') != expected_layer:
+            if capture['schema'] == 6:
+                expected_layer = row[6]
+            if (paired_hysteria or paired_proxy or len(rows) > 8 or capture['schema'] in (4, 5, 6)) and (member.get('start_layer', '') or 'off') != expected_layer:
                 raise RuntimeError(fail)
             kind = member.get('node_kind', '') or 'router-vpn'
             if kind != row[2]:
@@ -1050,7 +1056,7 @@ def darwin_node_chain(action, value):
     root = _linux.root_dir()
     state = _linux.read_state(root)
     if action == 'apply':
-        if expected is not None or capture['schema'] not in (3, 4, 5):
+        if expected is not None or capture['schema'] not in (3, 4, 5, 6):
             raise RuntimeError('macOS ordered application requires original member policy capture')
         _darwin_node_chain_selected(root, capture)
         os.environ['HOMEVPN_PROFILE_ID'] = capture['profile_id']

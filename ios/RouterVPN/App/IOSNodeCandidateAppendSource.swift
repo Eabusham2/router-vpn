@@ -4,81 +4,62 @@ import Libbox
 /// A genuine unfinished prefix and its independent device policy. This owner
 /// never creates a complete NodeChain or grants a selected-final connection.
 struct IOSNodeCandidateAppendSource {
-    static let nextModes = IOSMultihopNodeSelection.nativePrefixModes + ["shadowsocks", "hysteria2"]
-    static let executionNextModes = ["shadowsocks", "wg", "awg2-fast", "awg2-strong", "hysteria2"]
+    static let nextModes = IOSMultihopNodeSelection.pairedModes
+    static let executionNextModes = nextModes
     static func supportsNextMode(_ mode: String) -> Bool { nextModes.contains(mode) }
     struct NextChoice: Hashable {
         let kind: String, mode: String, execution: String
         init(kind: String, mode: String, execution: String = "local") { self.kind = kind; self.mode = mode; self.execution = execution }
         var title: String {
-            if execution != "local" { return IOSMultihopNodeSelection.transportName(mode) + " — " + (execution == "server" ? "Server" : "Compare Local / Server") + " private response" }
-            return kind == "external" ? "Shadowsocks — imported public HTTPS" : IOSMultihopNodeSelection.transportName(mode) + " — Local private response"
+            let path = execution == "local" ? "Local" : execution == "server" ? "Server" : "Compare Local / Server"
+            return IOSMultihopNodeSelection.transportName(mode) + " — " + path + (kind == "external" ? " public HTTPS" : " private response")
         }
     }
-    static let nextChoices = nextModes.map { NextChoice(kind: "router-vpn", mode: $0) } + [NextChoice(kind: "external", mode: "shadowsocks")]
+    static let nextChoices = nextModes.map { NextChoice(kind: "router-vpn", mode: $0) } + RouterVPNExternalExitBuilder.ordinaryProtocols.sorted().map { NextChoice(kind: "external",mode: $0) }
     static func supportsNext(kind: String, mode: String) -> Bool {
-        kind == "router-vpn" && (supportsNextMode(mode) || IOSMultihopNodeSelection.xrayFinalModes.contains(mode)) || kind == "external" && mode == "shadowsocks"
+        kind == "router-vpn" && (supportsNextMode(mode) || IOSMultihopNodeSelection.xrayFinalModes.contains(mode)) || kind == "external" && RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode)
     }
     static func proxyEntryMode(_ mode: String) -> Bool { ["shadowsocks", "hysteria2"].contains(mode) }
     static func proxyEntry(_ nodes: [IOSMultihopNodeSelection]) -> Bool { proxyEntryMode(nodes.first?.mode ?? "") }
-    static func availableNextChoices(proxyEntry: Bool) -> [NextChoice] { nextChoices.filter { !proxyEntry || $0.kind == "router-vpn" } }
+    static func availableNextChoices(proxyEntry: Bool) -> [NextChoice] { nextChoices }
     static func supportsNext(kind: String, mode: String, proxyEntry: Bool) -> Bool {
-        (!proxyEntry || kind == "router-vpn") && supportsNext(kind: kind, mode: mode)
+        supportsNext(kind: kind, mode: mode)
     }
     // Shape is only a hint; each caller still checks actual paired profiles,
     // and the original native Local source remains the capture authority.
     static func executionSourceSchema(_ modes: [String], nextMode: String) -> Int? {
-        guard executionNextModes.contains(nextMode), (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(modes.count),
-              let first = modes.first else { return nil }
-        if proxyEntryMode(first) {
-            return modes.dropFirst().allSatisfy { proxyEntryMode($0) || IOSMultihopNodeSelection.supportsNativePrefix($0) } ? 3 : nil
-        }
-        guard IOSMultihopNodeSelection.supportsNativePrefix(first) else { return nil }
-        var hasProxy = false
-        for mode in modes {
-            if proxyEntryMode(mode) {
-                hasProxy = true
-            } else if !IOSMultihopNodeSelection.supportsNativePrefix(mode) { return nil }
-        }
-        return hasProxy ? 2 : 1
+        guard (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(modes.count), !modes.isEmpty,
+              (nextModes + Array(RouterVPNExternalExitBuilder.ordinaryProtocols)).contains(nextMode) else { return nil }
+        let original = IOSMultihopNodeSelection.nativePrefixModes + ["shadowsocks","hysteria2"]
+        if !original.contains(nextMode) || !modes.allSatisfy(original.contains) { return 1 }
+        if proxyEntryMode(modes[0]) { return 3 }
+        return modes.contains(where: proxyEntryMode) ? 2 : 1
     }
     static func permitsExecution(nodes: [IOSMultihopNodeSelection], profiles: [RouterProfile], choice: NextChoice) -> Bool {
-        guard supportsNext(kind: choice.kind, mode: choice.mode, proxyEntry: proxyEntry(nodes)) else { return false }
-        if choice.execution == "local" {
-            return !nodes.contains(where: { IOSMultihopNodeSelection.xrayFinalModes.contains($0.mode) }) &&
-                (!IOSMultihopNodeSelection.xrayFinalModes.contains(choice.mode) || IOSMultihopNodeSelection.xrayPrefix(nodes.map(\.mode)))
-        }
-        guard ["server", "auto"].contains(choice.execution), choice.kind == "router-vpn",
-              executionSourceSchema(nodes.map(\.mode), nextMode: choice.mode) != nil, Set(nodes.map(\.id)).count == nodes.count else { return false }
-        return nodes.allSatisfy { node in
-            let originals = profiles.filter { $0.id == node.id }
-            guard originals.count == 1 else { return false }
-            let profile = originals[0]
-            return profile.normalizedNodeKind == "router-vpn" && profile.external == nil && [nil, "", "off"].contains(profile.startLayer) &&
-                IOSImportedShadowsocksSource.literal(profile.endpoint)
+        guard ["local","server","auto"].contains(choice.execution), supportsNext(kind: choice.kind, mode: choice.mode),
+              (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(nodes.count),
+              Set(nodes.map(\.id)).count == nodes.count else { return false }
+        return nodes.enumerated().allSatisfy { position, node in
+            let matches = profiles.filter { $0.id == node.id }
+            return matches.count == 1 && prefixModes(matches[0],position: position).contains(node.mode)
         }
     }
     static func availableNextChoices(nodes: [IOSMultihopNodeSelection], profiles: [RouterProfile]) -> [NextChoice] {
-        let remote = executionNextModes.flatMap { mode in
-            ["server", "auto"].map { NextChoice(kind: "router-vpn", mode: mode, execution: $0) }
+        let used = Set(nodes.map(\.id))
+        return nextChoices.flatMap { choice in
+            ["local","server","auto"].map { NextChoice(kind: choice.kind,mode: choice.mode,execution: $0) }
+        }.filter { choice in
+            permitsExecution(nodes: nodes, profiles: profiles, choice: choice) && profiles.contains {
+                !used.contains($0.id) && $0.normalizedNodeKind == choice.kind && prefixModes($0,position: nodes.count).contains(choice.mode)
+            }
         }
-        let xray = IOSMultihopNodeSelection.xrayFinalModes.map { NextChoice(kind: "router-vpn", mode: $0) }
-        return (availableNextChoices(proxyEntry: proxyEntry(nodes)) + xray + remote).filter { permitsExecution(nodes: nodes, profiles: profiles, choice: $0) }
     }
     func requireExecution(_ requested: String) throws {
         try requireDeviceCurrent()
-        if requested == "local" { return }
-        guard ["server", "auto"].contains(requested), nextKind == "router-vpn",
-              let schema = Self.executionSourceSchema(members.map(\.mode), nextMode: nextMode),
-              let input = try JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any], input["schema"] as? Int == schema,
-              members.allSatisfy({ member in
-                  member.profile["node_kind"] as? String == "router-vpn" &&
-                  member.profile["external"] == nil && [nil, "", "off"].contains(member.profile["start_layer"] as? String) &&
-                  IOSImportedShadowsocksSource.literal(member.profile["endpoint"] as? String ?? "")
-              }) else { throw Self.executionIssue() }
+        guard ["local","server","auto"].contains(requested), !members.isEmpty,
+              Self.supportsNext(kind:nextKind,mode:nextMode) else { throw Self.executionIssue() }
     }
-    static func executionIssue() -> NSError { NSError(domain: "RouterVPN.CandidateAppendExecution", code: 1,
-        userInfo: [NSLocalizedDescriptionKey: "Server and Compare require paired WireGuard, AmneziaWG, Shadowsocks or Hysteria2 nodes and NEXT, with literal addresses and Start Layer Off. A proxy entry also requires matching authenticated private API discovery and a registered prefix. Choose Local explicitly for other prefixes."]) }
+    static func executionIssue() -> NSError { IOSMultihopNodeSelection.issue("The requested execution lost its original prefix or candidate transport.") }
 
     static func measurement(kind: String) -> String {
         kind == "external" ? "routed-public-candidate-response" : kind == "router-vpn" ? "routed-candidate-response" : ""
@@ -127,7 +108,7 @@ struct IOSNodeCandidateAppendSource {
             let source = try saved(node.id, records: records)
             let typed = try JSONDecoder().decode(RouterProfile.self, from: Data(json(source.profile, maximum: 256 * 1024).utf8))
             guard prefixModes(typed, position: position, proxyEntry: firstProxy).contains(node.mode) else { throw issue() }
-            inputs.append(try memberInput(profile: source.profile, assets: source.assets, mode: node.mode))
+            inputs.append(try memberInput(profile: source.profile, assets: source.assets, mode: node.mode, registered: typed.normalizedNodeKind == "external"))
             if typed.normalizedNodeKind == "external" {
                 identities.append("")
             } else {
@@ -136,7 +117,7 @@ struct IOSNodeCandidateAppendSource {
             }
         }
         var value: [String: Any] = [
-            "kind": "routervpn-node-chain-candidate-append-source", "schema": firstProxy ? 3 : nodes.contains(where: { ["shadowsocks", "hysteria2"].contains($0.mode) }) ? 2 : 1, "execution": "local",
+            "kind": "routervpn-node-chain-candidate-append-source", "schema": nextKind == "external" || identities.contains("") ? 4 : executionSourceSchema(nodes.map(\.mode), nextMode: nextMode) ?? 1, "execution": "local",
             "draft_revision": draftRevision, "device_revision": deviceRevision, "device_source": deviceInput,
             "next_mode": nextMode, "append_position": nodes.count, "nodes": inputs, "identity_sources": identities
         ]
@@ -168,7 +149,7 @@ struct IOSNodeCandidateAppendSource {
         let safe = try Self.object(Data(metadata.utf8), maximum: 256 * 1024)
         let nextKind = plan.candidateKind(), measurement = plan.candidateMeasurement()
         guard value["kind"] as? String == "routervpn-node-chain-candidate-append-source",
-              let schema = value["schema"] as? Int, [1, 2, 3].contains(schema), value["execution"] as? String == "local",
+              let schema = value["schema"] as? Int, [1, 2, 3, 4].contains(schema), value["execution"] as? String == "local",
               let nodes = value["nodes"] as? [String], !nodes.isEmpty, nodes.count < IOSMultihopNodeSelection.physicalTraversalDepth,
               let identities = value["identity_sources"] as? [String], identities.count == nodes.count,
               let deviceInput = value["device_source"] as? String, let mode = value["next_mode"] as? String,
@@ -197,7 +178,7 @@ struct IOSNodeCandidateAppendSource {
         guard safe["device_source_sha256"] as? String == deviceRecord["source_sha256"] as? String else { throw Self.issue() }
         let members = try nodes.map(Self.member), device = try Self.member(deviceInput)
         guard device.mode == "wg", device.profile["node_kind"] as? String == "router-vpn", device.profile["external"] == nil,
-              schema == (Self.proxyEntryMode(members.first?.mode ?? "") ? 3 : members.contains(where: { ["shadowsocks", "hysteria2"].contains($0.mode) }) ? 2 : 1),
+              schema == (nextKind == "external" || identities.contains("") ? 4 : Self.executionSourceSchema(members.map(\.mode), nextMode: mode) ?? 1),
               Set(members.map(\.id)).count == members.count else { throw Self.issue() }
         for (position, member) in members.enumerated() {
             let typed = try JSONDecoder().decode(RouterProfile.self, from: Data(member.profileJSON.utf8))
@@ -243,58 +224,64 @@ struct IOSNodeCandidateAppendSource {
     // The original imported capture binds a hostname to explicit Custom TCP
     // DNS. Eligibility is source-only; the append preparation admits answers.
     static func prefixStartModes(_ profile: RouterProfile?) -> [String] {
-        prefixModes(profile, position: 0) + prefixModes(profile, position: 0, proxyEntry: true)
+        prefixModes(profile, position: 0)
     }
     static func prefixModes(_ profile: RouterProfile?, position: Int, proxyEntry: Bool = false) -> [String] {
-        guard position >= 0, let profile else { return [] }
-        if proxyEntry {
-            let modes = position == 0 ? ["shadowsocks", "hysteria2"] : nextModes
-            return modes.filter { IOSMultihopNodeSelection.pairedProxyEntryMember(profile, mode: $0) }
-        }
+        guard let profile, position >= 0 else { return [] }
         if profile.normalizedNodeKind == "external" {
-            return position > 0 && IOSImportedShadowsocksSource.eligible(profile) ? ["shadowsocks"] : []
+            guard position > 0, let mode = profile.external?.protocolName, RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode) else { return [] }
+            return [mode]
         }
-        guard profile.normalizedNodeKind == "router-vpn", profile.external == nil else { return [] }
-        return (position > 0 && [nil, "", "off"].contains(profile.startLayer) && IOSImportedShadowsocksSource.literal(profile.endpoint) ? IOSMultihopNodeSelection.xrayFinalModes : []) + IOSMultihopNodeSelection.nativePrefixModes +
-            (position > 0 && [nil, "", "off"].contains(profile.startLayer) ? ["shadowsocks", "hysteria2"] : [])
+        return profile.normalizedNodeKind == "router-vpn" && profile.external == nil ? nextModes : []
     }
-    static func memberInput(profile: [String: Any], assets: [String: [String: String]], mode: String) throws -> String {
+    static func memberInput(profile: [String: Any], assets: [String: [String: String]], mode: String, registered: Bool = false) throws -> String {
         if profile["node_kind"] as? String == "external" {
             let typed = try JSONDecoder().decode(RouterProfile.self, from: Data(json(profile, maximum: 256 * 1024).utf8))
-            guard mode == "shadowsocks", IOSImportedShadowsocksSource.eligible(typed) else { throw issue() }
-            let captured = try IOSImportedShadowsocksSource.capture(typed)
+            guard typed.normalizedNodeKind == "external",typed.external?.protocolName == mode else { throw issue() }
             var failure: NSError?
-            let input: String? = LibboxRouterNodeChainImportedMemberInput(captured.config, captured.capture, &failure)
+            let input: String?
+            if !registered && [nil,"","off"].contains(typed.startLayer) && mode == "shadowsocks" && IOSImportedShadowsocksSource.eligible(typed) {
+                let raw = try IOSImportedShadowsocksSource.capture(typed)
+                input = LibboxRouterNodeChainImportedMemberInput(raw.config, raw.capture, &failure)
+            } else {
+                let raw = try RouterVPNExternalExitBuilder.importedRouterSource(profile: profile)
+                switch (!registered && [nil,"","off"].contains(typed.startLayer) ? mode : "") {
+                case "socks5": input = LibboxRouterNodeChainImportedSOCKSMemberInput(raw.config,raw.capture,&failure)
+                case "http-connect","https-connect": input = LibboxRouterNodeChainImportedCONNECTMemberInput(raw.config,raw.capture,&failure)
+                case "openvpn": input = LibboxRouterNodeChainImportedOpenVPNMemberInput(raw.config,raw.capture,&failure)
+                default: input = LibboxRouterNodeChainRegisteredExternalMemberInput(raw.config,raw.capture,&failure)
+                }
+            }
             guard failure == nil, let input, !input.isEmpty else { throw failure ?? issue() }
             return input
         }
         guard profile["node_kind"] as? String == "router-vpn", profile["external"] == nil,
-              IOSMultihopNodeSelection.supportsNativePrefix(mode) || ["shadowsocks", "hysteria2"].contains(mode) || IOSMultihopNodeSelection.xrayFinalModes.contains(mode),
-              let files = assets[mode], !files.isEmpty else { throw issue() }
+              supportsNextMode(mode), let files = assets[mode], !files.isEmpty else { throw issue() }
         let layer = try IOSMultihopStartLayer.capture(profile: profile, profiles: assets)
-        guard IOSMultihopNodeSelection.supportsNativePrefix(mode) || layer.mode == "off" else { throw issue() }
         var start = ""
-        if layer.mode != "off" {
+        if layer.mode != "off" && mode != "shadowsocks" {
             guard let source = layer.source,
                   let captured = try object(Data(source.utf8), maximum: IOSMultihopStartLayer.maximumBytes)["profile"] as? [String: String] else { throw issue() }
             start = try json(captured, maximum: 16 * 1024 * 1024)
         }
         let bootstrap = try profile["dns_bootstrap"].map { try json($0, maximum: 16384) } ?? ""
         var failure: NSError?
-        let value: String? = LibboxRouterNodeChainMemberInput(mode, try json(files, maximum: 16 * 1024 * 1024),
-            try json(profile, maximum: 256 * 1024), start, bootstrap, &failure)
+        let capturedFiles = try json(files, maximum: 16 * 1024 * 1024), capturedProfile = try json(profile, maximum: 256 * 1024)
+        if let raw = LibboxRouterNodeChainMemberInput(mode,capturedFiles,capturedProfile,start,bootstrap,&failure), failure == nil, !raw.isEmpty { return raw }
+        failure = nil
+        let value: String? = LibboxRouterNodeChainEnrolledMemberInput(mode,capturedFiles,capturedProfile,start,bootstrap,&failure)
         guard failure == nil, let value, !value.isEmpty else { throw failure ?? issue() }
         return value
     }
-    private static func member(_ input: String) throws -> IOSNodeChainCapture.Member {
+    static func member(_ input: String) throws -> IOSNodeChainCapture.Member {
         let value = try object(Data(input.utf8), maximum: IOSNodeChainCapture.maximumInputBytes)
-        if value["kind"] as? String == "routervpn-node-chain-imported-member" {
+        if value["capture"] is String {
             guard let config = value["config"] as? String, let capture = value["capture"] as? String,
                   let profile = try object(Data(capture.utf8), maximum: 8 * 1024 * 1024)["profile"] as? [String: Any] else { throw issue() }
             let profileJSON = try json(profile, maximum: 256 * 1024)
             let typed = try JSONDecoder().decode(RouterProfile.self, from: Data(profileJSON.utf8))
-            guard IOSImportedShadowsocksSource.eligible(typed) else { throw issue() }
-            return IOSNodeChainCapture.Member(id: typed.id, mode: "shadowsocks", profileJSON: profileJSON,
+            guard typed.normalizedNodeKind == "external", let mode = typed.external?.protocolName, RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode) else { throw issue() }
+            return IOSNodeChainCapture.Member(id: typed.id, mode: mode, profileJSON: profileJSON,
                 filesJSON: config, profile: profile, startFilesJSON: nil)
         }
         guard let mode = value["mode"] as? String, let profileJSON = value["profile_json"] as? String,

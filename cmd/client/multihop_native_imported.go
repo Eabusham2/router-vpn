@@ -158,28 +158,14 @@ func captureDesktopImportedMultihopWithHost(ctx context.Context, root string, se
 			return sel, err
 		}
 	}
-	_, address, err := compileDesktopNode(ctx, sel.Exit, sel.ExitMode, files, start, lookup)
-	if err != nil {
+	// Only the actual outer imported transport can use the physical network
+	// for bootstrap. The native compiler resolves an enrolled inner peer
+	// through the original entry with its saved DNS and certificate identity.
+	final := cloneRouterProfile(sel.Exit)
+	if err := desktopRequiredTransport(final, sel.ExitMode); err != nil {
 		return sel, err
 	}
-	final := cloneRouterProfile(sel.Exit)
-	// The public resolver admitted an explicit Local request. Keep both saved
-	// originals unchanged; only this candidate's compiler projection selects
-	// Local. The original policy tokens remain part of the capture/restore seal.
 	final.MultihopExecution = "local"
-	if address != final.Endpoint {
-		files, err = freezeDesktopNodeAssets(files, final.Endpoint, address)
-		if err != nil {
-			return sel, err
-		}
-		defer clearViaEntryAssets(files)
-		start, err = freezeDesktopNodeAssets(start, final.Endpoint, address)
-		if err != nil {
-			return sel, err
-		}
-		defer clearViaEntryAssets(start)
-		final.Endpoint = address
-	}
 	bootstrap, err := desktopNodeDNSBootstrap(final)
 	if err != nil {
 		return sel, err

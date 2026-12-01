@@ -208,8 +208,11 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		return nil, errors.New("append inventory lost its original captured request")
 	}
 	companionInventory := desktopCandidateNeedsWGIdentity(launch, position, mode, scope)
+	if appendRequest != nil && appendSource.RequiresCandidateGraphIdentity() {
+		companionInventory = appendRequest.NextKind == ""
+	}
 	publicAppend := appendSource != nil && appendSource.CandidateKind() == "external"
-	if publicAppend && (mode != "shadowsocks" || appendSource.CandidateMeasurement() != hopmeasure.CandidatePublicResponseMeasurement) {
+	if publicAppend && (!desktopRegisteredImportMode(mode) || appendSource.CandidateMeasurement() != hopmeasure.CandidatePublicResponseMeasurement) {
 		return nil, errors.New("imported response inventory lost its original public append purpose")
 	}
 	seen := map[string]bool{}
@@ -225,35 +228,29 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 	// inodes and modification times. Replacing then restoring a source cannot
 	// revive a previously measured catalog through an unchanged content hash.
 	for _, p := range profiles {
-		if companionInventory {
+		if companionInventory && appendSource == nil {
 			if _, err := netip.ParseAddr(p.Endpoint); err != nil {
 				return nil, errors.New("candidate companion identity requires an original literal endpoint")
 			}
 		}
 		if publicAppend {
-			if p.NodeKind != "external" || p.External == nil || !desktopNodeChainImported(p, "shadowsocks") || p.StartLayer != "" && p.StartLayer != "off" {
-				return nil, errors.New("imported append response requires its original Shadowsocks source with Start Layer off")
+			if !desktopRegisteredImportedMember(p, mode) {
+				return nil, errors.New("imported append response lost its original typed source")
 			}
-		} else if result.candidateMode != "" && (p.External != nil || p.NodeKind != "" && p.NodeKind != "router-vpn" || p.StartLayer != "" && p.StartLayer != "off") {
-			return nil, errors.New("candidate response requires an original paired node with Start Layer off")
+		} else if result.candidateMode != "" && (p.External != nil || p.NodeKind != "" && p.NodeKind != "router-vpn" || appendSource == nil && p.StartLayer != "" && p.StartLayer != "off") {
+			return nil, errors.New("candidate response lost its original paired source or layer")
 		}
-		switch p.StartLayer {
-		case "", "off":
-		case "aes-256-gcm", "aes-256-gcm+xor-whitening":
-			if p.NodeKind != "" && p.NodeKind != "router-vpn" || p.External != nil {
-				return nil, errors.New("imported candidate TCP timing requires its captured Off layer")
-			}
-		default:
-			return nil, errors.New("candidate TCP timing requires an exact supported Start Layer")
+		if !desktopCONNECTExecutionPairedLayer(p.StartLayer) || !publicAppend && p.External != nil && p.StartLayer != "" && p.StartLayer != "off" {
+			return nil, errors.New("candidate source lost its original captured Start Layer")
 		}
 		if p.NodeKind != "external" {
 			candidateMode := "shadowsocks"
 			if result.candidateMode != "" {
 				candidateMode = result.candidateMode
 			}
-			modes := []string{"wg"}
-			if candidateMode != "wg" {
-				modes = append(modes, candidateMode)
+			modes, err := savedNodeChainSourceModes(candidateMode, p.StartLayer)
+			if err != nil {
+				return nil, err
 			}
 			for _, mode := range modes {
 				dir, err := nativeGeneratedDir(launch.root, p.ID, mode)
@@ -288,15 +285,9 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		var err error
 		if result.candidateMode != "" {
 			input, _, identitySource, err = capture.compileMember(ctx, desktopNodeChainMember{Profile: p, Mode: result.candidateMode}, &total, nil)
-			if err == nil && appendSource != nil && (result.candidateMode == "shadowsocks" || mobilemultihop.XrayEntryMode(result.candidateMode)) {
+			if err == nil && appendSource != nil {
 				if !appendSource.CandidateInputFitsSource(input) {
 					return nil, errors.New("candidate changed its exact append prefix, identity or prospective closure")
-				}
-				// Public append has only its original source/whole-inventory seal.
-				// Keep the ordinary literal-only parser and its cache absent; it
-				// cannot describe an append-owned hostname resolver.
-				if !publicAppend && result.candidateMode == "shadowsocks" {
-					parsed, err = mobilemultihop.ParseNodeChainCandidateInput(input)
 				}
 			} else if err == nil {
 				parsed, err = mobilemultihop.ParseNodeChainResponseCandidateInput(input, result.candidateMode)

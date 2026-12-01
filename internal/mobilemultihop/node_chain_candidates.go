@@ -50,6 +50,7 @@ type NodeChainCandidateOwner interface {
 }
 
 type NodeChainCandidatePlan struct {
+	graphCandidates        []registeredCandidate
 	appendSource           *NodeChainCandidateAppendSource
 	appendImportSeals      []*nodeChainAppendImportedSeal
 	originalAppendPlanSeal *nodeChainCandidateAppendPlanSeal

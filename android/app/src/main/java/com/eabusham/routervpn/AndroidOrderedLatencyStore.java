@@ -63,13 +63,10 @@ final class AndroidOrderedLatencyStore {
             boolean externalExit=false;
             if (!originalRoles.isEmpty()) {
                 JSONArray roles=new JSONArray(originalRoles);
-                externalExit=roles.length()>=3 && "public-path".equals(roles.opt(roles.length()-1));
-                if (externalExit) {
-                    boolean owned = selectedExternalFinal ? multipleImported && !selectedExecution.isEmpty() && pairedPrefixNodes==0
-                            : !multipleImported && selectedExecution.isEmpty() && pairedPrefixNodes==1;
-                    if (roles.length()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH || extendedPaired || !owned || !"private-node".equals(roles.get(0)) || !roles.toString().equals(originalRoles)) throw invalid();
-                    for (int i=1;i<roles.length();i++) if (!"public-path".equals(roles.get(i))) throw invalid();
-                }
+                if(roles.length()<2||roles.length()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH||!"private-node".equals(roles.get(0))||!roles.toString().equals(originalRoles))throw invalid();
+                for(int i=0;i<roles.length();i++)if(!Arrays.asList("public-path","private-node").contains(roles.get(i)))throw invalid();
+                externalExit="public-path".equals(roles.get(roles.length()-1));
+                if(externalExit && (extendedPaired || (selectedExecution.isEmpty() ? multipleImported : !selectedExternalFinal || !multipleImported)))throw invalid();
             }
             if (selectedExternalFinal && !externalExit)throw invalid();
             this.pairedPrefixNodes=pairedPrefixNodes;
@@ -97,7 +94,7 @@ final class AndroidOrderedLatencyStore {
                 String[] fields=label.split(" ");
                 int offset=selectedExecution.isEmpty()?0:1;
                 if(fields.length!=11+offset)throw invalid();
-                count=parseCount(fields[7+offset]);if(count<3)throw invalid();
+                count=parseCount(fields[7+offset]);if(count<(externalExit?2:3))throw invalid();
                 // Ordinary Local captures may own several independent imported
                 // interiors. This parser grants no authority: completed()/the
                 // retained worker still bind the exact source, slot and request.
@@ -112,39 +109,16 @@ final class AndroidOrderedLatencyStore {
                 count=parseCount(label.substring(expected.length()));
                 if(position>=count||!role.equals(position==0?"entry":position==count-1?"exit":"intermediate"))throw invalid();
             }
-            if (externalExit) {
+            if (!originalRoles.isEmpty()) {
                 JSONArray roles=new JSONArray(originalRoles);
-                if (roles.length()!=count || !kind.equals(roles.get(position)) || !history && extendedCount!=(count>8?count:0)) throw invalid();
-            } else if(count>8){
+                if(roles.length()!=count || !kind.equals(roles.get(position)) || !history && extendedCount!=(count>8?count:0)
+                        || !selectedExecution.isEmpty() && !multipleImported)throw invalid();
+                for(int i=0;i<pairedPrefixNodes;i++)if(!"private-node".equals(roles.get(i)))throw invalid();
+            } else if(count>8) {
                 boolean endpoint=position==0||position==count-1;
-                if((!selectedExecution.isEmpty()&&!multipleImported)||(!history&&count!=extendedCount)||pairedPrefixNodes>count-2)throw invalid();
-                if(originalRoles.isEmpty()){
-                    if((extendedPaired||endpoint||position<pairedPrefixNodes)!="private-node".equals(kind))throw invalid();
-                }else if (!selectedExecution.isEmpty()) {
-                    JSONArray roles = new JSONArray(originalRoles);
-                    if (!multipleImported || roles.length()!=count || !kind.equals(roles.get(position)) || !roles.toString().equals(originalRoles)) throw invalid();
-                    boolean hasPrivateStream = false;
-                    for (int i=0; i<count; i++) {
-                        if ("private-node".equals(roles.get(i))) {
-                            if (i>0 && i<count-1) {
-                                if (i<2) throw invalid();
-                                hasPrivateStream=true;
-                            }
-                        } else if (i==0 || i==count-1 || !"public-path".equals(roles.get(i))) throw invalid();
-                    }
-                    if (!hasPrivateStream) throw invalid();
-                }else{
-                    JSONArray roles=new JSONArray(originalRoles);boolean hasPublic=false,hasPrivateStream=false;
-                    if(!selectedExecution.isEmpty()||extendedPaired||pairedPrefixNodes<1||roles.length()!=count||!kind.equals(roles.get(position)))throw invalid();
-                    for(int i=0;i<count;i++){
-                        Object item=roles.get(i);
-                        if("public-path".equals(item)){if(i<pairedPrefixNodes||i==count-1)throw invalid();hasPublic=true;}
-                        else if("private-node".equals(item)){if(i>=pairedPrefixNodes&&i<count-1)hasPrivateStream=true;}
-                        else throw invalid();
-                    }
-                    if(!hasPublic||!hasPrivateStream||!roles.toString().equals(originalRoles))throw invalid();
-                }
-            }else if(extendedCount!=0||extendedPaired||pairedPrefixNodes!=0||!originalRoles.isEmpty())throw invalid();
+                if(!selectedExecution.isEmpty()&&!multipleImported || !history&&count!=extendedCount || pairedPrefixNodes>count-2 ||
+                        (extendedPaired||endpoint||position<pairedPrefixNodes)!="private-node".equals(kind))throw invalid();
+            } else if(extendedCount!=0||extendedPaired||pairedPrefixNodes!=0)throw invalid();
             JSONObject benchmark=result.getJSONObject("benchmark"),distribution=benchmark.getJSONObject("distribution");
             keys(benchmark,"schema","measurement","endpoint","attempts","failed","distribution","trimmed_mean_ms");
             keys(distribution,"samples","min_ms","median_ms","average_ms","p90_ms","max_ms","jitter_ms");

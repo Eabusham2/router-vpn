@@ -42,10 +42,10 @@ func resolveDesktopNodeChainSelection(control common.RouterProfile, profiles []c
 	// The immutable graph describes the same full Local source. Execution is
 	// a separate child-owned derivation; never rewrite saved member preferences.
 	members, err := resolveDesktopNodeChainMembers(control, profiles, nodes, "local")
-	if desktopNodeChainHasSOCKS(nodes) {
+	if err != nil && desktopNodeChainHasSOCKS(nodes) {
 		members, err = resolveDesktopNodeChainSOCKSMembers(control, profiles, nodes, "local")
 	}
-	if desktopNodeChainHasCONNECT(nodes) {
+	if err != nil && desktopNodeChainHasCONNECT(nodes) {
 		members, err = resolveDesktopNodeChainCONNECTMembers(control, profiles, nodes, "local")
 	}
 	if err != nil {
@@ -75,14 +75,18 @@ func nodeChainSelectedReferences(members []desktopNodeChainMember) []common.Mult
 
 func captureNativeNodeChainSelection(ctx context.Context, root string, selection multihopSelection,
 	modes []string, lookup applexray.Lookup) (multihopSelection, error) {
-	if desktopNodeChainHasCONNECT(nodeChainSelectedReferences(selection.Nodes)) {
+	schema, schemaErr := desktopNodeChainSourceSchema(selection.Nodes)
+	if schemaErr != nil {
+		return selection, schemaErr
+	}
+	if schema == 4 {
 		return captureNativeCONNECTNodeChainSelection(ctx, root, selection, modes, lookup)
 	}
-	if desktopNodeChainHasSOCKS(nodeChainSelectedReferences(selection.Nodes)) {
+	if schema == 3 {
 		return captureNativeSOCKSNodeChainSelection(ctx, root, selection, modes, lookup)
 	}
 	if ctx == nil || ctx.Err() != nil || selection.Native != nil || len(modes) != 1 || modes[0] != selection.ExitMode ||
-		!mobilemultihop.NodeChainPrefixMode(selection.EntryMode) && !(common.PairedProxyEntryLocalMultihopSelection(nodeChainSelectedReferences(selection.Nodes)) && selection.Entry.NodeKind != "external" && selection.Entry.External == nil) && !(selection.EntryMode == "shadowsocks" && desktopNodeChainHasCustomEntry(selection.Nodes)) || selection.Base != desktopExternalEntryBase(selection.EntryMode) || !desktopNodeChainFinalSupported(selection.ExitMode, selection.Exit.StartLayer) ||
+		!desktopRegisteredMembers(selection.Nodes) && !desktopNodeChainHasCustomEntry(selection.Nodes) || selection.Base != desktopExternalEntryBase(selection.EntryMode) || !desktopRegisteredMembers(selection.Nodes) && !desktopNodeChainFinalSupported(selection.ExitMode, selection.Exit.StartLayer) ||
 		selection.serverPacketPublic != "" || selection.serverPQIdentity != "" {
 		return selection, errors.New("ordered native capture requires its complete explicit Local selection")
 	}
@@ -127,13 +131,13 @@ func (capture *nativeMultihopCapture) validateNodeChainSelection(selection multi
 	bad := errors.New("ordered native source or any selected member changed")
 	if capture == nil || capture.chain == nil || capture.chain.chain == nil || capture.imported || capture.importedHost != nil ||
 		capture.importedPlatform != nil || capture.openVPN != nil || capture.importedInput != "" || capture.importedOriginalSource != "" ||
-		selection.Native != capture || !desktopNodeChainControlCurrent(selection.Control, selection.Nodes) || !mobilemultihop.NodeChainPrefixMode(selection.EntryMode) && !(common.PairedProxyEntryLocalMultihopSelection(nodeChainSelectedReferences(selection.Nodes)) && selection.Entry.NodeKind != "external" && selection.Entry.External == nil) && !(selection.EntryMode == "shadowsocks" && desktopNodeChainHasCustomEntry(selection.Nodes)) ||
-		selection.Base != desktopExternalEntryBase(selection.EntryMode) || !desktopNodeChainFinalSupported(selection.ExitMode, selection.Exit.StartLayer) ||
+		selection.Native != capture || !desktopNodeChainControlCurrent(selection.Control, selection.Nodes) || !desktopRegisteredMembers(selection.Nodes) && !desktopNodeChainHasCustomEntry(selection.Nodes) ||
+		selection.Base != desktopExternalEntryBase(selection.EntryMode) || !desktopRegisteredMembers(selection.Nodes) && !desktopNodeChainFinalSupported(selection.ExitMode, selection.Exit.StartLayer) ||
 		capture.base != selection.Base || capture.entryMode != selection.EntryMode || capture.entrySelection != selection.EntryMode ||
 		capture.entryID != selection.Entry.ID || capture.exitID != selection.Exit.ID || capture.root != capture.chain.root || capture.endpoint != capture.chain.endpoint ||
 		capture.source != capture.chain.chain.SourceSHA256() || len(capture.configs) != 1 || capture.configs[selection.ExitMode] != capture.chain.chain.Config() ||
 		capture.controlToken != liveMeasurementProfileToken(selection.Control) || capture.entryToken != liveMeasurementProfileToken(selection.Entry) || capture.exitToken != liveMeasurementProfileToken(selection.Exit) ||
-		len(selection.Nodes) != len(capture.chain.members) || len(selection.Nodes) < 2 || len(selection.Nodes) > common.MultihopMaximumNodes && capture.chain.chain.ExtendedLocalNodeCount() != len(selection.Nodes) ||
+		len(selection.Nodes) != len(capture.chain.members) || len(selection.Nodes) < 2 || len(selection.Nodes) > common.MultihopMaximumNodes && capture.chain.chain.ExtendedLocalNodeCount() != len(selection.Nodes) && capture.chain.chain.RegisteredGraphNodeCount() != len(selection.Nodes) ||
 		selection.serverPacketPublic != "" || selection.serverPQIdentity != "" {
 		return bad
 	}

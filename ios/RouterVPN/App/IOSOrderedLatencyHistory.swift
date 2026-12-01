@@ -23,6 +23,7 @@ struct IOSOrderedLatencyExecution: Sendable {
         let v = try R.object(binding.capture, maximum: extended?.statusLimit ?? 8192)
         var fields = ["schema", "source_sha256", "config_sha256", "generation_sha256", "selected_execution", "nodes"]
         var publicRows: [[String: Any]]?
+        let graph = v["registered_graph"] != nil
         if v["external_final"] != nil {
             fields.append("external_final")
             guard extended?.externalFinal == true, let ext = v["external_final"] as? [String: Any] else { throw R.issue() }
@@ -33,13 +34,14 @@ struct IOSOrderedLatencyExecution: Sendable {
                   ["entry-home", "external-final"].contains(try R.text(ext, "dns_owner")),
                   let rows = ext["public"] as? [[String: Any]], rows.count == (extended?.ids.count ?? 0)-1 else { throw R.issue() }
             originalSource = try R.text(ext, "original_source_sha256"); publicRows = rows
-        } else if v["multiple_imported"] != nil {
-            fields.append("multiple_imported")
-            guard extended?.externalFinal != true, let imported = v["multiple_imported"] as? [String: Any] else { throw R.issue() }
+        } else if graph || v["multiple_imported"] != nil {
+            let field = graph ? "registered_graph" : "multiple_imported"
+            fields.append(field)
+            guard graph || extended?.externalFinal != true, let imported = v[field] as? [String: Any] else { throw R.issue() }
             try R.keys(imported, ["schema", "original_source_sha256", "public"])
             let original = try R.text(imported, "original_source_sha256")
-            guard try R.integer(imported, "schema") == 6, R.hex(original), let rows = imported["public"] as? [[String: Any]],
-                  !rows.isEmpty else { throw R.issue() }
+            guard try R.integer(imported, "schema") == (graph ? 9 : 6), R.hex(original), let rows = imported["public"] as? [[String: Any]],
+                  graph || !rows.isEmpty else { throw R.issue() }
             originalSource = original; publicRows = rows
         } else { originalSource = nil }
         try R.keys(v, fields)
@@ -57,7 +59,7 @@ struct IOSOrderedLatencyExecution: Sendable {
             guard try R.integer(member, "position") == Int64(position),
                   try R.text(member, "role") == (position == 0 ? "entry" : position == nodes.count - 1 ? "exit" : "intermediate"),
                   id.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil, !ids.contains(id),
-                  kind == "private-node" || (kind == "public-path" && position > 0 && (position < nodes.count - 1 || extended?.externalFinal == true) &&
+                  kind == "private-node" || (kind == "public-path" && position > 0 && (position < nodes.count - 1 || extended?.externalFinal == true || graph) &&
                     (publicRows != nil || position == nodes.count - 2)) else { throw R.issue() }
             if kind == "public-path", let rows = publicRows {
                 guard rows.indices.contains(publicIndex) else { throw R.issue() }
@@ -65,6 +67,15 @@ struct IOSOrderedLatencyExecution: Sendable {
                 try R.keys(row, ["position", "tag", "source_sha256"])
                 guard try R.integer(row, "position") == Int64(position), try !R.text(row, "tag").isEmpty,
                       try R.hex(R.text(row, "source_sha256")) else { throw R.issue() }
+                if graph {
+                    let tag=try R.text(row,"tag"), digest=try R.text(row,"source_sha256")
+                    if selected == "server" {
+                        guard tag == "routervpn-chain-server-\(position)-\(source.prefix(16))" else { throw R.issue() }
+                    } else {
+                        let prefix="routervpn-chain-\(position)-\(digest.prefix(12))-node-"
+                        guard tag.hasPrefix(prefix), tag.dropFirst(prefix.count).range(of:#"\A[0-9a-f]{12}\z"#,options:.regularExpression) != nil else { throw R.issue() }
+                    }
+                }
                 publicIndex += 1
             }
             ids.append(id); kinds.append(kind)
@@ -73,7 +84,7 @@ struct IOSOrderedLatencyExecution: Sendable {
         if let extended {
             let pairedStreams = kinds.indices.dropFirst().dropLast().filter { kinds[$0] == "private-node" }
             guard ids == extended.ids, kinds == extended.kinds, kinds.first == "private-node", kinds.last == (extended.externalFinal ? "public-path" : "private-node"),
-                  !pairedStreams.contains(1) else { throw R.issue() }
+                  graph || !pairedStreams.contains(1) else { throw R.issue() }
         }
         self.binding = binding; self.ids = ids; self.kinds = kinds
     }
@@ -85,14 +96,16 @@ struct IOSOrderedLatencyExecution: Sendable {
 struct IOSOrderedLatencyExtendedLocal: Sendable {
     let source: String, config: String, ids: [String], kinds: [String]
     let externalFinal: Bool
+    let registered: Bool
     var statusLimit: Int { max(16384, 512 + 1536 * ids.count) }
-    init(source: String, config: String, ids: [String], kinds: [String], provedCount: Int, pairedPrefixNodes: Int = 0, provedKinds: [String]? = nil, externalFinal: Bool = false) throws {
-        self.externalFinal = externalFinal
-        if externalFinal {
+    init(source: String, config: String, ids: [String], kinds: [String], provedCount: Int, pairedPrefixNodes: Int = 0, provedKinds: [String]? = nil, externalFinal: Bool = false, registered: Bool = false) throws {
+        self.externalFinal = externalFinal; self.registered=registered
+        if registered { guard provedKinds == kinds else { throw IOSOrderedLatencyRecord.issue() } }
+        if externalFinal && !registered {
             guard provedKinds == kinds, kinds.first == "private-node", kinds.dropFirst().allSatisfy({ $0 == "public-path" }),
                   pairedPrefixNodes == 0 else { throw IOSOrderedLatencyRecord.issue() }
         }
-        guard ((externalFinal ? 3 : 9)...IOSMultihopNodeSelection.physicalTraversalDepth).contains(provedCount),
+        guard ((registered ? 2 : externalFinal ? 3 : 9)...IOSMultihopNodeSelection.physicalTraversalDepth).contains(provedCount),
               provedCount == ids.count, Set(ids).count == ids.count, kinds.count == ids.count,
               IOSOrderedLatencyRecord.hex(source), IOSOrderedLatencyRecord.hex(config) else { throw IOSOrderedLatencyRecord.issue() }
         guard pairedPrefixNodes == 0 || (1..<ids.count-1).contains(pairedPrefixNodes) else { throw IOSOrderedLatencyRecord.issue() }
@@ -174,7 +187,7 @@ struct IOSOrderedLatencyRecord: Sendable {
         if kind == "public-path" {
             let fields = incomingLabel.split(separator: " ")
             let shift = execution == nil ? 0 : 1
-            guard fields.count == 11 + shift, let capturedCount = Int(fields[7 + shift]), (3...limit).contains(capturedCount),
+            guard fields.count == 11 + shift, let capturedCount = Int(fields[7 + shift]), (((execution?.extended ?? extended)?.registered == true ? 2 : 3)...limit).contains(capturedCount),
                   (position > 0 || capturedCount == 3), (position < capturedCount - 1 || position == capturedCount - 1 && (execution?.extended ?? extended)?.externalFinal == true) else { throw Self.issue() }
             count = capturedCount; label = prefix + "custom node \(position + 1) of \(capturedCount) → Cloudflare edge"
         } else {

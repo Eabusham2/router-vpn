@@ -62,7 +62,11 @@ func newDesktopNodeChainExecutionSource(original *desktopNodeChainLaunch, reques
 		result := &desktopNodeChainExecutionLaunch{original: original, preparation: prep, multiplePhysical: physical}
 		return result, result.validateSource()
 	}
-	if desktopNodeChainHasOpenVPN(nodeChainSelectedReferences(original.selection.Nodes)) {
+	schema, err := desktopNodeChainSourceSchema(original.selection.Nodes)
+	if err != nil {
+		return nil, err
+	}
+	if schema == 5 {
 		if original.policy == nil || original.socksPolicy != nil || original.connectPolicy != nil {
 			return nil, errors.New("OpenVPN execution requires its original generic Local owner")
 		}
@@ -102,7 +106,7 @@ func newDesktopNodeChainExecutionSource(original *desktopNodeChainLaunch, reques
 		return result, result.validateSource()
 	}
 	var prep *mobilemultihop.NodeChainExecutionPreparation
-	if meta.ExternalFinal != nil {
+	if meta.ExternalFinal != nil && schema == 8 {
 		prep, err = mobilemultihop.NewDesktopNodeChainExternalFinalExecutionPreparation(original.policy, requested)
 	} else {
 		prep, err = mobilemultihop.NewDesktopNodeChainExecutionPreparation(original.policy, requested)

@@ -28,6 +28,7 @@ targets:
           - UIInterfaceOrientationLandscapeRight
     sources:
       - App
+      - PacketTunnel/IOSStartLayer.swift
       - Resources
       - ../../client/shared/RouterVPNMapGeometry.swift
       - ../../client/shared/RouterVPNVectorMap.swift
@@ -104,7 +105,7 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-    sources: [PacketTunnel, App/IOSSessionIdentity.swift, App/Models.swift, App/IOSHomeDNSPolicy.swift, App/IOSMultihopStartLayer.swift, App/IOSNativePQProfile.swift, App/IOSMultihopExecution.swift, App/IOSNodeChainCapture.swift, App/IOSImportedOpenVPNSource.swift, App/IOSNodeChainSOCKSCapture.swift, App/IOSNodeChainCONNECTCapture.swift, App/IOSNodeChainExecutionCapture.swift, App/IOSNodeChainProviderCapture.swift, App/IOSNodeCandidateOriginalCapture.swift, App/IOSNodeCandidateAppendSource.swift, App/IOSNodeCandidatePrefixCapture.swift, App/IOSNodeCandidatePrefixProviderCapture.swift, App/IOSDNSRetirementReceipts.swift, App/IOSCandidateCatalogPublication.swift, App/IOSTelemetryProtocol.swift]
+    sources: [PacketTunnel, App/IOSSessionIdentity.swift, App/Models.swift, App/IOSHomeDNSPolicy.swift, App/IOSMultihopStartLayer.swift, App/IOSNativePQProfile.swift, App/IOSMultihopExecution.swift, App/IOSNodeChainCapture.swift, App/IOSImportedOpenVPNSource.swift, App/IOSOrderedExternalSource.swift, App/IOSNodeChainSOCKSCapture.swift, App/IOSNodeChainCONNECTCapture.swift, App/IOSNodeChainExecutionCapture.swift, App/IOSNodeChainProviderCapture.swift, App/IOSNodeCandidateOriginalCapture.swift, App/IOSNodeCandidateAppendSource.swift, App/IOSNodeCandidatePrefixCapture.swift, App/IOSNodeCandidatePrefixProviderCapture.swift, App/IOSDNSRetirementReceipts.swift, App/IOSCandidateCatalogPublication.swift, App/IOSTelemetryProtocol.swift]
     preBuildScripts:
       - name: Build pinned wireguard-go bridge and Libbox bridge
         basedOnDependencyAnalysis: false

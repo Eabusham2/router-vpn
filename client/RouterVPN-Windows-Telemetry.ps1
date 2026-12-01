@@ -2004,26 +2004,25 @@ function FinishUnifiedPerformanceRequest($State,$Token){
 }
 function GetUnifiedPerformanceLocalSource($Value,$Count,$Token,$Entry,$Exit){
  $local=$Value.PSObject.Properties['ordered_local_source'];$selected=$Value.PSObject.Properties['ordered_original_source']
- if(($null-eq$local)-eq($null-eq$selected)-or$Count-lt3-or$Count-gt96){return $null}
+ if(($null-eq$local)-eq($null-eq$selected)-or$Count-lt2-or$Count-gt96){return $null}
  $record=if($null-ne$selected){$selected.Value}else{$local.Value}
  if($null-eq$record){return $null};$keys=@($record.PSObject.Properties.Name)
  $externalExit=''
+ $mapped=($null -ne $selected -and 'selected_roles_json' -cin $keys) -or ($null -eq $selected -and 'local_roles_json' -cin $keys)
  if('external_final_node_id' -cin $keys){
   $externalExit=$record.external_final_node_id
   if($externalExit-isnot[string]-or$externalExit-cne$Exit-or$externalExit-ceq$Entry-or($null-eq$selected-and$Value.execution-cne'local')){return $null}
- }elseif($Count-lt9){return $null}
+ }elseif(-not $mapped -and $Count-lt9){return $null}
  $expected=3;$winner='';$generation='';$paired=$false;$packets=1;$roles=$null;$rolesJSON=''
  if($null-ne$selected){
   $expected=5
   if('selected_execution'-cnotin$keys-or'generation_sha256'-cnotin$keys-or$record.selected_execution-cnotin@('local','server')-or$record.selected_execution-cne$Value.execution-or$record.generation_sha256-isnot[string]-or$record.generation_sha256.Length-ne64-or$record.generation_sha256-cnotmatch'^[0-9a-f]{64}$'){return $null}
-  if($externalExit){$expected=6
-  }elseif('selected_roles_json' -cin $keys){
+  if('selected_roles_json' -cin $keys){
    $roles=Get-RouterVPNOrderedLocalRoles $record.selected_roles_json $Count -Selected
    if($null -eq $roles){return $null}
    $rolesJSON=$record.selected_roles_json;$expected=6
   }
   $winner=$record.selected_execution;$generation=$record.generation_sha256
- }elseif($externalExit){$expected=4
  }elseif('local_roles_json' -cin $keys){
   $roles=Get-RouterVPNOrderedLocalRoles $record.local_roles_json $Count
   if($null-eq$roles-or'paired_wireguard'-cin$keys-or'paired_prefix_nodes'-cin$keys){return $null}
@@ -2036,6 +2035,8 @@ function GetUnifiedPerformanceLocalSource($Value,$Count,$Token,$Entry,$Exit){
   if(($p -isnot [int] -and $p -isnot [long]) -or $p -lt 1 -or $p -gt $Count-2){return $null}
   $packets=$p;$expected=4
  }
+ if($externalExit){$expected++}
+ if($mapped -and (($roles[-1] -ceq 'public-path') -ne [bool]$externalExit)){return $null}
  if($keys.Count-ne$expected-or'source_sha256'-cnotin$keys-or'config_sha256'-cnotin$keys-or'node_ids'-cnotin$keys){return $null}
  foreach($digest in @($record.source_sha256,$record.config_sha256)){if($digest-isnot[string]-or$digest.Length-ne64-or$digest-cnotmatch'^[a-f0-9]{64}$'){return $null}}
  $ids=$record.node_ids
@@ -2054,7 +2055,7 @@ function TestUnifiedPerformanceLocalResult($Value,$Original){
   $id=$ids[$i];$row=$Value.hops[$i];$interior=$i-gt0-and$i-lt($count-1)
   $role=if($i-eq0){'entry'}elseif($interior){'intermediate'}else{'exit'}
   $path=if($Original.Winner){"Cumulative $($Original.Winner) path"}else{"Cumulative path"}
-  $public=if($Original.ExternalFinal){$i -gt 0}elseif($null-ne$Original.Roles){$Original.Roles[$i]-ceq'public-path'}else{$interior -and $i -ge $Original.Packets -and -not $Original.Paired}
+  $public=if($null-ne$Original.Roles){$Original.Roles[$i]-ceq'public-path'}elseif($Original.ExternalFinal){$i -gt 0}else{$interior -and $i -ge $Original.Packets -and -not $Original.Paired}
   $prefix="$path through node $($i+1) of $count";if($public){$prefix+=' to the public benchmark'}
   if($current.IDs[$i]-cne$id-or$row.role-cne$role-or$row.router_id-cne$id-or$row.speed_label-cne($prefix+' transfer')-or$row.latency_label-cne($prefix+' HTTP response')-or
      $row.latency.router_id-cne$id-or$row.speed.router_id-cne$id-or($row.speed.bytes-isnot[int]-and$row.speed.bytes-isnot[long])-or$row.speed.bytes-ne8388608){return $false}

@@ -55,14 +55,14 @@ func savedNodeChainDigest(value string) bool {
 // AWG transport uses independent packet keys. Retain only the exact chosen raw
 // transport and, when needed, its separately captured Start Layer source.
 func savedNodeChainSourceModes(mode, startLayer string) ([]string, error) {
-	if !mobilemultihop.NodeChainPrefixMode(mode) && !desktopNodeChainFinalSupported(mode, startLayer) {
-		return nil, errors.New("ordered path requires an exact WireGuard, AWG2, SS2022 or Hysteria2 source with its captured Start Layer")
+	if !mobilemultihop.NodeMultihopEntryMode(mode) || !desktopCONNECTExecutionPairedLayer(startLayer) {
+		return nil, errors.New("ordered path requires its linked transport and captured Start Layer")
 	}
 	modes := []string{"wg"}
 	if mode != "wg" && mode != "shadowsocks" {
 		modes = append(modes, mode)
 	}
-	if mode == "shadowsocks" || startLayer != "" && startLayer != "off" {
+	if mode == "shadowsocks" || startLayer != "" && startLayer != "off" && !mobilemultihop.MAXMode(mode) {
 		modes = append(modes, "shadowsocks")
 	}
 	return modes, nil
@@ -82,6 +82,9 @@ func validateSavedNodeChain(record connectionProfileRecord) error {
 	}
 	if err := common.ValidateMultihopNodes(record.Prefs.MultihopNodes); err != nil {
 		return err
+	}
+	if record.NodeChain[0].NodeKind == "" {
+		return validateRegisteredSavedNodeChain(record)
 	}
 	if record.NodeChain[len(record.NodeChain)-1].NodeKind == "external" {
 		return validateSavedExternalFinalNodeChain(record)
@@ -187,6 +190,56 @@ func validateSavedNodeChain(record connectionProfileRecord) error {
 	return nil
 }
 
+// Saved records contain policy references and file digests. The full compiler
+// reopens every private member before applying the route or persisting Last.
+func validateRegisteredSavedNodeChain(record connectionProfileRecord) error {
+	bad := errors.New("saved ordered route differs from its original member or policy references")
+	control := len(record.NodeChain) - 1
+	if record.NodeChain[control].NodeKind == "external" {
+		control = 0
+	}
+	ids := make(map[string]bool, len(record.NodeChain))
+	for i, row := range record.NodeChain {
+		ref := record.Prefs.MultihopNodes[i]
+		if ref.ID != row.ID || ref.Mode != row.Mode || !savedNodeChainDigest(row.ProfileToken) {
+			return bad
+		}
+		if i == control && (row.NodeKind != "" || record.NodeID != "" && record.NodeID != row.ID ||
+			record.NodeProofID != "" && record.NodeProofID != row.NodeProofID || !reflect.DeepEqual(row.Preferences, record.Prefs)) {
+			return bad
+		}
+		if row.NodeKind == "external" {
+			if i == 0 || row.NodeProofID != "" || row.Preferences != nil || row.External == nil || !desktopRegisteredImportMode(row.Mode) ||
+				row.External.Protocol != row.Mode || row.External.validate() != nil || len(row.Sources) != 1 ||
+				row.Sources[0].Mode != "external-"+row.Mode || !savedNodeChainDigest(row.Sources[0].SHA256) {
+				return bad
+			}
+			continue
+		}
+		if row.NodeKind != "" || row.External != nil || row.Preferences == nil || !common.ValidNodeProofID(row.NodeProofID) || ids[row.NodeProofID] {
+			return bad
+		}
+		ids[row.NodeProofID] = true
+		if !savedPairedSourcesMatch(row.Mode, row.Preferences.StartLayer, row.Sources) {
+			return bad
+		}
+	}
+	return nil
+}
+
+func savedPairedSourcesMatch(mode, layer string, sources []connectionProfileNodeSource) bool {
+	modes, err := savedNodeChainSourceModes(mode, layer)
+	if err != nil || len(sources) != len(modes) {
+		return false
+	}
+	for i, source := range sources {
+		if source.Mode != modes[i] || !savedNodeChainDigest(source.SHA256) {
+			return false
+		}
+	}
+	return true
+}
+
 func savedPairedStreamPath(record connectionProfileRecord) bool {
 	if record.Prefs == nil || !validDesktopOrderedExecution(record.Prefs.MultihopExecution) || len(record.Prefs.MultihopNodes) != len(record.NodeChain) {
 		return false
@@ -267,7 +320,7 @@ func savedNodeChainIndependentImports(record connectionProfileRecord) (bool, err
 }
 
 func captureSavedNodeChainSources(root string, node common.RouterProfile, mode string) ([]connectionProfileNodeSource, error) {
-	if desktopNodeChainOpenVPNMiddle(node, mode) || desktopNodeChainImported(node, mode) || desktopNodeChainSOCKSMiddle(node, mode) || desktopNodeChainCONNECTMiddle(node, mode) {
+	if desktopRegisteredImportedMember(node, mode) {
 		raw, err := json.Marshal(node.External)
 		if err != nil {
 			return nil, err

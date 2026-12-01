@@ -16,9 +16,6 @@ extension RouterVPNModel {
         try IOSMultihopNodeSelection.validate(nodes, execution: control.multihopExecution,
             entryID: control.multihopEntryID, entryMode: control.multihopEntryMode,
             exitID: control.multihopExitID, exitMode: control.multihopExitMode, controlID: control.id)
-        let publicExit = IOSMultihopNodeSelection.externalExitReferences(nodes, controlID: control.id, execution: control.multihopExecution)
-        let independentImports = !publicExit && IOSMultihopNodeSelection.usesIndependentImports(nodes, execution: control.multihopExecution)
-        var hostname: Int?
         var result: [ClientBundle] = [], proofs = Set<String>()
         for (position, node) in nodes.enumerated() {
             var source: ClientBundle
@@ -37,21 +34,16 @@ extension RouterVPNModel {
                 source = try JSONDecoder().decode(ClientBundle.self, from: data)
             }
             if let profile = source.routerProfiles.first(where: { $0.id == node.id }), profile.normalizedNodeKind == "external" {
-                if independentImports && IOSImportedShadowsocksSource.hasHostnameTransport(profile) {
-                    guard hostname == nil, IOSMultihopNodeSelection.permitsHostnamePosition(nodes, execution: control.multihopExecution, position: position) else {
-                        throw IOSMultihopNodeSelection.issue("The imported hostname has no supported original position.")
-                    }
-                    hostname = position
-                }
-                guard source.routerProfiles.filter({ $0.id == node.id }).count == 1, (publicExit ? position > 0 && IOSImportedShadowsocksSource.eligibleLiteral(profile) : independentImports ? IOSMultihopNodeSelection.supportsLocalImportedNode(node.mode, position: position, count: nodes.count, importedEntry: IOSMultihopNodeSelection.usesLocalImportedEntry(nodes)) && IOSImportedShadowsocksSource.eligibleIndependent(profile, position: position, hostnamePosition: hostname) : IOSMultihopNodeSelection.supportsImportedMiddle(node.mode, position: position, count: nodes.count)),
-                      (node.mode == "shadowsocks" && IOSImportedShadowsocksSource.eligible(profile) || node.mode == "socks5" && IOSImportedSOCKSSource.eligible(profile) || node.mode == profile.external?.protocolName && (IOSImportedCONNECTSource.eligible(profile) || IOSImportedOpenVPNSource.eligible(profile))) else {
-                    throw IOSMultihopNodeSelection.issue("A custom middle requires its original supported Shadowsocks 2022, SOCKS5, HTTP/HTTPS CONNECT or OpenVPN source in its supported penultimate position before the paired final node.")
+                guard source.routerProfiles.filter({ $0.id == node.id }).count == 1, node.mode == profile.external?.protocolName,
+                      Self.ordinaryExternalHopProtocols.contains(node.mode), profile.nodeProofID?.isEmpty != false,
+                      (position > 0 || control.multihopExecution == "local" && IOSMultihopNodeSelection.usesLocalImportedEntry(nodes)) else {
+                    throw IOSMultihopNodeSelection.issue("An imported node changed its original forwarding role or transport.")
                 }
                 source.selectedRouterID = profile.id; source.nodeProofID = ""
                 source.routerAPI = profile.routerAPI; source.apiToken = profile.apiToken; source.endpoint = profile.endpoint
                 result.append(source); continue
             }
-            guard (!publicExit || position == 0), source.routerProfiles.filter({ $0.id == node.id }).count == 1,
+            guard source.routerProfiles.filter({ $0.id == node.id }).count == 1,
                   let profile = source.routerProfiles.first(where: { $0.id == node.id }),
                   profile.normalizedNodeKind == "router-vpn", profile.external == nil,
                   let proof = profile.nodeProofID, proof.range(of: "\\A[0-9a-f]{64}\\z", options: .regularExpression) != nil,
@@ -65,11 +57,9 @@ extension RouterVPNModel {
             source.adGuardIPv4 = profile.adGuardIPv4; source.adGuardIPv6 = profile.adGuardIPv6
             result.append(source)
         }
-        if let hostname {
-            let profiles = result.compactMap { bundle in bundle.routerProfiles.first { $0.id == bundle.selectedRouterID } }
-            guard IOSMultihopNodeSelection.localStreamLayout(nodes, execution: control.multihopExecution, profiles: profiles)?.hostname == hostname else {
-                throw IOSMultihopNodeSelection.issue("The hostname lost its packet prefix, literal predecessor or original resolver.")
-            }
+        let publicExit = result.last?.routerProfiles.first { $0.id == nodes.last?.id }?.normalizedNodeKind == "external"
+        guard control.id == (publicExit ? nodes.first?.id : nodes.last?.id) else {
+            throw IOSMultihopNodeSelection.issue("The ordered path lost its original paired control.")
         }
         return result
     }

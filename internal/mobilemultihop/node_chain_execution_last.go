@@ -11,11 +11,16 @@ import (
 
 const nodeChainExecutionLastLimit = 16 << 10
 const nodeChainExtendedLastMaximum = 64 << 10
+const nodeChainRegisteredLastMaximum = nodeChainExecutionLastLimit + 4096*NodeChainExtendedLocalMaximumNodes
 
 // The durable record embeds each registered descriptor row. Its limit
 // follows the actual original inventory; small and ordinary records keep the
 // historical 16 KiB limit.
 func nodeChainLastLimit(schema, count int) int {
+	if schema == 9 && count >= 2 && count <= NodeChainExtendedLocalMaximumNodes {
+		// Every retained pair includes two complete graph commitments, plus its elected row.
+		return nodeChainExecutionLastLimit + 4096*count
+	}
 	if (schema != 8 && schema != 6) || count <= NodeChainMaximumNodes || count > NodeChainExtendedLocalMaximumNodes {
 		return nodeChainExecutionLastLimit
 	}
@@ -245,7 +250,7 @@ func ValidateStoredDesktopExternalFinalLast(raw, setting, entryNodeID, layer str
 
 func readNodeChainExecutionLast(raw string) (NodeChainExecutionLast, error) {
 	var last NodeChainExecutionLast
-	if exactJSON([]byte(raw), &last.record, nodeChainExtendedLastMaximum) != nil || len(raw) > nodeChainDescriptorLastLimit(last.record.Descriptor) {
+	if exactJSON([]byte(raw), &last.record, nodeChainRegisteredLastMaximum) != nil || len(raw) > nodeChainDescriptorLastLimit(last.record.Descriptor) {
 		return last, nodeChainExecutionError
 	}
 	last.raw = raw
@@ -370,4 +375,46 @@ func (p *NodeChainExecutionProjection) executionLastRecord(execution, target str
 		return NodeChainExecutionLast{}, err
 	}
 	return last, nil
+}
+
+func StoredDesktopRegisteredLastBound(raw string, count int) int {
+	last, err := readNodeChainExecutionLast(raw)
+	if err != nil || last.validate() != nil || last.record.Descriptor.Schema != 9 || len(last.record.Descriptor.Members)+1 != count {
+		return 0
+	}
+	return nodeChainLastLimit(9, count)
+}
+func StoredNodeChainLastLimit(raw string) int {
+	last, err := readNodeChainExecutionLast(raw)
+	if err != nil || last.validate() != nil {
+		return 0
+	}
+	return nodeChainDescriptorLastLimit(last.record.Descriptor)
+}
+func ValidateStoredDesktopRegisteredLast(raw, setting string, proofs []NodeChainProof) error {
+	last, err := readNodeChainExecutionLast(raw)
+	if err != nil || last.validate() != nil || last.record.Setting != setting || last.record.DesktopTargetOS == "" || last.record.Descriptor.Schema != 9 || last.record.Descriptor.Graph == nil || len(proofs) != len(last.record.Descriptor.Graph.Pairs)+1 {
+		return nodeChainExecutionError
+	}
+	graph := last.record.Descriptor.Graph
+	for i, p := range proofs {
+		m := graph.Entry
+		if i > 0 {
+			m = graph.Pairs[i-1].Local
+		}
+		kind, proofKind := "", ""
+		if m.ExpectedPublicIP != "" {
+			kind, proofKind = "external", "public-path"
+		}
+		if p.Position != i || m.ProfileID != p.ProfileID || m.NodeID != p.NodeID || m.Mode != p.Mode || m.StartLayer != p.StartLayer || p.NodeKind != kind || p.Kind != proofKind || p.SourceSHA256 != "" && m.SourceSHA256 != p.SourceSHA256 {
+			return nodeChainExecutionError
+		}
+	}
+	return nil
+}
+func (p *NodeChainExecutionPreparation) RequiresRegisteredImportedObservation() bool {
+	return p != nil && p.local != nil && p.local.HasRegisteredImports()
+}
+func (p *NodeChainExecutionPreparation) RegisteredPublicFinal() bool {
+	return p.RequiresRegisteredImportedObservation() && p.local.HasRegisteredPublicFinal()
 }

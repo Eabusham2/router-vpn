@@ -17,11 +17,12 @@ type nodeChainPrefixSelectionCatalogRecord struct {
 	Pairs  []json.RawMessage `json:"pairs"`
 }
 type nodeChainPrefixSelectionCatalogPair struct {
-	raw       json.RawMessage
-	paired    json.RawMessage
-	node      *NodeProfile
-	member    multihoprelay.NodeChainPrefixMember
-	candidate multihoprelay.NodeChainPrefixSelectionCandidate
+	raw        json.RawMessage
+	paired     json.RawMessage
+	node       *NodeProfile
+	member     multihoprelay.NodeChainPrefixMember
+	candidate  multihoprelay.NodeChainPrefixSelectionCandidate
+	registered *registeredPlanPair
 }
 
 // NodeChainServerPrefixCatalog holds only actually captured private plan rows.
@@ -40,8 +41,11 @@ func NewNodeChainServerPrefixCatalog(input string) (*NodeChainServerPrefixCatalo
 	var root map[string]any
 	if exactJSON([]byte(input), &root, NodeChainInputLimit) != nil ||
 		!nodeChainPlanKeys(root, []string{"schema", "kind", "entry", "pairs"}, nil) ||
-		(root["schema"] != float64(1) && root["schema"] != float64(2)) || root["kind"] != nodeChainPrefixSelectionCatalogKind {
+		(root["schema"] != float64(1) && root["schema"] != float64(2) && root["schema"] != float64(3)) || root["kind"] != nodeChainPrefixSelectionCatalogKind {
 		return nil, errNodeChainAppendExecution
+	}
+	if root["schema"] == float64(3) {
+		return newRegisteredPrefixCatalog(root)
 	}
 	entryRaw, entryOK := root["entry"].(map[string]any)
 	pairsRaw, pairsOK := root["pairs"].([]any)
@@ -153,6 +157,9 @@ func NewNodeChainServerPrefixCatalog(input string) (*NodeChainServerPrefixCatalo
 	return catalog, nil
 }
 func (c *NodeChainServerPrefixCatalog) valid() bool {
+	if c != nil && c.record.Schema == 3 {
+		return c.validRegistered()
+	}
 	if c == nil || c.self != c || c.entry == nil || c.source == "" || c.sourceSHA == "" || c.record.Schema != 1 && c.record.Schema != 2 ||
 		len(c.pairs) != len(c.record.Pairs) || len(c.pairs) == 0 {
 		return false
@@ -207,6 +214,9 @@ func (c *NodeChainServerPrefixCatalog) Select(q multihoprelay.NodeChainPrefixSel
 		q.EntryNodeID != c.entryMember.NodeID || q.LocalPrefix[0] != c.entryMember ||
 		!slices.Contains(c.peers, q.Peer) {
 		return nil, errNodeChainAppendExecution
+	}
+	if q.Schema == 3 {
+		return c.selectRegistered(q)
 	}
 	nodes := []*NodeProfile{c.entry}
 	members := make([]json.RawMessage, 0, len(q.LocalPrefix)-1)

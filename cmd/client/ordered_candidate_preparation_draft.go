@@ -384,45 +384,22 @@ func (q *orderedCandidateAppendRequest) validate() error {
 	bad := errors.New("append measurement requires its exact incomplete Local prefix, next transport mode and original device selection")
 	if q == nil || q.Schema != 1 || !orderedCandidateAppendPurpose(q.Purpose) || q.Execution != "local" ||
 		!validViaEntryRequestID(q.DraftRevision) || len(q.Nodes) < 1 || len(q.Nodes) >= mobilemultihop.NodeChainExtendedLocalMaximumNodes ||
-		q.AppendPosition != len(q.Nodes) || !mobilemultihop.NodeChainCandidateAppendNextMode(q.NextMode) ||
-		mobilemultihop.XrayEntryMode(q.NextMode) && len(q.Nodes) >= mobilemultihop.NodeChainMaximumNodes ||
-		q.NextKind != "" && (q.NextKind != "external" || q.NextMode != "shadowsocks") ||
+		q.AppendPosition != len(q.Nodes) || q.NextKind == "" && !mobilemultihop.NodeMultihopEntryMode(q.NextMode) ||
+		q.NextKind != "" && (q.NextKind != "external" || !desktopRegisteredImportMode(q.NextMode)) ||
 		q.ExpectedSelectedNodeID == nil || !validProfileID(*q.ExpectedSelectedNodeID) || q.ExpectedProfileTokens == nil {
 		return bad
 	}
 	if q.Purpose == orderedCandidateAppendExecutionScope {
-		if (q.RequestedExecution != "server" && q.RequestedExecution != "auto") || (q.NextMode != "shadowsocks" && q.NextMode != "hysteria2" && !mobilemultihop.NodeChainPrefixMode(q.NextMode)) || q.NextKind != "" {
+		if q.RequestedExecution != "server" && q.RequestedExecution != "auto" {
 			return bad
-		}
-		// This checks only public row order. The original captured source
-		// still proves every member is paired, literal, Off and current.
-		if q.Nodes[0].Mode == "shadowsocks" || q.Nodes[0].Mode == "hysteria2" {
-			for _, node := range q.Nodes {
-				if node.Mode != "shadowsocks" && node.Mode != "hysteria2" && !mobilemultihop.NodeChainPrefixMode(node.Mode) {
-					return bad
-				}
-			}
-		} else {
-			for position, node := range q.Nodes {
-				if mobilemultihop.NodeChainPrefixMode(node.Mode) {
-					continue
-				}
-				if position == 0 || node.Mode != "shadowsocks" && node.Mode != "hysteria2" {
-					return bad
-				}
-			}
 		}
 	} else if q.RequestedExecution != "" {
 		return bad
 	}
-	pairedProxyEntry := q.pairedProxyEntry()
-	if pairedProxyEntry && q.NextKind != "" {
-		return bad
-	}
 	seen := map[string]bool{}
-	for position, node := range q.Nodes {
+	for i, node := range q.Nodes {
 		if !validProfileID(node.ID) || seen[node.ID] ||
-			!mobilemultihop.NodeChainPrefixMode(node.Mode) && (mobilemultihop.XrayEntryMode(q.NextMode) || position == 0 && !pairedProxyEntry || node.Mode != "shadowsocks" && node.Mode != "hysteria2") {
+			!mobilemultihop.NodeMultihopEntryMode(node.Mode) && (i == 0 || !desktopRegisteredImportMode(node.Mode)) {
 			return bad
 		}
 		seen[node.ID] = true

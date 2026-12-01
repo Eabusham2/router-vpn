@@ -74,8 +74,11 @@ static gboolean linux_ordered_xray_v1(const char *mode) {
     return !g_strcmp0(mode, "reality-vision") || !g_strcmp0(mode, "reality-pq-vision") || !g_strcmp0(mode, "reality-xhttp");
 }
 
+static const char *const ordered_paired_modes[] = {"wg", "awg2-fast", "awg2-strong", "shadowsocks", "hysteria2", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3", "wg-pq", "awg2-pq", "ss-v2ray", "split", "max", "max-tls-wg", "max-tls-awg", "max-quic-wg", "max-quic-awg", NULL};
+static const char *const ordered_external_modes[] = {"shadowsocks", "hysteria2", "wireguard", "amneziawg", "socks5", "http-connect", "https-connect", "openvpn", NULL};
+
 static gboolean linux_ordered_final_v1(const char *mode) {
-    return g_strcmp0(mode, "shadowsocks") == 0 || g_strcmp0(mode, "hysteria2") == 0 || linux_ordered_prefix_v1(mode) || linux_ordered_xray_v1(mode);
+    return mode && g_strv_contains(ordered_paired_modes,mode);
 }
 
 static const char *linux_ordered_mode_name_v1(const char *mode) {
@@ -208,37 +211,30 @@ static gboolean linux_ordered_extended_mixed_shape_v1(JsonArray *nodes) {
 
 static gboolean linux_ordered_external_final_shape_v1(JsonArray *nodes, const char *control) {
     guint count = nodes ? json_array_get_length(nodes) : 0;
-    if (count < 3 || count > ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH) return FALSE;
-    for (guint i = 0; i < count; i++) {
-        JsonNode *raw = json_array_get_element(nodes, i);
-        if (!raw || !JSON_NODE_HOLDS_OBJECT(raw)) return FALSE;
-        JsonObject *row = json_node_get_object(raw);
-        const char *mode = linux_ordered_string_v1(row, "mode");
-        if (i == 0 ? g_strcmp0(linux_ordered_string_v1(row, "id"), control) || !linux_ordered_prefix_v1(mode)
-                   : g_strcmp0(mode, "shadowsocks") != 0) return FALSE;
-    }
-    return TRUE;
+    if (count < 2 || count > ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH) return FALSE;
+    JsonNode *first = json_array_get_element(nodes,0), *last = json_array_get_element(nodes,count-1);
+    return first && last && JSON_NODE_HOLDS_OBJECT(first) && JSON_NODE_HOLDS_OBJECT(last) &&
+        !g_strcmp0(linux_ordered_string_v1(json_node_get_object(first),"id"),control) &&
+        linux_ordered_final_v1(linux_ordered_string_v1(json_node_get_object(first),"mode")) &&
+        g_strv_contains(ordered_external_modes,linux_ordered_string_v1(json_node_get_object(last),"mode"));
 }
 
 static gboolean linux_ordered_rows_v1(JsonArray *nodes, const char *control) {
     guint count = nodes != NULL ? json_array_get_length(nodes) : 0;
-    gboolean paired_hysteria = linux_ordered_hysteria_local_shape_v1(nodes);
-    gboolean paired_proxy = linux_ordered_paired_proxy_entry_shape_v1(nodes);
-    if (count < 2 || (count > 8 && !paired_hysteria && !paired_proxy && !linux_ordered_extended_shape_v1(nodes) && !linux_ordered_extended_paired_shape_v1(nodes) && !linux_ordered_extended_mixed_shape_v1(nodes)) || !external_source_id_v24(control)) return FALSE;
-    gboolean external_final = linux_ordered_external_final_shape_v1(nodes, control);
-    gboolean imported_middle = FALSE;
+    if (count < 2 || count > ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH || !external_source_id_v24(control)) return FALSE;
+    gboolean external_final = linux_ordered_external_final_shape_v1(nodes,control);
     for (guint i = 0; i < count; i++) {
         JsonNode *value = json_array_get_element(nodes, i);
         if (value == NULL || !JSON_NODE_HOLDS_OBJECT(value)) return FALSE;
         JsonObject *row = json_node_get_object(value);
         const char *id = linux_ordered_string_v1(row, "id"), *mode = linux_ordered_string_v1(row, "mode");
         if (json_object_get_size(row) != 2 || !external_source_id_v24(id) ||
-            (i + 1 == count ? !linux_ordered_final_v1(mode) || (!external_final && strcmp(id, control) != 0) : !linux_ordered_prefix_v1(mode) && !paired_hysteria && !paired_proxy && !((linux_ordered_imported_position_v1(mode, i, count) || linux_ordered_local_ss_position_v1(mode, i, count) || (i == 0 && linux_ordered_custom_entry_shape_v1(nodes))) && (strcmp(mode, "shadowsocks") == 0 || strcmp(mode, "socks5") == 0 || strcmp(mode, "http-connect") == 0 || strcmp(mode, "https-connect") == 0 || strcmp(mode, "openvpn") == 0)))) return FALSE;
-        if (i + 1 < count && (strcmp(mode, "shadowsocks") == 0 || strcmp(mode, "socks5") == 0 || strcmp(mode, "http-connect") == 0 || strcmp(mode, "https-connect") == 0 || strcmp(mode, "openvpn") == 0)) imported_middle = TRUE;
+            (!linux_ordered_final_v1(mode) && !g_strv_contains(ordered_external_modes,mode)) ||
+            (i + 1 == count && !external_final && g_strcmp0(id,control))) return FALSE;
         for (guint j = 0; j < i; j++)
             if (strcmp(id, linux_ordered_string_v1(json_array_get_object_element(nodes, j), "id")) == 0) return FALSE;
     }
-    return paired_hysteria || paired_proxy || !imported_middle || strcmp(linux_ordered_string_v1(json_array_get_object_element(nodes, count - 1), "mode"), "shadowsocks") == 0;
+    return TRUE;
 }
 
 static LinuxOrderedSelectionV1 *linux_ordered_selection_v1(const char *control, JsonArray *nodes, JsonObject *tokens) {
@@ -273,15 +269,6 @@ static gboolean linux_ordered_multiple_imported_shape_v1(JsonArray *nodes) {
 
 static gboolean linux_ordered_execution_v1(LinuxOrderedSelectionV1 *selection, const char *execution) {
     if (selection == NULL || (g_strcmp0(execution, "local") != 0 && g_strcmp0(execution, "server") != 0 && g_strcmp0(execution, "auto") != 0)) return FALSE;
-    guint count = json_array_get_length(selection->nodes);
-    if (strcmp(execution, "local") && linux_ordered_hysteria_local_shape_v1(selection->nodes)) return FALSE;
-    if (strcmp(execution, "local") && linux_ordered_prefix_v1(linux_ordered_string_v1(json_array_get_object_element(selection->nodes, count-1), "mode"))) return FALSE;
-    if (json_array_get_length(selection->nodes) > 8 && !linux_ordered_extended_selected_shape_v1(selection->nodes) &&
-        ((!linux_ordered_hysteria_local_shape_v1(selection->nodes) && !linux_ordered_paired_proxy_entry_shape_v1(selection->nodes) && !linux_ordered_extended_paired_shape_v1(selection->nodes) && !linux_ordered_extended_mixed_shape_v1(selection->nodes)) || strcmp(execution, "local") != 0)) return FALSE;
-    if (strcmp(execution, "local") != 0 && !linux_ordered_multiple_imported_shape_v1(selection->nodes)) for (guint i = 0; i + 1 < json_array_get_length(selection->nodes); i++) {
-        const char *mode = linux_ordered_string_v1(json_array_get_object_element(selection->nodes, i), "mode");
-        if (!linux_ordered_prefix_v1(mode) && !(i + 2 == json_array_get_length(selection->nodes) && (strcmp(mode, "shadowsocks") == 0 || strcmp(mode, "http-connect") == 0 || strcmp(mode, "https-connect") == 0 || strcmp(mode, "socks5") == 0 || strcmp(mode, "openvpn") == 0) && strcmp(linux_ordered_string_v1(json_array_get_object_element(selection->nodes, json_array_get_length(selection->nodes) - 1), "mode"), "shadowsocks") == 0)) return FALSE;
-    }
     char *copy = g_strdup(execution); g_free(selection->execution); selection->execution = copy; return TRUE;
 }
 
@@ -366,18 +353,19 @@ static gboolean linux_ordered_paired_proxy_entry_path_v1(const LinuxOrderedSelec
 }
 
 static gboolean linux_ordered_final_profile_v1(JsonObject *profile, const char *mode) {
-    if (!linux_ordered_router_v1(profile) || !linux_ordered_final_v1(mode)) return FALSE;
-    if (strcmp(mode, "shadowsocks") == 0) return TRUE;
-    if (linux_ordered_xray_v1(mode)) return linux_ordered_paired_off_v1(profile) && g_hostname_is_ip_address(linux_ordered_string_v1(profile, "endpoint"));
-    if (linux_ordered_prefix_v1(mode)) return linux_ordered_paired_off_v1(profile);
-    if (!json_object_has_member(profile, "start_layer")) return TRUE;
-    JsonNode *layer = json_object_get_member(profile, "start_layer");
-    if (layer == NULL || !JSON_NODE_HOLDS_VALUE(layer) || json_node_get_value_type(layer) != G_TYPE_STRING) return FALSE;
-    const char *value = json_node_get_string(layer);
-    return value != NULL && (!value[0] || strcmp(value, "off") == 0 || strcmp(value, "aes-256-gcm") == 0 || strcmp(value, "aes-256-gcm+xor-whitening") == 0);
+    return linux_ordered_paired_layer_v1(profile,TRUE) && linux_ordered_final_v1(mode);
+}
+
+static const char *linux_ordered_registered_import_v1(JsonObject *profile) {
+    JsonObject *external = linux_ordered_object_v1(profile, "external");
+    const char *mode = linux_ordered_string_v1(external, "protocol");
+    return !g_strcmp0(linux_ordered_string_v1(profile,"node_kind"),"external") &&
+        linux_ordered_flag_v1(external,"ordered_registered_member_supported") && g_strv_contains(ordered_external_modes,mode) ? mode : "";
 }
 
 static const char *linux_ordered_imported_mode_v1(JsonObject *profile) {
+    const char *registered = linux_ordered_registered_import_v1(profile);
+    if (*registered) return registered;
     JsonObject *external = linux_ordered_object_v1(profile, "external");
     const char *protocol = linux_ordered_string_v1(external, "protocol");
     if (strcmp(linux_ordered_string_v1(profile, "node_kind"), "external") != 0 ||
@@ -409,20 +397,17 @@ static gboolean linux_ordered_append_import_off_v1(JsonObject *profile) {
 
 /* Prefix-only append has its own source family; complete-route modes stay unchanged. */
 static gboolean linux_ordered_append_member_v1(JsonObject *profile, const char *mode, guint position) {
-    if (!mode) return FALSE;
-    if (linux_ordered_xray_v1(mode)) return position > 0 && linux_ordered_final_profile_v1(profile,mode);
-    if (linux_ordered_prefix_v1(mode)) return linux_ordered_paired_layer_v1(profile, TRUE);
-    if (linux_ordered_proxy_mode_v1(mode) && linux_ordered_paired_off_v1(profile)) return TRUE;
-    return position > 0 && !strcmp(mode, "shadowsocks") && linux_ordered_append_import_off_v1(profile);
+    if (!mode || !*mode) return FALSE;
+    return linux_ordered_final_profile_v1(profile,mode) || (position > 0 && !g_strcmp0(linux_ordered_registered_import_v1(profile),mode));
 }
 
 static gboolean linux_ordered_append_family_member_v1(JsonObject *profile, const char *mode, guint position, gboolean proxy_entry) {
-    return (!proxy_entry || linux_ordered_paired_proxy_member_v1(profile, mode)) && linux_ordered_append_member_v1(profile, mode, position);
+    (void)proxy_entry;
+    return linux_ordered_append_member_v1(profile,mode,position);
 }
 
 static gboolean linux_ordered_external_final_profile_v1(JsonObject *profile) {
-    return linux_ordered_literal_import_off_v1(profile) &&
-        linux_ordered_flag_v1(linux_ordered_object_v1(profile, "external"), "ordered_external_final");
+    return *linux_ordered_registered_import_v1(profile) != 0;
 }
 
 static gboolean linux_ordered_hostname_import_off_v1(JsonObject *profile) {
@@ -537,16 +522,17 @@ static gboolean linux_ordered_openvpn_execution_layers_v1(const LinuxOrderedSele
 
 static gboolean linux_ordered_current_v1(const LinuxOrderedSelectionV1 *selection, JsonObject *catalog) {
     if (selection == NULL || strcmp(selection->control, linux_ordered_string_v1(catalog, "selected_id")) != 0) return FALSE;
-    if (linux_ordered_external_final_shape_v1(selection->nodes, selection->control)) {
-        if (strcmp(selection->execution, "local") && strcmp(selection->execution, "server") && strcmp(selection->execution, "auto")) return FALSE;
-        guint count = json_array_get_length(selection->nodes);
-        for (guint i = 0; i < count; i++) {
-            JsonObject *row = json_array_get_object_element(selection->nodes, i);
-            const char *id = linux_ordered_string_v1(row, "id");
-            JsonObject *profile = external_source_profile_v24(catalog, id);
-            gboolean eligible = !i ? linux_ordered_paired_layer_v1(profile, TRUE) : i + 1 == count ?
-                linux_ordered_external_final_profile_v1(profile) : linux_ordered_literal_import_off_v1(profile);
-            if (!eligible || strcmp(linux_ordered_string_v1(profile, "profile_token"), linux_ordered_string_v1(selection->tokens, id))) return FALSE;
+    guint length = json_array_get_length(selection->nodes);
+    if (length < 2 || length > ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH) return FALSE;
+    JsonObject *first = json_array_get_object_element(selection->nodes,0);
+    if (linux_ordered_router_v1(external_source_profile_v24(catalog,linux_ordered_string_v1(first,"id")))) {
+        for (guint i=0; i<length; i++) {
+            JsonObject *row=json_array_get_object_element(selection->nodes,i);
+            const char *id=linux_ordered_string_v1(row,"id"), *mode=linux_ordered_string_v1(row,"mode");
+            JsonObject *profile=external_source_profile_v24(catalog,id);
+            if (!linux_ordered_append_member_v1(profile,mode,i) ||
+                g_strcmp0(linux_ordered_string_v1(profile,"profile_token"),linux_ordered_string_v1(selection->tokens,id))) return FALSE;
+            if (i+1 == length && (linux_ordered_external_final_shape_v1(selection->nodes,selection->control) != (linux_ordered_registered_import_v1(profile)[0] != 0))) return FALSE;
         }
         return TRUE;
     }
@@ -1059,50 +1045,31 @@ static gboolean linux_ordered_editor_proxy_entry_v1(const LinuxOrderedEditorV1 *
         linux_ordered_router_v1(external_source_profile_v24(json_node_get_object(editor->catalog), g_ptr_array_index(editor->ids, 0)));
 }
 
-static gboolean linux_ordered_xray_prefix_v1(const LinuxOrderedEditorV1 *editor, guint count) {
-    if (count < 1 || count >= 8 || count > editor->modes->len) return FALSE;
-    for (guint i = 0; i < count; i++) {
-        if (!linux_ordered_prefix_v1(g_ptr_array_index(editor->modes, i))) return FALSE;
-    }
-    return TRUE;
-}
+
 
 static const char *linux_ordered_append_requested_v1(const char *choice) {
-    if (!g_strcmp0(choice,"server-wg") || !g_strcmp0(choice,"server-awg2-fast") ||
-        !g_strcmp0(choice,"server-awg2-strong") || !g_strcmp0(choice,"server-shadowsocks") || !g_strcmp0(choice,"server-hysteria2")) return "server";
-    if (!g_strcmp0(choice,"auto-wg") || !g_strcmp0(choice,"auto-awg2-fast") ||
-        !g_strcmp0(choice,"auto-awg2-strong") || !g_strcmp0(choice,"auto-shadowsocks") || !g_strcmp0(choice,"auto-hysteria2")) return "auto";
+    if (choice && g_str_has_prefix(choice,"server-")) return "server";
+    if (choice && g_str_has_prefix(choice,"auto-")) return "auto";
     return "local";
 }
 static const char *linux_ordered_append_mode_v1(const char *choice) {
-    if (!g_strcmp0(choice,"server-wg") || !g_strcmp0(choice,"auto-wg")) return "wg";
-    if (!g_strcmp0(choice,"server-awg2-fast") || !g_strcmp0(choice,"auto-awg2-fast")) return "awg2-fast";
-    if (!g_strcmp0(choice,"server-awg2-strong") || !g_strcmp0(choice,"auto-awg2-strong")) return "awg2-strong";
-    if (!g_strcmp0(choice,"server-hysteria2") || !g_strcmp0(choice,"auto-hysteria2")) return "hysteria2";
-    if (!g_strcmp0(choice,"server-shadowsocks") || !g_strcmp0(choice,"auto-shadowsocks") ||
-        !g_strcmp0(choice,"external-shadowsocks")) return "shadowsocks";
-    return choice;
+    if (!choice) return "";
+    const char *requested = linux_ordered_append_requested_v1(choice);
+    if (strcmp(requested,"local")) choice += strlen(requested)+1;
+    return g_str_has_prefix(choice,"external-") ? choice+9 : choice;
+}
+static gboolean linux_ordered_append_external_choice_v1(const char *choice) {
+    if (!choice) return FALSE;
+    const char *requested = linux_ordered_append_requested_v1(choice);
+    return g_str_has_prefix(choice + (strcmp(requested,"local") ? strlen(requested)+1 : 0),"external-");
 }
 static gboolean linux_ordered_execution_append_v1(const LinuxOrderedEditorV1 *editor, const char *next_mode) {
-    if (!linux_ordered_prefix_v1(next_mode) && g_strcmp0(next_mode,"shadowsocks") && g_strcmp0(next_mode,"hysteria2")) return FALSE;
-    if (!editor->append_only || editor->external_exit || editor->ids->len < 1 || editor->ids->len > 95 || editor->ids->len != editor->modes->len) return FALSE;
-    JsonObject *catalog=json_node_get_object(editor->catalog);
-    if (linux_ordered_proxy_mode_v1(g_ptr_array_index(editor->modes,0))) {
-        for (guint i=0;i<editor->ids->len;i++) {
-            JsonObject *profile=external_source_profile_v24(catalog,g_ptr_array_index(editor->ids,i));
-            const char *mode=g_ptr_array_index(editor->modes,i);
-            if (!linux_ordered_router_v1(profile) || !linux_ordered_paired_proxy_member_v1(profile,mode) ||
-                !g_hostname_is_ip_address(linux_ordered_string_v1(profile,"endpoint"))) return FALSE;
-        }
-        return TRUE;
-    }
+    if (!next_mode || (!linux_ordered_final_v1(next_mode) && !g_strv_contains(ordered_external_modes,next_mode)) ||
+        !editor->append_only || editor->external_exit || !editor->ids->len || editor->ids->len >= ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH || editor->ids->len != editor->modes->len) return FALSE;
+    JsonObject *catalog = json_node_get_object(editor->catalog);
     for (guint i=0;i<editor->ids->len;i++) {
         JsonObject *profile=external_source_profile_v24(catalog,g_ptr_array_index(editor->ids,i));
-        const char *mode=g_ptr_array_index(editor->modes,i);
-        if (!linux_ordered_router_v1(profile) || !linux_ordered_paired_off_v1(profile)) return FALSE;
-        if (!linux_ordered_prefix_v1(mode)) {
-            if (i==0 || (strcmp(mode,"shadowsocks") && strcmp(mode,"hysteria2")) || !linux_ordered_paired_proxy_member_v1(profile,mode)) return FALSE;
-        }
+        if (!linux_ordered_append_member_v1(profile,g_ptr_array_index(editor->modes,i),i)) return FALSE;
     }
     return TRUE;
 }
@@ -1137,21 +1104,8 @@ static gboolean linux_ordered_editor_hysteria_v1(LinuxOrderedEditorV1 *editor, i
 }
 
 static gboolean linux_ordered_editor_final_allowed_v1(LinuxOrderedEditorV1 *editor, const char *mode) {
-    if (editor->external_exit) return !strcmp(mode, "shadowsocks");
-    if (linux_ordered_editor_hysteria_v1(editor, -1, NULL, NULL, mode)) return TRUE;
-    if (!linux_ordered_final_profile_v1(external_source_profile_v24(json_node_get_object(editor->catalog), editor->control), mode)) return FALSE;
-    if (linux_ordered_prefix_v1(mode)) {
-        const char *execution = editor->execution ? gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)) : NULL;
-        if (g_strcmp0(execution, "local") || editor->ids->len < 1 || editor->ids->len > 7) return FALSE;
-        JsonObject *catalog = json_node_get_object(editor->catalog);
-        for (guint i = 0; i < editor->ids->len; i++) {
-            if (!linux_ordered_prefix_v1(g_ptr_array_index(editor->modes, i)) ||
-                !linux_ordered_paired_off_v1(external_source_profile_v24(catalog, g_ptr_array_index(editor->ids, i)))) return FALSE;
-        }
-    }
-    if (g_strcmp0(mode, "hysteria2") == 0) for (guint i = 0; i < editor->modes->len; i++)
-        if (g_strcmp0(g_ptr_array_index(editor->modes, i), "shadowsocks") == 0 || g_strcmp0(g_ptr_array_index(editor->modes, i), "socks5") == 0 || g_strcmp0(g_ptr_array_index(editor->modes, i), "http-connect") == 0 || g_strcmp0(g_ptr_array_index(editor->modes, i), "https-connect") == 0 || g_strcmp0(g_ptr_array_index(editor->modes, i), "openvpn") == 0) return FALSE;
-    return TRUE;
+    JsonObject *p=external_source_profile_v24(json_node_get_object(editor->catalog),linux_ordered_editor_exit_v1(editor));
+    return editor->external_exit ? mode && *mode && !g_strcmp0(mode,linux_ordered_registered_import_v1(p)) : linux_ordered_final_profile_v1(p,mode);
 }
 
 static const char *linux_ordered_name_v1(LinuxOrderedEditorV1 *editor, const char *id) {
@@ -1202,43 +1156,13 @@ static gboolean linux_ordered_editor_stream_v1(LinuxOrderedEditorV1 *editor, gui
 }
 
 static gboolean linux_ordered_editor_can_extend_v1(LinuxOrderedEditorV1 *editor) {
-    if (editor->append_only) {
-        const char *id=gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->candidate));
-        if(!id || editor->ids->len>=95 || (editor->modes->len && linux_ordered_xray_v1(g_ptr_array_index(editor->modes,editor->modes->len-1))))return FALSE;
-        JsonObject *profile=external_source_profile_v24(json_node_get_object(editor->catalog),id);
-        if(!linux_ordered_append_family_member_v1(profile,"wg",editor->ids->len,linux_ordered_editor_proxy_entry_v1(editor)) &&
-           !linux_ordered_append_family_member_v1(profile,"shadowsocks",editor->ids->len,linux_ordered_editor_proxy_entry_v1(editor)))return FALSE;
-        for(guint i=0;i<editor->ids->len;i++)if(!strcmp(id,g_ptr_array_index(editor->ids,i)))return FALSE;
-        return TRUE;
-    }
-    if (editor->external_exit) {
-        const char *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->candidate));
-        return editor->ids->len + 1 < ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH && id && strcmp(id, editor->external_exit) &&
-            linux_ordered_literal_import_off_v1(external_source_profile_v24(json_node_get_object(editor->catalog), id));
-    }
-    if (linux_ordered_editor_hysteria_v1(editor, (int)editor->ids->len,
-        gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->candidate)), "wg", linux_ordered_editor_final_mode_v1(editor))) return TRUE;
-    if (editor->ids->len < 7) return TRUE;
-    if (linux_ordered_editor_stream_v1(editor, editor->ids->len,
-        gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->candidate)))) return TRUE;
-    if (editor->ids->len + 1 >= ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH ||
-        g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)), "local") != 0 ||
-        g_strcmp0(linux_ordered_editor_final_mode_v1(editor), "shadowsocks") != 0) return FALSE;
     const char *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->candidate));
-    if (id == NULL) return FALSE;
-    JsonObject *catalog = json_node_get_object(editor->catalog);
-    JsonObject *profile = external_source_profile_v24(catalog, id);
-    gboolean paired = linux_ordered_paired_off_v1(profile) && linux_ordered_paired_off_v1(external_source_profile_v24(catalog, editor->control));
-    gboolean mixed = linux_ordered_literal_import_off_v1(profile) && linux_ordered_paired_off_v1(external_source_profile_v24(catalog, editor->control));
-    gboolean stream = FALSE;
-    for (guint i = 0; i < editor->modes->len; i++) {
-        const char *mode = g_ptr_array_index(editor->modes, i);
-        JsonObject *source = external_source_profile_v24(catalog, g_ptr_array_index(editor->ids, i));
-        paired = paired && g_strcmp0(mode, "wg") == 0 && linux_ordered_paired_off_v1(external_source_profile_v24(catalog, g_ptr_array_index(editor->ids, i)));
-        if (!strcmp(mode, "shadowsocks") && i > 0) { stream = TRUE; mixed = mixed && linux_ordered_literal_import_off_v1(source); }
-        else mixed = mixed && !stream && linux_ordered_prefix_v1(mode) && linux_ordered_paired_off_v1(source);
-    }
-    return paired || mixed;
+    if (!id || editor->ids->len >= ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH-1 ||
+        (!editor->append_only && (!g_strcmp0(id,editor->control) || !g_strcmp0(id,editor->external_exit)))) return FALSE;
+    for (guint i=0;i<editor->ids->len;i++) if (!g_strcmp0(id,g_ptr_array_index(editor->ids,i))) return FALSE;
+    JsonObject *profile = external_source_profile_v24(json_node_get_object(editor->catalog),id);
+    if (linux_ordered_paired_layer_v1(profile,TRUE)) return TRUE;
+    return linux_ordered_registered_import_v1(profile)[0] && (editor->ids->len > 0 || !editor->append_only && !g_strcmp0(linux_ordered_registered_import_v1(profile),"shadowsocks"));
 }
 
 static void linux_ordered_selected_v1(GtkListBox *box, GtkListBoxRow *row, gpointer data) {
@@ -1281,26 +1205,21 @@ static void linux_ordered_render_v1(LinuxOrderedEditorV1 *editor, int selected) 
     gtk_widget_set_visible(editor->append_mode,editor->append_only);
     g_autofree char *original_next=g_strdup(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->append_mode)));
     gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(editor->append_mode));
-    const char *next_modes[]={"wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"};
-    for(guint i=0;i<G_N_ELEMENTS(next_modes);i++)gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),next_modes[i],linux_ordered_mode_name_v1(next_modes[i]));
-    if(linux_ordered_xray_prefix_v1(editor,editor->modes->len)) {
-        const char *xray_modes[]={"reality-vision","reality-pq-vision","reality-xhttp"};
-        for(guint i=0;i<G_N_ELEMENTS(xray_modes);i++)gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),xray_modes[i],linux_ordered_mode_name_v1(xray_modes[i]));
-    }
-    if(!linux_ordered_editor_proxy_entry_v1(editor))gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),"external-shadowsocks","Imported Shadowsocks");
-    const char *remote_modes[]={"wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"};
-    for(guint i=0;i<G_N_ELEMENTS(remote_modes);i++) {
-        const char *mode=remote_modes[i];
-        g_autofree char *server=g_strconcat("server-",mode,NULL), *compare=g_strconcat("auto-",mode,NULL);
-        if(linux_ordered_execution_append_v1(editor,mode) || !g_strcmp0(original_next,server) || !g_strcmp0(original_next,compare)) {
-            g_autofree char *server_title=g_strconcat(linux_ordered_mode_name_v1(mode)," · Server",NULL);
-            g_autofree char *compare_title=g_strconcat(linux_ordered_mode_name_v1(mode)," · Compare",NULL);
-            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),server,server_title);
-            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),compare,compare_title);
+    for (guint role=0; role<2; role++) {
+        const char *const *modes = role ? ordered_external_modes : ordered_paired_modes;
+        for (guint i=0; modes[i]; i++) {
+            g_autofree char *id = g_strconcat(role ? "external-" : "",modes[i],NULL);
+            g_autofree char *label = g_strconcat(role ? "Imported " : "",linux_ordered_mode_name_v1(modes[i]),NULL);
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),id,label);
+            if (linux_ordered_execution_append_v1(editor,modes[i])) {
+                g_autofree char *server=g_strconcat("server-",id,NULL), *compare=g_strconcat("auto-",id,NULL);
+                g_autofree char *server_label=g_strconcat(label," · Server",NULL), *compare_label=g_strconcat(label," · Compare",NULL);
+                gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),server,server_label);
+                gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor->append_mode),compare,compare_label);
+            }
         }
     }
-    if(editor->modes->len && linux_ordered_xray_v1(g_ptr_array_index(editor->modes,editor->modes->len-1)))gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(editor->append_mode));
-    if(!original_next || !gtk_combo_box_set_active_id(GTK_COMBO_BOX(editor->append_mode),original_next))gtk_combo_box_set_active(GTK_COMBO_BOX(editor->append_mode),-1);
+    if (original_next) gtk_combo_box_set_active_id(GTK_COMBO_BOX(editor->append_mode),original_next);
     gtk_widget_set_visible(editor->complete_prefix,editor->append_only);
     gtk_widget_set_sensitive(editor->complete_prefix,linux_ordered_can_complete_v1(editor));
     gtk_button_set_label(GTK_BUTTON(editor->complete_prefix),editor->modes->len &&
@@ -1327,7 +1246,7 @@ static void linux_ordered_choose_external_exit_v1(GtkButton *button, gpointer da
     }
     for (guint i = editor->external_exit ? 1u : 0u; i < editor->ids->len; i++) {
         const char *node = g_ptr_array_index(editor->ids, i);
-        if (!strcmp(node, id) || !linux_ordered_literal_import_off_v1(external_source_profile_v24(catalog, node))) {
+        if (!strcmp(node, id)) {
             gtk_label_set_text(GTK_LABEL(editor->status), "Choose a different exit and keep only literal Shadowsocks imports after the paired entry.");
             return;
         }
@@ -1338,7 +1257,7 @@ static void linux_ordered_choose_external_exit_v1(GtkButton *button, gpointer da
         g_ptr_array_insert(editor->modes, 0, g_strdup("wg"));
     }
     g_free(editor->external_exit); editor->external_exit = g_strdup(id);
-    g_free(editor->final_mode); editor->final_mode = g_strdup("shadowsocks");
+    g_free(editor->final_mode); editor->final_mode = g_strdup(linux_ordered_registered_import_v1(external_source_profile_v24(catalog,id)));
     linux_ordered_render_v1(editor, (int)editor->ids->len);
 }
 
@@ -1349,14 +1268,11 @@ static void linux_ordered_add_v1(GtkButton *button, gpointer data) {
     JsonObject *profile = external_source_profile_v24(json_node_get_object(editor->catalog), id);
     if ((!linux_ordered_router_v1(profile) && !linux_ordered_imported_v1(profile)) || !external_source_token_v24(linux_ordered_string_v1(profile, "profile_token"))) return;
     if(editor->append_only){
-        const char *mode=linux_ordered_router_v1(profile)?"wg":"shadowsocks";
+        const char *mode=linux_ordered_router_v1(profile)?"wg":linux_ordered_registered_import_v1(profile);
         if(!linux_ordered_append_family_member_v1(profile,mode,editor->ids->len,linux_ordered_editor_proxy_entry_v1(editor)))return;
         for(guint i=0;i<editor->ids->len;i++)if(!strcmp(id,g_ptr_array_index(editor->ids,i)))return;
         g_ptr_array_add(editor->ids,g_strdup(id));g_ptr_array_add(editor->modes,g_strdup(mode));
         linux_ordered_render_v1(editor,(int)editor->ids->len-1);linux_ordered_queue_append_v1(editor);return;
-    }
-    if (linux_ordered_imported_v1(profile) && strcmp(linux_ordered_editor_final_mode_v1(editor), "shadowsocks") != 0) {
-        gtk_label_set_text(GTK_LABEL(editor->status), "Choose a Shadowsocks 2022 exit before adding an imported middle."); return;
     }
     for (guint i = 0; i < editor->ids->len; i++) if (strcmp(g_ptr_array_index(editor->ids, i), id) == 0) return;
     const char *mode = linux_ordered_imported_v1(profile) ? linux_ordered_imported_mode_v1(profile) : "wg";
@@ -1422,7 +1338,6 @@ static void linux_ordered_mode_v1(GtkComboBox *combo, gpointer data) {
         char *copy=g_strdup(mode);g_free(editor->modes->pdata[index]);editor->modes->pdata[index]=copy;
         linux_ordered_render_v1(editor,index);return;
     }
-    if (editor->external_exit && (index != 0 || !linux_ordered_prefix_v1(mode))) { linux_ordered_selected_v1(NULL, NULL, editor); return; }
     if (index >= 0 && (guint)index == editor->ids->len) {
         if (!linux_ordered_editor_final_allowed_v1(editor, mode)) {
             linux_ordered_selected_v1(NULL, NULL, editor);
@@ -1431,12 +1346,8 @@ static void linux_ordered_mode_v1(GtkComboBox *combo, gpointer data) {
         char *copy = g_strdup(mode); g_free(editor->final_mode); editor->final_mode = copy;
         linux_ordered_render_v1(editor, index); return;
     }
-    gboolean imported = index >= 0 && (guint)index < editor->ids->len && linux_ordered_imported_v1(external_source_profile_v24(json_node_get_object(editor->catalog), g_ptr_array_index(editor->ids, index)));
-    gboolean paired_hysteria = index >= 0 && (guint)index < editor->ids->len &&
-        linux_ordered_editor_hysteria_v1(editor, index, g_ptr_array_index(editor->ids, index), mode, linux_ordered_editor_final_mode_v1(editor));
-    gboolean selected_stream = !imported && !g_strcmp0(mode, "shadowsocks") && index >= 2 &&
-        (guint)index < editor->ids->len && linux_ordered_editor_stream_v1(editor, (guint)index, g_ptr_array_index(editor->ids, index));
-    if (index < 0 || (guint)index >= editor->ids->len || (imported ? g_strcmp0(mode, linux_ordered_imported_mode_v1(external_source_profile_v24(json_node_get_object(editor->catalog), g_ptr_array_index(editor->ids, index)))) != 0 : !linux_ordered_prefix_v1(mode) && !selected_stream && !paired_hysteria)) {
+    if (index < 0 || (guint)index >= editor->ids->len ||
+        !linux_ordered_append_member_v1(external_source_profile_v24(json_node_get_object(editor->catalog),g_ptr_array_index(editor->ids,index)),mode,index)) {
         linux_ordered_selected_v1(NULL, NULL, editor);
         gtk_label_set_text(GTK_LABEL(editor->status), "Paired prefixes use WireGuard, AWG2 Fast or AWG2 Strong. An imported middle keeps its saved transport. A WireGuard or AWG2 final requires Local execution and Start Layer Off throughout.");
         return;
@@ -1472,7 +1383,6 @@ static gboolean linux_ordered_append_current_v1(LinuxOrderedEditorV1 *editor, Js
        !linux_ordered_paired_layer_v1(current_device,TRUE))return FALSE;
     JsonNode *first=json_array_get_element(nodes,0);
     gboolean proxy_entry=linux_ordered_proxy_mode_v1(linux_ordered_string_v1(first && JSON_NODE_HOLDS_OBJECT(first)?json_node_get_object(first):NULL,"mode"));
-    gboolean packet_prefix=TRUE;
     g_autoptr(GHashTable) ids=g_hash_table_new(g_str_hash,g_str_equal);
     for(guint i=0;i<json_array_get_length(nodes);i++){
         JsonNode *raw=json_array_get_element(nodes,i);JsonObject *row=raw && JSON_NODE_HOLDS_OBJECT(raw)?json_node_get_object(raw):NULL;
@@ -1480,11 +1390,9 @@ static gboolean linux_ordered_append_current_v1(LinuxOrderedEditorV1 *editor, Js
         JsonObject *old=external_source_profile_v24(original,id), *now=external_source_profile_v24(current,id);
         const char *token=linux_ordered_string_v1(old,"profile_token");
         if(!row || json_object_get_size(row)!=2 || !external_source_id_v24(id) || !g_hash_table_add(ids,(gpointer)id) ||
-           (linux_ordered_xray_v1(mode) && (!packet_prefix || i==0 || i>7 || i+1!=json_array_get_length(nodes))) ||
            !linux_ordered_append_family_member_v1(old,mode,i,proxy_entry) || !linux_ordered_append_family_member_v1(now,mode,i,proxy_entry) ||
            !external_source_token_v24(token) || strcmp(token,linux_ordered_string_v1(tokens,id)) ||
            strcmp(token,linux_ordered_string_v1(now,"profile_token")))return FALSE;
-        packet_prefix=packet_prefix && linux_ordered_prefix_v1(mode);
     }
     return TRUE;
 }
@@ -1492,15 +1400,12 @@ static char *linux_ordered_append_body_v1(LinuxOrderedEditorV1 *editor) {
     if(!editor->append_only || editor->external_exit || editor->ids->len<1 || editor->ids->len>95 ||
        g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)),"local"))return NULL;
     const char *choice=gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->append_mode));
-    gboolean external=!g_strcmp0(choice,"external-shadowsocks");
+    gboolean external=linux_ordered_append_external_choice_v1(choice);
     const char *requested=linux_ordered_append_requested_v1(choice);
     gboolean execution_append=strcmp(requested,"local")!=0;
     const char *next_mode=linux_ordered_append_mode_v1(choice);
-    if((external && linux_ordered_editor_proxy_entry_v1(editor)) || (execution_append && !linux_ordered_execution_append_v1(editor,next_mode)))return NULL;
-    if (linux_ordered_xray_v1(g_ptr_array_index(editor->modes,editor->modes->len-1))) return NULL;
-    if (linux_ordered_xray_v1(next_mode)) {
-        if (execution_append || !linux_ordered_xray_prefix_v1(editor,editor->modes->len)) return NULL;
-    } else if(!linux_ordered_prefix_v1(next_mode) && g_strcmp0(next_mode,"shadowsocks") && g_strcmp0(next_mode,"hysteria2"))return NULL;
+    if (execution_append && !linux_ordered_execution_append_v1(editor,next_mode)) return NULL;
+    if (external ? !g_strv_contains(ordered_external_modes,next_mode) : !linux_ordered_final_v1(next_mode)) return NULL;
     JsonObject *catalog=json_node_get_object(editor->catalog);
     g_autoptr(JsonArray) nodes=json_array_new();g_autoptr(JsonObject) tokens=json_object_new();
     for(guint i=0;i<editor->ids->len;i++){
@@ -1521,36 +1426,23 @@ static char *linux_ordered_append_body_v1(LinuxOrderedEditorV1 *editor) {
 }
 
 
-static gboolean linux_ordered_editor_packet_final_v1(LinuxOrderedEditorV1 *editor) {
-    if (editor->ids->len != 3 || editor->modes->len != 3 ||
-        g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)), "local")) return FALSE;
-    g_autoptr(JsonArray) nodes = json_array_new();
-    for (guint i = 0; i < 3; i++) {
-        JsonObject *row = json_object_new();
-        json_object_set_string_member(row, "id", g_ptr_array_index(editor->ids, i));
-        json_object_set_string_member(row, "mode", g_ptr_array_index(editor->modes, i));
-        json_array_add_object_element(nodes, row);
-    }
-    LinuxOrderedSelectionV1 selection = {.nodes = nodes, .execution = "local"};
-    return linux_ordered_hysteria_packet_final_shape_v1(nodes) &&
-        linux_ordered_hysteria_local_path_v1(&selection, json_node_get_object(editor->catalog));
-}
 
-static const char *linux_ordered_completion_purpose_v1(const char *mode, gboolean packet_final) {
+
+static const char *linux_ordered_completion_purpose_v1(const char *mode, gboolean imported) {
+    if (imported) return mode && g_strv_contains(ordered_external_modes,mode) ? "draft-last-imported-final" : NULL;
     if (linux_ordered_xray_v1(mode)) return "draft-last-xray-final";
     if (!g_strcmp0(mode,"shadowsocks")) return "draft-last-ss-final";
     if (!g_strcmp0(mode,"hysteria2")) return "draft-last-hy2-final";
-    if (packet_final && linux_ordered_prefix_v1(mode)) return "draft-last-packet-final";
-    return NULL;
+    if (linux_ordered_prefix_v1(mode)) return "draft-last-packet-final";
+    return linux_ordered_final_v1(mode) ? "draft-last-paired-final" : NULL;
 }
 
 static gboolean linux_ordered_can_complete_v1(LinuxOrderedEditorV1 *editor) {
     if (!editor->append_only || editor->external_exit || editor->ids->len < 2 || editor->ids->len > 96 ||
         editor->ids->len != editor->modes->len || g_strcmp0(gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)),"local")) return FALSE;
     guint last=editor->ids->len-1;
-    if (linux_ordered_xray_v1(g_ptr_array_index(editor->modes,last)) && !linux_ordered_xray_prefix_v1(editor,last)) return FALSE;
-    return linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,last),linux_ordered_editor_packet_final_v1(editor)) != NULL &&
-        linux_ordered_paired_off_v1(external_source_profile_v24(json_node_get_object(editor->catalog),g_ptr_array_index(editor->ids,last)));
+    JsonObject *profile=external_source_profile_v24(json_node_get_object(editor->catalog),g_ptr_array_index(editor->ids,last));
+    return linux_ordered_append_member_v1(profile,g_ptr_array_index(editor->modes,last),last);
 }
 
 static char *linux_ordered_completion_body_v1(LinuxOrderedEditorV1 *editor, JsonObject *current) {
@@ -1564,12 +1456,9 @@ static char *linux_ordered_completion_body_v1(LinuxOrderedEditorV1 *editor, Json
     }
     if (!linux_ordered_append_current_v1(editor,nodes,tokens,current)) return NULL;
     const char *last=g_ptr_array_index(editor->ids,editor->ids->len-1);
-    if (!linux_ordered_paired_off_v1(external_source_profile_v24(current,last))) return NULL;
-    gboolean packet_final=linux_ordered_hysteria_packet_final_shape_v1(nodes);
-    LinuxOrderedSelectionV1 selection={.nodes=nodes,.execution="local"};
-    if (packet_final && !linux_ordered_hysteria_local_path_v1(&selection,current)) return NULL;
+    gboolean imported = linux_ordered_registered_import_v1(external_source_profile_v24(current,last))[0] != 0;
     g_autoptr(JsonObject) body=json_object_new();
-    const char *purpose=linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1),packet_final);
+    const char *purpose=linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1),imported);
     if (!purpose) return NULL;
     json_object_set_int_member(body,"schema",1);json_object_set_string_member(body,"purpose",purpose);json_object_set_string_member(body,"execution","local");
     json_object_set_string_member(body,"draft_revision",editor->append_revision);json_object_set_string_member(body,"device_id",editor->control);
@@ -1581,7 +1470,7 @@ static char *linux_ordered_completion_body_v1(LinuxOrderedEditorV1 *editor, Json
 
 static gboolean linux_ordered_completion_current_v1(LinuxOrderedEditorV1 *editor, JsonObject *body) {
     if (!linux_ordered_editable_v1(editor) || !linux_ordered_can_complete_v1(editor) ||
-        strcmp(linux_ordered_string_v1(body,"purpose"),linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1),linux_ordered_editor_packet_final_v1(editor))) ||
+        strcmp(linux_ordered_string_v1(body,"purpose"),linux_ordered_completion_purpose_v1(g_ptr_array_index(editor->modes,editor->modes->len-1),(linux_ordered_registered_import_v1(external_source_profile_v24(json_node_get_object(editor->catalog),g_ptr_array_index(editor->ids,editor->ids->len-1)))[0] != 0))) ||
         strcmp(linux_ordered_string_v1(body,"draft_revision"),editor->append_revision) ||
         strcmp(linux_ordered_string_v1(body,"device_id"),editor->control)) return FALSE;
     JsonArray *nodes=linux_ordered_array_v1(body,"nodes");
@@ -1605,7 +1494,7 @@ static gboolean linux_ordered_completion_response_v1(JsonObject *body, JsonObjec
     if (!original || json_array_get_length(original)<2) return FALSE;
     JsonNode *last=json_array_get_element(original,json_array_get_length(original)-1);
     if (!last || !JSON_NODE_HOLDS_OBJECT(last)) return FALSE;
-    const char *purpose=linux_ordered_completion_purpose_v1(linux_ordered_string_v1(json_node_get_object(last),"mode"),linux_ordered_hysteria_packet_final_shape_v1(original));
+    const char *purpose=linux_ordered_completion_purpose_v1(linux_ordered_string_v1(json_node_get_object(last),"mode"),!g_strcmp0(linux_ordered_string_v1(body,"purpose"),"draft-last-imported-final"));
     if (!purpose || strcmp(linux_ordered_string_v1(body,"purpose"),purpose)) return FALSE;
     for (guint i=0;i<count;i++) if (!json_object_has_member(value,fields[i])) return FALSE;
     JsonNode *schema=json_object_get_member(value,"schema"),*changed=json_object_get_member(value,"active_path_changed");
@@ -1704,7 +1593,7 @@ static gboolean linux_ordered_adopt_append_v1(LinuxOrderedEditorV1 *editor, cons
        strcmp(linux_ordered_string_v1(response,"expected_selected_node_id"),editor->control) ||
        strcmp(linux_ordered_string_v1(response,"device_revision"),linux_ordered_string_v1(external_source_profile_v24(json_node_get_object(editor->catalog),editor->control),"profile_token")) ||
        !linux_ordered_flag_v1(response,"chosen") || !linux_ordered_flag_v1(response,"native_down"))return FALSE;
-    gboolean external=!g_strcmp0(choice,"external-shadowsocks");
+    gboolean external=linux_ordered_append_external_choice_v1(choice);
     const char *mode=linux_ordered_append_mode_v1(choice), *id=linux_ordered_string_v1(response,"candidate_id");
     if(strcmp(linux_ordered_string_v1(response,"measurement"),external?"routed-public-candidate-response":"routed-candidate-response") ||
        (external?strcmp(linux_ordered_string_v1(response,"candidate_kind"),"external"):json_object_has_member(response,"candidate_kind")))return FALSE;
@@ -1723,9 +1612,8 @@ static gboolean linux_ordered_adopt_append_v1(LinuxOrderedEditorV1 *editor, cons
     g_autoptr(JsonNode) current=linux_ordered_read_v1("/api/profiles");
     if(!last || strcmp(linux_ordered_string_v1(last,"id"),id) || strcmp(linux_ordered_string_v1(last,"mode"),mode) || !current ||
        !linux_ordered_append_current_v1(editor,nodes,tokens,json_node_get_object(current)) ||
-       !(external?linux_ordered_append_import_off_v1(external_source_profile_v24(json_node_get_object(current),id)):
-           linux_ordered_paired_off_v1(external_source_profile_v24(json_node_get_object(current),id))) ||
-       (execution_append && !linux_ordered_paired_proxy_member_v1(external_source_profile_v24(json_node_get_object(current),id),mode)) || !linux_ordered_editable_v1(editor))return FALSE;
+       !(external ? !g_strcmp0(linux_ordered_registered_import_v1(external_source_profile_v24(json_node_get_object(current),id)),mode) :
+           linux_ordered_final_profile_v1(external_source_profile_v24(json_node_get_object(current),id),mode)) || !linux_ordered_editable_v1(editor))return FALSE;
     g_ptr_array_add(editor->ids,g_strdup(id));g_ptr_array_add(editor->modes,g_strdup(mode));
     g_autofree char *uuid=g_uuid_string_random();guint n=0;for(char *c=uuid;*c;c++)if(*c!='-')editor->append_revision[n++]=*c;editor->append_revision[n]=0;
     linux_ordered_render_v1(editor,(int)editor->ids->len-1);
@@ -1990,9 +1878,11 @@ static void linux_ordered_editor_v1(LinuxUnifiedV8 *unified, gboolean fresh) {
     editor.up = make_button("Move up", G_CALLBACK(linux_ordered_move_v1), &editor); g_object_set_data(G_OBJECT(editor.up), "ordered-offset", GINT_TO_POINTER(-1));
     editor.down = make_button("Move down", G_CALLBACK(linux_ordered_move_v1), &editor); g_object_set_data(G_OBJECT(editor.down), "ordered-offset", GINT_TO_POINTER(1));
     editor.remove = make_button("Remove", G_CALLBACK(linux_ordered_remove_v1), &editor);
-    editor.transport = gtk_combo_box_text_new(); const char *modes[] = {"wg", "awg2-fast", "awg2-strong", "shadowsocks", "socks5", "hysteria2", "http-connect", "https-connect", "openvpn"};
+    editor.transport = gtk_combo_box_text_new();
     gtk_widget_set_name(editor.transport, "ordered-prefix-transport");
-    for (guint i = 0; i < G_N_ELEMENTS(modes); i++) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor.transport), modes[i], linux_ordered_mode_name_v1(modes[i]));
+    for (guint i=0;ordered_paired_modes[i];i++) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor.transport),ordered_paired_modes[i],linux_ordered_mode_name_v1(ordered_paired_modes[i]));
+    for (guint i=0;ordered_external_modes[i];i++) if (!linux_ordered_final_v1(ordered_external_modes[i]))
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(editor.transport),ordered_external_modes[i],linux_ordered_mode_name_v1(ordered_external_modes[i]));
     GtkWidget *measure = make_button("Measure next hop…", G_CALLBACK(linux_ordered_measure_next_v1), &editor);
     GtkWidget *buttons[] = {editor.up, editor.down, editor.remove, editor.transport, measure};
     for (guint i = 0; i < G_N_ELEMENTS(buttons); i++) gtk_box_pack_start(GTK_BOX(actions), buttons[i], FALSE, FALSE, 0);

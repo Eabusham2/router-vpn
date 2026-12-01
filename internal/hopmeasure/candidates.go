@@ -197,6 +197,7 @@ type CandidateService struct {
 	targets                  []CandidateTarget
 	response                 func(context.Context, CandidateTarget, func() error) error
 	responseRun              func(context.Context, CandidateTarget) (CandidateResponseRun, error)
+	graphPublic              bool
 	publicResponse           func(context.Context, CandidateTarget, func() error, func() error) error
 	registeredPublicResponse func(context.Context, CandidateTarget) (time.Duration, error)
 	completion               candidateCompletion    // protected by service.mu
@@ -243,6 +244,12 @@ func NewCapturedResponseCandidatesContext(ctx context.Context, engine CandidateE
 // CandidateResponseRun retains one authenticated transport for this request.
 // Each Respond opens a fresh stream and validates a fresh private challenge.
 // Close joins the transport before any score or drained state is published.
+// GraphPublicResponseRun begins timing only after the verified TLS connection to the captured public proof endpoint.
+type GraphPublicResponseRun interface {
+	CandidateResponseRun
+	RespondPublic(context.Context, func() error, func() error) error
+}
+
 type CandidateResponseRun interface {
 	Respond(context.Context, func() error) error
 	Close() error
@@ -363,7 +370,7 @@ func NewRegisteredPublicResponseCandidatesContext(ctx context.Context, engine Ca
 }
 
 func (s *CandidateService) measurement() string {
-	if s.publicResponse != nil || s.registeredPublicResponse != nil {
+	if s.graphPublic || s.publicResponse != nil || s.registeredPublicResponse != nil {
 		return CandidatePublicResponseMeasurement
 	}
 	if s.response != nil || s.responseRun != nil {
@@ -529,6 +536,13 @@ func (s *CandidateService) run(ctx context.Context, request string, target Candi
 				elapsed = float64(duration) / float64(time.Millisecond)
 				if duration <= 0 || duration > RegisteredPublicCandidateIntervalLimit {
 					elapsedErr = errMeasurementClock
+				}
+			} else if s.graphPublic {
+				pub, ok := run.(GraphPublicResponseRun)
+				if !ok {
+					dialErr = ErrStale
+				} else {
+					dialErr = pub.RespondPublic(probe, begin, complete)
 				}
 			} else if s.publicResponse != nil {
 				dialErr = s.publicResponse(probe, target, begin, complete)
@@ -751,4 +765,24 @@ func NewAppendExecutionResponseRunContext(ctx context.Context, engine CandidateE
 		service.responseRun = open
 	}
 	return service, err
+}
+
+type GraphResponseCandidateAuthority interface {
+	GraphResponseCandidateDepth(int, string, string, bool) int
+}
+
+func NewCapturedGraphResponseRunContext(ctx context.Context, engine CandidateEngine, prefix CandidatePrefix, targets []CandidateTarget, limit int, public bool, authority GraphResponseCandidateAuthority, open func(context.Context, CandidateTarget) (CandidateResponseRun, error)) (*CandidateService, error) {
+	if authority == nil || open == nil || limit <= 0 || limit > 40<<20 {
+		return nil, ErrStale
+	}
+	depth := authority.GraphResponseCandidateDepth(prefix.Position, prefix.ID, prefix.Tag, public)
+	if depth != prefix.Position+1 || depth < 1 || depth >= PhysicalTraversalDepth {
+		return nil, ErrStale
+	}
+	s, e := newPrefixCandidatesContext(ctx, engine, prefix, targets, limit, depth)
+	if e == nil {
+		s.responseRun = open
+		s.graphPublic = public
+	}
+	return s, e
 }

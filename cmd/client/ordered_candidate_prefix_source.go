@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/netip"
 	"reflect"
+	"router-vpn/internal/applexray"
 
 	"router-vpn/internal/common"
 	"router-vpn/internal/desktopnetwork"
@@ -179,9 +181,8 @@ func captureDesktopCandidateAppendSelection(ctx context.Context, root string, co
 	}
 	capture := &desktopNodeChainCapture{root: root, control: cloneRouterProfile(control), controlToken: liveMeasurementProfileToken(control)}
 	sourceSchema := 1
-	pairedProxyEntry := q.pairedProxyEntry()
-	if pairedProxyEntry {
-		sourceSchema = 3
+	if q.NextKind == "external" {
+		sourceSchema = 4
 	}
 	for i, node := range q.Nodes {
 		profile, found := byID[node.ID]
@@ -189,35 +190,39 @@ func captureDesktopCandidateAppendSelection(ctx context.Context, root string, co
 			return empty, errors.New("append prefix lost an original saved member")
 		}
 		if profile.NodeKind == "external" || profile.External != nil {
-			if pairedProxyEntry || i == 0 || !desktopNodeChainImported(profile, node.Mode) {
-				return empty, errors.New("append imported member requires its original SS2022 capture and saved resolver")
+			if i == 0 || !desktopRegisteredImportedMember(profile, node.Mode) {
+				return empty, errors.New("append prefix lost its original imported transport")
 			}
-			sourceSchema = 2
-		} else {
-			if profile.NodeKind != "" && profile.NodeKind != "router-vpn" || !common.ValidNodeProofID(profile.NodeProofID) ||
-				!desktopCONNECTExecutionPairedLayer(profile.StartLayer) || pairedProxyEntry && profile.StartLayer != "" && profile.StartLayer != "off" {
-				return empty, errors.New("append prefix lost its original paired identity or captured layer")
-			}
-			if node.Mode == "shadowsocks" || node.Mode == "hysteria2" {
-				if i == 0 && !pairedProxyEntry || profile.StartLayer != "" && profile.StartLayer != "off" {
-					return empty, errors.New("append paired proxy requires its original captured prefix with Start Layer off")
-				}
-				if !pairedProxyEntry {
-					sourceSchema = 2
-				}
-			} else if !mobilemultihop.NodeChainPrefixMode(node.Mode) {
-				return empty, errors.New("append prefix member has no captured UDP carrier")
-			}
-		}
-		// The imported constructor above captures hostname DNS through the
-		// prefix. Paired members retain their original literal-only boundary.
-		if (i > 0 || pairedProxyEntry) && profile.NodeKind != "external" {
-			if _, err := netip.ParseAddr(profile.Endpoint); err != nil {
-				return empty, errors.New("this paired append member requires its original literal endpoint")
-			}
+			sourceSchema = 4
+		} else if profile.NodeKind != "" && profile.NodeKind != "router-vpn" || !common.ValidNodeProofID(profile.NodeProofID) ||
+			!mobilemultihop.NodeMultihopEntryMode(node.Mode) || !desktopCONNECTExecutionPairedLayer(profile.StartLayer) {
+			return empty, errors.New("append prefix lost its original paired transport or layer")
 		}
 		capture.members = append(capture.members, desktopNodeChainMember{Profile: cloneRouterProfile(profile), Mode: node.Mode})
 		capture.tokens = append(capture.tokens, liveMeasurementProfileToken(profile))
+	}
+	if sourceSchema == 1 {
+		// Reopen the original specialized append sources when every retained
+		// member and the next mode fit their captured transport/layer shape.
+		legacy := mobilemultihop.NodeChainCandidateAppendNextMode(q.NextMode)
+		for _, member := range capture.members {
+			if member.Profile.StartLayer != "" && member.Profile.StartLayer != "off" || !mobilemultihop.NodeChainPrefixMode(member.Mode) && member.Mode != "shadowsocks" && member.Mode != "hysteria2" {
+				legacy = false
+				break
+			}
+		}
+		if legacy {
+			if q.pairedProxyEntry() {
+				sourceSchema = 3
+			} else {
+				for _, member := range capture.members {
+					if !mobilemultihop.NodeChainPrefixMode(member.Mode) {
+						sourceSchema = 2
+						break
+					}
+				}
+			}
+		}
 	}
 	total := 0
 	device, _, _, err := capture.compileMember(ctx, desktopNodeChainMember{Profile: control, Mode: "wg"}, &total, nil)
@@ -226,7 +231,13 @@ func captureDesktopCandidateAppendSelection(ctx context.Context, root string, co
 	}
 	nodes, identities := make([]string, len(capture.members)), make([]string, len(capture.members))
 	for i, member := range capture.members {
-		input, endpoint, identity, err := capture.compileMember(ctx, member, &total, nil)
+		var physical applexray.Lookup
+		if i == 0 {
+			physical = func(ctx context.Context, host string) ([]netip.Addr, error) {
+				return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+			}
+		}
+		input, endpoint, identity, err := capture.compileMember(ctx, member, &total, physical)
 		if err != nil {
 			return empty, err
 		}

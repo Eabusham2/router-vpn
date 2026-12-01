@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"reflect"
 	"strings"
 	"time"
@@ -35,8 +37,19 @@ func captureOrderedCandidateProposal(ctx context.Context, root string, control c
 	if !validDesktopOrderedExecution(requested) {
 		return nil, errors.New("candidate proposal lost its original requested execution")
 	}
-	if desktopNodeChainHasCONNECT(nodes) {
-		captured, err := captureDesktopNodeChainCONNECT(ctx, root, control, profiles, nodes, "local", nil)
+	members, err := resolveDesktopNodeChainSelection(control, profiles, nodes, requested)
+	if err != nil {
+		return nil, err
+	}
+	schema, err := desktopNodeChainSourceSchema(members.Nodes)
+	if err != nil {
+		return nil, err
+	}
+	lookup := func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	if schema == 4 {
+		captured, err := captureDesktopNodeChainCONNECT(ctx, root, control, profiles, nodes, "local", lookup)
 		if err == nil && requested != "local" {
 			_, err = mobilemultihop.NewNodeChainCONNECTExecutionPreparation(captured.source, requested)
 		}
@@ -45,8 +58,8 @@ func captureOrderedCandidateProposal(ctx context.Context, root string, control c
 		}
 		return captured, nil
 	}
-	if desktopNodeChainHasSOCKS(nodes) {
-		captured, err := captureDesktopNodeChainSOCKS(ctx, root, control, profiles, nodes, "local", nil)
+	if schema == 3 {
+		captured, err := captureDesktopNodeChainSOCKS(ctx, root, control, profiles, nodes, "local", lookup)
 		if err == nil && requested != "local" {
 			_, err = mobilemultihop.NewNodeChainSOCKSExecutionPreparation(captured.source, requested)
 		}
@@ -55,9 +68,9 @@ func captureOrderedCandidateProposal(ctx context.Context, root string, control c
 		}
 		return captured, nil
 	}
-	captured, err := captureDesktopNodeChain(ctx, root, control, profiles, nodes, "local", nil)
+	captured, err := captureDesktopNodeChain(ctx, root, control, profiles, nodes, "local", lookup)
 	if err == nil && requested != "local" {
-		if desktopNodeChainHasOpenVPN(nodes) {
+		if schema == 5 {
 			_, err = mobilemultihop.NewNodeChainOpenVPNExecutionPreparation(captured.chain, requested)
 		} else {
 			err = validateOrderedCandidateExecutionPreparation(captured, requested)

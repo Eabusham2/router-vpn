@@ -159,7 +159,7 @@ func setActiveMultihopGraph(a *app, sel multihopSelection) activeMultihopGraph {
 		if sel.Native.chain != nil {
 			graph.ChainNodes = len(sel.Nodes)
 			graph.captureMapNodes(sel.Nodes)
-			if sel.Native.chain.chain != nil && sel.Native.chain.chain.HasExternalFinal() &&
+			if sel.Native.chain.chain != nil && (sel.Native.chain.chain.HasExternalFinal() || sel.Native.chain.chain.HasRegisteredPublicFinal()) &&
 				desktopNodeChainHasExternalFinal(sel.Nodes) && desktopNodeChainControlCurrent(sel.Control, sel.Nodes) {
 				graph.ControlID = sel.Control.ID
 			}

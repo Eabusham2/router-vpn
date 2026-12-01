@@ -161,6 +161,9 @@ func validateStartupNodeChainSelection(selection startupSelection) error {
 		}
 		return nil
 	}
+	if capture.Schema == 9 {
+		return validateStartupRegisteredNodeChain(selection)
+	}
 	if capture.Schema == 8 {
 		return validateStartupExternalFinalNodeChain(selection)
 	}
@@ -283,6 +286,65 @@ func validateStartupNodeChainSelection(selection startupSelection) error {
 	return nil
 }
 
+func validateStartupRegisteredNodeChain(selection startupSelection) error {
+	bad := errors.New("ordered Last lost its original registered transport, control or source")
+	c := selection.NodeChain
+	if c == nil || c.Schema != 9 || !validDesktopOrderedExecution(c.Execution) || selection.PathKind != startupNodeChainPathKind ||
+		selection.External != nil || selection.LogicalMode != "multihop" || selection.UpdatedAt.IsZero() || !savedNodeChainDigest(c.RootSHA256) ||
+		len(c.Nodes) < 2 || len(c.Nodes) > common.MultihopPhysicalTraversalDepth || c.Nodes[0].NodeKind != "" {
+		return bad
+	}
+	final := c.Nodes[len(c.Nodes)-1]
+	control := final
+	if final.NodeKind == "external" {
+		control = c.Nodes[0]
+	}
+	if selection.RouterID != control.ID || selection.ProfileToken != control.ProfileToken || selection.Base != desktopExternalEntryBase(c.Nodes[0].Mode) ||
+		selection.RuntimeMode != final.Mode || c.Execution == "local" && c.SelectedLast != "" {
+		return bad
+	}
+	refs := make([]common.MultihopNodeSelection, len(c.Nodes))
+	proofs := make([]mobilemultihop.NodeChainProof, len(c.Nodes))
+	identities := make(map[string]bool, len(c.Nodes))
+	for i, row := range c.Nodes {
+		if !savedNodeChainDigest(row.ProfileToken) || !desktopCONNECTExecutionPairedLayer(row.StartLayer) || row.StartLayer == "off" {
+			return bad
+		}
+		if c.Execution == "local" && row.CompilerHistory != "" {
+			return bad
+		}
+		if c.Execution != "local" {
+			if _, err := withStartupCompilerHistory(common.RouterProfile{}, row.CompilerHistory); err != nil {
+				return bad
+			}
+		}
+		refs[i] = common.MultihopNodeSelection{ID: row.ID, Mode: row.Mode}
+		layer := row.StartLayer
+		if layer == "" {
+			layer = "off"
+		}
+		proofs[i] = mobilemultihop.NodeChainProof{Position: i, ProfileID: row.ID, NodeID: row.NodeProofID, Mode: row.Mode, StartLayer: layer, NodeKind: row.NodeKind}
+		if row.NodeKind == "external" {
+			if row.NodeProofID != "" || !desktopRegisteredImportMode(row.Mode) || len(row.Sources) != 1 || row.Sources[0].Mode != "external-"+row.Mode || !savedNodeChainDigest(row.Sources[0].SHA256) {
+				return bad
+			}
+			proofs[i].Kind = "public-path"
+		} else {
+			if row.NodeKind != "" || !common.ValidNodeProofID(row.NodeProofID) || identities[row.NodeProofID] || !savedPairedSourcesMatch(row.Mode, row.StartLayer, row.Sources) {
+				return bad
+			}
+			identities[row.NodeProofID] = true
+		}
+	}
+	if common.ValidateMultihopNodes(refs) != nil {
+		return bad
+	}
+	if c.Execution != "local" {
+		return mobilemultihop.ValidateStoredDesktopRegisteredLast(c.SelectedLast, c.Execution, proofs)
+	}
+	return nil
+}
+
 func (a *app) loadStartupNodeChainReceipt(selected string) (*startupSelection, bool, error) {
 	raw, err := readPrivateRegular(a.startupStatePath(), 64<<10+desktopSelectedExtendedCaptureLimit)
 	if err != nil {
@@ -305,8 +367,17 @@ func (a *app) loadStartupNodeChainReceipt(selected string) (*startupSelection, b
 	}
 	if len(raw) > 64<<10 {
 		chain := selection.NodeChain
-		if chain == nil || chain.Schema != 8 || chain.Execution == "local" || len(chain.Nodes) <= common.MultihopMaximumNodes ||
-			len(raw) > 64<<10+desktopSelectedCaptureBound(len(chain.Nodes), 0) {
+		bound := 0
+		if chain != nil && chain.Schema == 9 {
+			if chain.Execution == "local" && chain.SelectedLast == "" {
+				bound = desktopSelectedCaptureBound(len(chain.Nodes), 0)
+			} else {
+				bound = mobilemultihop.StoredDesktopRegisteredLastBound(chain.SelectedLast, len(chain.Nodes))
+			}
+		} else if chain != nil && chain.Schema == 8 && chain.Execution != "local" && len(chain.Nodes) > common.MultihopMaximumNodes {
+			bound = desktopSelectedCaptureBound(len(chain.Nodes), 0)
+		}
+		if bound <= 0 || len(raw) > 64<<10+bound {
 			return nil, ordered, errors.New("ordered Last exceeds its original source limit")
 		}
 	}
@@ -417,6 +488,11 @@ func (capture *startupNodeChainCapture) receipt() *startupNodeChainSelection {
 	if requested == "" {
 		requested = "local"
 	}
+	if schema == 1 && (capture.last != nil && capture.last.NodeChain != nil && capture.last.NodeChain.Schema == 9 ||
+		capture.selection.Native != nil && capture.selection.Native.chain != nil && capture.selection.Native.chain.chain != nil && capture.selection.Native.chain.chain.RegisteredGraphNodeCount() == len(capture.selection.Nodes) ||
+		requested != "local" && mobilemultihop.StoredDesktopRegisteredLastBound(capture.selectedLast, len(capture.selection.Nodes)) > 0) {
+		schema = 9
+	}
 	result := &startupNodeChainSelection{Schema: schema, Execution: requested, SelectedLast: capture.selectedLast, RootSHA256: startupNodeChainRootToken(capture.root)}
 	for i, member := range capture.selection.Nodes {
 		node := startupNodeChainMember{ID: member.Profile.ID, Mode: member.Mode, NodeProofID: member.Profile.NodeProofID,
@@ -432,7 +508,7 @@ func (capture *startupNodeChainCapture) receipt() *startupNodeChainSelection {
 				node.CompilerHistory = history
 			}
 		}
-		if (member.Mode == "hysteria2" || schema == 8 && i == 0) && member.Profile.StartLayer != "" && member.Profile.StartLayer != "off" {
+		if (schema == 9 || member.Mode == "hysteria2" || schema == 8 && i == 0) && member.Profile.StartLayer != "" && member.Profile.StartLayer != "off" {
 			node.StartLayer = member.Profile.StartLayer
 		}
 		if member.Profile.NodeKind == "external" {

@@ -23,16 +23,13 @@ extension RouterVPNModel {
         let sources = try iosNodeChainBundles(for: selected).map { try encoder.encode($0) }
         let control = selected.routerProfiles.first(where: { $0.id == selected.selectedRouterID })
         if let control, ["server", "auto"].contains(control.multihopExecution ?? "") {
-            guard let nodes = control.multihopNodes, IOSMultihopNodeSelection.supportsServerExecution(nodes) else {
-                throw IOSMultihopNodeSelection.issue("Choose a supported ordered Server or Compare path with its original paired nodes and a Shadowsocks or Hysteria2 final with its independent Off, AES or AES with XOR whitening layer. An imported middle requires a Shadowsocks final.")
-            }
             return .execution(try IOSNodeChainExecutionCapture.compile(bundles: sources, requested: control.multihopExecution!))
         }
-        if control?.multihopNodes?.contains(where: { ["http-connect", "https-connect"].contains($0.mode) }) == true {
-            return .connect(try IOSNodeChainCONNECTCapture.compile(bundles: sources))
+        if control?.multihopNodes?.contains(where: { ["http-connect", "https-connect"].contains($0.mode) }) == true, let captured = try? IOSNodeChainCONNECTCapture.compile(bundles: sources) {
+            return .connect(captured)
         }
-        if control?.multihopNodes?.contains(where: { $0.mode == "socks5" }) == true {
-            return .socks(try IOSNodeChainSOCKSCapture.compile(bundles: sources))
+        if control?.multihopNodes?.contains(where: { $0.mode == "socks5" }) == true, let captured = try? IOSNodeChainSOCKSCapture.compile(bundles: sources) {
+            return .socks(captured)
         }
         return .ordinary(try IOSNodeChainCapture.compile(bundles: sources))
     }

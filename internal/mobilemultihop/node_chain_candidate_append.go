@@ -13,7 +13,7 @@ const nodeChainCandidateAppendPurpose = "draft-prefix-append"
 // NodeChainCandidateAppendNextMode is only a source classifier for the distinct
 // incomplete Local append purpose. It grants no complete or selected route.
 func NodeChainCandidateAppendNextMode(mode string) bool {
-	return NodeChainPrefixMode(mode) || nodeChainAppendProxyMode(mode) || XrayEntryMode(mode)
+	return NodeProfileMode(mode) || NodeChainExternalCandidateMode(mode)
 }
 
 // The device source is captured separately from the forwarding prefix. It
@@ -38,6 +38,7 @@ type nodeChainCandidateAppendSourceRecord struct {
 // cannot be passed to a complete-chain, selected-execution or connected owner.
 // Its configuration has closed application/DNS ingress before it is returned.
 type NodeChainCandidateAppendSource struct {
+	graph                    *registeredAppendMembers
 	self                     *NodeChainCandidateAppendSource
 	originalInputSeal        *nodeChainCandidateAppendSourceSeal
 	record                   nodeChainCandidateAppendSourceRecord
@@ -62,20 +63,20 @@ var nodeChainCandidateAppendError = errors.New("candidate append requires its or
 func NewNodeChainCandidateAppendSource(input string) (*NodeChainCandidateAppendSource, error) {
 	var record nodeChainCandidateAppendSourceRecord
 	if exactJSON([]byte(input), &record, NodeChainInputLimit) != nil ||
-		record.Kind != nodeChainCandidateAppendSourceKind || record.Schema != 1 && record.Schema != 2 && record.Schema != 3 || record.Execution != "local" ||
+		record.Kind != nodeChainCandidateAppendSourceKind || record.Schema != 1 && record.Schema != 2 && record.Schema != 3 && record.Schema != 4 || record.Execution != "local" ||
 		!nodeChainIdentityText(record.DraftRevision) || !nodeChainIdentityText(record.DeviceRevision) ||
 		len(record.DraftRevision) > 256 || len(record.DeviceRevision) > 256 ||
-		!NodeChainCandidateAppendNextMode(record.NextMode) || record.NextKind != "" && (record.NextKind != "external" || record.NextMode != "shadowsocks") || len(record.Nodes) < 1 || len(record.Nodes) >= NodeChainExtendedLocalMaximumNodes ||
+		!NodeChainCandidateAppendNextMode(record.NextMode) || record.NextKind != "" && (record.NextKind != "external" || (record.Schema != 4 && record.NextMode != "shadowsocks" || !NodeChainExternalCandidateMode(record.NextMode))) || len(record.Nodes) < 1 || len(record.Nodes) >= NodeChainExtendedLocalMaximumNodes ||
 		record.AppendPosition != len(record.Nodes) || len(record.IdentitySources) != len(record.Nodes) ||
 		record.Schema == 3 && record.NextKind != "" ||
-		XrayEntryMode(record.NextMode) && (record.Schema != 1 || len(record.Nodes) >= NodeChainMaximumNodes) ||
+
 		record.DeviceMTURevision != "" && (!nodeChainIdentityText(record.DeviceMTURevision) || len(record.DeviceMTURevision) > 256) ||
 		record.DeviceFixedMTU != 0 && (record.DeviceMTURevision == "" || record.DeviceFixedMTU < 1280 || record.DeviceFixedMTU > 9000) {
 		return nil, nodeChainCandidateAppendError
 	}
 	// Parse device policy before any candidate exists. No physical traversal,
 	// resolver dial or proof is obtained from this separate control profile.
-	device, err := ParseNodeLaunchInput(record.DeviceSource)
+	device, err := parseEnrolledNodeInput(record.DeviceSource)
 	if err != nil || device == nil {
 		return nil, nodeChainCandidateAppendError
 	}
@@ -84,7 +85,13 @@ func NewNodeChainCandidateAppendSource(input string) (*NodeChainCandidateAppendS
 		return nil, nodeChainCandidateAppendError
 	}
 	source.self = source
-	if err := source.captureMembers(); err != nil {
+	if record.Schema != 4 {
+		err = source.captureMembers()
+	}
+	if record.Schema == 4 || record.Schema == 1 && (err != nil || !NodeChainPrefixMode(record.NextMode) && !nodeChainAppendProxyMode(record.NextMode) && !XrayEntryMode(record.NextMode)) {
+		err = source.captureRegisteredMembers()
+	}
+	if err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(record)
@@ -226,12 +233,8 @@ func (s *NodeChainCandidateAppendSource) digest() string {
 		return s.originalInputSeal.seal
 	}
 	nodes := make([]string, len(s.nodes))
-	for i, node := range s.nodes {
-		if member := s.imports[i]; member != nil {
-			nodes[i] = member.seal
-		} else {
-			nodes[i] = node.desktopSeal
-		}
+	for i := range s.nodes {
+		nodes[i] = s.memberSeal(i)
 	}
 	raw, err := json.Marshal([]any{nodeChainCandidateAppendSourceKind, s.record, s.device.desktopSeal, nodes,
 		s.source, s.sourceSHA, s.config, s.configSHA, s.proofs, s.physical, s.mtu})
@@ -249,7 +252,7 @@ func (s *NodeChainCandidateAppendSource) validate() error {
 		len(s.nodes) < 1 || len(s.nodes) >= NodeChainExtendedLocalMaximumNodes ||
 		len(s.proofs) != len(s.nodes) ||
 		s.record.AppendPosition != len(s.nodes) || !NodeChainCandidateAppendNextMode(s.record.NextMode) ||
-		s.record.NextKind != "" && (s.record.NextKind != "external" || s.record.NextMode != "shadowsocks") ||
+		s.record.NextKind != "" && (s.record.NextKind != "external" || (s.record.Schema != 4 && s.record.NextMode != "shadowsocks" || !NodeChainExternalCandidateMode(s.record.NextMode))) ||
 		s.seal == "" || s.seal != s.digest() {
 		return nodeChainCandidateAppendError
 	}
@@ -257,6 +260,13 @@ func (s *NodeChainCandidateAppendSource) validate() error {
 		proof := s.proofs[i]
 		if proof.Position != i {
 			return nodeChainCandidateAppendError
+		}
+		if s.graph != nil {
+			d := s.graph.descriptors[i]
+			if proof.SourceSHA256 != d.SourceSHA256 || proof.ProfileID != d.ProfileID || proof.NodeID != d.NodeID || proof.Mode != d.Mode || proof.StartLayer != d.StartLayer {
+				return nodeChainCandidateAppendError
+			}
+			continue
 		}
 		if member := s.imports[i]; member != nil {
 			if proof.SourceSHA256 != member.source || proof.ProfileID != member.id() || proof.NodeID != "" ||

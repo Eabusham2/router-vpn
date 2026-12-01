@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 
+	"router-vpn/internal/applexray"
 	"router-vpn/internal/multihoprelay"
 )
 
@@ -307,7 +308,7 @@ func nodeChainPlanCapture(selection map[string]any) (*nodeChainPlanNode, error) 
 		return nil, bad
 	}
 	mode, modeOK := selection["mode"].(string)
-	if !modeOK || !NodeChainPrefixMode(mode) && mode != "shadowsocks" && mode != "hysteria2" {
+	if !modeOK || !NodeProfileMode(mode) {
 		return nil, bad
 	}
 	bundle, profile, err := nodeChainPlanSelectedBundle(selection["bundle"], selection["profile_id"])
@@ -392,11 +393,25 @@ func nodeChainPlanNodeFromBundle(bundle, profile map[string]any, mode, bootstrap
 		start = string(raw)
 		clear(raw)
 	}
-	node, err := NewNodeProfile(mode, string(filesJSON), string(profileJSON), start, bootstrap)
+	var node *NodeProfile
+	var err error
+	if applexray.ValidNodeHostname(predecessorText(profile, "endpoint")) {
+		var input string
+		input, err = CaptureEnrolledPeerInput(mode, string(filesJSON), string(profileJSON), start, bootstrap)
+		if err == nil {
+			node, err = parseEnrolledNodeInput(input)
+		}
+	} else {
+		node, err = NewNodeProfile(mode, string(filesJSON), string(profileJSON), start, bootstrap)
+	}
 	if err != nil || validateNodeChainIdentity(string(identityJSON), node) != nil {
 		return nil, bad
 	}
-	public, remote, err := chainCompanionKeys(string(identityJSON), profile)
+	bound, boundProfile, err := node.boundCompanion(string(identityJSON))
+	if err != nil {
+		return nil, bad
+	}
+	public, remote, err := chainCompanionKeys(bound, boundProfile)
 	if err != nil {
 		return nil, err
 	}

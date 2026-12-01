@@ -127,9 +127,6 @@ func (a *app) resolveNativeMultihopRequestLocked(q multihopConnectRequest) (mult
 		return multihopSelection{}, errors.New("selected node is external; use External Connect for its captured path")
 	}
 	selection, err := resolveNativeMultihopSelection(control, store.Profiles, q)
-	if err == nil && q.ordered() && q.ExternalFinal != desktopNodeChainHasExternalFinal(selection.Nodes) {
-		return multihopSelection{}, errors.New("ordered final differs from its selected original node kind")
-	}
 	if err == nil && q.present() && !q.ordered() {
 		err = a.validateDesktopProfileExpectationsLocked(q.desktopProfileExpectations, []string{selection.Entry.ID, selection.Exit.ID}, false)
 	}

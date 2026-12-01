@@ -331,11 +331,22 @@ function global:Test-RouterVPNOrderedPrefixMode {
     return $Mode-is[string]-and@('wg','awg2-fast','awg2-strong')-ccontains$Mode
 }
 
-function global:Test-RouterVPNOrderedFinalMode {
-    param($Mode)
-    return $Mode -is [string] -and ($Mode -cin @('shadowsocks','hysteria2') -or (Test-RouterVPNOrderedXrayMode $Mode) -or (Test-RouterVPNOrderedPrefixMode $Mode))
+function global:Get-RouterVPNOrderedPairedModes {
+    return @('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2','reality-vision','reality-pq-vision','reality-xhttp','wg-pq','awg2-pq','naive-h2','naive-h3','ss-v2ray','split','max','max-tls-wg','max-tls-awg','max-quic-wg','max-quic-awg')
 }
-
+function global:Get-RouterVPNOrderedExternalModes {
+    return @('wireguard','amneziawg','shadowsocks','hysteria2','http-connect','https-connect','socks5','openvpn')
+}
+function global:Test-RouterVPNOrderedFinalMode($Mode) {
+    return $Mode -is [string] -and $Mode -cin @(Get-RouterVPNOrderedPairedModes)
+}
+function global:Get-RouterVPNRegisteredImport($Profile) {
+    $external=Get-RouterVPNOrderedValue $Profile 'external'
+    $flag=Get-RouterVPNOrderedValue $external 'ordered_registered_member_supported' $false
+    $mode=Get-RouterVPNOrderedValue $external 'protocol'
+    if((Get-RouterVPNOrderedValue $Profile 'node_kind') -ceq 'external' -and $flag -is [bool] -and $flag -and $mode -cin @(Get-RouterVPNOrderedExternalModes)){return $mode}
+    return ''
+}
 function global:Test-RouterVPNOrderedXrayMode($Mode){
     return $Mode -cin @('reality-vision','reality-pq-vision','reality-xhttp')
 }
@@ -345,28 +356,10 @@ function global:Test-RouterVPNOrderedXrayPrefix($Nodes){
 }
 function global:Get-RouterVPNOrderedFinalModes {
     param($Profile,$Prefixes,[string]$Execution,$ProfileIndex)
-    if($null-eq$Profile-or[string](Get-RouterVPNOrderedValue $Profile 'node_kind' '')-cnotin@('','router-vpn')){return @()}
-    $choices=@('shadowsocks')
-    if($Execution -ceq 'local' -and (Test-RouterVPNOrderedXrayPrefix $Prefixes) -and (Test-RouterVPNOrderedPairedLiteralOff $Profile)){$choices+=@('reality-vision','reality-pq-vision','reality-xhttp')}
-    $retained=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='hysteria2'})
-    $packet=@($Prefixes)+@([pscustomobject]@{id=[string](Get-RouterVPNOrderedValue $Profile 'id');mode='wg'})
-    $packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape $packet) -and (Test-RouterVPNOrderedHysteriaLocalPath $packet $Execution $ProfileIndex)
-    if((Test-RouterVPNOrderedHysteriaLocalPath $retained $Execution $ProfileIndex) -or (Test-RouterVPNOrderedPairedProxyEntryLocalPath $retained $Execution $ProfileIndex)){
-        if($packetFinal){return @('shadowsocks','hysteria2','wg','awg2-fast','awg2-strong')}
-        return @('shadowsocks','hysteria2')
-    }
-    $layer=Get-RouterVPNOrderedValue $Profile 'start_layer' ''
-    $imported=@($Prefixes|Where-Object{(Get-RouterVPNOrderedValue $_ 'mode')-cin@('shadowsocks','socks5','http-connect','https-connect','openvpn')}).Count-gt0
-    if($Prefixes.Count -lt 8 -and $layer-is[string]-and$layer-cin@('','off','aes-256-gcm','aes-256-gcm+xor-whitening')-and-not$imported){$choices+='hysteria2'}
-    if($packetFinal){return $choices+@('wg','awg2-fast','awg2-strong')}
-    if($Execution -ceq 'local' -and $Prefixes.Count -ge 1 -and $Prefixes.Count -le 7 -and
-       $null -ne $ProfileIndex -and (Test-RouterVPNOrderedPairedOff $Profile)){
-        foreach($prefix in $Prefixes){
-            if(-not(Test-RouterVPNOrderedPrefixMode $prefix.mode) -or -not(Test-RouterVPNOrderedPairedOff $ProfileIndex[$prefix.id])){return $choices}
-        }
-        $choices+=@('wg','awg2-fast','awg2-strong')
-    }
-    return $choices
+    if(Test-RouterVPNOrderedPairedLayer $Profile -AllowAuthenticated){return @(Get-RouterVPNOrderedPairedModes)}
+    $mode=Get-RouterVPNRegisteredImport $Profile
+    if($mode){return @($mode)}
+    return @()
 }
 
 function global:Get-RouterVPNOrderedModeTitle {
@@ -546,23 +539,23 @@ function global:Test-RouterVPNOrderedExternalFinalProfile {
 
 function global:Copy-RouterVPNOrderedNodes {
     param($Nodes,[string]$ControlID)
-    $hysteria=Test-RouterVPNOrderedHysteriaLocalShape $Nodes
-    $proxyEntry=Test-RouterVPNOrderedPairedProxyEntryLocalShape $Nodes
-    if($Nodes-isnot[Collections.IList]-or$Nodes.Count-lt2-or($Nodes.Count-gt8-and-not(Test-RouterVPNOrderedExtendedLocalShape $Nodes)-and-not(Test-RouterVPNOrderedPairedShape $Nodes)-and(Get-RouterVPNOrderedMixedPacketCount $Nodes)-eq0-and-not$hysteria-and-not$proxyEntry)){throw 'Choose a supported ordered path. Longer Local routes support paired WireGuard prefixes or paired packet prefixes followed by independent Shadowsocks imports and a paired Shadowsocks exit. Keep Start Layer Off.'}
+    if($Nodes -isnot [Collections.IList] -or $Nodes.Count -lt 2 -or $Nodes.Count -gt (Get-RouterVPNOrderedPhysicalTraversalDepth)){throw 'Choose two or more distinct linked nodes within the native route limit.'}
     $seen=New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
     $copy=New-Object 'Collections.Generic.List[object]'
     for($i=0;$i-lt$Nodes.Count;$i++){
         $id=Get-RouterVPNOrderedValue $Nodes[$i] 'id';$mode=Get-RouterVPNOrderedValue $Nodes[$i] 'mode'
         if($id-isnot[string]-or$id-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or-not$seen.Add($id)){throw 'Ordered nodes require distinct linked node IDs.'}
-        if($mode-isnot[string]-or($i-lt$Nodes.Count-1-and-not(Test-RouterVPNOrderedPrefixMode $mode)-and-not$hysteria-and-not$proxyEntry-and-not(((Test-RouterVPNOrderedImportedPosition $mode $i $Nodes.Count)-or(Test-RouterVPNOrderedLocalSSPosition $mode $i $Nodes.Count)-or($i-eq0-and(Test-RouterVPNOrderedCustomEntryShape $Nodes)))-and$mode-cin@('shadowsocks','socks5','http-connect','https-connect','openvpn')-and(Get-RouterVPNOrderedValue $Nodes[-1] 'mode')-ceq'shadowsocks'))-or($i-eq$Nodes.Count-1-and-not(Test-RouterVPNOrderedFinalMode $mode))){throw 'Use paired packet prefixes, supported imported middle hops, or two distinct custom Shadowsocks hops before a paired Shadowsocks exit in Local. Keep SOCKS5, CONNECT and OpenVPN immediately before a Shadowsocks exit.'}
+        if($mode -isnot [string] -or (-not(Test-RouterVPNOrderedFinalMode $mode) -and $mode -cnotin @(Get-RouterVPNOrderedExternalModes))){throw 'Choose an original linked transport for each node.'}
         [void]$copy.Add([pscustomobject]@{id=$id;mode=$mode})
     }
-    if([string]::IsNullOrEmpty($ControlID)-or($copy[$copy.Count-1].id-cne$ControlID -and -not(Test-RouterVPNOrderedExternalFinalShape $copy $ControlID))){throw 'The final ordered node must be the selected exit node.'}
+    if([string]::IsNullOrEmpty($ControlID)-or($copy[$copy.Count-1].id-cne$ControlID -and $copy[0].id-cne$ControlID)){throw 'The final ordered node must be the selected exit node.'}
     return $copy.ToArray()
 }
 
 function global:Get-RouterVPNOrderedImportedMode {
     param($Profile)
+    $registered=Get-RouterVPNRegisteredImport $Profile
+    if($registered){return $registered}
     $external=Get-RouterVPNOrderedValue $Profile 'external'
     $supported=Get-RouterVPNOrderedValue $external 'ordered_middle_supported' $false
     $protocol=Get-RouterVPNOrderedValue $external 'protocol'
@@ -855,65 +848,16 @@ function global:New-RouterVPNOrderedConnectPayload {
     $profiles=@(Get-RouterVPNOrderedValue $Store 'profiles' @())
     # Each lookup uses the same captured catalog. Duplicate IDs stay ambiguous.
     $profileIndex=Get-RouterVPNOrderedProfileIndex $profiles
-    $hysteria=Test-RouterVPNOrderedHysteriaLocalPath $nodes $execution $profileIndex
-    $proxyEntry=Test-RouterVPNOrderedPairedProxyEntryLocalPath $nodes $execution $profileIndex
-    $firstSource=$profileIndex[[string]$nodes[0].id]
-    $pairedFirst=$null-ne$firstSource-and(Get-RouterVPNOrderedValue $firstSource 'node_kind' '')-cin@('','router-vpn')-and$null-eq(Get-RouterVPNOrderedValue $firstSource 'external')
-    if($pairedFirst-and(Test-RouterVPNOrderedPairedProxyEntryLocalShape $nodes)-and-not$proxyEntry){throw 'A paired Shadowsocks or Hysteria2 entry requires Local execution and paired nodes with Start Layer Off throughout.'}
-    if((Test-RouterVPNOrderedHysteriaLocalShape $nodes) -and -not $hysteria){throw 'A retained Shadowsocks or Hysteria2 route requires Local execution and paired nodes with Start Layer Off throughout.'}
     $externalFinal=$nodes[0].id -ceq $control
-    if($externalFinal){
-        if(-not(Test-RouterVPNOrderedExternalFinalShape $nodes $control) -or
-           -not(Test-RouterVPNOrderedPairedLayer $profileIndex[$control] -AllowAuthenticated) -or -not(Test-RouterVPNOrderedExternalFinalProfile $profileIndex[$nodes[-1].id])){
-            throw 'An external exit requires the original paired WireGuard or AmneziaWG entry and independently linked literal Shadowsocks hops.'
-        }
-        for($i=1;$i -lt $nodes.Count-1;$i++){if(-not(Test-RouterVPNOrderedLiteralOff $profileIndex[$nodes[$i].id])){throw 'Choose a linked literal Shadowsocks intermediate.'}}
-    }
-    $localImported=$execution-ceq'local'-and(Test-RouterVPNOrderedLocalImportedPath $nodes $profiles -ProfileIndex $profileIndex)
-    $multipleImported=$execution-cne'local'-and(Test-RouterVPNOrderedLocalImportedPath $nodes $profiles -SelectedExecution -ProfileIndex $profileIndex)
-    $paired=$hysteria -or $proxyEntry -or ($execution -ceq 'local' -and (Test-RouterVPNOrderedPairedShape $nodes))
-    if($nodes.Count-gt8-and-not($externalFinal-or$localImported-or$multipleImported-or$paired)){throw 'This extended route requires its supported execution and every original transport.'}
-    if(-not$externalFinal-and$execution-cne'local'-and(Test-RouterVPNOrderedMultipleImportedShape $nodes)-and-not$multipleImported){throw 'Each imported Shadowsocks interior must advertise support for this execution.'}
+    $legacyEntry= -not $externalFinal -and $execution -ceq 'local' -and (Test-RouterVPNOrderedCustomEntryShape $nodes) -and (Test-RouterVPNOrderedLocalImportedPath $nodes $profiles -ProfileIndex $profileIndex)
+    if(-not $legacyEntry -and -not(Test-RouterVPNOrderedAppendNodes $nodes $profiles)){throw 'An original member or transport changed.'}
+    $finalImport=[bool](Get-RouterVPNRegisteredImport $profileIndex[$nodes[-1].id])
+    if($externalFinal -ne $finalImport){throw 'The original paired control and external final do not match.'}
     $expected=Get-RouterVPNOrderedValue $Draft 'profile_tokens';$tokens=[Collections.Hashtable]::new([StringComparer]::Ordinal)
     for($position=0;$position-lt$nodes.Count;$position++){
         $node=$nodes[$position]
         $profile=$profileIndex[$node.id]
         if($null-eq$profile){throw 'An ordered node is missing.'}
-        if($paired -and -not(Test-RouterVPNOrderedPairedOff $profile)){throw 'This paired Local route requires linked Router nodes with Start Layer Off.'}
-        $imported=Test-RouterVPNOrderedImportedMiddle $profile
-        if(-not$externalFinal-and$imported-and$execution-cne'local'-and-not$multipleImported){
-            $connectMiddle=$node.mode-cin@('http-connect','https-connect')
-            $socksMiddle=$node.mode-ceq'socks5'
-            $openVPNMiddle=$node.mode-ceq'openvpn'
-            $executionKey=if($openVPNMiddle){'ordered_openvpn_execution_middle_supported'}elseif($socksMiddle){'ordered_socks_execution_middle_supported'}elseif($connectMiddle){'ordered_connect_execution_middle_supported'}else{'ordered_execution_middle_supported'}
-            $executionMiddle=Get-RouterVPNOrderedValue (Get-RouterVPNOrderedValue $profile 'external') $executionKey $false
-            if(-not$connectMiddle-and-not$socksMiddle-and$node.mode-ceq'shadowsocks'){
-                $hostnameMiddle=Get-RouterVPNOrderedValue (Get-RouterVPNOrderedValue $profile 'external') 'ordered_hostname_execution_middle_supported' $false
-                if($executionMiddle-isnot[bool]-or$hostnameMiddle-isnot[bool]-or($executionMiddle-and$hostnameMiddle)){throw 'The imported execution capability changed.'}
-                if(-not$executionMiddle-and$nodes.Count-ge4){$executionMiddle=$hostnameMiddle}
-            }
-            if($nodes.Count-lt3-or$nodes.Count-gt8-or$position-ne($nodes.Count-2)-or(-not$connectMiddle-and-not$socksMiddle-and-not$openVPNMiddle-and$node.mode-cne'shadowsocks')-or$nodes[-1].mode-cne'shadowsocks'-or-not(Test-RouterVPNOrderedPrefixMode $nodes[0].mode)-or$executionMiddle-isnot[bool]-or-not$executionMiddle){throw 'Server or Compare requires its original Shadowsocks prefix, a saved hostname resolver after two packet members, a complete CONNECT or SOCKS5 path, or an independently paired OpenVPN path.'}
-            if($openVPNMiddle-and-not(Test-RouterVPNOrderedOpenVPNExecutionLayers $nodes $profiles $profileIndex)){throw 'OpenVPN execution retains every captured paired layer and an unlayered imported middle.'}
-            if($socksMiddle-and-not(Test-RouterVPNOrderedSOCKSExecutionLayers $nodes $profiles $profileIndex)){throw 'SOCKS5 execution retains every captured paired layer and an unlayered imported middle.'}
-            if($connectMiddle){
-                for($connectPosition=0;$connectPosition-lt$nodes.Count-1;$connectPosition++){
-                    $connectProfile=$profileIndex[$nodes[$connectPosition].id]
-                    if($null-eq$connectProfile){throw 'The original CONNECT prefix source is missing.'}
-                    $connectLayer=Get-RouterVPNOrderedValue $connectProfile 'start_layer' ''
-                    if($connectLayer-isnot[string]){throw 'The original CONNECT prefix layer is invalid.'}
-                    if($connectPosition-lt$nodes.Count-2){
-                        if($connectLayer-cnotin@('','off','aes-256-gcm','aes-256-gcm+xor-whitening')){throw 'The original CONNECT prefix layer is invalid.'}
-                    }elseif($connectLayer-cnotin@('','off')){throw 'The imported CONNECT member requires Start Layer Off.'}
-                }
-                $finalProfile=$profileIndex[$nodes[-1].id]
-                if($null-eq$finalProfile){throw 'The original CONNECT final source is missing.'}
-                $connectFinalLayer=Get-RouterVPNOrderedValue $finalProfile 'start_layer' ''
-                if($connectFinalLayer-isnot[string]-or$connectFinalLayer-cnotin@('','off','aes-256-gcm','aes-256-gcm+xor-whitening')){throw 'The original CONNECT final layer is invalid.'}
-            }
-        }
-        if(-not $externalFinal -and $imported){if((-not(Test-RouterVPNOrderedImportedPosition $node.mode $position $nodes.Count)-and-not(($localImported-or$multipleImported)-and((Test-RouterVPNOrderedLocalSSPosition $node.mode $position $nodes.Count)-or($position-eq0-and(Test-RouterVPNOrderedCustomEntryShape $nodes)))))-or$node.mode-cne(Get-RouterVPNOrderedImportedMode $profile)){throw 'An imported node retains its exact Shadowsocks 2022, SOCKS5, HTTP(S) CONNECT or OpenVPN transport between the paired entry and final.'}}
-        elseif(-not $externalFinal -and ([string](Get-RouterVPNOrderedValue $profile 'node_kind' '')-cnotin@('','router-vpn')-or($position-lt$nodes.Count-1-and-not(Test-RouterVPNOrderedPrefixMode $node.mode)-and-not$hysteria-and-not$proxyEntry-and-not(($localImported-or$multipleImported)-and$node.mode-ceq'shadowsocks')))){throw 'The ordered source kind or transport changed.'}
-        if(-not$externalFinal-and$position-eq$nodes.Count-1-and@(Get-RouterVPNOrderedFinalModes $profile @($nodes|Select-Object -SkipLast 1) $execution $profileIndex)-cnotcontains$node.mode){throw 'The selected final transport is incompatible with its captured Start Layer or imported middle.'}
         $token=Get-RouterVPNOrderedValue $expected $node.id
         if($token-isnot[string]-or$token-cnotmatch'\A[0-9a-f]{64}\z'-or[string](Get-RouterVPNOrderedValue $profile 'profile_token')-cne$token){throw 'An ordered node changed or was relinked. Reopen its editor before connecting.'}
         $tokens[$node.id]=$token
@@ -1641,27 +1585,22 @@ function Test-RouterVPNOrderedAppendImportedOff($Profile){
 }
 
 function Get-RouterVPNOrderedAppendModes($Profile,[int]$Position,[bool]$PairedProxyEntry=$false){
- if($Position-lt0-or($PairedProxyEntry-and-not(Test-RouterVPNOrderedPairedOff $Profile))){return @()}
- if(Test-RouterVPNOrderedPairedLayer $Profile -AllowAuthenticated){
-  $modes=@('wg','awg2-fast','awg2-strong')
-  if(($Position-gt0-and(Test-RouterVPNOrderedPairedOff $Profile)-and(-not$PairedProxyEntry-or(Test-RouterVPNOrderedPairedLiteralOff $Profile)))-or($Position-eq0-and(Test-RouterVPNOrderedPairedLiteralOff $Profile))){$modes+=@('shadowsocks','hysteria2')}
-  return $modes
- }
- if(-not$PairedProxyEntry-and$Position-gt0-and(Test-RouterVPNOrderedAppendImportedOff $Profile)){return @('shadowsocks')}
+ if($Position -lt 0){return @()}
+ if(Test-RouterVPNOrderedPairedLayer $Profile -AllowAuthenticated){return @(Get-RouterVPNOrderedPairedModes)}
+ $mode=Get-RouterVPNRegisteredImport $Profile
+ if($Position -gt 0 -and $mode){return @($mode)}
  return @()
 }
 function Test-RouterVPNOrderedAppendNodes($Nodes,$Profiles,[int]$Maximum=96){
  $rows=@($Nodes);if($rows.Count-lt1-or$rows.Count-gt$Maximum){return $false}
  $index=Get-RouterVPNOrderedProfileIndex $Profiles
- $proxyEntry=(Get-RouterVPNOrderedValue $rows[0] 'mode')-cin@('shadowsocks','hysteria2')
  $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i-lt$rows.Count;$i++){
   $node=$rows[$i]
-  $xray=(Test-RouterVPNOrderedXrayMode $node.mode)-and$i-eq$rows.Count-1-and$i-gt0-and(Test-RouterVPNOrderedXrayPrefix @($rows[0..($i-1)]))-and(Test-RouterVPNOrderedPairedLiteralOff $index[[string]$node.id])
   $keys=if($node-is[Collections.IDictionary]){@($node.Keys)}else{@($node.PSObject.Properties.Name)}
   if($keys.Count-ne2-or[string]$node.id-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or
      -not$seen.Add([string]$node.id)-or
-     (-not$xray-and[string]$node.mode-cnotin@(Get-RouterVPNOrderedAppendModes $index[[string]$node.id] $i $proxyEntry))){return $false}
+     ([string]$node.mode-cnotin@(Get-RouterVPNOrderedAppendModes $index[[string]$node.id] $i))){return $false}
  }
  return $true
 }
@@ -1674,50 +1613,26 @@ function Get-RouterVPNOrderedAppendExecution($Draft){
  return ''
 }
 function Get-RouterVPNOrderedAppendChoiceExecution([string]$Choice){
- foreach($mode in @('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')){
-  if($Choice-ceq('server-'+$mode)){return 'server'}
-  if($Choice-ceq('auto-'+$mode)){return 'auto'}
- }
+ if($Choice.StartsWith('server-',[StringComparison]::Ordinal)){return 'server'}
+ if($Choice.StartsWith('auto-',[StringComparison]::Ordinal)){return 'auto'}
  return 'local'
 }
 function Get-RouterVPNOrderedAppendChoiceMode([string]$Choice){
- if($Choice-ceq'external-shadowsocks'){return 'shadowsocks'}
- foreach($mode in @('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')){
-  if($Choice-ceq('server-'+$mode)-or$Choice-ceq('auto-'+$mode)){return $mode}
- }
- return $Choice
+ return ($Choice -creplace '^(server-|auto-)?(external-)?','')
 }
 function Test-RouterVPNOrderedAppendExecutionNodes($Nodes,$Profiles,[string]$NextMode='shadowsocks'){
- if($NextMode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-or-not(Test-RouterVPNOrderedAppendNodes $Nodes $Profiles 95)){return $false}
- $index=Get-RouterVPNOrderedProfileIndex $Profiles;$rows=@($Nodes)
- if([string]$rows[0].mode-cin@('shadowsocks','hysteria2')){
-  for($position=0;$position-lt$rows.Count;$position++){
-   $node=$rows[$position]
-   if(([string]$node.mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2'))-or-not(Test-RouterVPNOrderedPairedLiteralOff $index[[string]$node.id])){return $false}
-  }
-  return $true
- }
- if([string]$rows[0].mode-cnotin@('wg','awg2-fast','awg2-strong')){return $false}
- foreach($node in $rows){
-  $profile=$index[[string]$node.id]
-  if(-not(Test-RouterVPNOrderedPairedOff $profile)){return $false}
-  if([string]$node.mode-cin@('wg','awg2-fast','awg2-strong')){continue}
-  if([string]$node.mode-cnotin@('shadowsocks','hysteria2')-or-not(Test-RouterVPNOrderedPairedLiteralOff $profile)){return $false}
- }
- return $true
+ return ((Test-RouterVPNOrderedFinalMode $NextMode) -or $NextMode -cin @(Get-RouterVPNOrderedExternalModes)) -and (Test-RouterVPNOrderedAppendNodes $Nodes $Profiles 95)
 }
 function New-RouterVPNOrderedAppendPayload($Draft,$Store){
  $id=[string]$Draft.control_id;$nodes=@($Draft.nodes)
  $requested=Get-RouterVPNOrderedAppendExecution $Draft;$remote=$requested-cin@('server','auto')
  $nextKind=Get-RouterVPNOrderedValue $Draft 'next_kind'
- if($null-ne$nextKind-and($nextKind-isnot[string]-or$nextKind-cne'external'-or$Draft.next_mode-cne'shadowsocks')){throw 'Choose the original paired or imported next-node source.'}
+ if($null-ne$nextKind-and($nextKind-isnot[string]-or$nextKind-cne'external'-or$Draft.next_mode-cnotin@(Get-RouterVPNOrderedExternalModes))){throw 'Choose the original paired or imported next-node source.'}
  if(-not$requested-or$Draft.execution-cne'local'-or
     $Draft.draft_revision-cnotmatch'\A[0-9a-f]{32}\z'-or
-    ([string]$Draft.next_mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-and-not((Test-RouterVPNOrderedXrayMode $Draft.next_mode)-and(Test-RouterVPNOrderedXrayPrefix $nodes)))-or
-    ($nodes.Count-gt0-and(Test-RouterVPNOrderedXrayMode $nodes[-1].mode))-or
+    ($null -eq $nextKind -and -not(Test-RouterVPNOrderedFinalMode $Draft.next_mode)) -or
     [string]$Store.selected_id-cne$id-or-not(Test-RouterVPNOrderedAppendNodes $nodes $Store.profiles 95)){throw 'Recapture the original Local prefix and device selection.'}
- if($remote-and($null-ne$nextKind-or-not(Test-RouterVPNOrderedAppendExecutionNodes $nodes $Store.profiles ([string]$Draft.next_mode)))){throw 'Server and Compare require paired WireGuard, AmneziaWG, Shadowsocks or Hysteria2 nodes and NEXT, with literal addresses and Start Layer Off. A proxy entry also requires matching authenticated private API discovery.'}
- if($null-ne$nextKind-and$nodes[0].mode-cin@('shadowsocks','hysteria2')){throw 'A paired Shadowsocks or Hysteria2 entry requires a paired next node.'}
+ if($remote -and -not(Test-RouterVPNOrderedAppendExecutionNodes $nodes $Store.profiles $Draft.next_mode)){throw 'The registered append prefix or next transport changed.'}
  $index=Get-RouterVPNOrderedProfileIndex $Store.profiles
  if(-not(Test-RouterVPNOrderedPairedLayer $index[$id] -AllowAuthenticated)){throw 'The selected device control must remain a paired node.'}
  $tokens=[Collections.Hashtable]::new([StringComparer]::Ordinal)
@@ -1744,7 +1659,7 @@ function Convert-RouterVPNOrderedAppendChoice($Draft,$Body,$Choice,$Store){
  $metric=if($external){'routed-public-candidate-response'}else{'routed-candidate-response'}
  $fields=if($Choice-is[Collections.IDictionary]){$Choice.Keys}else{$Choice.PSObject.Properties.Name}
  $candidate=$index[[string]$Choice.candidate_id]
- $sourceFits=if($external){$Choice.candidate_kind-ceq'external'-and(Test-RouterVPNOrderedAppendImportedOff $candidate)}else{'candidate_kind'-cnotin$fields-and(Test-RouterVPNOrderedPairedOff $candidate)}
+ $sourceFits=if($external){$Choice.candidate_kind-ceq'external'-and((Get-RouterVPNRegisteredImport $candidate)-ceq$mode)}else{'candidate_kind'-cnotin$fields-and(Test-RouterVPNOrderedPairedLayer $candidate -AllowAuthenticated)}
  if($Choice.scope-cne$Draft.purpose-or$Choice.purpose-cne$Draft.purpose-or$Choice.origin-cne'editor-draft'-or
     $Choice.requested_execution-cne$requested-or$Choice.draft_action-cne'append-measured-hop'-or
     $Choice.candidate_mode-cne$mode-or$Choice.measurement-cne$metric-or-not$sourceFits-or
@@ -1769,6 +1684,15 @@ function Convert-RouterVPNOrderedAppendChoice($Draft,$Body,$Choice,$Store){
 }
 
 
+function Get-RouterVPNOrderedCompletionPurpose($Mode,[bool]$Imported){
+ if($Imported -and $Mode -cin @(Get-RouterVPNOrderedExternalModes)){return 'draft-last-imported-final'}
+ if(-not(Test-RouterVPNOrderedFinalMode $Mode)){return ''}
+ if(Test-RouterVPNOrderedPrefixMode $Mode){return 'draft-last-packet-final'}
+ if(Test-RouterVPNOrderedXrayMode $Mode){return 'draft-last-xray-final'}
+ if($Mode -ceq 'hysteria2'){return 'draft-last-hy2-final'}
+ if($Mode -ceq 'shadowsocks'){return 'draft-last-ss-final'}
+ return 'draft-last-paired-final'
+}
 function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
  $id=[string]$Draft.control_id;$nodes=@($Draft.nodes)
  if(-not(Get-RouterVPNOrderedAppendExecution $Draft)-or$Draft.execution-cne'local'-or
@@ -1777,10 +1701,8 @@ function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
   throw 'Recapture the unchanged Local prefix before choosing its last node as final.'
  }
  $index=Get-RouterVPNOrderedProfileIndex $Store.profiles;$last=$nodes[-1]
- $packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape $nodes)-and(Test-RouterVPNOrderedHysteriaLocalPath $nodes 'local' $index)
- if(($last.mode-cnotin@('shadowsocks','hysteria2')-and-not(Test-RouterVPNOrderedXrayMode $last.mode)-and-not$packetFinal)-or-not(Test-RouterVPNOrderedPairedOff $index[[string]$last.id])-or
-    -not(Test-RouterVPNOrderedPairedLayer $index[$id] -AllowAuthenticated)){throw 'Keep an eligible actual last paired node and the original device selection.'}
- $purpose=if($packetFinal){'draft-last-packet-final'}elseif(Test-RouterVPNOrderedXrayMode $last.mode){'draft-last-xray-final'}elseif($last.mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
+ if(-not(Test-RouterVPNOrderedPairedLayer $index[$id] -AllowAuthenticated)){throw 'The original paired device selection changed.'}
+ $purpose=Get-RouterVPNOrderedCompletionPurpose $last.mode ([bool](Get-RouterVPNRegisteredImport $index[[string]$last.id]))
  $device=[string](Get-RouterVPNOrderedValue $Draft.profile_tokens $id)
  if($device-cnotmatch'\A[0-9a-f]{64}\z'-or$device-cne[string](Get-RouterVPNOrderedValue $index[$id] 'profile_token')){throw 'The original device profile changed.'}
  $tokens=[Collections.Hashtable]::new([StringComparer]::Ordinal)
@@ -1797,9 +1719,8 @@ function New-RouterVPNOrderedCompletionPayload($Draft,$Store){
 
 function Confirm-RouterVPNOrderedCompletion($Body,$Reply,[switch]$Saved){
  $original=@($Body.nodes)
- $packetFinal=Test-RouterVPNOrderedHysteriaPacketFinalShape $original
- if($original.Count-lt2-or($original[-1].mode-cnotin@('shadowsocks','hysteria2')-and-not(Test-RouterVPNOrderedXrayMode $original[-1].mode)-and-not$packetFinal)){throw 'The completion lost its actual final transport.'}
- $purpose=if($packetFinal){'draft-last-packet-final'}elseif(Test-RouterVPNOrderedXrayMode $original[-1].mode){'draft-last-xray-final'}elseif($original[-1].mode-ceq'hysteria2'){'draft-last-hy2-final'}else{'draft-last-ss-final'}
+ if($original.Count -lt 2){throw 'The completion lost its original final node.'}
+ $purpose=Get-RouterVPNOrderedCompletionPurpose $original[-1].mode ($Body.purpose -ceq 'draft-last-imported-final')
  if($Body.purpose-cne$purpose){throw 'The completion request changed its final purpose.'}
  $fields=@('schema','purpose','compiled','draft_revision','device_id','device_revision','final_id','nodes','source_sha256','device_source_sha256','device_mtu_revision','completion_sha256','active_path_changed')
  if($Saved){$fields+=@('profile_id','profile_name')}

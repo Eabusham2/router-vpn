@@ -326,6 +326,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         original.requireCurrent();
         if (selected.length() != original.members.size() || selected.length() != original.modes.size()) throw new IllegalStateException("The original ordered capture is incomplete.");
         List<String> inputs = new ArrayList<>();
+        boolean registered=sourceSchema(original.members,original.modes)==9;
         for (int i = 0; i < selected.length(); i++) {
             AndroidNodeStore.ChainSource member = original.members.get(i);
             JSONObject profile = member.profile(), reference = selected.getJSONObject(i);
@@ -340,7 +341,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
                 for(String key:new String[]{"multihop_entry_id","multihop_entry_mode","multihop_exit_id","multihop_exit_mode"})profile.remove(key);
                 AndroidNodeStore.orderedSelection(profile);
             }
-            inputs.add(memberInput(member, mode, "local".equals(original.execution) ? profile : executionProfile(profile)));
+            inputs.add(memberInput(member, mode, "local".equals(original.execution) ? profile : executionProfile(profile),registered));
         }
         if (sourceSchema(original.members, original.modes) == 8) {
             int last = inputs.size() - 1;
@@ -370,7 +371,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
             throw new IllegalStateException("The ordered execution preview lost its complete original graph.");
         requireCompleteShape(members,modes,execution);
         int schema = sourceSchema(members, modes);
-        JSONObject control = members.get(schema == 8 ? 0 : members.size()-1).profile();
+        JSONObject control = members.get(members.get(members.size()-1).imported ? 0 : members.size()-1).profile();
         JSONArray selected=AndroidNodeStore.orderedSelection(control);
         if (!execution.equals(control.getString("multihop_execution")) || selected.length()!=members.size())
             throw new IllegalStateException("The staged ordered execution differs from its final source.");
@@ -379,7 +380,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
             AndroidNodeStore.ChainSource member=members.get(i);JSONObject reference=selected.getJSONObject(i);
             if(!member.profileId.equals(reference.getString("id")) || !modes.get(i).equals(reference.getString("mode")))
                 throw new IllegalStateException("The staged execution reordered or replaced an original member.");
-            inputs.put(memberInput(member,modes.get(i),executionProfile(member.profile())));
+            inputs.put(memberInput(member,modes.get(i),executionProfile(member.profile()),schema==9));
             identities.put(identityInput(member));
         }
         if (schema == 8) {
@@ -453,7 +454,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         if(preview==null)throw new IllegalStateException("The native compiler returned no ordered execution preparation.");
         try {
             int count=original.getJSONArray("nodes").length();
-            if(count>8 && (schema!=6 && schema!=8 || local.extendedLocalNodeCount()!=count || preview.extendedOriginalNodeCount()!=count))
+            if(count>8 && (local.extendedLocalNodeCount()!=count && local.originalPairedGraphNodeCount()!=count && local.registeredGraphNodeCount()!=count || preview.extendedOriginalNodeCount()!=count))
                 throw new IllegalStateException("The execution preview lost the complete sealed extended source.");
             if(!execution.equals(preview.requestedExecution()) || !local.sourceSHA256().equals(preview.localSourceSHA256())
                     || preview.config()==null || preview.config().isEmpty())
@@ -471,15 +472,37 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         } finally { preview.close(); }
     }
 
+    static boolean importedMode(String mode) {
+        return List.of("shadowsocks","socks5","http-connect","https-connect","openvpn","wireguard","amneziawg","hysteria2").contains(mode);
+    }
+
+    static boolean registeredInputRequired(AndroidStandardExitStore.Entry entry) {
+        return entry.startLayer != null || entry.policy != null && !"off".equals(entry.policy.optString("start_layer","off"))
+                || List.of("wireguard","amneziawg","hysteria2").contains(entry.protocol);
+    }
+
+    static String importedInput(AndroidStandardExitStore.Entry entry) throws Exception { return importedInput(entry,false); }
+    static String importedInput(AndroidStandardExitStore.Entry entry, boolean registered) throws Exception {
+        AndroidExternalPolicy.Captured captured = AndroidExternalPolicy.captureImportedEntry(entry);
+        String mode = AndroidExternalPolicy.protocol(entry.protocol);
+        if (registered || registeredInputRequired(entry)) return bounded(Libbox.routerNodeChainRegisteredExternalMemberInput(captured.source,captured.capture),MAX_INPUT);
+        switch (mode) {
+            case "socks5": return bounded(Libbox.routerNodeChainImportedSOCKSMemberInput(captured.source,captured.capture),MAX_INPUT);
+            case "http-connect": case "https-connect": return bounded(Libbox.routerNodeChainImportedCONNECTMemberInput(captured.source,captured.capture),MAX_INPUT);
+            case "openvpn": return bounded(Libbox.routerNodeChainImportedOpenVPNMemberInput(captured.source,captured.capture),MAX_INPUT);
+            case "shadowsocks": return bounded(Libbox.routerNodeChainImportedMemberInput(captured.source,captured.capture),MAX_INPUT);
+            default: throw new IllegalStateException("The ordered imported transport changed.");
+        }
+    }
+
     /** Pure compiler input shared by the editor preview and the launch capture. */
     static String memberInput(AndroidNodeStore.ChainSource member, String mode, JSONObject profile) throws Exception {
+        return memberInput(member,mode,profile,false);
+    }
+    static String memberInput(AndroidNodeStore.ChainSource member, String mode, JSONObject profile, boolean registered) throws Exception {
         if(member.imported) {
             if(!mode.equals(AndroidExternalPolicy.protocol(member.external().protocol))||!member.profileId.equals(profile.getString("id"))||!"external".equals(profile.getString("node_kind"))||profile.has("node_proof_id")||profile.has("router_api")||profile.has("api_token"))throw new IllegalStateException("The imported source cannot borrow a paired Router identity.");
-            AndroidExternalPolicy.Captured captured=AndroidExternalPolicy.captureImportedEntry(member.external());
-            return bounded("socks5".equals(mode)?Libbox.routerNodeChainImportedSOCKSMemberInput(captured.source,captured.capture)
-                    :("http-connect".equals(mode)||"https-connect".equals(mode))?Libbox.routerNodeChainImportedCONNECTMemberInput(captured.source,captured.capture)
-                    :"openvpn".equals(mode)?Libbox.routerNodeChainImportedOpenVPNMemberInput(captured.source,captured.capture)
-                    :Libbox.routerNodeChainImportedMemberInput(captured.source,captured.capture),MAX_INPUT);
+            return importedInput(member.external(),registered);
         }
         member.requirePairedIdentity();
         if (!member.profileId.equals(profile.getString("id")) || !member.proofId.equals(profile.getString("node_proof_id"))) {
@@ -492,11 +515,46 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         if (!java.util.Arrays.asList("off", "aes-256-gcm", "aes-256-gcm+xor-whitening").contains(layer)) throw new IllegalStateException("An ordered member lost its exact authenticated Start Layer.");
         if (!"off".equals(layer) && !"shadowsocks".equals(mode)) start = bounded(assets.getJSONObject("shadowsocks").toString(), 16 * 1024 * 1024);
         String bootstrap = profile.has("dns_bootstrap") ? bounded(profile.getJSONObject("dns_bootstrap").toString(), 16384) : "";
-        return bounded(Libbox.routerNodeChainMemberInput(mode, files, bounded(profile.toString(), 256 * 1024), start, bootstrap), MAX_INPUT);
+        String captured = bounded(profile.toString(), 256 * 1024);
+        try { return bounded(Libbox.routerNodeChainMemberInput(mode, files, captured, start, bootstrap), MAX_INPUT); }
+        catch (Exception original) {
+            try { return bounded(Libbox.routerNodeChainEnrolledMemberInput(mode, files, captured, start, bootstrap), MAX_INPUT); }
+            catch (Exception unavailable) { original.addSuppressed(unavailable); throw original; }
+        }
     }
 
     static int sourceSchema(List<AndroidNodeStore.ChainSource> members,List<String> modes) throws Exception {
-        if(members.size()!=modes.size())throw new IllegalStateException("The original route lost a member transport.");
+        int count = members.size();
+        if(count != modes.size() || count < 2 || count > AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH)
+            throw new IllegalStateException("The original route lost its complete member inventory.");
+        boolean imported = false, generic = false;
+        for (int i = 0; i < count; i++) {
+            AndroidNodeStore.ChainSource member = members.get(i);
+            String mode = modes.get(i);
+            if (member.imported) {
+                AndroidStandardExitStore.Entry source = member.external();
+                if (!mode.equals(AndroidExternalPolicy.protocol(source.protocol)) || !importedMode(mode))
+                    throw new IllegalStateException("An imported position changed its transport.");
+                imported = true;
+                generic |= registeredInputRequired(source) || !List.of("shadowsocks","socks5","http-connect","https-connect","openvpn").contains(mode);
+            } else {
+                if (!NativeSingBoxController.nativeMultihopEntry(mode)) throw new IllegalStateException("Choose a supported paired transport.");
+                generic |= !List.of("wg","awg2-fast","awg2-strong","shadowsocks","hysteria2").contains(mode);
+            }
+        }
+        if (!imported) return 1;
+        if (members.get(0).imported) return legacySourceSchema(members,modes);
+        if (!generic) {
+            try {
+                int legacy = legacySourceSchema(members,modes);
+                requireLegacyShape(members,modes,"local",legacy);
+                return legacy;
+            } catch (Exception unsupportedLayout) { /* Reconstruct through the complete registered source below. */ }
+        }
+        return 9;
+    }
+
+    private static int legacySourceSchema(List<AndroidNodeStore.ChainSource> members,List<String> modes) throws Exception {
         int count = members.size();
         if (pairedHysteriaLocalSource(members,modes,"local")||pairedProxyEntryLocalSource(members,modes,"local")) return 1;
         if (count > 0 && members.get(count - 1).imported) {
@@ -691,7 +749,13 @@ final class AndroidNodeChainCapture implements AutoCloseable {
     }
 
     static void requireCompleteShape(List<AndroidNodeStore.ChainSource> members,List<String> modes,String execution) throws Exception {
+        if(!List.of("local","server","auto").contains(execution)) throw new IllegalStateException("Choose the ordered execution.");
         int schema=sourceSchema(members,modes);
+        if(schema==1 || schema==9) return;
+        requireLegacyShape(members,modes,execution,schema);
+    }
+
+    private static void requireLegacyShape(List<AndroidNodeStore.ChainSource> members,List<String> modes,String execution,int schema) throws Exception {
         if(!modes.isEmpty()&&AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(modes.get(modes.size()-1))) {
             if(!"local".equals(execution)||schema!=1||!AndroidNodeCandidateAppendSource.xrayFinal(modes)||members.stream().anyMatch(member->member.imported))
                 throw new IllegalStateException("REALITY requires a Local route with a paired packet prefix.");
@@ -748,8 +812,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
         boolean packetFinal=schema==1&&NativeSingBoxController.nativeWireGuardFamily(modes.get(modes.size()-1));
         boolean pairedHysteria=pairedHysteriaLocalSource(members,modes,"local");
         boolean pairedProxy=pairedProxyEntryLocalSource(members,modes,"local");
-        if(!packetFinal&&!pairedHysteria&&!pairedProxy&&!AndroidNodeCandidateAppendSource.xrayFinal(modes)&&schema!=6 && schema!=7 && schema!=8)throw new IllegalStateException("A complete staged Local source is required.");
-        JSONObject control=members.get(schema == 8 ? 0 : members.size()-1).profile();
+        JSONObject control=members.get(members.get(members.size()-1).imported ? 0 : members.size()-1).profile();
         JSONArray selected=AndroidNodeStore.orderedSelection(control),inputs=new JSONArray(),identities=new JSONArray();
         if(!"local".equals(control.getString("multihop_execution"))||selected.length()!=members.size())
             throw new IllegalStateException("The staged Local path changed its exact complete selection.");
@@ -757,10 +820,17 @@ final class AndroidNodeChainCapture implements AutoCloseable {
             AndroidNodeStore.ChainSource member=members.get(i);JSONObject reference=selected.getJSONObject(i);
             if(!member.profileId.equals(reference.getString("id"))||!modes.get(i).equals(reference.getString("mode")))
                 throw new IllegalStateException("The staged Local path reordered or replaced an original member.");
-            inputs.put(memberInput(member,modes.get(i),member.profile()));identities.put(identityInput(member));
+            inputs.put(memberInput(member,modes.get(i),member.profile(),schema==9));identities.put(identityInput(member));
         }
         if (schema == 8) inputs.put(inputs.length()-1, externalFinalInput(inputs.getString(0), inputs.getString(inputs.length()-1)));
         String source=bounded(new JSONObject().put("schema",schema).put("execution","local").put("nodes",inputs).put("identity_sources",identities).toString(),MAX_INPUT);
+        if (schema == 3 || schema == 4) {
+            List<String> nodes = new ArrayList<>(), proofs = new ArrayList<>();
+            for (int i = 0; i < inputs.length(); i++) { nodes.add(inputs.getString(i)); proofs.add(identities.getString(i)); }
+            if (schema == 3) AndroidNodeChainSOCKSCapture.compile(source,nodes,proofs).close();
+            else AndroidNodeChainCONNECTCapture.compile(source,nodes,proofs).close();
+            return;
+        }
         RouterNodeChain preview=Libbox.newRouterNodeChain(source);
         if(preview==null)throw new IllegalStateException("The native compiler returned no complete Local graph.");
         try {
@@ -768,7 +838,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
                 throw new IllegalStateException("The complete Local graph lost its paired packet and proxy source family.");
             if((pairedProxy?members.size():0)!=preview.pairedProxyEntryLocalNodeCount())
                 throw new IllegalStateException("The complete Local graph lost its original paired proxy entry.");
-            if(packetFinal&&!pairedHysteria&&!modes.get(modes.size()-1).equals(Libbox.routerNodeChainConnectedFinalCandidateResponseMode(preview,modes.size()-2)))
+            if(packetFinal&&!pairedHysteria&&preview.originalPairedGraphNodeCount()!=members.size()&&!modes.get(modes.size()-1).equals(Libbox.routerNodeChainConnectedFinalCandidateResponseMode(preview,modes.size()-2)))
                 throw new IllegalStateException("The compiled Local path lost its original selected packet final.");
             String launch=bounded(preview.launchInput(),MAX_INPUT);
             JSONObject returned=new JSONObject(launch);
@@ -800,7 +870,12 @@ final class AndroidNodeChainCapture implements AutoCloseable {
 
     JSONObject controlProfile() throws Exception { return original.control.profile(); }
     JSONObject finalProfile() throws Exception { return append!=null?original.control.profile():original.members.get(original.members.size() - 1).profile(); }
-    int executionLastLimit() { return original.executionLastLimit(); }
+    int executionLastLimit() {
+        int count=original.members.size();
+        if(plan!=null && (plan.registeredGraphNodeCount()==count || plan.originalPairedGraphNodeCount()==count))
+            return Math.min(512*1024,Math.max(16*1024,4096+3072*count));
+        return original.executionLastLimit();
+    }
     boolean ownsSource(AndroidNodeStore.ChainCapture source) { return original == source; }
     void requireCurrent() throws Exception {
         original.requireCurrent();

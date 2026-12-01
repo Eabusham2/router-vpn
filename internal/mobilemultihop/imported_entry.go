@@ -72,14 +72,18 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	// The entry's standalone DNS selection does not govern application DNS in
 	// this two-hop path. Validate its transport/layer using a private compiler
 	// projection; retain the exact original input in the source digest below.
-	if selection.Profile["dns_parallel"] == true {
-		return nil, errors.New("configure parallel DNS on the final node that owns application DNS")
+	exit, err := importedPairedFinal(exitMode, exitFiles, exitProfile, exitStart, dnsBootstrap)
+	if err != nil {
+		return nil, err
 	}
-	transportSelection := selection
-	transportSelection.Profile = predecessorCopy(selection.Profile)
-	transportSelection.Profile["dns_mode"] = "rescue"
-	transportSelection.DNSBootstrap = nil
-	transportCapture, _ := json.Marshal(transportSelection)
+	transportCapture := []byte(entryCapture)
+	if exit.enrolledPeer == nil && selection.Profile["dns_parallel"] != true {
+		transportSelection := selection
+		transportSelection.Profile = predecessorCopy(selection.Profile)
+		transportSelection.Profile["dns_mode"] = "rescue"
+		transportSelection.DNSBootstrap = nil
+		transportCapture, _ = json.Marshal(transportSelection)
+	}
 	entry, err := NewExternalPolicy(entryConfig, string(transportCapture))
 	if err != nil {
 		return nil, err
@@ -87,25 +91,6 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 	var entryMeta externalPolicyMetadata
 	if json.Unmarshal([]byte(entry.Metadata()), &entryMeta) != nil || entryMeta.Execution != "" && entryMeta.Execution != "local" {
 		return nil, bad
-	}
-	// Legacy paired profiles predate node_kind. Normalize only that absent or
-	// empty discriminator for compilation; pairing credentials remain mandatory
-	// and the source digest below retains the exact original bytes.
-	var finalProfile map[string]any
-	if exactJSON([]byte(exitProfile), &finalProfile, 256<<10) != nil || finalProfile == nil {
-		return nil, bad
-	}
-	if value, present := finalProfile["node_kind"]; present {
-		kind, ok := value.(string)
-		if !ok || (kind != "" && kind != "router-vpn") {
-			return nil, bad
-		}
-	}
-	finalProfile["node_kind"] = "router-vpn"
-	normalizedFinal, _ := json.Marshal(finalProfile)
-	exit, err := NewNodeProfile(exitMode, exitFiles, string(normalizedFinal), exitStart, dnsBootstrap)
-	if err != nil {
-		return nil, err
 	}
 	if selection.ExitID == exit.profile["id"] {
 		return nil, bad
@@ -279,6 +264,11 @@ func NewImportedEntry(entryConfig, entryCapture, exitMode, exitFiles, exitProfil
 		}
 	}
 	outer["detour"] = "entry-wg"
+	if exit.enrolledPeer != nil {
+		if err := bindImportedPairedPeer(first, last, exit, entry); err != nil {
+			return nil, err
+		}
+	}
 	if naiveFinal {
 		attachImportedNaiveBootstrap(last)
 	} else if layered != nil {

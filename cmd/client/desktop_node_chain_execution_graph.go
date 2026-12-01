@@ -100,7 +100,7 @@ func (proof *desktopNodeChainExecutionProof) original(launch *desktopNodeLaunch,
 		return nil, errors.New("ordered execution graph replaced its original preparation")
 	}
 	control := ""
-	if e.preparation.RequiresDesktopExternalFinalExecutionObserver() {
+	if e.preparation.RequiresDesktopExternalFinalExecutionObserver() || e.preparation.RegisteredPublicFinal() {
 		control = e.original.selection.Control.ID
 	}
 	if graph.ControlID != control || control != "" && (graph.selectedPublic == nil || graph.selectedPublic.execution != e || graph.selectedPublic.projection != proof.projection || graph.selectedPublic.identity != proof.identity || graph.selectedPublic.winner != proof.winner) {
@@ -128,7 +128,7 @@ func desktopNodeChainExecutionGraph(ctx context.Context, launch *desktopNodeLaun
 	}
 	graph := activeMultihopGraph{Execution: string(proof.winner.Execution), EntryID: selection.Entry.ID, ExitID: selection.Exit.ID,
 		Base: selection.Base, EntryMode: selection.Native.entryMode, SourceSHA: selection.Native.source, ChainNodes: len(selection.Nodes), ExitMode: selection.ExitMode, Started: time.Now().UTC()}
-	if proof.execution.preparation.RequiresDesktopExternalFinalExecutionObserver() {
+	if proof.execution.preparation.RequiresDesktopExternalFinalExecutionObserver() || proof.execution.preparation.RegisteredPublicFinal() {
 		original, err := proof.execution.preparation.OriginalExternalFinalSource()
 		if err != nil || selection.Native.chain == nil || original != selection.Native.chain.chain || !desktopNodeChainControlCurrent(selection.Control, selection.Nodes) {
 			return activeMultihopGraph{}, errors.New("selected public exit lost its original paired control")

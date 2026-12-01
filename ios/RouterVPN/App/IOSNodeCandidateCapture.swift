@@ -58,7 +58,7 @@ import Libbox
         guard !connectedStream || !selectedResponse && !preparedResponse else { throw issue() }
         guard !selectedResponse || (!preparedResponse && (!pairedFinalResponse || selectedPacket != nil)) else { throw issue() }
         let candidateMode = proofs[prefixPosition].candidate_mode ?? "shadowsocks"
-        let companionInventory = candidateMode == "hysteria2" && (!appendResponse || ["server", "auto"].contains(appendExecution)) ||
+        let companionInventory = appendSource?.plan.requiresCandidateGraphIdentity() == true || candidateMode == "hysteria2" && (!appendResponse || ["server", "auto"].contains(appendExecution)) ||
             !appendResponse && !selectedResponse && !preparedResponse && proofs[prefixPosition].needsConnectedFinalIdentity(in: proofs)
         let packetResponse = proofs[prefixPosition].packetSuccessorResponse(in: proofs)
         if let selectedPacket, let selectedWinner {
@@ -103,8 +103,7 @@ import Libbox
                         default: importedAllowed = false
                         }
                     } else if appendResponse {
-                        importedAllowed = original.position > 0 && original.mode == "shadowsocks" &&
-                            IOSImportedShadowsocksSource.eligible(saved)
+                        importedAllowed = original.position > 0 && original.mode == saved.external?.protocolName && RouterVPNExternalExitBuilder.ordinaryProtocols.contains(original.mode)
                     } else { importedAllowed = IOSImportedShadowsocksSource.eligibleLiteral(saved) }
                     guard (saved.nodeProofID ?? "") == original.node_id, layerAllowed,
                           original.node_id.isEmpty ? importedAllowed :
@@ -117,13 +116,13 @@ import Libbox
                     var identitySource = ""
                     if let appendSource { guard profile["node_kind"] as? String == appendSource.nextKind else { throw issue() } }
                     if companionInventory {
-                        if candidateMode == "hysteria2", !IOSImportedShadowsocksSource.literal(profile["endpoint"] as? String ?? "") { throw issue() }
+                        if appendSource == nil, candidateMode == "hysteria2", !IOSImportedShadowsocksSource.literal(profile["endpoint"] as? String ?? "") { throw issue() }
                         guard let identity = files["wg"], !identity.isEmpty else { throw issue() }
                         let original = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
                         guard original.count <= 16 * 1024 * 1024 else { throw issue() }
                         identitySource = String(decoding: original, as: UTF8.self)
                     }
-                    input = try member(profile: profile, files: files, mode: candidateMode)
+                    input = try appendSource == nil ? member(profile: profile, files: files, mode: candidateMode) : IOSNodeCandidateAppendSource.memberInput(profile:profile,assets:files,mode:candidateMode,registered:profile["node_kind"] as? String == "external")
                     if let appendSource {
                         guard try appendSource.fits(input) else { throw issue() }
                     } else if let selectedPacket {

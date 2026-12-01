@@ -102,7 +102,7 @@ func (owner *desktopNodeChainLaunch) metadataMatchesSelection(meta mobilemultiho
 	}
 	if owner.execution != nil && meta.ExternalFinal != nil {
 		e := owner.execution
-		if e.original != owner || meta.FinalTag != mobilemultihop.SelectorTag || !e.preparation.RequiresDesktopExternalFinalExecutionObserver() || owner.selection.Native == nil || owner.selection.Native.chain == nil {
+		if e.original != owner || meta.FinalTag != mobilemultihop.SelectorTag || !e.preparation.RequiresDesktopExternalFinalExecutionObserver() && !e.preparation.RegisteredPublicFinal() || owner.selection.Native == nil || owner.selection.Native.chain == nil {
 			return false
 		}
 		original, err := e.preparation.OriginalExternalFinalSource()
@@ -110,7 +110,7 @@ func (owner *desktopNodeChainLaunch) metadataMatchesSelection(meta mobilemultiho
 			return false
 		}
 		proofs := original.ProofInventory()
-		if len(proofs) < 3 || !slices.Equal(meta.Prefixes, proofs) {
+		if len(proofs) < 2 || !slices.Equal(meta.Prefixes, proofs) {
 			return false
 		}
 		meta.FinalTag = proofs[len(proofs)-1].Tag

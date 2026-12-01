@@ -143,6 +143,14 @@ func (p *NodeChainServerPolicy) PacketRuntimeKeys() ([]string, error) {
 		return nil, nodeChainServerError
 	}
 	var keys []string
+	if p.registered != nil {
+		for _, member := range p.descriptor.Members {
+			if member.ClientPublicKey != "" {
+				keys = append(keys, member.ClientPublicKey, member.ServerPublicKey)
+			}
+		}
+		return keys, nil
+	}
 	for _, node := range p.nodes {
 		if node == nil || !NodeChainPrefixMode(node.mode) {
 			continue

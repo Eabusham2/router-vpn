@@ -49,6 +49,8 @@ func (s desktopMacOSNodeChainSelection) valid() bool {
 		shape = s.ControlProfileID == "" && s.EntryStartLayer == "" && s.validMembers()
 	case 4:
 		shape = s.Family == macosprocess.NodeChainFamily && s.EntryStartLayer != "off" && mobilemultihop.NodeChainExternalFinalEntryLayer(s.EntryStartLayer) && s.validMembers()
+	case 6:
+		shape = validProfileID(s.ControlProfileID) && s.EntryStartLayer == "" && s.validMembers()
 	case 5:
 		shape = s.Family == macosprocess.NodeChainExecutionFamily && s.EntryStartLayer != "" && mobilemultihop.NodeChainExternalFinalEntryLayer(s.EntryStartLayer) && s.validMembers()
 	}
@@ -75,6 +77,45 @@ func (s desktopMacOSNodeChainSelection) validMembers() bool {
 	digest := sha256.Sum256(append([]byte("routervpn-ordered-protection-members-v1\n"), canonical...))
 	if hex.EncodeToString(digest[:]) != s.MembersSHA256 {
 		return false
+	}
+	if s.Schema == 6 {
+		if s.Family != macosprocess.NodeChainFamily && s.Family != macosprocess.NodeChainExecutionFamily {
+			return false
+		}
+		seen := make(map[string]bool, len(rows))
+		kill, lan := "off", true
+		for i, row := range rows {
+			if len(row) != 7 {
+				return false
+			}
+			id, idOK := row[0].(string)
+			mode, modeOK := row[1].(string)
+			layer, layerOK := row[6].(string)
+			allowedLAN, lanOK := row[5].(bool)
+			if !idOK || !validProfileID(id) || seen[id] || !modeOK || !layerOK || layer == "" || !desktopCONNECTExecutionPairedLayer(layer) ||
+				!lanOK || row[4] != "auto" && row[4] != "on" && row[4] != "off" ||
+				row[3] != "off" && row[3] != "on-connect" && row[3] != "always" {
+				return false
+			}
+			if row[2] == "external" {
+				if i == 0 || !desktopRegisteredImportMode(mode) {
+					return false
+				}
+			} else if row[2] != "router-vpn" || !mobilemultihop.NodeMultihopEntryMode(mode) {
+				return false
+			}
+			if row[3] == "always" || kill == "off" && row[3] == "on-connect" {
+				kill = row[3].(string)
+			}
+			lan = lan && allowedLAN
+			seen[id] = true
+		}
+		last := rows[len(rows)-1]
+		control := last[0]
+		if last[2] == "external" {
+			control = rows[0][0]
+		}
+		return last[0] == s.ProfileID && control == s.ControlProfileID && lan == s.HomeLAN && kill == s.Policy
 	}
 	refs := make([]common.MultihopNodeSelection, len(rows))
 	for i, row := range rows {
@@ -199,10 +240,10 @@ func decodeDesktopMacOSNodeChainReceipt(raw []byte, capture desktopMacOSNodeChai
 	}
 	fields, ok := object["capture"].(map[string]any)
 	names := []string{"schema", "family", "profile_id", "session_id", "source_sha256", "config_sha256", "home_lan_access", "policy"}
-	if capture.Schema == 3 || capture.Schema == 4 || capture.Schema == 5 {
+	if capture.Schema == 3 || capture.Schema == 4 || capture.Schema == 5 || capture.Schema == 6 {
 		names = append(names, "members_json", "members_sha256")
 	}
-	if capture.Schema == 4 || capture.Schema == 5 {
+	if capture.Schema == 4 || capture.Schema == 5 || capture.Schema == 6 {
 		names = append(names, "control_profile_id")
 	}
 	if capture.EntryStartLayer != "" {
@@ -230,7 +271,7 @@ func decodeDesktopMacOSNodeChainReceipt(raw []byte, capture desktopMacOSNodeChai
 
 func encodeDesktopMacOSNodeChainBaselineRequest(selection desktopMacOSNodeChainSelection, action string, expected *desktopMacOSNodeChainReceipt) ([]byte, error) {
 	if !selection.valid() || action != "apply" && action != "current" && action != "retire" && action != "release" ||
-		action == "apply" && (expected != nil || selection.Schema != 3 && selection.Schema != 4 && selection.Schema != 5) || action == "current" && (expected == nil || expected.Phase != "active") {
+		action == "apply" && (expected != nil || selection.Schema != 3 && selection.Schema != 4 && selection.Schema != 5 && selection.Schema != 6) || action == "current" && (expected == nil || expected.Phase != "active") {
 		return nil, errors.New("macOS ordered baseline requires its original typed action")
 	}
 	if expected != nil {

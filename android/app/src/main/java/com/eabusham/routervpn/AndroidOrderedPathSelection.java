@@ -59,16 +59,19 @@ final class AndroidOrderedPathSelection {
     private boolean proxyEntryPrefix(){return (unfinished||members.size()>=2)&&!members.isEmpty()&&!members.get(0).source.imported&&AndroidNodeCandidateAppendSource.proxyEntryMode(members.get(0).mode);}
     List<AndroidNodeCandidateAppendSource.NextChoice> appendNextChoices()throws Exception {
         requireCurrent();requireBound();
-        List<AndroidNodeCandidateAppendSource.NextChoice> choices=new ArrayList<>(AndroidNodeCandidateAppendSource.nextChoices(proxyEntryPrefix()));
+        List<AndroidNodeCandidateAppendSource.NextChoice> choices=new ArrayList<>();
         List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
-        for(Member member:members){sources.add(member.source);modes.add(member.mode);}
-        if(modes.stream().anyMatch(AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES::contains))return List.of();
-        if(AndroidNodeCandidateAppendSource.xrayPrefix(modes))for(String mode:AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES)
-            choices.add(new AndroidNodeCandidateAppendSource.NextChoice("router-vpn",mode));
-        for(String mode:AndroidNodeCandidateAppendSource.EXECUTION_NEXT_MODES) {
-            if(AndroidNodeCandidateAppendSource.permitsExecution(sources,modes,"router-vpn",mode,"server")) {
-                choices.add(new AndroidNodeCandidateAppendSource.NextChoice("router-vpn",mode,"server"));
-                choices.add(new AndroidNodeCandidateAppendSource.NextChoice("router-vpn",mode,"auto"));
+        Set<String> used=new HashSet<>(), offered=new HashSet<>();
+        for(Member member:members){sources.add(member.source);modes.add(member.mode);used.add(member.source.id);}
+        for(AndroidNodeStore.Node node:catalog.nodes) {
+            if(used.contains(node.id))continue;
+            AndroidNodeStore.ChainSource candidate=catalog.source(node.id);
+            String kind=candidate.imported?"external":"router-vpn";
+            for(String mode:availableModes(candidate)) {
+                if(!offered.add(kind+"/"+mode))continue;
+                for(String requested:List.of("local","server","auto"))
+                    if(AndroidNodeCandidateAppendSource.permitsExecution(sources,modes,kind,mode,requested))
+                        choices.add(new AndroidNodeCandidateAppendSource.NextChoice(kind,mode,requested));
             }
         }
         return Collections.unmodifiableList(choices);
@@ -158,31 +161,12 @@ final class AndroidOrderedPathSelection {
     }
 
     private boolean canExtendOriginalRoute() throws Exception {
-        if (!List.of("local","server","auto").contains(execution) || members.size() < 8 || members.size() >= AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH) return false;
-        if(proxyEntryPrefix()) {
-            List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
-            for(Member member:members){sources.add(member.source);modes.add(member.mode);}
-            return AndroidNodeChainCapture.pairedProxyEntryLocalSource(sources,modes,execution);
-        }
-        if (members.get(members.size()-1).source.imported) return externalExitPrefix();
-        boolean stream=false;
-        for(int i=0;i<members.size();i++) {
-            Member member=members.get(i);boolean last=i==members.size()-1;
-            if(member.source.imported) {
-                if(i==0||last||!"shadowsocks".equals(member.mode))return false;
-                if(!literalSS(member.source) && (!"local".equals(execution)||!AndroidStandardExitStore.importedHostname(member.source.external())))return false;
-                stream=true;
-            } else if (!java.util.Arrays.asList("","off").contains(member.source.profile().optString("start_layer","off"))
-                    || (last ? !"shadowsocks".equals(member.mode) : !"shadowsocks".equals(member.mode)&&(stream||!PREFIX_MODES.contains(member.mode))))return false;
-            else if("shadowsocks".equals(member.mode)){if(!last&&!"local".equals(execution)&&!qualifiesPairedStream(i,member.source,false))return false;stream=true;}
-        }
-        if(!"local".equals(execution) && (!PREFIX_MODES.contains(members.get(0).mode)||!members.get(1).source.imported))return false;
-        return true;
+        return !members.isEmpty() && !members.get(0).source.imported && members.size() < AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH;
     }
 
     boolean canAddPrefix() throws Exception {
-        if(unfinished)return (members.isEmpty()||!AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(members.get(members.size()-1).mode))&&members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH-1&&!choices(false).isEmpty();
-        return !members.isEmpty()&&(members.size()<8||canExtendOriginalRoute())&&members.size()<catalog.nodes.size()&&!choices(false).isEmpty();
+        return !members.isEmpty() && members.size() < AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH - (unfinished ? 1 : 0)
+                && members.size()<catalog.nodes.size() && !choices(false).isEmpty();
     }
 
     List<AndroidNodeStore.Node> choices(boolean finalNode) throws Exception {
@@ -197,54 +181,26 @@ final class AndroidOrderedPathSelection {
     }
 
     List<String> prefixModes(String id) throws Exception {
-        requireCurrent();AndroidNodeStore.ChainSource source=catalog.source(id);List<String> result=new ArrayList<>();
-        if(unfinished) {
-            int position=members.size();
-            for(int i=0;i<members.size();i++)if(members.get(i).source.id.equals(id))position=i;
-            for(String mode:AndroidNodeCandidateAppendSource.NEXT_MODES)
-                if(AndroidNodeCandidateAppendSource.permitsPrefixMember(source,mode,position,proxyEntryPrefix()))result.add(mode);
-            return Collections.unmodifiableList(result);
+        requireCurrent();
+        AndroidNodeStore.ChainSource source=catalog.source(id);
+        if(unfinished && members.isEmpty() && source.imported) return List.of();
+        return availableModes(source);
+    }
+
+    private static List<String> availableModes(AndroidNodeStore.ChainSource source) throws Exception {
+        if(source.imported) {
+            AndroidStandardExitStore.Entry entry=source.external();
+            AndroidNodeStore.ChainSource.requireImported(entry);
+            return List.of(AndroidExternalPolicy.protocol(entry.protocol));
         }
-        if(proxyEntryPrefix()&&"local".equals(execution)) {
-            int position=members.size()-1;
-            for(int i=0;i<members.size()-1;i++)if(members.get(i).source.id.equals(id))position=i;
-            for(String mode:AndroidNodeCandidateAppendSource.NEXT_MODES)
-                if(AndroidNodeCandidateAppendSource.permitsPrefixMember(source,mode,position,true))result.add(mode);
-            return Collections.unmodifiableList(result);
+        source.requirePairedIdentity();
+        JSONObject assets=source.bundle().getJSONObject("profiles");
+        List<String> result=new ArrayList<>();
+        for(String mode:AndroidNodeCandidateAppendSource.NEXT_MODES) {
+            JSONObject files=assets.optJSONObject(mode);
+            if(files!=null&&files.length()>0)result.add(mode);
         }
-        if (!members.isEmpty() && members.get(members.size()-1).source.imported) {
-            if (externalExitPrefix()) {
-                if (members.get(0).source.id.equals(id)) {
-                    for (String mode : PREFIX_MODES) if (hasMode(source, mode)) result.add(mode);
-                } else if (members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH && source.imported && literalSS(source)) {
-                    result.add("shadowsocks");
-                }
-            }
-            return Collections.unmodifiableList(result);
-        }
-        if (members.size() >= 8) {
-            if (canExtendOriginalRoute()) {
-                if(source.imported && canAppendImportedSS(source) || !source.imported && canAppendPairedStream(source))result.add("shadowsocks");
-                boolean allWireGuard=true;
-                for(int i=0;i<members.size()-1;i++)allWireGuard &= !members.get(i).source.imported&&"wg".equals(members.get(i).mode);
-                if("local".equals(execution)&&allWireGuard && !source.imported && java.util.Arrays.asList("","off").contains(source.profile().optString("start_layer","off")) && hasMode(source,"wg"))result.add("wg");
-            }
-            requireCurrent();return Collections.unmodifiableList(result);
-        }
-        if(source.imported){
-            String mode=AndroidExternalPolicy.protocol(source.external().protocol);boolean variablePrefix="shadowsocks".equals(mode)||"socks5".equals(mode)||"http-connect".equals(mode)||"https-connect".equals(mode)||"openvpn".equals(mode);
-            boolean paired=true;for(Member member:members)paired&=!member.source.imported;
-            boolean independent="shadowsocks".equals(mode)&&canAppendImportedSS(source) &&
-                    ("local".equals(execution)||!members.isEmpty()&&!members.get(0).source.imported);
-            if(members.size()==1 && "local".equals(execution) && independent && "shadowsocks".equals(members.get(0).mode))result.add(mode);
-            else if(members.size()>=2&&members.size()<8&&(variablePrefix||members.size()==2)&&(paired||independent)&&"shadowsocks".equals(members.get(members.size()-1).mode))result.add(mode);
-        }
-        else if(members.isEmpty() || !members.get(0).source.imported) {
-            for(String mode:PREFIX_MODES)if(hasMode(source,mode))result.add(mode);
-            if (canAppendPairedStream(source)) result.add("shadowsocks");
-        }
-        if(!members.isEmpty() && members.get(0).source.imported && members.size()>=3)result.clear();
-        requireCurrent();return Collections.unmodifiableList(result);
+        return result;
     }
 
     static String prefixModeTitle(String mode) {
@@ -259,7 +215,8 @@ final class AndroidOrderedPathSelection {
             case "wg":return "WireGuard";
             case "awg2-fast":return "AmneziaWG Fast";
             case "awg2-strong":return "AmneziaWG Strong";
-            default:throw new IllegalArgumentException("Choose an exact supported intermediate transport.");
+            default:if(AndroidNodeCandidateAppendSource.supportsNextMode(mode)||AndroidNodeChainCapture.importedMode(mode))return mode;
+                throw new IllegalArgumentException("Choose an exact supported intermediate transport.");
         }
     }
 
@@ -278,39 +235,11 @@ final class AndroidOrderedPathSelection {
     }
 
     List<String> finalModes(String id) throws Exception {
-        requireCurrent();AndroidNodeStore.ChainSource source=catalog.source(id);List<String> result=new ArrayList<>();
-        if(proxyEntryPrefix()) {
-            if("local".equals(execution))for(String mode:List.of("shadowsocks","hysteria2"))
-                if(AndroidNodeCandidateAppendSource.permitsPrefixMember(source,mode,1,true))result.add(mode);
-            return Collections.unmodifiableList(result);
-        }
-        if(!source.imported) {
-            if(hasMode(source,"shadowsocks"))result.add("shadowsocks");
-            boolean imported=false;for(Member member:members)imported|=member.source.imported;
-            if(!imported&&hasCapturedHysteriaFinal(source))result.add("hysteria2");
-            boolean packetPrefix="local".equals(execution)&&members.size()+(unfinished?1:0)<=8;
-            for(int i=0;packetPrefix&&i<members.size()-(unfinished?0:1);i++) {
-                Member prefix=members.get(i);
-                packetPrefix=AndroidNodeChainCapture.pairedPacketWithoutStartLayer(prefix.source,prefix.mode);
-            }
-            if("local".equals(execution)&&!imported&&List.of("","off").contains(source.profile().optString("start_layer","off"))) {
-                List<String> prefix=new ArrayList<>();
-                for(int i=0;i<members.size()-(unfinished?0:1);i++)prefix.add(members.get(i).mode);
-                if(AndroidNodeCandidateAppendSource.xrayPrefix(prefix))for(String mode:AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES)
-                    if(hasMode(source,mode))result.add(mode);
-            }
-            boolean proxyPacketPrefix="local".equals(execution)&&members.size()-(unfinished?0:1)==2
-                    &&PREFIX_MODES.contains(members.get(0).mode)&&AndroidNodeCandidateAppendSource.proxyEntryMode(members.get(1).mode);
-            if(packetPrefix||proxyPacketPrefix)for(String mode:PREFIX_MODES) {
-                try {
-                    if(!packetPrefix&&!pairedProxyPacketFinal(List.of(members.get(0),members.get(1),new Member(source,mode))))continue;
-                    if(!AndroidNodeChainCapture.pairedPacketWithoutStartLayer(source,mode)||!hasMode(source,mode))continue;
-                    String input=AndroidNodeChainCapture.memberInput(source,mode,source.profile());
-                    if(Libbox.routerNodeChainResponseCandidateInputSupported(input,mode))result.add(mode);
-                } catch(Exception unavailable) { /* Another transport may have a valid source. */ }
-            }
-        } else if (externalExitPrefix() && literalSS(source)) result.add("shadowsocks");
-        requireCurrent();return Collections.unmodifiableList(result);
+        requireCurrent();
+        AndroidNodeStore.ChainSource source=catalog.source(id);
+        if(source.imported && (members.isEmpty() || members.get(0).source.imported
+                || !members.get(0).source.id.equals(catalog.selectedId)))return List.of();
+        return availableModes(source);
     }
 
     static String finalModeTitle(String mode) {
@@ -319,7 +248,7 @@ final class AndroidOrderedPathSelection {
         if("reality-pq-vision".equals(mode))return "REALITY PQ Vision";
         if("reality-xhttp".equals(mode))return "REALITY XHTTP";
         if("hysteria2".equals(mode))return "Hysteria2";
-        if(PREFIX_MODES.contains(mode))return prefixModeTitle(mode);
+        if(AndroidNodeCandidateAppendSource.supportsNextMode(mode)||AndroidNodeChainCapture.importedMode(mode))return prefixModeTitle(mode);
         throw new IllegalArgumentException("Choose an exact supported final transport.");
     }
 
@@ -341,7 +270,7 @@ final class AndroidOrderedPathSelection {
         }
         Member previous=members.isEmpty()?null:members.get(members.size()-1),selected=new Member(source,mode);
         boolean retainEntry = source.imported && members.size()==1;
-        if (retainEntry) { members.set(0,new Member(previous.source,"wg")); members.add(selected); }
+        if (retainEntry) members.add(selected);
         else if(members.isEmpty())members.add(selected);else members.set(members.size()-1,selected);
         try { requireBound(); }
         catch(Exception failure) { if(previous==null)members.clear();else { if(retainEntry)members.remove(members.size()-1); members.set(members.size()-1,previous); }throw failure; }
@@ -452,11 +381,8 @@ final class AndroidOrderedPathSelection {
         if(members.size()>=8 && !canExtendOriginalRoute())throw new IllegalStateException("This route cannot add another node with its current execution and transports.");
         for(Member member:members)if(member.source.id.equals(id))throw new IllegalStateException("Each ordered position needs a different saved node.");
         AndroidNodeStore.ChainSource source=catalog.source(id);
-        if(source.imported&&!"shadowsocks".equals(members.get(members.size()-1).mode))throw new IllegalStateException("An imported middle requires its paired Shadowsocks 2022 final.");
-        if(proxyEntryPrefix())AndroidNodeCandidateAppendSource.requirePrefixMember(source,mode,members.size()-1,true);
-        else if (!"shadowsocks".equals(mode) || source.imported || !canAppendPairedStream(source)) requirePrefixMode(source,mode);
+        requirePrefixMode(source,mode);
         int position=members.size()-1;
-        if(!source.imported&&members.size()>=3&&members.get(members.size()-2).source.imported&&!literalSS(members.get(members.size()-2).source))position--;
         members.add(position,new Member(source,mode));
         try { requireBound(); }
         catch(Exception failure) { members.remove(position);throw failure; }
@@ -467,8 +393,7 @@ final class AndroidOrderedPathSelection {
         requireCurrent();
         if(position<0||position>=members.size()-(unfinished?0:1))throw new IllegalStateException("Choose an intermediate node to change its transport.");
         AndroidNodeStore.ChainSource source=members.get(position).source;
-        if(unfinished||proxyEntryPrefix())AndroidNodeCandidateAppendSource.requirePrefixMember(source,mode,position,position==0?AndroidNodeCandidateAppendSource.proxyEntryMode(mode):proxyEntryPrefix());
-        else if (!"shadowsocks".equals(mode) || source.imported || !hasMode(source,mode) || !qualifiesPairedStream(position,source,false)) requirePrefixMode(source,mode);
+        requirePrefixMode(source,mode);
         Member previous = members.set(position,new Member(source,mode));
         try { requireBound(); }
         catch(Exception failure) { members.set(position,previous); throw failure; }
@@ -477,7 +402,7 @@ final class AndroidOrderedPathSelection {
 
     private static void requirePrefixMode(AndroidNodeStore.ChainSource source,String mode) throws Exception {
         if(source.imported){AndroidNodeStore.ChainSource.requireImported(source.external());if(!mode.equals(AndroidExternalPolicy.protocol(source.external().protocol)))throw new IllegalStateException("Keep the original imported transport.");return;}
-        if(!PREFIX_MODES.contains(mode))throw new IllegalStateException("Choose WireGuard, AmneziaWG Fast or AmneziaWG Strong for this intermediate node.");
+        if(!AndroidNodeCandidateAppendSource.supportsNextMode(mode))throw new IllegalStateException("Choose the exact paired transport.");
         if(!hasMode(source,mode))throw new IllegalStateException("The selected intermediate node has no complete "+prefixModeTitle(mode)+" source.");
     }
 
@@ -516,6 +441,8 @@ final class AndroidOrderedPathSelection {
         JSONArray references=new JSONArray();
         for(Member member:members)references.put(new JSONObject().put("id",member.source.profileId).put("mode",member.mode));
         JSONArray inputs=new JSONArray(),identities=new JSONArray();List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
+        for(Member member:members){sources.add(member.source);modes.add(member.mode);}
+        int schema=AndroidNodeChainCapture.sourceSchema(sources,modes);
         for(int i=0;i<members.size();i++) {
             Member member=members.get(i);JSONObject profile=member.source.profile();
             if(i==(members.get(members.size()-1).source.imported ? 0 : members.size()-1)) {
@@ -523,11 +450,9 @@ final class AndroidOrderedPathSelection {
                 for(String key:new String[]{"multihop_entry_id","multihop_entry_mode","multihop_exit_id","multihop_exit_mode"})profile.remove(key);
                 AndroidNodeStore.orderedSelection(profile);
             }
-            inputs.put(AndroidNodeChainCapture.memberInput(member.source,member.mode,"local".equals(execution)?profile:AndroidNodeChainCapture.executionProfile(profile)));
+            inputs.put(AndroidNodeChainCapture.memberInput(member.source,member.mode,"local".equals(execution)?profile:AndroidNodeChainCapture.executionProfile(profile),schema==9));
             identities.put(AndroidNodeChainCapture.identityInput(member.source));
-            sources.add(member.source);modes.add(member.mode);
         }
-        int schema = AndroidNodeChainCapture.sourceSchema(sources,modes);
         if (schema == 8) inputs.put(inputs.length()-1,AndroidNodeChainCapture.externalFinalInput(inputs.getString(0),inputs.getString(inputs.length()-1)));
         String source=new JSONObject().put("schema",schema).put("execution","local").put("nodes",inputs).put("identity_sources",identities).toString();
         if(source.getBytes(StandardCharsets.UTF_8).length>AndroidNodeChainCapture.MAX_INPUT)throw new IllegalStateException("The complete ordered path exceeds its private source bound.");
@@ -573,23 +498,10 @@ final class AndroidOrderedPathSelection {
             description=text.toString();
         }
     }
-    private boolean pairedProxyPacketFinal(List<Member> path) throws Exception {
-        if(path.size()!=3)return false;
-        List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();List<String> modes=new ArrayList<>();
-        for(Member member:path){sources.add(member.source);modes.add(member.mode);}
-        return AndroidNodeChainCapture.pairedProxyPacketFinalModes(modes,execution)
-                &&AndroidNodeChainCapture.pairedHysteriaLocalSource(sources,modes,execution);
-    }
     boolean canCompleteAppend() {
         if(!unfinished||!"local".equals(execution)||members.size()<2||members.size()>AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH)return false;
         Member last=members.get(members.size()-1);
-        if(!last.source.imported&&List.of("shadowsocks","hysteria2").contains(last.mode))return true;
-        if(!last.source.imported&&AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(last.mode)) {
-            List<String> modes=new ArrayList<>();
-            for(Member member:members)modes.add(member.mode);
-            return AndroidNodeCandidateAppendSource.xrayFinal(modes);
-        }
-        try{return pairedProxyPacketFinal(members);}catch(Exception unavailable){return false;}
+        return !members.get(0).source.imported && (!last.source.imported || members.get(0).source.id.equals(catalog.selectedId));
     }
     AppendCompletion prepareAppendCompletion(Runnable current) throws Exception {
         current.run();requireCurrent();requireBound();
@@ -631,11 +543,7 @@ final class AndroidOrderedPathSelection {
             long bytes=0;Set<String> ids=new HashSet<>(),proofs=new HashSet<>();
             for(int i=0;i<members.size();i++) {
                 Member member=members.get(i);
-                if(AndroidNodeCandidateAppendSource.XRAY_FINAL_MODES.contains(member.mode)) {
-                    if(i!=members.size()-1||!canCompleteAppend()||!List.of("","off").contains(member.source.profile().optString("start_layer","off")))throw new IllegalStateException("REALITY requires the paired final after a captured packet prefix.");
-                    AndroidNumericAddress.parse(member.source.profile().getString("endpoint"));
-                    AndroidNodeChainCapture.memberInput(member.source,member.mode,member.source.profile());
-                } else AndroidNodeCandidateAppendSource.requirePrefixMember(member.source,member.mode,i,proxyEntryPrefix());
+                AndroidNodeCandidateAppendSource.requirePrefixMember(member.source,member.mode,i,proxyEntryPrefix());
                 if(!ids.add(member.source.profileId)||!proofs.add(member.source.identityKey()))
                     throw new IllegalStateException("The unfinished prefix requires distinct original source identities.");
                 bytes+=member.source.bytes().length;
@@ -643,6 +551,7 @@ final class AndroidOrderedPathSelection {
             if(bytes>AndroidNodeStore.MAX_CHAIN_SOURCE)throw new IllegalStateException("The unfinished prefix exceeds its private source bound.");
             return;
         }
+        if(members.size()<2)return;
         if(!members.isEmpty()) {
             Member last=members.get(members.size()-1);
             if(!finalModes(last.source.id).contains(last.mode))throw new IllegalStateException("The ordered final transport is incompatible with its original source or imported middle.");
@@ -660,81 +569,17 @@ final class AndroidOrderedPathSelection {
                 && literalSS(members.get(0).source) && "shadowsocks".equals(members.get(1).mode))return;
         List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();for(Member member:members)sources.add(member.source);
         List<String> modes=new ArrayList<>();for(Member member:members)modes.add(member.mode);
-        int schema=AndroidNodeChainCapture.sourceSchema(sources,modes);
         AndroidNodeChainCapture.requireCompleteShape(sources,modes,execution);
-        if(!"local".equals(execution)&&!members.isEmpty()) {
-            boolean hysteriaFinal=schema==1&&"hysteria2".equals(members.get(members.size()-1).mode);
-            if(hysteriaFinal) {
-                if(members.size()<2||members.size()>8)throw new IllegalStateException("Paired Hysteria2 execution requires two to eight original nodes.");
-                for(int i=0;i<members.size()-1;i++)if(members.get(i).source.imported||!List.of("wg","awg2-fast","awg2-strong").contains(members.get(i).mode))
-                    throw new IllegalStateException("Hysteria2 execution requires only original paired packet prefixes.");
-            }
-            if(schema>6&&schema!=8||schema==3&&(members.size()<3||members.size()>8)||schema==4&&(members.size()<3||members.size()>8)||schema==5&&(members.size()<3||members.size()>8)||!hysteriaFinal&&!"shadowsocks".equals(members.get(members.size()-1).mode))
-                throw new IllegalStateException("Server and Compare require paired packet prefixes before the Shadowsocks 2022 final or an original paired Hysteria2 final with its own authenticated Start Layer. Imported middle paths retain their Shadowsocks 2022 final; a Shadowsocks hostname requires at least four nodes.");
-            for(Member member:members)if(member.source.imported) {
-                AndroidStandardExitStore.Entry imported=member.source.external();
-                if(AndroidStandardExitStore.importedHostname(imported)) {
-                    if(members.size()<4 || schema!=2 || members.get(members.size()-2)!=member || !"shadowsocks".equals(member.mode))
-                        throw new IllegalStateException("Hostname Server and Compare require two to six original paired prefixes before the Shadowsocks middle and final.");
-                    AndroidStandardExitStore.validateImportedHostnamePolicy(imported);
-                } else AndroidNumericAddress.parse(imported.server);
-            }
-        }
     }
 
-    private boolean canAppendPairedStream(AndroidNodeStore.ChainSource source) throws Exception {
-        if (members.isEmpty() || !hasMode(source,"shadowsocks")) return false;
-        try {
-            if (members.size() == 3 && members.get(1).source.id.equals(source.id)
-                    && NativeSingBoxController.nativeWireGuardFamily(members.get(2).mode))
-                return qualifiesPairedStream(1,source,false);
-            return qualifiesPairedStream(members.size()-1,source,true);
-        }
-        catch (Exception unavailable) { return false; }
-    }
 
-    private boolean qualifiesPairedStream(int position, AndroidNodeStore.ChainSource source, boolean insert) throws Exception {
-        List<AndroidNodeStore.ChainSource> sources = new ArrayList<>();
-        List<String> modes = new ArrayList<>();
-        for (Member member : members) { sources.add(member.source); modes.add(member.mode); }
-        if (insert) {
-            sources.add(position, source); modes.add(position, "shadowsocks");
-        } else {
-            sources.set(position, source); modes.set(position, "shadowsocks");
-        }
-        return position == 1 && AndroidNodeChainCapture.pairedProxyPacketFinalModes(modes, execution)
-                && AndroidNodeChainCapture.pairedHysteriaLocalSource(sources, modes, execution)
-                || AndroidNodeChainCapture.pairedStreamInterior(sources, modes, execution, position);
-    }
 
-    private boolean canAppendImportedSS(AndroidNodeStore.ChainSource source) {
-        if(members.isEmpty())return false;
-        List<AndroidNodeStore.ChainSource> sources=new ArrayList<>();
-        List<String> modes=new ArrayList<>();
-        for(Member member:members){sources.add(member.source);modes.add(member.mode);}
-        sources.add(members.size()-1,source);modes.add(members.size()-1,"shadowsocks");
-        try { return !AndroidNodeChainCapture.requireMixedImports(sources,modes)||"local".equals(execution); }
-        catch(Exception unavailable){return false;}
-    }
 
     private static boolean literalSS(AndroidNodeStore.ChainSource source) {
         try { AndroidNodeChainCapture.requireLiteralImportedSS(source);return true; }
         catch(Exception unavailable) { return false; }
     }
 
-    private static boolean hasCapturedHysteriaFinal(AndroidNodeStore.ChainSource source) throws Exception {
-        if(!hasMode(source,"hysteria2"))return false;
-        // Preserve the existing Off eligibility; authenticated layers also
-        // require this exact node's independently captured outer source.
-        String layer=source.profile().optString("start_layer","off");
-        if(layer.isEmpty()||"off".equals(layer))return true;
-        try {
-            // The pure member compiler binds this node's original TLS/password
-            // and optional AES/whitening owner. A mode asset alone is not proof.
-            AndroidNodeChainCapture.memberInput(source,"hysteria2",AndroidNodeChainCapture.executionProfile(source.profile()));
-            return true;
-        } catch(Exception unavailable) { return false; }
-    }
 
     private static boolean hasMode(AndroidNodeStore.ChainSource source,String mode) throws Exception {
         try { source.requirePairedIdentity(); }

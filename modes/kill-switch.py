@@ -701,6 +701,33 @@ def _darwin_external_entry_layer(capture):
     return layer in ('aes-256-gcm', 'aes-256-gcm+xor-whitening') or capture.get('schema') == 5 and layer == 'off'
 
 
+def _darwin_registered_rows(capture, rows):
+    if (capture.get('family') not in ('ordered-node-chain-v1', 'ordered-node-chain-execution-v1')
+            or type(rows) is not list or not 2 <= len(rows) <= 96):
+        return False
+    paired = ('wg', 'awg2-fast', 'awg2-strong', 'wg-pq', 'awg2-pq', 'shadowsocks', 'hysteria2',
+              'reality-vision', 'reality-pq-vision', 'reality-xhttp', 'naive-h2', 'naive-h3',
+              'ss-v2ray', 'split', 'max', 'max-tls-wg', 'max-tls-awg', 'max-quic-wg', 'max-quic-awg')
+    imported = ('wireguard', 'amneziawg', 'shadowsocks', 'hysteria2', 'openvpn', 'socks5', 'http-connect', 'https-connect')
+    seen = set()
+    lan, policy = True, 'off'
+    for pos, row in enumerate(rows):
+        if (type(row) is not list or len(row) != 7 or type(row[0]) is not str
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', row[0]) or row[0] in seen
+                or row[2] not in ('router-vpn', 'external') or (pos == 0 and row[2] != 'router-vpn')
+                or row[1] not in (imported if row[2] == 'external' else paired)
+                or row[3] not in ('off', 'on-connect', 'always') or row[4] not in ('off', 'on', 'auto')
+                or type(row[5]) is not bool or row[6] not in ('off', 'aes-256-gcm', 'aes-256-gcm+xor-whitening')):
+            return False
+        seen.add(row[0])
+        lan = lan and row[5]
+        if row[3] == 'always' or policy == 'off' and row[3] == 'on-connect':
+            policy = row[3]
+    control = rows[0] if rows[-1][2] == 'external' else rows[-1]
+    return (rows[-1][0] == capture['profile_id'] and control[0] == capture.get('control_profile_id')
+            and policy == capture['policy'] and lan is capture['home_lan_access'])
+
+
 def _darwin_external_final_roles(schema, family, rows):
     return ((schema, family) in ((4, 'ordered-node-chain-v1'), (5, 'ordered-node-chain-execution-v1'))
             and 3 <= len(rows) <= 96
@@ -729,7 +756,7 @@ def _darwin_isolated_native_state(value: dict[str, Any]) -> bool:
         key, schemas = 'native_candidate_prefix_capture', (2, 3)
     elif family in ('ordered-node-chain-v1', 'ordered-node-chain-socks-v1',
                     'ordered-node-chain-connect-v1', 'ordered-node-chain-execution-v1'):
-        key, schemas = 'native_node_chain_capture', (2, 3, 4, 5)
+        key, schemas = 'native_node_chain_capture', (2, 3, 4, 5, 6)
     else:
         return False
     if any(other in value for other in ('native_external_capture', 'native_candidate_prefix_capture', 'native_node_chain_capture', 'native_node_capture') if other != key):
@@ -738,7 +765,7 @@ def _darwin_isolated_native_state(value: dict[str, Any]) -> bool:
     if (type(capture) is not dict or type(capture.get('schema')) is not int or capture['schema'] not in schemas
             or capture.get('policy') != 'off' or capture.get('profile_id') != value.get('profile_id')
             or value.get('policy_profile_id') != (capture.get('control_profile_id')
-                if key == 'native_node_chain_capture' and capture.get('schema') in (4, 5) else value.get('profile_id'))
+                if key == 'native_node_chain_capture' and capture.get('schema') in (4, 5, 6) else value.get('profile_id'))
             or type(capture.get('home_lan_access')) is not bool
             or capture['home_lan_access'] is not value.get('home_lan_access')
             or family != 'external-v1' and capture.get('family') != family
@@ -767,7 +794,7 @@ def _darwin_isolated_native_state(value: dict[str, Any]) -> bool:
     if family == 'node-candidate-prefix-v1' and capture['schema'] == 3:
         if type(capture.get('members_sha256')) is not str or not re.fullmatch('[0-9a-f]{64}', capture['members_sha256']):
             return False
-    if key == 'native_node_chain_capture' and capture['schema'] in (3, 4, 5):
+    if key == 'native_node_chain_capture' and capture['schema'] in (3, 4, 5, 6):
         raw, digest = capture.get('members_json'), capture.get('members_sha256')
         if (type(raw) is not str or not 0 < len(raw) <= 512+192*96 or type(digest) is not str
                 or not re.fullmatch('[0-9a-f]{64}', digest)):
@@ -779,39 +806,45 @@ def _darwin_isolated_native_state(value: dict[str, Any]) -> bool:
                     or json.dumps(rows, separators=(',', ':'), ensure_ascii=True) != raw
                     or hashlib.sha256(('routervpn-ordered-protection-members-v1\n'+raw).encode('utf-8')).hexdigest() != digest):
                 return False
-            external_final = capture['schema'] in (4, 5)
-            if external_final:
+            if capture['schema'] == 6:
                 fields = {'schema', 'family', 'profile_id', 'control_profile_id', 'session_id',
                           'source_sha256', 'config_sha256', 'home_lan_access', 'policy', 'members_json', 'members_sha256'}
-                if capture['schema'] == 5 or 'entry_start_layer' in capture:
-                    fields.add('entry_start_layer')
-                    if not _darwin_external_entry_layer(capture):
-                        return False
-                if set(capture) != fields:
+                if set(capture) != fields or not _darwin_registered_rows(capture,rows):
                     return False
-            elif 'entry_start_layer' in capture or 'control_profile_id' in capture:
-                return False
-            if external_final and (not _darwin_external_final_roles(capture['schema'], family, rows)
-                    or capture.get('control_profile_id') != rows[0][0]
-                    or capture.get('control_profile_id') == capture['profile_id']):
-                return False
-            seen = set()
-            lan = True
-            for position, row in enumerate(rows):
-                if (type(row) is not list or len(row) != 6 or type(row[0]) is not str
-                        or not re.fullmatch('[A-Za-z0-9_-]{1,64}', row[0]) or row[0] in seen
-                        or type(row[1]) is not str or not re.fullmatch('[a-z0-9-]{1,64}', row[1])
-                        or row[2] not in ('router-vpn', 'external') or row[3] != 'off'
-                        or row[4] not in ('auto', 'on', 'off') or type(row[5]) is not bool):
-                    return False
-                if len(rows) > 8 and not external_final:
-                    expected = _darwin_extended_member_role(family, rows, position)
-                    if family not in ('ordered-node-chain-v1', 'ordered-node-chain-execution-v1') or tuple(row[1:3]) != expected:
+            else:
+                external_final = capture['schema'] in (4, 5)
+                if external_final:
+                    fields = {'schema', 'family', 'profile_id', 'control_profile_id', 'session_id',
+                              'source_sha256', 'config_sha256', 'home_lan_access', 'policy', 'members_json', 'members_sha256'}
+                    if capture['schema'] == 5 or 'entry_start_layer' in capture:
+                        fields.add('entry_start_layer')
+                        if not _darwin_external_entry_layer(capture):
+                            return False
+                    if set(capture) != fields:
                         return False
-                seen.add(row[0])
-                lan = lan and row[5]
-            if rows[-1][0] != capture['profile_id'] or not external_final and rows[-1][2] == 'external' or lan is not capture['home_lan_access']:
-                return False
+                elif 'entry_start_layer' in capture or 'control_profile_id' in capture:
+                    return False
+                if external_final and (not _darwin_external_final_roles(capture['schema'], family, rows)
+                        or capture.get('control_profile_id') != rows[0][0]
+                        or capture.get('control_profile_id') == capture['profile_id']):
+                    return False
+                seen = set()
+                lan = True
+                for position, row in enumerate(rows):
+                    if (type(row) is not list or len(row) != 6 or type(row[0]) is not str
+                            or not re.fullmatch('[A-Za-z0-9_-]{1,64}', row[0]) or row[0] in seen
+                            or type(row[1]) is not str or not re.fullmatch('[a-z0-9-]{1,64}', row[1])
+                            or row[2] not in ('router-vpn', 'external') or row[3] != 'off'
+                            or row[4] not in ('auto', 'on', 'off') or type(row[5]) is not bool):
+                        return False
+                    if len(rows) > 8 and not external_final:
+                        expected = _darwin_extended_member_role(family, rows, position)
+                        if family not in ('ordered-node-chain-v1', 'ordered-node-chain-execution-v1') or tuple(row[1:3]) != expected:
+                            return False
+                    seen.add(row[0])
+                    lan = lan and row[5]
+                if rows[-1][0] != capture['profile_id'] or not external_final and rows[-1][2] == 'external' or lan is not capture['home_lan_access']:
+                    return False
         except (ValueError, TypeError):
             return False
     journal = value.get('darwin_native_baseline')

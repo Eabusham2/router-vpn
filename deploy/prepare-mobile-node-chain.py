@@ -17,7 +17,7 @@ STREAM = importlib.util.module_from_spec(_stream_spec)
 _stream_spec.loader.exec_module(STREAM)
 PIN = '1ac1a339cb1223e9c70eae14c44411c75033c02d'
 OWNER = 'routervpn-node-chain-source.json'
-TEMPLATES = {'original_peer_dialer.go.tmpl': 'common/dialer/routervpn_original_peer.go', 'ordered_latency_bridge.go.tmpl': 'experimental/libbox/routervpn_ordered_latency.go', 'latency.go.tmpl': 'experimental/libbox/routervpn_node_chain_latency.go', 'socks_latency.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_latency.go', 'socks_owner.go.tmpl': 'protocol/routervpnnodesocks/socks_owner.go', 'socks_server_owner.go.tmpl': 'protocol/routervpnnodesocks/socks_server_owner.go', 'socks_scope.go.tmpl': 'protocol/routervpnnodesocks/socks_scope.go', 'socks_box.go.tmpl': 'routervpn_node_chain_socks.go', 'socks_execution_box.go.tmpl': 'routervpn_node_chain_socks_execution.go', 'socks_mtu_box.go.tmpl': 'routervpn_node_chain_socks_mtu.go', 'socks_server.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_server.go', 'socks_bridge.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks.go', 'socks_lifecycle.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_lifecycle.go', 'socks_measurement.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_measurement.go', 'socks_mtu.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_mtu.go', 'candidate_preparation.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidate_preparation.go', 'candidate_append_execution.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidate_append_execution.go', 'candidate_preparation_typed.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidate_preparation_typed.go', 'box.go.tmpl': 'routervpn_node_chain.go', 'openvpn_box.go.tmpl': 'routervpn_node_chain_openvpn.go', 'multiple_imported_execution_box.go.tmpl': 'routervpn_node_chain_multiple_imported_execution.go', 'openvpn_execution_box.go.tmpl': 'routervpn_node_chain_openvpn_execution.go', 'openvpn_execution_public.go.tmpl': 'routervpn_node_chain_openvpn_execution_public.go', 'openvpn_execution_retirement.go.tmpl': 'routervpn_node_chain_openvpn_execution_retirement.go', 'openvpn_execution_endpoint.go.tmpl': 'routervpn_node_chain_openvpn_execution_endpoint.go', 'openvpn_execution_endpoint_stub.go.tmpl': 'routervpn_node_chain_openvpn_execution_endpoint_stub.go', 'network_context.go.tmpl': 'route/routervpn_node_chain.go', 'bridge.go.tmpl': 'experimental/libbox/routervpn_node_chain.go', 'lifecycle.go.tmpl': 'experimental/libbox/routervpn_node_chain_lifecycle.go', 'mtu.go.tmpl': 'experimental/libbox/routervpn_node_chain_mtu.go', 'candidate_response_cipher.go.tmpl': 'experimental/libbox/routervpn/mobilemultihop/routervpn_candidate_response_cipher.go', 'candidates.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidates.go', 'typed_candidates.go.tmpl': 'experimental/libbox/routervpn_node_chain_typed_candidates.go', 'measurement.go.tmpl': 'experimental/libbox/routervpn_node_chain_measurement.go'}
+TEMPLATES = {'candidate_graph_box.go.tmpl':'routervpn_candidate_graph.go', 'enrolled_peer_dialer.go.tmpl': 'common/dialer/routervpn_enrolled_peer.go', 'original_peer_dialer.go.tmpl': 'common/dialer/routervpn_original_peer.go', 'ordered_latency_bridge.go.tmpl': 'experimental/libbox/routervpn_ordered_latency.go', 'latency.go.tmpl': 'experimental/libbox/routervpn_node_chain_latency.go', 'socks_latency.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_latency.go', 'socks_owner.go.tmpl': 'protocol/routervpnnodesocks/socks_owner.go', 'socks_server_owner.go.tmpl': 'protocol/routervpnnodesocks/socks_server_owner.go', 'socks_scope.go.tmpl': 'protocol/routervpnnodesocks/socks_scope.go', 'socks_box.go.tmpl': 'routervpn_node_chain_socks.go', 'socks_execution_box.go.tmpl': 'routervpn_node_chain_socks_execution.go', 'socks_mtu_box.go.tmpl': 'routervpn_node_chain_socks_mtu.go', 'socks_server.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_server.go', 'socks_bridge.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks.go', 'socks_lifecycle.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_lifecycle.go', 'socks_measurement.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_measurement.go', 'socks_mtu.go.tmpl': 'experimental/libbox/routervpn_node_chain_socks_mtu.go', 'candidate_preparation.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidate_preparation.go', 'candidate_append_execution.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidate_append_execution.go', 'candidate_preparation_typed.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidate_preparation_typed.go', 'box.go.tmpl': 'routervpn_node_chain.go', 'openvpn_box.go.tmpl': 'routervpn_node_chain_openvpn.go', 'multiple_imported_execution_box.go.tmpl': 'routervpn_node_chain_multiple_imported_execution.go', 'openvpn_execution_box.go.tmpl': 'routervpn_node_chain_openvpn_execution.go', 'openvpn_execution_public.go.tmpl': 'routervpn_node_chain_openvpn_execution_public.go', 'openvpn_execution_retirement.go.tmpl': 'routervpn_node_chain_openvpn_execution_retirement.go', 'openvpn_execution_endpoint.go.tmpl': 'routervpn_node_chain_openvpn_execution_endpoint.go', 'openvpn_execution_endpoint_stub.go.tmpl': 'routervpn_node_chain_openvpn_execution_endpoint_stub.go', 'network_context.go.tmpl': 'route/routervpn_node_chain.go', 'bridge.go.tmpl': 'experimental/libbox/routervpn_node_chain.go', 'lifecycle.go.tmpl': 'experimental/libbox/routervpn_node_chain_lifecycle.go', 'mtu.go.tmpl': 'experimental/libbox/routervpn_node_chain_mtu.go', 'candidate_response_cipher.go.tmpl': 'experimental/libbox/routervpn/mobilemultihop/routervpn_candidate_response_cipher.go', 'candidates.go.tmpl': 'experimental/libbox/routervpn_node_chain_candidates.go', 'typed_candidates.go.tmpl': 'experimental/libbox/routervpn_node_chain_typed_candidates.go', 'measurement.go.tmpl': 'experimental/libbox/routervpn_node_chain_measurement.go'}
 
 
 def inputs():
@@ -69,6 +69,7 @@ def box_close_binding(source, *, bind):
 
 
 def box_source(source):
+    source = replace_owned(source,'ctx = service.ContextWithDefaultRegistry(ctx)', 'ctx = service.ContextWithDefaultRegistry(ctx)\n\tctx = dialer.ContextWithRouterVPNPeerScope(ctx)')
     source, connect_bound = CONNECT_BINDING.strip(source.replace('\r\n', '\n'))
     source = box_close_binding(source, bind=False)
     for before, added, neighbors in (
@@ -188,9 +189,24 @@ def original_peer_sources(vendor):
     options = destination(vendor, 'option/shadowsocks.go')
     outbound = destination(vendor, 'protocol/shadowsocks/outbound.go')
     declaration = 'type ShadowsocksOutboundOptions struct {'
+    dial_options = destination(vendor, 'option/outbound.go')
+    dialer_source = destination(vendor, 'common/dialer/dialer.go')
+    dial_declaration = 'type DialerOptions struct {'
+    peer = '''type RouterVPNEnrolledPeerOptions struct {
+    Owner string `json:"owner"`
+    Host string `json:"host"`
+    Model string `json:"model"`
+    Roots []string `json:"roots"`
+    Excluded []string `json:"excluded"`
+}
+
+''' + dial_declaration + '\n\tRouterVPNEnrolledPeer *RouterVPNEnrolledPeerOptions `json:"routervpn_enrolled_peer,omitempty"`'
+    dial_entry = 'func NewWithOptions(options Options) (N.Dialer, error) {'
     return {
         options: replace_owned(options.read_text(), declaration, declaration +
                                '\n\tRouterVPNOriginalPeerExclusions *[]string `json:"routervpn_original_peer_exclusions,omitempty"`').encode(),
+        dial_options: replace_owned(dial_options.read_text(),dial_declaration,peer).encode(),
+        dialer_source: replace_owned(dialer_source.read_text(),dial_entry,dial_entry+'\n\tif options.Options.RouterVPNEnrolledPeer != nil { return newRouterVPNEnrolledPeer(options) }').encode(),
         outbound: STREAM.bind_original_peer(outbound.read_text()).encode(),
     }
 

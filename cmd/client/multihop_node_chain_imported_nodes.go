@@ -120,15 +120,11 @@ func desktopNodeChainLaterHostnameImport(members []desktopNodeChainMember, posit
 // Shape checks describe linked profiles only. Start, restoration and measurement
 // each reopen the original private transport and independently verify its source.
 func desktopRegisteredImportMode(mode string) bool {
-	switch mode {
-	case "wireguard", "amneziawg", "shadowsocks", "openvpn", "hysteria2", "socks5", "http-connect", "https-connect":
-		return true
-	}
-	return false
+	return mobilemultihop.NodeChainExternalCandidateMode(mode)
 }
 
 func desktopRegisteredImportedMember(p common.RouterProfile, mode string) bool {
-	if p.NodeKind != "external" || p.NodeProofID != "" || p.External == nil || p.External.Protocol != mode || !desktopRegisteredImportMode(mode) || !desktopCONNECTExecutionPairedLayer(p.StartLayer) {
+	if p.NodeKind != "external" || p.NodeProofID != "" || p.RouterAPI != "" || p.APIToken != "" || p.External == nil || p.External.Protocol != mode || !desktopRegisteredImportMode(mode) || !desktopCONNECTExecutionPairedLayer(p.StartLayer) {
 		return false
 	}
 	p = common.CloneRouterProfile(p)

@@ -93,6 +93,17 @@ func resolveDesktopNodeChainMembers(control common.RouterProfile, profiles []com
 	if !found || liveMeasurementProfileToken(currentControl) != liveMeasurementProfileToken(control) {
 		return nil, errors.New("ordered control capture differs from its linked catalog source")
 	}
+	original := make([]desktopNodeChainMember, 0, len(nodes))
+	for _, row := range nodes {
+		p, ok := byID[row.ID]
+		if !ok {
+			return nil, errors.New("ordered member was removed from the original catalog")
+		}
+		original = append(original, desktopNodeChainMember{Profile: common.CloneRouterProfile(p), Mode: row.Mode})
+	}
+	if desktopRegisteredMembers(original) {
+		return original, nil
+	}
 	pairedHysteria := desktopPairedPacketProxySelection(nodes, execution == "local", func(i int) bool {
 		p, found := byID[nodes[i].ID]
 		return found && p.External == nil && (p.NodeKind == "" || p.NodeKind == "router-vpn")
@@ -217,29 +228,31 @@ func (capture *desktopNodeChainCapture) compileMember(ctx context.Context, membe
 	}
 	member.Profile = profile
 	if member.Profile.NodeKind == "external" {
-		if desktopNodeChainOpenVPNMiddle(member.Profile, member.Mode) {
-			input, endpoint, err := desktopNodeChainOpenVPNInput(ctx, member.Profile)
-			*total += len(input)
-			if *total > mobilemultihop.NodeChainInputLimit {
-				return "", "", "", errors.New("ordered OpenVPN source exceeds aggregate capture bound")
-			}
-			return input, endpoint, "", err
+		if !desktopRegisteredImportedMember(profile, member.Mode) {
+			return "", "", "", errors.New("ordered imported source changed kind, layer or transport")
 		}
-		if !desktopNodeChainImported(member.Profile, member.Mode) {
-			return "", "", "", errors.New("ordered imported source changed kind or transport")
-		}
-		var input, endpoint string
-		var err error
-		if _, literalErr := netip.ParseAddr(member.Profile.Endpoint); literalErr != nil {
-			// Do not use the standalone entry's bootstrap, resolver projection or
-			// endpoint freezing for a transport below an existing packet prefix.
-			input, err = desktopNodeChainImportedHostnameInput(member.Profile)
-			endpoint = member.Profile.Endpoint
+		var input string
+		endpoint := profile.Endpoint
+		if member.Mode == "shadowsocks" && applexray.ValidNodeHostname(endpoint) && (profile.StartLayer == "" || profile.StartLayer == "off") {
+			input, err = desktopNodeChainImportedHostnameInput(profile)
 		} else {
 			var config, policy string
-			config, policy, endpoint, err = desktopImportedEntrySource(ctx, member.Profile, nil)
+			config, policy, endpoint, err = desktopImportedEntrySource(ctx, profile, lookup)
 			if err == nil {
-				input, err = mobilemultihop.NodeChainImportedMemberInput(config, policy)
+				switch {
+				case profile.StartLayer != "" && profile.StartLayer != "off":
+					input, err = mobilemultihop.NodeChainRegisteredExternalMemberInput(config, policy)
+				case member.Mode == "shadowsocks":
+					input, err = mobilemultihop.NodeChainImportedMemberInput(config, policy)
+				case member.Mode == "socks5":
+					input, err = mobilemultihop.NodeChainImportedSOCKSMemberInput(config, policy)
+				case member.Mode == "http-connect" || member.Mode == "https-connect":
+					input, err = mobilemultihop.NodeChainImportedCONNECTMemberInput(config, policy)
+				case member.Mode == "openvpn":
+					input, err = mobilemultihop.NodeChainImportedOpenVPNMemberInput(config, policy)
+				default:
+					input, err = mobilemultihop.NodeChainRegisteredExternalMemberInput(config, policy)
+				}
 			}
 		}
 		*total += len(input)
@@ -286,11 +299,34 @@ func (capture *desktopNodeChainCapture) compileMember(ctx context.Context, membe
 		return "", "", "", err
 	}
 	var start map[string][]byte
-	if member.Profile.StartLayer != "" && member.Profile.StartLayer != "off" && member.Mode != "shadowsocks" {
+	if member.Profile.StartLayer != "" && member.Profile.StartLayer != "off" && member.Mode != "shadowsocks" && !mobilemultihop.MAXMode(member.Mode) {
 		start, err = read("shadowsocks")
 		if err != nil {
 			return "", "", "", err
 		}
+	}
+	if lookup == nil && applexray.ValidNodeHostname(profile.Endpoint) {
+		if err := desktopRequiredTransport(profile, member.Mode); err != nil {
+			return "", "", "", err
+		}
+		if profile.NodeKind == "" {
+			profile.NodeKind = "router-vpn"
+		}
+		bootstrap, err := desktopNodeDNSBootstrap(profile)
+		if err != nil {
+			return "", "", "", err
+		}
+		raw, err := json.Marshal(profile)
+		if err != nil {
+			return "", "", "", err
+		}
+		defer clear(raw)
+		layer := ""
+		if len(start) != 0 {
+			layer = encodeDesktopNodeAssets(start)
+		}
+		input, err := mobilemultihop.CaptureEnrolledPeerInput(member.Mode, encodeDesktopNodeAssets(files), string(raw), layer, bootstrap)
+		return input, profile.Endpoint, encodeDesktopNodeAssets(wg), err
 	}
 	node, endpoint, err := compileDesktopNode(ctx, member.Profile, member.Mode, files, start, lookup)
 	if err != nil {
@@ -302,7 +338,7 @@ func (capture *desktopNodeChainCapture) compileMember(ctx context.Context, membe
 	// the identity separately, or rewrite the saved profile/asset maps.
 	identityFiles := wg
 	if endpoint != member.Profile.Endpoint {
-		identityFiles, err = freezeDesktopNodeAssets(wg, member.Profile.Endpoint, endpoint)
+		identityFiles, err = mobilemultihop.FreezeNodeTransportAssets(wg, member.Profile.Endpoint, endpoint)
 		if err != nil {
 			return "", "", "", err
 		}

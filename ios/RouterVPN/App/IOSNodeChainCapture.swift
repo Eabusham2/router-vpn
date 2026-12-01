@@ -43,7 +43,7 @@ struct IOSNodeChainCapture {
     var config: String { plan.config() }
     var sourceSHA256: String { plan.sourceSHA256() }
     var configSHA256: String { plan.configSHA256() }
-    var controlMember: Member { sourceSchema == 8 ? members[0] : members[members.count - 1] }
+    var controlMember: Member { members.last?.profile["node_kind"] as? String == "external" ? members[0] : members[members.count - 1] }
     var finalProfile: [String: Any] { members[members.count - 1].profile }
     var startupTimeout: TimeInterval { TimeInterval(25 + 10 * members.count) }
 
@@ -76,6 +76,52 @@ struct IOSNodeChainCapture {
     }
 
     private static func compile(bundles: [Data], selectionExecution: String, openVPNExecution: Bool = false, multipleExecution: Bool = false, externalFinalExecution: Bool = false) throws -> Self {
+        do { return try legacy(bundles: bundles, selectionExecution: selectionExecution, openVPNExecution: openVPNExecution,
+                               multipleExecution: multipleExecution, externalFinalExecution: externalFinalExecution) }
+        catch {
+            guard !openVPNExecution && !multipleExecution && !externalFinalExecution else { throw error }
+            return try registered(bundles: bundles, execution: selectionExecution)
+        }
+    }
+
+    static func registered(bundles: [Data], execution: String) throws -> Self {
+        guard ["local","server","auto"].contains(execution), (2...IOSMultihopNodeSelection.physicalTraversalDepth).contains(bundles.count) else { throw issue("The complete original route is missing.") }
+        let originals = try bundles.map { bytes -> ([String: Any], [String: [String: String]]) in
+            let root = try object(bytes, maximum: 32 * 1024 * 1024)
+            guard let id = root["selectedRouterID"] as? String, let profiles = root["routerProfiles"] as? [[String: Any]],
+                  let assets = root["profiles"] as? [String: [String: String]], profiles.filter({ $0["id"] as? String == id }).count == 1,
+                  let profile = profiles.first(where: { $0["id"] as? String == id }) else { throw issue("A member lost its original saved bundle.") }
+            return (profile,assets)
+        }
+        guard let first = originals.first?.0, let final = originals.last?.0, first["node_kind"] as? String == "router-vpn" else { throw issue("The registered route requires its original paired entry.") }
+        let control = final["node_kind"] as? String == "external" ? first : final
+        guard let refs = control["multihop_nodes"] as? [[String: Any]], refs.count == originals.count,
+              control["multihop_execution"] as? String == execution else { throw issue("The saved ordered references or execution changed.") }
+        var inputs: [String] = [], identities: [String] = []
+        for (i, original) in originals.enumerated() {
+            let (profile,assets) = original
+            guard Set(refs[i].keys) == ["id","mode"], let id = profile["id"] as? String, id == refs[i]["id"] as? String,
+                  let mode = refs[i]["mode"] as? String else { throw issue("A member changed its original position or transport.") }
+            let imported = profile["node_kind"] as? String == "external"
+            inputs.append(try IOSNodeCandidateAppendSource.memberInput(profile: execution == "local" ? profile : executionProfile(profile),
+                assets: assets, mode: mode, registered: imported))
+            if imported { identities.append("") }
+            else {
+                guard let identity = assets["wg"], !identity.isEmpty else { throw issue("A paired member lost its independent enrollment.") }
+                identities.append(try json(identity, maximum: 16 * 1024 * 1024))
+            }
+        }
+        let schema = identities.contains("") ? 9 : 1
+        let source = try json(["schema":schema,"execution":"local","nodes":inputs,"identity_sources":identities],maximum:maximumInputBytes)
+        var failure: NSError?
+        guard let plan = LibboxNewRouterNodeChain(source,&failure), failure == nil else { throw failure ?? issue("The native compiler rejected the complete ordered route.") }
+        do {
+            guard (schema == 9 ? Int(plan.registeredGraphNodeCount()) : Int(plan.originalPairedGraphNodeCount())) == inputs.count else { throw issue("The native compiler lost an original member.") }
+            return try Self(plan:plan,selectionExecution:execution,originalSource:source,openVPNExecution:false,multipleExecution:false,externalFinalExecution:false)
+        } catch { try? plan.close();throw error }
+    }
+
+    private static func legacy(bundles: [Data], selectionExecution: String, openVPNExecution: Bool = false, multipleExecution: Bool = false, externalFinalExecution: Bool = false) throws -> Self {
         guard (2...IOSMultihopNodeSelection.physicalTraversalDepth).contains(bundles.count) else { throw issue("Capture every ordered node before compiling the chain.") }
         // The final captured profile owns the exact selected order. It is
         // never inferred from map labels or from the current UI selection.
@@ -263,15 +309,16 @@ struct IOSNodeChainCapture {
             throw failure ?? Self.issue("The native chain returned no private launch source.")
         }
         let root = try Self.object(Data(launch.utf8), maximum: Self.maximumInputBytes)
+        let registered = (root["schema"] as? Int == 9 ? Int(plan.registeredGraphNodeCount()) : Int(plan.originalPairedGraphNodeCount()))
         guard root["kind"] as? String == "routervpn-node-chain-launch-input", root["execution"] as? String == "local",
               root["projection_kind"] == nil, root["session_id"] == nil, root["target_os"] == nil, root["restored_mtu"] == nil,
               root["source_sha256"] as? String == plan.sourceSHA256(), root["config_sha256"] as? String == plan.configSHA256(),
               root["original_config_sha256"] as? String == plan.configSHA256(),
               let nodes = root["nodes"] as? [String],
               let identitySources = root["identity_sources"] as? [String], identitySources.count == nodes.count,
-              (2...IOSMultihopNodeSelection.maximumNodes).contains(nodes.count) || (selectionExecution == "local" || multipleExecution || externalFinalExecution) && IOSMultihopNodeSelection.extendedLocalSource(root["schema"] as? Int, execution: "local", count: nodes.count, identities: identitySources, allowPairedStreams: selectionExecution == "local", selectedPrivateStream: multipleExecution) && Int(plan.extendedLocalNodeCount()) == nodes.count,
+              (2...IOSMultihopNodeSelection.physicalTraversalDepth).contains(nodes.count) && registered == nodes.count || (2...IOSMultihopNodeSelection.maximumNodes).contains(nodes.count) || (selectionExecution == "local" || multipleExecution || externalFinalExecution) && IOSMultihopNodeSelection.extendedLocalSource(root["schema"] as? Int, execution: "local", count: nodes.count, identities: identitySources, allowPairedStreams: selectionExecution == "local", selectedPrivateStream: multipleExecution) && Int(plan.extendedLocalNodeCount()) == nodes.count,
               identitySources.allSatisfy({ $0.utf8.count <= 16 * 1024 * 1024 }),
-              let schema = root["schema"] as? Int, schema == 1 || (schema == 2 || schema == 5 || schema == 6 && (selectionExecution == "local" || multipleExecution)) && nodes.count >= 3 || schema == 7 && selectionExecution == "local" && nodes.count == 3 || schema == 8 && (selectionExecution == "local" || externalFinalExecution) && nodes.count >= 3,
+              let schema = root["schema"] as? Int, schema == 9 && registered == nodes.count || schema == 1 || (schema == 2 || schema == 5 || schema == 6 && (selectionExecution == "local" || multipleExecution)) && nodes.count >= 3 || schema == 7 && selectionExecution == "local" && nodes.count == 3 || schema == 8 && (selectionExecution == "local" || externalFinalExecution) && nodes.count >= 3,
               !externalFinalExecution || schema == 8 && ["server", "auto"].contains(selectionExecution),
               !multipleExecution || schema == 6 && ["server", "auto"].contains(selectionExecution),
               !openVPNExecution || schema == 5 && ["server", "auto"].contains(selectionExecution) else {
@@ -283,7 +330,11 @@ struct IOSNodeChainCapture {
             let node = try Self.object(Data(input.utf8), maximum: Self.maximumInputBytes)
             let mode: String, profileJSON: String, filesJSON: String, profile: [String: Any]
             let publicExit = node["kind"] as? String == "routervpn-node-chain-external-final"
-            if publicExit || node["kind"] as? String == "routervpn-node-chain-imported-member" || node["kind"] as? String == "routervpn-node-chain-openvpn-member" {
+            if schema == 9 && identitySources[position].isEmpty {
+                let member = try IOSNodeCandidateAppendSource.member(input)
+                guard position > 0, member.profile["node_kind"] as? String == "external", RouterVPNExternalExitBuilder.ordinaryProtocols.contains(member.mode) else { throw Self.issue("An imported node lost its original role.") }
+                profile=member.profile;mode=member.mode;profileJSON=member.profileJSON;filesJSON=member.filesJSON
+            } else if publicExit || node["kind"] as? String == "routervpn-node-chain-imported-member" || node["kind"] as? String == "routervpn-node-chain-openvpn-member" {
                 let openVPN = node["kind"] as? String == "routervpn-node-chain-openvpn-member"
                 guard publicExit == (schema == 8 && position == nodes.count-1), (schema == 8 ? position > 0 && !openVPN : (schema == 6 || schema == 7) ? !openVPN && (selectionExecution == "local" || multipleExecution && schema == 6) && IOSMultihopNodeSelection.supportsLocalImportedNode("shadowsocks", position: position, count: nodes.count, importedEntry: schema == 7) : schema == (openVPN ? 5 : 2) && IOSMultihopNodeSelection.supportsImportedMiddle(openVPN ? "openvpn" : "shadowsocks", position: position, count: nodes.count)), (selectionExecution == "local" || !openVPN || openVPNExecution), identitySources[position].isEmpty,
                       let config = node["config"] as? String, let capture = node["capture"] as? String,
@@ -316,11 +367,11 @@ struct IOSNodeChainCapture {
             lan = lan && (profile["home_lan_access"] as? Bool ?? true)
             members.append(Member(id: id, mode: mode, profileJSON: profileJSON, filesJSON: filesJSON, profile: profile, startFilesJSON: node["start"] as? String))
         }
-        guard let final = (schema == 8 ? members.first : members.last), schema != 8 || IOSMultihopNodeSelection.supportsNativePrefix(final.mode), schema != 7 || final.mode == "shadowsocks",
-              let enabled = final.profile["multihop_enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID(), enabled.boolValue,
-              final.profile["multihop_execution"] as? String == selectionExecution,
-              ["multihop_entry_id", "multihop_entry_mode", "multihop_exit_id", "multihop_exit_mode"].allSatisfy({ final.profile[$0] == nil || final.profile[$0] as? String == "" }),
-              let selection = final.profile["multihop_nodes"] as? [[String: Any]], selection.count == members.count else {
+        guard let control = (members.last?.profile["node_kind"] as? String == "external" ? members.first : members.last), schema != 8 || IOSMultihopNodeSelection.supportsNativePrefix(control.mode), schema != 7 || control.mode == "shadowsocks",
+              let enabled = control.profile["multihop_enabled"] as? NSNumber, CFGetTypeID(enabled) == CFBooleanGetTypeID(), enabled.boolValue,
+              control.profile["multihop_execution"] as? String == selectionExecution,
+              ["multihop_entry_id", "multihop_entry_mode", "multihop_exit_id", "multihop_exit_mode"].allSatisfy({ control.profile[$0] == nil || control.profile[$0] as? String == "" }),
+              let selection = control.profile["multihop_nodes"] as? [[String: Any]], selection.count == members.count else {
             throw Self.issue("The chain's final profile lost its explicit ordered execution selection.")
         }
         for (position, member) in members.enumerated() {
@@ -330,7 +381,7 @@ struct IOSNodeChainCapture {
                 throw Self.issue("The original member order or selected transport changed.")
             }
         }
-        if let packet = members.last, IOSMultihopNodeSelection.supportsNativePrefix(packet.mode) {
+        if let packet = members.last, registered != members.count, IOSMultihopNodeSelection.supportsNativePrefix(packet.mode) {
             let proxyPacket = IOSMultihopNodeSelection.pairedProxyPacketFinalModes(members.map(\.mode), execution: selectionExecution) &&
                 Int(plan.pairedHysteriaLocalNodeCount()) == members.count
             guard schema == 1, selectionExecution == "local", (2...IOSMultihopNodeSelection.maximumNodes).contains(members.count),
@@ -341,7 +392,7 @@ struct IOSNodeChainCapture {
             }
         }
         let pairedProxyCount = Int(plan.pairedProxyEntryLocalNodeCount())
-        if pairedProxyCount != 0 || members.first.map({ IOSNodeCandidateAppendSource.proxyEntryMode($0.mode) && $0.profile["node_kind"] as? String == "router-vpn" }) == true {
+        if pairedProxyCount != 0 || registered != members.count && members.first.map({ IOSNodeCandidateAppendSource.proxyEntryMode($0.mode) && $0.profile["node_kind"] as? String == "router-vpn" }) == true {
             let completeNodes = members.map { IOSMultihopNodeSelection(id: $0.id, mode: $0.mode) }
             let completeProfiles = try members.map { try JSONDecoder().decode(RouterProfile.self, from: Data($0.profileJSON.utf8)) }
             guard pairedProxyCount == members.count, schema == 1, identitySources.allSatisfy({ !$0.isEmpty }),
@@ -350,7 +401,7 @@ struct IOSNodeChainCapture {
             }
         }
         let pairedHysteriaCount = Int(plan.pairedHysteriaLocalNodeCount())
-        if pairedHysteriaCount != 0 || pairedProxyCount == 0 && members.dropFirst().dropLast().contains(where: {
+        if pairedHysteriaCount != 0 || registered != members.count && pairedProxyCount == 0 && members.dropFirst().dropLast().contains(where: {
             $0.mode == "hysteria2" || schema == 1 && selectionExecution == "local" && $0.mode == "shadowsocks"
         }) {
             let completeNodes = members.map { IOSMultihopNodeSelection(id: $0.id, mode: $0.mode) }

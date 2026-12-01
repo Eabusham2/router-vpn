@@ -27,12 +27,8 @@ func (s *NodeChainCandidateAppendSource) rememberAppendSourceSeal() {
 	c.record.Nodes = slices.Clone(s.record.Nodes)
 	c.record.IdentitySources = slices.Clone(s.record.IdentitySources)
 	c.mtu.Prefixes = slices.Clone(s.mtu.Prefixes)
-	for i, node := range s.nodes {
-		if member := s.imports[i]; member != nil {
-			c.nodes[i] = member.seal
-		} else {
-			c.nodes[i] = node.desktopSeal
-		}
+	for i := range s.nodes {
+		c.nodes[i] = s.memberSeal(i)
 	}
 	s.originalInputSeal = c
 }
@@ -43,12 +39,8 @@ func (c *nodeChainCandidateAppendSourceSeal) matches(s *NodeChainCandidateAppend
 		len(c.nodes) != len(s.nodes) || !sameTypedSlice(c.proofs, s.proofs) || !sameTypedSlice(c.physical, s.physical) || !sameNodeChainMTUPlan(c.mtu, s.mtu) {
 		return false
 	}
-	for i, node := range s.nodes {
-		if member := s.imports[i]; member != nil {
-			if c.nodes[i] != member.seal {
-				return false
-			}
-		} else if c.nodes[i] != node.desktopSeal {
+	for i := range s.nodes {
+		if c.nodes[i] != s.memberSeal(i) {
 			return false
 		}
 	}

@@ -146,7 +146,13 @@ func (p *NodeChainExecutionPreparation) RequiresExternalFinalExecutionObserver()
 }
 
 func (p *NodeChainExecutionPreparation) OriginalExternalFinalSource() (*NodeChain, error) {
-	if p == nil || p.externalFinal == nil || p.validateCapture() != nil {
+	if p == nil || p.validateCapture() != nil {
+		return nil, nodeChainExecutionError
+	}
+	if p.RegisteredPublicFinal() {
+		return p.local, nil
+	}
+	if p.externalFinal == nil {
 		return nil, nodeChainExecutionError
 	}
 	return p.externalFinal.local, nil

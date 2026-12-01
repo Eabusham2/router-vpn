@@ -90,6 +90,7 @@ type nodeChainLaunchRecord struct {
 // selected source, compiled graph and prefix inventory remain immutable.
 // Existing pair constructors and their runtime ownership are unchanged.
 type NodeChain struct {
+	registered                                    *registeredLocalGraph
 	sourceJSON, sourceSHA, config, metadata, seal string
 	nodes                                         []*NodeProfile
 	importedMiddle                                *nodeChainImportedMember
@@ -115,6 +116,17 @@ type NodeChain struct {
 var nodeChainError = errors.New("ordered node chain requires its complete bounded original Local capture")
 
 func NewNodeChain(sourceJSON string) (*NodeChain, error) {
+	original, err := newLegacyNodeChain(sourceJSON)
+	if err == nil {
+		return original, nil
+	}
+	var source NodeChainSource
+	if exactJSON([]byte(sourceJSON), &source, NodeChainInputLimit) != nil || source.Schema != 9 && (source.Schema != 1 || len(source.IdentitySources) != len(source.Nodes)) {
+		return nil, err
+	}
+	return newRegisteredLocalChain(source)
+}
+func newLegacyNodeChain(sourceJSON string) (*NodeChain, error) {
 	var source NodeChainSource
 	if exactJSON([]byte(sourceJSON), &source, NodeChainInputLimit) != nil ||
 		(source.Schema != 1 && source.Schema != 2 && source.Schema != 5 && source.Schema != 6 && source.Schema != 7 && source.Schema != 8) || source.Execution != "local" ||
@@ -458,6 +470,12 @@ func (c *NodeChain) captureSeal() string {
 func (c *NodeChain) validateCapture() error {
 	if c == nil || c.seal == "" || c.captureSeal() != c.seal || len(c.nodes) != len(c.proofs) {
 		return nodeChainError
+	}
+	if c.registered != nil {
+		if !c.registered.current(c) {
+			return nodeChainError
+		}
+		return nil
 	}
 	if pairedProxyEntryLocalProofs(c.proofs) != (c.pairedProxyEntry != nil) || c.pairedProxyEntry != nil && !c.pairedProxyEntry.current(c) {
 		return nodeChainError

@@ -148,6 +148,7 @@ func (r NodeChainServerFrontRoute) AllowsResolvedDestination(network, original, 
 // opens no socket and proves no connectivity. The worker owns the separate
 // authenticated front and must not forward while proofs are pending.
 type NodeChainServerPolicy struct {
+	registered                                     *registeredServerGraph
 	externalFinal                                  *nodeChainExternalFinalServerScope
 	multiple                                       *nodeChainMultipleImportedServerScope
 	openvpnMiddle                                  *nodeChainOpenVPNMember
@@ -648,6 +649,12 @@ func (p *NodeChainServerPolicy) captureSeal() string {
 }
 
 func (p *NodeChainServerPolicy) validateCapture() error {
+	if p != nil && p.registered != nil {
+		if p.registered.current(p) {
+			return nil
+		}
+		return nodeChainServerError
+	}
 	if p != nil && p.externalFinal != nil && p.externalFinal.original != nil {
 		if !p.externalFinal.matches(p) {
 			return nodeChainServerError

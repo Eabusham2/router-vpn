@@ -1,0 +1,151 @@
+package dialer
+
+import (
+	"context"
+	"encoding/hex"
+	"net"
+	"net/netip"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/sagernet/sing-box/option"
+	M "github.com/sagernet/sing/common/metadata"
+	N "github.com/sagernet/sing/common/network"
+)
+
+type enrolledPeerScopeKey struct{}
+type enrolledPeerScope struct {
+	sync.Mutex
+	answers map[string][]netip.Addr
+	owners  map[netip.AddrPort]string
+}
+
+func ContextWithRouterVPNPeerScope(ctx context.Context) context.Context {
+	return context.WithValue(ctx, enrolledPeerScopeKey{}, &enrolledPeerScope{answers: map[string][]netip.Addr{}, owners: map[netip.AddrPort]string{}})
+}
+
+type enrolledPeerDialer struct {
+	source   option.RouterVPNEnrolledPeerOptions
+	base     *resolveDialer
+	model    netip.Addr
+	excluded map[netip.Addr]bool
+	scope    *enrolledPeerScope
+}
+
+func newRouterVPNEnrolledPeer(options Options) (N.Dialer, error) {
+	source := options.Options.RouterVPNEnrolledPeer
+	scope, _ := options.Context.Value(enrolledPeerScopeKey{}).(*enrolledPeerScope)
+	if source == nil || scope == nil || options.Options.Detour == "" || options.Options.DomainResolver == nil || options.Options.DomainResolver.Server == "" || len(source.Owner) != 64 || strings.ToLower(source.Owner) != source.Owner || source.Host == "" || net.ParseIP(source.Host) != nil || strings.ContainsAny(source.Host, " /:@[]") || len(source.Roots) == 0 || len(source.Roots) > 16 {
+		return nil, errOriginalPeer
+	}
+	if _, e := hex.DecodeString(source.Owner); e != nil {
+		return nil, errOriginalPeer
+	}
+	model, e := netip.ParseAddr(source.Model)
+	if e != nil || !netip.MustParsePrefix("2001:db8::/32").Contains(model) {
+		return nil, errOriginalPeer
+	}
+	d := &enrolledPeerDialer{source: *source, model: model, scope: scope, excluded: map[netip.Addr]bool{}}
+	for _, v := range source.Excluded {
+		ip, e := netip.ParseAddr(v)
+		if e != nil || ip.Zone() != "" || ip.Is4In6() {
+			return nil, errOriginalPeer
+		}
+		d.excluded[ip] = true
+	}
+	options.Options.RouterVPNEnrolledPeer = nil
+	options.RemoteIsDomain = true
+	original, e := NewWithOptions(options)
+	if e != nil {
+		return nil, e
+	}
+	switch b := original.(type) {
+	case *resolveDialer:
+		d.base = b
+	case *resolveParallelNetworkDialer:
+		d.base = &b.resolveDialer
+	default:
+		return nil, errOriginalPeer
+	}
+	return d, nil
+}
+func (d *enrolledPeerDialer) DialContext(ctx context.Context, network string, to M.Socksaddr) (net.Conn, error) {
+	if to.Addr != d.model || to.Fqdn != "" || to.Port == 0 || !slices.Contains(d.source.Roots, network+"/"+strconv.Itoa(int(to.Port))) {
+		return nil, errOriginalPeer
+	}
+	b := d.base
+	if e := b.initialize(); e != nil {
+		return nil, e
+	}
+	original, ok := b.transport.Transport(b.server)
+	if !ok || original != b.queryOptions.Transport {
+		return nil, errOriginalPeer
+	}
+	q := b.queryOptions
+	q.DisableCache = true
+	q.DisableOptimisticCache = true
+	answers, e := b.router.Lookup(ctx, d.source.Host, q)
+	if e != nil {
+		return nil, e
+	}
+	now, ok := b.transport.Transport(b.server)
+	if !ok || now != original || len(answers) == 0 || len(answers) > 64 {
+		return nil, errOriginalPeer
+	}
+	answers = slices.Clone(answers)
+	for _, ip := range answers {
+		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.Is4In6() || ip.Zone() != "" || d.excluded[ip] || netip.MustParsePrefix("2001:db8::/32").Contains(ip) {
+			return nil, errOriginalPeer
+		}
+	}
+	sort.Slice(answers, func(i, j int) bool { return answers[i].Less(answers[j]) })
+	answers = slices.Compact(answers)
+	s := d.scope
+	s.Lock()
+	if old := s.answers[d.source.Owner]; old != nil && !slices.Equal(old, answers) {
+		s.Unlock()
+		return nil, errOriginalPeer
+	}
+	for _, ip := range answers {
+		tuple := netip.AddrPortFrom(ip, to.Port)
+		if owner := s.owners[tuple]; owner != "" && owner != d.source.Owner {
+			s.Unlock()
+			return nil, errOriginalPeer
+		}
+	}
+	for _, ip := range answers {
+		s.owners[netip.AddrPortFrom(ip, to.Port)] = d.source.Owner
+	}
+	s.answers[d.source.Owner] = answers
+	s.Unlock()
+	if e = ctx.Err(); e != nil {
+		return nil, e
+	}
+	return b.dialer.DialContext(ctx, network, M.SocksaddrFrom(answers[0], to.Port))
+}
+
+type enrolledPeerPacket struct {
+	net.Conn
+	peer net.Addr
+}
+
+func (p *enrolledPeerPacket) ReadFrom(buf []byte) (int, net.Addr, error) {
+	n, e := p.Read(buf)
+	return n, p.peer, e
+}
+func (p *enrolledPeerPacket) WriteTo(buf []byte, to net.Addr) (int, error) {
+	if to == nil || to.String() != p.peer.String() {
+		return 0, errOriginalPeer
+	}
+	return p.Write(buf)
+}
+func (d *enrolledPeerDialer) ListenPacket(ctx context.Context, to M.Socksaddr) (net.PacketConn, error) {
+	conn, e := d.DialContext(ctx, "udp", to)
+	if e != nil {
+		return nil, e
+	}
+	return &enrolledPeerPacket{conn, to.UDPAddr()}, nil
+}

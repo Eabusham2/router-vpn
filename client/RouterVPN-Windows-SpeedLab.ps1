@@ -364,18 +364,20 @@ function global:Assert-RouterVPNOrderedCapture {
     foreach($Key in @('profile_token','source_sha256','config_sha256','generation_sha256')){
         $Value=Get-RouterVPNOrderedValue $Capture $Key;if($Value-isnot[string]-or$Value-cnotmatch'^[0-9a-f]{64}$'){throw 'The connected route lost its source identity.'}
     }
-    if(@(Get-RouterVPNOrderedKeys $Capture)-ccontains'extended_local_nodes'){
-        if(@(Get-RouterVPNOrderedKeys $Capture)-ccontains'selected_capture'-or-not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Capture 'extended_local_nodes') 9 96 -Integer)){throw 'Invalid extended Local inventory.'}
-    }
     $keys=@(Get-RouterVPNOrderedKeys $Capture)
+    $minimum=if($keys -ccontains 'local_roles_json'){2}else{9}
+    if($keys -ccontains 'extended_local_nodes'){
+        if(@(Get-RouterVPNOrderedKeys $Capture)-ccontains'selected_capture'-or-not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Capture 'extended_local_nodes') $minimum 96 -Integer)){throw 'Invalid extended Local inventory.'}
+    }
     if($keys -ccontains 'external_final_node_id'){
         $exit=Get-RouterVPNOrderedValue $Capture 'external_final_node_id'
         if($exit -isnot [string] -or $exit -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or $exit -ceq $Capture.profile_id -or
-           @($keys|Where-Object {$_ -cin @('selected_capture','extended_original_nodes','paired_prefix_nodes','local_roles_json','paired_wireguard')}).Count){throw 'Invalid external exit capture.'}
+           @($keys|Where-Object {$_ -cin @('selected_capture','extended_original_nodes','paired_prefix_nodes','paired_wireguard')}).Count){throw 'Invalid external exit capture.'}
     }
     if($keys -ccontains 'local_roles_json'){
+        $roles=Get-RouterVPNOrderedLocalRoles $Capture.local_roles_json ([int]$Capture.extended_local_nodes)
         if($keys -cnotcontains 'extended_local_nodes' -or $keys -ccontains 'selected_capture' -or $keys -ccontains 'extended_original_nodes' -or $keys -ccontains 'paired_prefix_nodes' -or $keys -ccontains 'paired_wireguard' -or
-           $null -eq (Get-RouterVPNOrderedLocalRoles (Get-RouterVPNOrderedValue $Capture 'local_roles_json') ([int]$Capture.extended_local_nodes))){throw 'Invalid original Local role inventory.'}
+           $null -eq $roles -or (($roles[-1] -ceq 'public-path') -ne ($keys -ccontains 'external_final_node_id'))){throw 'Invalid original Local role inventory.'}
     }
     if($keys -ccontains 'paired_prefix_nodes'){
         $count=Get-RouterVPNOrderedValue $Capture 'paired_prefix_nodes'
@@ -386,11 +388,10 @@ function global:Assert-RouterVPNOrderedCapture {
 }
 function global:Get-RouterVPNOrderedLocalRoles {
     param($Text,[int]$Count,[switch]$Selected)
-    if($Count -lt 9 -or $Count -gt 96 -or $Text -isnot [string] -or [Text.Encoding]::UTF8.GetByteCount($Text) -gt 2048){return $null}
+    if($Count -lt 2 -or $Count -gt 96 -or $Text -isnot [string] -or [Text.Encoding]::UTF8.GetByteCount($Text) -gt 2048){return $null}
     try{$roles=$Text|ConvertFrom-Json -ErrorAction Stop}catch{return $null}
-    if($roles -isnot [array] -or $roles.Count -ne $Count -or $roles[0] -cne 'private-node' -or $roles[-1] -cne 'private-node' -or 'public-path' -cnotin $roles -or 'private-node' -cnotin @($roles[1..($Count-2)])){return $null}
+    if($roles -isnot [array] -or $roles.Count -ne $Count -or $roles[0] -cne 'private-node'){return $null}
     foreach($role in $roles){if($role -isnot [string] -or $role -cnotin @('private-node','public-path')){return $null}}
-    if($Selected -and $roles[1] -cne 'public-path'){return $null}
     $canonical='['+(($roles|ForEach-Object {'"'+$_+'"'}) -join ',')+']'
     if($Text -cne $canonical){return $null}
     return ,$roles
@@ -416,16 +417,18 @@ function global:Get-RouterVPNOrderedSelected {
     $Keys=@(Get-RouterVPNOrderedKeys $Selected);$Expected=@('schema','source_sha256','config_sha256','generation_sha256','selected_execution','nodes')
     $Multiple=$Keys-ccontains'multiple_imported'
     $External=$Keys-ccontains'external_final'
+    $graph=$Keys -ccontains 'registered_graph'
+    if($graph){$Expected+='registered_graph'}
     if($Multiple){$Expected+='multiple_imported'}
     if($External){$Expected+='external_final'}
-    if($Multiple-and$External){throw 'The selected measurement mixed original route families.'}
+    if(($Multiple-and$External)-or($graph-and($Multiple-or$External))){throw 'The selected measurement mixed original route families.'}
     $rawLimit=if($External){65536}else{$limit}
     if([Text.Encoding]::UTF8.GetByteCount($Raw)-gt$rawLimit-or$Keys.Count-ne$Expected.Count-or@($Keys|Where-Object{$Expected-cnotcontains$_}).Count-ne0-or-not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Selected 'schema') 1 1 -Integer)){throw 'The selected measurement capture is incomplete.'}
     foreach($Key in @('source_sha256','config_sha256','generation_sha256')){
         if((Get-RouterVPNOrderedValue $Selected $Key)-isnot[string]-or[string](Get-RouterVPNOrderedValue $Selected $Key)-cne[string](Get-RouterVPNOrderedValue $Capture $Key)){throw 'The selected measurement changed its source identity.'}
     }
     $Execution=Get-RouterVPNOrderedValue $Selected 'selected_execution';$Nodes=Get-RouterVPNOrderedValue $Selected 'nodes'
-    if($Execution-cnotin@('local','server')-or$Nodes-isnot[array]-or$Nodes.Count-lt2-or($External-and$Nodes.Count-lt3)-or($null-eq$extended-and$Nodes.Count-gt8)-or($null-ne$extended-and((-not$Multiple-and-not$External)-or$Nodes.Count-ne$extended))){throw 'The selected measurement changed its original inventory.'}
+    if($Execution-cnotin@('local','server')-or$Nodes-isnot[array]-or$Nodes.Count-lt2-or($External-and$Nodes.Count-lt3)-or($null-eq$extended-and$Nodes.Count-gt8)-or($null-ne$extended-and((-not$Multiple-and-not$External-and-not$graph)-or$Nodes.Count-ne$extended))){throw 'The selected measurement changed its original inventory.'}
     # Cache only the structural verdict for this immutable JSON string and its
     # paired control. Each caller receives a fresh parse; mutable returned rows
     # can never become another call's retained validation authority. The source
@@ -451,14 +454,16 @@ function global:Get-RouterVPNOrderedSelected {
             if($Seal-isnot[string]-or$Seal-cnotmatch'\A[0-9a-f]{64}\z'){throw 'The selected external exit lost its source commitment.'}
         }
     }
-    if($Multiple){
-        $Original=Get-RouterVPNOrderedValue $Selected 'multiple_imported'
+    if($Multiple -or $graph){
+        $field=if($graph){'registered_graph'}else{'multiple_imported'}
+        $schema=if($graph){9}else{6}
+        $Original=Get-RouterVPNOrderedValue $Selected $field
         $OriginalKeys=@(Get-RouterVPNOrderedKeys $Original)
         $Public=Get-RouterVPNOrderedValue $Original 'public'
         $Source=Get-RouterVPNOrderedValue $Original 'original_source_sha256'
         if($OriginalKeys.Count-ne3-or@($OriginalKeys|Where-Object{$_-cnotin@('schema','original_source_sha256','public')}).Count-ne0-or
-           -not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Original 'schema') 6 6 -Integer)-or$Source-isnot[string]-or$Source-cnotmatch'^[0-9a-f]{64}$'-or
-           $Public-isnot[array]-or$Public.Count-lt1){throw 'The selected measurement lost its original imported sources.'}
+           -not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Original 'schema') $schema $schema -Integer)-or$Source-isnot[string]-or$Source-cnotmatch'^[0-9a-f]{64}$'-or
+           $Public-isnot[array]-or(-not$graph-and$Public.Count-lt1)){throw 'The selected measurement lost its original imported sources.'}
     }
     $PublicIndex=0
     $HasEarlierPublic=$false
@@ -468,19 +473,28 @@ function global:Get-RouterVPNOrderedSelected {
         $Node=$Nodes[$Position];$NodeKeys=@(Get-RouterVPNOrderedKeys $Node);$ExpectedNode=@('node_id','position','role','kind')
         $Role=if($Position-eq0){'entry'}elseif($Position-eq($Nodes.Count-1)){'exit'}else{'intermediate'}
         $ID=Get-RouterVPNOrderedValue $Node 'node_id';$Kind=Get-RouterVPNOrderedValue $Node 'kind'
-        $KindOK=if($External){$Kind-ceq$(if($Position-eq0){'private-node'}else{'public-path'})}else{$Kind-ceq'private-node'-or($Kind-ceq'public-path'-and$Nodes.Count-ge3-and$Position-gt0-and$Position-lt($Nodes.Count-1)-and($Multiple-or$Position-eq($Nodes.Count-2)))}
-        if($NodeKeys.Count-ne4-or@($NodeKeys|Where-Object{$ExpectedNode-cnotcontains$_}).Count-ne0-or-not(Test-RouterVPNOrderedText $ID)-or-not$IDs.Add($ID)-or-not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Node 'position') $Position $Position -Integer)-or(Get-RouterVPNOrderedValue $Node 'role')-cne$Role-or-not$KindOK-or($External-and$ID-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z')){throw 'The selected measurement changed an original hop.'}
-        if($null -ne $extended -and $Position -eq 1 -and $Kind -cne 'public-path'){throw 'The extended selected inventory changed the first imported position.'}
-        if(($Multiple-or$External)-and$Kind-ceq'public-path'){
+        $KindOK=if($graph){$Kind -ceq 'private-node' -or ($Position -gt 0 -and $Kind -ceq 'public-path')}elseif($External){$Kind-ceq$(if($Position-eq0){'private-node'}else{'public-path'})}else{$Kind-ceq'private-node'-or($Kind-ceq'public-path'-and$Nodes.Count-ge3-and$Position-gt0-and$Position-lt($Nodes.Count-1)-and($Multiple-or$Position-eq($Nodes.Count-2)))}
+        if($NodeKeys.Count-ne4-or@($NodeKeys|Where-Object{$ExpectedNode-cnotcontains$_}).Count-ne0-or-not(Test-RouterVPNOrderedText $ID)-or-not$IDs.Add($ID)-or-not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Node 'position') $Position $Position -Integer)-or(Get-RouterVPNOrderedValue $Node 'role')-cne$Role-or-not$KindOK-or(($External-or$graph)-and$ID-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z')){throw 'The selected measurement changed an original hop.'}
+        if(-not $graph -and $null -ne $extended -and $Position -eq 1 -and $Kind -cne 'public-path'){throw 'The extended selected inventory changed the first imported position.'}
+        if(($Multiple-or$External-or$graph)-and$Kind-ceq'public-path'){
             if($PublicIndex-ge$Public.Count){throw 'The selected measurement lost an imported source.'}
             $Row=$Public[$PublicIndex];$RowKeys=@(Get-RouterVPNOrderedKeys $Row)
             $Tag=Get-RouterVPNOrderedValue $Row 'tag';$Seal=Get-RouterVPNOrderedValue $Row 'source_sha256'
             if($RowKeys.Count-ne3-or@($RowKeys|Where-Object{$_-cnotin@('position','tag','source_sha256')}).Count-ne0-or
                -not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Row 'position') $Position $Position -Integer)-or
-               $Tag-isnot[string]-or$Tag-cnotmatch'\A[!-~]{1,128}\z'-or$Seal-isnot[string]-or$Seal-cnotmatch'\A[0-9a-f]{64}\z'-or($External-and-not$Tags.Add($Tag))){throw 'The selected measurement changed an imported source.'}
+               $Tag-isnot[string]-or$Tag-cnotmatch'\A[!-~]{1,128}\z'-or$Seal-isnot[string]-or$Seal-cnotmatch'\A[0-9a-f]{64}\z'-or(($External-or$graph)-and-not$Tags.Add($Tag))){throw 'The selected measurement changed an imported source.'}
+            if($graph){
+                $validTag=if($Execution -ceq 'server'){$Tag -ceq ('routervpn-chain-server-{0}-{1}' -f $Position,$Selected.source_sha256.Substring(0,16))}
+                    else{$Tag -cmatch ('\Aroutervpn-chain-{0}-{1}-node-[0-9a-f]{{12}}\z' -f $Position,$Seal.Substring(0,12))}
+                if(-not $validTag){throw 'The selected public tag changed its original owner.'}
+            }
             if($Position-lt($Nodes.Count-2)){$HasEarlierPublic=$true}
             $PublicIndex++
         }
+    }
+    if($graph){
+        $controlPosition=if($Nodes[-1].kind -ceq 'public-path'){0}else{$Nodes.Count-1}
+        if($PublicIndex -ne $Public.Count -or $Nodes[$controlPosition].node_id -cne $control){throw 'The registered selection lost its control or public inventory.'}
     }
     if($Multiple-and(-not$HasEarlierPublic-or$PublicIndex-ne$Public.Count)){throw 'The selected measurement changed its imported route family.'}
     if($External-and($PublicIndex-ne$Public.Count-or($Execution-ceq'server'-and(Get-RouterVPNOrderedValue $Public[-1] 'source_sha256')-cne(Get-RouterVPNOrderedValue $Original 'registered_final_source_sha256')))){throw 'The selected external exit changed its registered final authority.'}
@@ -523,25 +537,30 @@ function global:Assert-RouterVPNOrderedNode {
     $PublicMember=[string](Get-RouterVPNOrderedValue $Node 'kind')-ceq'public-path'
     $externalExit=Get-RouterVPNOrderedValue $Capture 'external_final_node_id'
     $Selected=Get-RouterVPNOrderedSelected $Capture
-    if($null-ne$Selected-and@(Get-RouterVPNOrderedKeys $Selected)-ccontains'external_final'){
+    $graph=$null-ne$Selected -and @(Get-RouterVPNOrderedKeys $Selected) -ccontains 'registered_graph'
+    if($graph -or ($null-ne$Selected-and@(Get-RouterVPNOrderedKeys $Selected)-ccontains'external_final')){
         Assert-RouterVPNOrderedCapture $Capture
         Assert-RouterVPNOrderedSelectedNode $Capture $Node $Count
         $id=Get-RouterVPNOrderedValue $Node 'node_id'
         $method=if($PublicMember){'routed-https-response-after-tls'}else{'routed-private-response-including-connection'}
-        if($Count-lt3-or$Count-gt96-or$Position-lt0-or$Position-ge$Count-or$id-isnot[string]-or$id-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or
+        if($Count-lt2-or(-not$graph-and$Count-lt3)-or$Count-gt96-or$Position-lt0-or$Position-ge$Count-or$id-isnot[string]-or$id-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or
            (Get-RouterVPNOrderedValue $Node 'role')-cne$Role-or-not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Node 'position') $Position $Position -Integer)-or
            (Get-RouterVPNOrderedValue $Node 'measurement')-cne$method){throw 'The selected external-final row changed its source position or timing method.'}
         return
     }
-    if($null -ne $externalExit){
+    $rolesRaw=Get-RouterVPNOrderedValue $Capture 'local_roles_json'
+    if($null -ne $rolesRaw -or $null -ne $externalExit){
         Assert-RouterVPNOrderedCapture $Capture
         $id=Get-RouterVPNOrderedValue $Node 'node_id'
-        $kind=if($Position -eq 0){'private-node'}else{'public-path'}
-        $method=if($Position -eq 0){'routed-private-response-including-connection'}else{'routed-https-response-after-tls'}
-        if($Count -lt 3 -or $Count -gt 96 -or (($Count -gt 8) -ne ($null -ne $Extended)) -or ($null -ne $Extended -and $Extended -ne $Count) -or
+        $mapped=$null -ne $rolesRaw
+        $roles=if($mapped){Get-RouterVPNOrderedLocalRoles $rolesRaw $Count}
+        $kind=if($mapped -and $Position -ge 0 -and $Position -lt $Count){$roles[$Position]}elseif($Position -eq 0){'private-node'}else{'public-path'}
+        $method=if($kind -ceq 'private-node'){'routed-private-response-including-connection'}else{'routed-https-response-after-tls'}
+        $controlPosition=if($externalExit){0}else{$Count-1}
+        if($Count -lt 2 -or (-not $mapped -and $Count -lt 3) -or $Count -gt 96 -or (-not $mapped -and (($Count -gt 8) -ne ($null -ne $Extended))) -or ($null -ne $Extended -and $Extended -ne $Count) -or
            $Position -lt 0 -or $Position -ge $Count -or $OriginalNodes -isnot [array] -or $OriginalNodes.Count -ne $Count -or
            -not [object]::ReferenceEquals($OriginalNodes[$Position],$Node) -or $id -isnot [string] -or $id -cnotmatch '\A[A-Za-z0-9_-]{1,64}\z' -or
-           ($Position -eq 0 -and $id -cne $Capture.profile_id) -or ($Position -eq $Count-1 -and $id -cne $externalExit) -or
+           ($Position -eq $controlPosition -and $id -cne $Capture.profile_id) -or ($externalExit -and $Position -eq $Count-1 -and $id -cne $externalExit) -or
            (Get-RouterVPNOrderedValue $Node 'kind') -cne $kind -or (Get-RouterVPNOrderedValue $Node 'role') -cne $Role -or
            -not(Test-RouterVPNOrderedNumber (Get-RouterVPNOrderedValue $Node 'position') $Position $Position -Integer) -or
            (Get-RouterVPNOrderedValue $Node 'measurement') -cne $method -or (Get-RouterVPNOrderedLabelKind $Node $Position $Count) -cne 'ordinary'){throw 'The external-final row changed its original endpoint, position or timing method.'}
@@ -551,13 +570,7 @@ function global:Assert-RouterVPNOrderedNode {
         $Position -ge 0 -and $Position -lt $Count -and [object]::ReferenceEquals($OriginalNodes[$Position],$Node) -and
         @($OriginalNodes | Where-Object {(Get-RouterVPNOrderedValue $_ 'kind') -cne 'private-node'}).Count -eq 0
     $packets=Get-RouterVPNOrderedValue $Capture 'paired_prefix_nodes'
-    $rolesRaw=Get-RouterVPNOrderedValue $Capture 'local_roles_json'
-    $originalKind=if($null -ne $rolesRaw){
-        $roles=Get-RouterVPNOrderedLocalRoles $rolesRaw $Count
-        $valid=$null -ne $roles -and $null -eq $packets -and $OriginalNodes -is [array] -and $OriginalNodes.Count -eq $Count -and $Position -ge 0 -and $Position -lt $Count -and [object]::ReferenceEquals($Node,$OriginalNodes[$Position])
-        for($i=0;$valid -and $i -lt $Count;$i++){$valid=(Get-RouterVPNOrderedValue $OriginalNodes[$i] 'kind') -ceq $roles[$i]}
-        $valid
-    }elseif($null -ne $packets){
+    $originalKind=if($null -ne $packets){
         $valid=$OriginalNodes -is [array] -and $OriginalNodes.Count -eq $Count -and $Position -ge 0 -and $Position -lt $Count -and [object]::ReferenceEquals($Node,$OriginalNodes[$Position])
         for($i=0;$valid -and $i -lt $Count;$i++){
             $expected=if($i -ge $packets -and $i -lt $Count-1){'public-path'}else{'private-node'}

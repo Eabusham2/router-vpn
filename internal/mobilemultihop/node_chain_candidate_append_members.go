@@ -52,6 +52,9 @@ func (s *NodeChainCandidateAppendSource) captureMembers() error {
 }
 
 func (s *NodeChainCandidateAppendSource) memberCapturesCurrent() error {
+	if s != nil && s.graph != nil {
+		return s.registeredMembersCurrent()
+	}
 	if s == nil || s.self != s || s.device == nil || s.device != s.originalDevice ||
 		!s.deviceCapture.matches(s.device) || s.record.Schema != 1 && s.record.Schema != 2 && s.record.Schema != 3 ||
 		len(s.nodes) < 1 || len(s.nodes) != len(s.originalNodes) || len(s.nodes) != len(s.nodeCaptures) || len(s.nodes) != len(s.imports) ||
@@ -211,6 +214,10 @@ func (scope *nodeChainAppendGraphScope) validate(members []nodeChainGraphMember,
 }
 
 func (s *NodeChainCandidateAppendSource) compileGraph(candidate *NodeProfile) (string, []NodeChainProof, []PhysicalEgress, error) {
+	if s.graph != nil && candidate == nil {
+		config, proofs, _, physical, e := compileRegisteredClosures(s.nodes, s.graph.imports, "")
+		return config, proofs, physical, e
+	}
 	return s.compileGraphCandidate(candidate, nil)
 }
 

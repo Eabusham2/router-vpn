@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Libbox)
+import Libbox
+#endif
 #if canImport(Darwin)
 import Darwin
 #else
@@ -7,11 +10,11 @@ import Glibc
 
 enum IOSOrderedLastBounds {
     static let ordinary = 16 * 1024
-    static let maximum = 64 * 1024
+    static let maximum = 512 * 1024
 
     static func record(registered: Bool, members: Int) -> Int {
         guard registered, (9...96).contains(members) else { return ordinary }
-        return min(maximum, max(ordinary, 1024 + 640 * members))
+        return min(64 * 1024, max(ordinary, 1024 + 640 * members))
     }
 
     static func envelope(_ recordLimit: Int) -> Int {
@@ -23,6 +26,9 @@ enum IOSOrderedLastBounds {
     static func stored(_ raw: String) -> Bool {
         let size = raw.utf8.count
         guard size > 0, size <= maximum else { return false }
+        #if canImport(Libbox)
+        return size <= Int(LibboxRouterNodeChainStoredLastLimit(raw))
+        #else
         if size <= ordinary { return true }
         guard let frame = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
               let descriptor = frame["descriptor"] as? [String: Any],
@@ -31,6 +37,7 @@ enum IOSOrderedLastBounds {
         let registered = schema == 8 && descriptor["external_final"] is [String: Any] ||
             schema == 6 && registeredPrivateSuffix(descriptor, suffix)
         return size <= record(registered: registered, members: suffix.count + 1)
+        #endif
     }
 
     private static func registeredPrivateSuffix(_ descriptor: [String: Any], _ suffix: [[String: Any]]) -> Bool {
@@ -811,6 +818,9 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
             (allowPairedStreams || identities.dropFirst(prefix).dropLast().allSatisfy { $0.isEmpty } ||
                 selectedPrivateStream && prefix == 1)
     }
+    static let pairedModes = ["wg","awg2-fast","awg2-strong","wg-pq","awg2-pq","shadowsocks","hysteria2","reality-vision",
+                              "reality-pq-vision","reality-xhttp","naive-h2","naive-h3","ss-v2ray","split","max",
+                              "max-tls-wg","max-tls-awg","max-quic-wg","max-quic-awg"]
     static let nativePrefixModes = ["wg", "awg2-fast", "awg2-strong"]
     static let nativeFinalModes = ["shadowsocks", "hysteria2"]
     static let xrayFinalModes = ["reality-vision", "reality-pq-vision", "reality-xhttp"]
@@ -980,24 +990,19 @@ struct IOSMultihopNodeSelection: Codable, Hashable {
 
     static func validate(_ nodes: [Self], execution: String?, entryID: String?, entryMode: String?,
                          exitID: String?, exitMode: String?, controlID: String? = nil) throws {
-        guard (2...maximumNodes).contains(nodes.count) || extendedOriginalModes(nodes.map(\.mode), execution: execution),
-              execution == "local" || ["server", "auto"].contains(execution ?? "") &&
-                (supportsServerExecution(nodes) || controlID.map { externalExitReferences(nodes, controlID: $0, execution: execution) } == true),
+        guard (2...physicalTraversalDepth).contains(nodes.count), ["local","server","auto"].contains(execution ?? ""),
               [entryID, entryMode, exitID, exitMode].allSatisfy({ $0 == nil || $0 == "" }) else {
-            throw issue("Keep the selected order and clear separate entry/exit selections. Longer Local routes end at a paired Shadowsocks node with every Start Layer Off. Use paired WireGuard for a packet-only prefix, or paired WireGuard or AWG2 followed by Shadowsocks 2022 streams. The first stream can use an imported hostname with its saved Custom TCP resolver. A longer Server or Compare route requires one WireGuard, AWG2 Fast, or AWG2 Strong entry followed by literal Shadowsocks 2022 imports and a paired Shadowsocks final. Server or Compare supports a paired Shadowsocks or Hysteria2 final after paired WireGuard/AWG2 nodes. Hysteria2 retains its own Off, AES or AES+XOR final Start Layer. Literal Shadowsocks 2022 imports can occupy individual interior positions before a paired Shadowsocks final. A single SOCKS5, HTTP/HTTPS CONNECT or separately paired OpenVPN node can appear immediately before that final. Each paired preceding node retains its own selected Start Layer.")
-        }
-        if nodes.first?.mode == "shadowsocks" && !pairedProxyEntryLocalModes(nodes.map(\.mode), execution: execution) && (execution != "local" || !usesLocalImportedEntry(nodes)) {
-            throw issue("A custom entry requires two original Shadowsocks 2022 nodes followed by a paired Shadowsocks 2022 final in Local execution.")
+            throw issue("The ordered path needs a complete sequence, an execution choice and its original control.")
         }
         var seen = Set<String>()
         for node in nodes {
             guard node.id.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil,
-                  node.mode.range(of: "\\A[a-z0-9-]{1,64}\\z", options: .regularExpression) != nil,
+                  pairedModes.contains(node.mode) || RouterVPNExternalExitBuilder.ordinaryProtocols.contains(node.mode),
                   seen.insert(node.id).inserted else {
                 throw issue("Each ordered position needs a distinct linked node and its exact transport.")
             }
         }
-        if let controlID, nodes.last?.id != controlID, !externalExitReferences(nodes, controlID: controlID, execution: execution) {
+        if let controlID, nodes.last?.id != controlID, nodes.first?.id != controlID {
             throw issue("The selected Router node must be the final node of this ordered chain.")
         }
     }

@@ -23,11 +23,7 @@ func RouterApplyDNSPolicy(config, profile string) (string, error) {
 // The app previews the same complete final that NewImportedEntry compiles
 // inside the tunnel. This constructor performs no network or device I/O.
 func RouterCompileImportedFinalProfile(mode, files, profile, start, bootstrap string) (string, error) {
-	node, err := mobilemultihop.NewNodeProfile(mode, files, profile, start, bootstrap)
-	if err != nil {
-		return "", err
-	}
-	return node.Config(), nil
+	return mobilemultihop.ImportedPairedFinalPreview(mode, files, profile, start, bootstrap)
 }
 
 func NewRouterImportedEntryMultihop(entryConfig, entryCapture, exitMode, exitFiles, exitProfile, exitStart, dnsBootstrap string) (*RouterMultihop, error) {

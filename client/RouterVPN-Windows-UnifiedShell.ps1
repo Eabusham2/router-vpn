@@ -940,10 +940,9 @@ function ShowUnifiedOrderedNodes {
         $refresh={
             $dialog.FindName('CompletePrefix').Visibility=if($dialog.Tag.Append){'Visible'}else{'Collapsed'}
             $canComplete=$dialog.Tag.Append-and$rows.Count-ge2-and(Test-RouterVPNOrderedAppendNodes @($rows.ToArray()) $store.profiles 96)
-            if($canComplete){$last=$rows[$rows.Count-1];$source=@($store.profiles|Where-Object{[string]$_.id-ceq$last.id});$packetFinal=(Test-RouterVPNOrderedHysteriaPacketFinalShape @($rows.ToArray()))-and(Test-RouterVPNOrderedHysteriaLocalPath @($rows.ToArray()) 'local' (Get-RouterVPNOrderedProfileIndex $store.profiles));$canComplete=($last.mode-cin@('shadowsocks','hysteria2')-or(Test-RouterVPNOrderedXrayMode $last.mode)-or$packetFinal)-and$source.Count-eq1-and(Test-RouterVPNOrderedPairedOff $source[0])}
             $dialog.FindName('CompletePrefix').IsEnabled=$canComplete
             $completeMode=if($rows.Count){[string]$rows[$rows.Count-1].mode}else{''}
-            $dialog.FindName('CompletePrefix').Content=if(Test-RouterVPNOrderedPrefixMode $completeMode){'Use last '+(Get-RouterVPNOrderedModeTitle $completeMode)+' node as final'}elseif(Test-RouterVPNOrderedXrayMode $completeMode){'Use last REALITY node as final'}elseif($completeMode-ceq'hysteria2'){'Use last Hysteria2 node as final'}else{'Use last Shadowsocks node as final'}
+            $dialog.FindName('CompletePrefix').Content='Use last '+(Get-RouterVPNOrderedModeTitle $completeMode)+' node as final'
             if($dialog.Tag.Append){
                 $dialog.FindName('Final').Text='Incomplete prefix — select a real final before using this path.'
                 $finalMode.Visibility='Collapsed';$appendMode.Visibility='Visible';$dialog.FindName('Apply').IsEnabled=$false
@@ -951,17 +950,18 @@ function ShowUnifiedOrderedNodes {
                 $dialog.FindName('MeasureNext').Content='Measure next node…'
                 $proxyEntry=$rows.Count-gt0-and$rows[0].mode-cin@('shadowsocks','hysteria2')
                 $previousNext=[string]$appendMode.SelectedValue
-                $nextItems=@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2'|ForEach-Object{[pscustomobject]@{id=$_;display=(Get-RouterVPNOrderedModeTitle $_)}})
-                if(Test-RouterVPNOrderedXrayPrefix @($rows.ToArray())){$nextItems+=@('reality-vision','reality-pq-vision','reality-xhttp'|ForEach-Object{[pscustomobject]@{id=$_;display=(Get-RouterVPNOrderedModeTitle $_)}})}
-                if(-not$proxyEntry){$nextItems+=@([pscustomobject]@{id='external-shadowsocks';display='Imported Shadowsocks'})}
-                foreach($mode in @('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')){
-                    $server='server-'+$mode;$compare='auto-'+$mode
-                    if((Test-RouterVPNOrderedAppendExecutionNodes @($rows.ToArray()) $store.profiles $mode)-or$previousNext-cin@($server,$compare)){
-                        $title=Get-RouterVPNOrderedModeTitle $mode
-                        $nextItems+=@([pscustomobject]@{id=$server;display=($title+' · Server')},[pscustomobject]@{id=$compare;display=($title+' · Compare')})
+                $nextItems=@(foreach($kind in @('','external-')){
+                    $modes=if($kind){Get-RouterVPNOrderedExternalModes}else{Get-RouterVPNOrderedPairedModes}
+                    foreach($mode in $modes){
+                        $name=Get-RouterVPNOrderedModeTitle $mode
+                        if($kind){$name='Imported '+$name}
+                        [pscustomobject]@{id=$kind+$mode;display=$name}
+                        if(Test-RouterVPNOrderedAppendExecutionNodes @($rows.ToArray()) $store.profiles $mode){
+                            [pscustomobject]@{id='server-'+$kind+$mode;display=$name+' · Server'}
+                            [pscustomobject]@{id='auto-'+$kind+$mode;display=$name+' · Compare'}
+                        }
                     }
-                }
-                if($rows.Count-gt0-and(Test-RouterVPNOrderedXrayMode $rows[$rows.Count-1].mode)){$nextItems=@()}
+                })
                 $appendMode.ItemsSource=$nextItems;$appendMode.SelectedIndex=[Array]::IndexOf(@($nextItems|ForEach-Object{$_.id}),$previousNext)
                 $dialog.FindName('MeasureNext').IsEnabled=$appendMode.SelectedIndex-ge0-and(Test-RouterVPNOrderedAppendNodes @($rows.ToArray()) $store.profiles 95)-and((Get-RouterVPNOrderedAppendChoiceExecution ([string]$appendMode.SelectedValue))-ceq'local'-or(Test-RouterVPNOrderedAppendExecutionNodes @($rows.ToArray()) $store.profiles (Get-RouterVPNOrderedAppendChoiceMode ([string]$appendMode.SelectedValue))))
                 $index=$list.SelectedIndex;$labels=@()
@@ -979,8 +979,7 @@ function ShowUnifiedOrderedNodes {
                 $dialog.FindName('ChangeMode').IsEnabled=$list.SelectedIndex-ge0
                 return
             }
-            $selectedMode=[string]$prefixMode.SelectedValue;$completeChoices=@('wg','awg2-fast','awg2-strong','shadowsocks','socks5','http-connect','https-connect','openvpn')
-            if([string](Control 'UnifiedExecution').SelectedItem.Tag -ceq 'local'){$completeChoices+=@('hysteria2')}
+            $selectedMode=[string]$prefixMode.SelectedValue;$completeChoices=@(@(Get-RouterVPNOrderedPairedModes)+@(Get-RouterVPNOrderedExternalModes)|Select-Object -Unique)
             $prefixMode.ItemsSource=@($completeChoices|ForEach-Object{[pscustomobject]@{id=$_;display=(Get-RouterVPNOrderedModeTitle $_)}})
             $prefixMode.SelectedIndex=[Math]::Max(0,[Array]::IndexOf($completeChoices,$selectedMode))
             $finalMode.Visibility='Visible';$appendMode.Visibility='Collapsed';$dialog.FindName('Apply').IsEnabled=$true
@@ -991,59 +990,22 @@ function ShowUnifiedOrderedNodes {
             $exitID=if($externalExit){$externalExit}else{$id}
             $finalSource=@($store.profiles|Where-Object{[string]$_.id-ceq$exitID})
             $dialog.FindName('Final').Text='Final exit: '+[string]$finalSource[0].name
-            $finalChoices=@(if($externalExit){'shadowsocks'}else{Get-RouterVPNOrderedFinalModes $finalSource[0] @($rows.ToArray()) ([string](Control 'UnifiedExecution').SelectedItem.Tag) (Get-RouterVPNOrderedProfileIndex $store.profiles)})
+            $finalChoices=@(if($externalExit){Get-RouterVPNRegisteredImport $finalSource[0]}else{Get-RouterVPNOrderedFinalModes $finalSource[0] @($rows.ToArray()) ([string](Control 'UnifiedExecution').SelectedItem.Tag) (Get-RouterVPNOrderedProfileIndex $store.profiles)})
             $finalMode.ItemsSource=@($finalChoices|ForEach-Object{[pscustomobject]@{id=$_;display=(Get-RouterVPNOrderedModeTitle $_)}});$finalMode.SelectedIndex=[Array]::IndexOf($finalChoices,$chosenFinal)
             $index=$list.SelectedIndex;$labels=@();for($i=0;$i-lt$rows.Count;$i++){$node=$rows[$i];$match=@($store.profiles|Where-Object{[string]$_.id-ceq$node.id});$name=if($match.Count-eq1){[string]$match[0].name}else{'Missing: '+$node.id};$labels+=[pscustomobject]@{id=$node.id;display=('{0}. {1} · {2}' -f ($i+1),$name,(Get-RouterVPNOrderedModeTitle $node.mode))}}
             $list.ItemsSource=$labels;$list.SelectedIndex=[Math]::Min($index,$rows.Count-1)
             $used=@($rows|ForEach-Object{[string]$_.id})
             $available.ItemsSource=@($store.profiles|Where-Object{[string]$_.id-cne$id-and([string](Get-RouterVPNOrderedValue $_ 'node_kind' '')-cin@('','router-vpn')-or(Test-RouterVPNOrderedImportedMiddle $_))-and$used-cnotcontains[string]$_.id});$available.SelectedIndex=0
             if($externalExit){
-                $available.ItemsSource=@($available.Items | Where-Object { $_.id -cne $externalExit -and (Test-RouterVPNOrderedLiteralOff $_) })
+                $available.ItemsSource=@($available.Items|Where-Object{$_.id -cne $externalExit})
                 $available.SelectedIndex=0
-            }elseif($rows.Count -ge 7){
-                $catalog=Get-RouterVPNOrderedProfileIndex $store.profiles
-                $choices=@()
-                $local=([string](Control 'UnifiedExecution').SelectedItem.Tag) -ceq 'local'
-                if($local -and $rows.Count -lt ((Get-RouterVPNOrderedPhysicalTraversalDepth)-1) -and $finalMode.SelectedValue -ceq 'shadowsocks' -and (Test-RouterVPNOrderedPairedOff $finalSource[0])){
-                    $streams=$false;$standard=$true;$complete=$true
-                    foreach($row in $rows){
-                        $source=$catalog[$row.id]
-                        if(-not $streams -and (Test-RouterVPNOrderedPrefixMode $row.mode) -and (Test-RouterVPNOrderedPairedOff $source)){
-                            if($row.mode -cne 'wg'){$standard=$false}
-                        }elseif($row.mode -ceq 'shadowsocks' -and $row -ne $rows[0] -and (Test-RouterVPNOrderedLiteralOff $source)){$streams=$true}
-                        else{$complete=$false;break}
-                    }
-                    if($complete){$choices=@($available.Items|Where-Object {
-                        (Test-RouterVPNOrderedLiteralOff $_) -or (-not $streams -and $standard -and (Test-RouterVPNOrderedPairedOff $_))
-                    })}
-                    $choices+=@($available.Items|Where-Object {
-                        if($complete -and (Test-RouterVPNOrderedLiteralOff $_)){return $false}
-                        Test-RouterVPNOrderedStreamEdit $rows $rows.Count $_.id $id $finalMode.SelectedValue 'local' $store.profiles $catalog
-                    })
-                }
-                if(-not $local -and $rows.Count -lt ((Get-RouterVPNOrderedPhysicalTraversalDepth)-1)){
-                    $choices=@($available.Items | Where-Object {
-                        Test-RouterVPNOrderedStreamEdit $rows $rows.Count $_.id $id $finalMode.SelectedValue ([string](Control 'UnifiedExecution').SelectedItem.Tag) $store.profiles $catalog
-                    })
-                }
-                if($local -and $rows.Count -lt ((Get-RouterVPNOrderedPhysicalTraversalDepth)-1)){
-                    $existing=@($choices|ForEach-Object{[string]$_.id})
-                    $choices+=@($available.Items|Where-Object{
-                        if([string]$_.id -cin $existing){return $false}
-                        foreach($mode in @('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')){
-                            if(Test-RouterVPNOrderedHysteriaEdit $rows $rows.Count $_.id $mode $id $finalMode.SelectedValue 'local' $store.profiles $catalog){return $true}
-                        }
-                        return $false
-                    })
-                }
-                $available.ItemsSource=$choices;$available.SelectedIndex=0
             }
             $dialog.FindName('Add').IsEnabled=$available.Items.Count -gt 0 -and $rows.Count -lt ((Get-RouterVPNOrderedPhysicalTraversalDepth)-1)
             $fixed=if($externalExit){1}else{0}
             $dialog.FindName('Up').IsEnabled=$list.SelectedIndex -gt $fixed
             $dialog.FindName('Down').IsEnabled=$list.SelectedIndex -ge $fixed -and $list.SelectedIndex -lt $rows.Count-1
             $dialog.FindName('Remove').IsEnabled=$list.SelectedIndex -ge $fixed
-            $dialog.FindName('ChangeMode').IsEnabled=$list.SelectedIndex -ge 0 -and (-not $externalExit -or $list.SelectedIndex -eq 0)
+            $dialog.FindName('ChangeMode').IsEnabled=$list.SelectedIndex -ge 0
         }
         $appendMode.Add_SelectionChanged({
             if($dialog.Tag.Append){$dialog.FindName('MeasureNext').IsEnabled=$appendMode.SelectedIndex-ge0-and(Test-RouterVPNOrderedAppendNodes @($rows.ToArray()) $store.profiles 95)-and((Get-RouterVPNOrderedAppendChoiceExecution ([string]$appendMode.SelectedValue))-ceq'local'-or(Test-RouterVPNOrderedAppendExecutionNodes @($rows.ToArray()) $store.profiles (Get-RouterVPNOrderedAppendChoiceMode ([string]$appendMode.SelectedValue))))}
@@ -1066,30 +1028,27 @@ function ShowUnifiedOrderedNodes {
         }catch{$status.Text=$_.Exception.Message}})
         $dialog.FindName('ExternalExit').Add_Click({try{
             $source=$available.SelectedItem
-            if([string](Control 'UnifiedExecution').SelectedItem.Tag -cnotin @('local','server','auto') -or -not(Test-RouterVPNOrderedExternalFinalProfile $source) -or
-               -not(Test-RouterVPNOrderedPairedLayer $selected[0] -AllowAuthenticated)){throw 'Choose a linked literal Shadowsocks exit with the original paired WireGuard or AmneziaWG entry.'}
-            foreach($row in $rows){if($row.id -cne $id -and -not(Test-RouterVPNOrderedLiteralOff (@($store.profiles|Where-Object {$_.id -ceq $row.id})[0]))){throw 'Keep only literal Shadowsocks imports after the paired entry.'}}
+            $mode=Get-RouterVPNRegisteredImport $source
+            if(-not $mode -or $source.id -ceq $id){throw 'Choose a separate registered external exit.'}
             if(-not $dialog.FindName('Final').Tag){
                 if($rows.Count -ge ((Get-RouterVPNOrderedPhysicalTraversalDepth)-1)){throw 'The path has reached its supported node limit.'}
                 $rows.Insert(0,[pscustomobject]@{id=$id;mode='wg'})
             }
-            $dialog.FindName('Final').Tag=$source.id;$finalMode.Tag='shadowsocks'; &$refresh
+            $dialog.FindName('Final').Tag=$source.id;$finalMode.Tag=$mode; &$refresh
         }catch{$status.Text=$_.Exception.Message}})
         $dialog.FindName('Add').Add_Click({try{if($dialog.FindName('Add').IsEnabled-and$null-ne$available.SelectedItem){$mode=$prefixMode.SelectedValue;
             if($dialog.Tag.Append){
-                if(Test-RouterVPNOrderedAppendImportedOff $available.SelectedItem){$mode='shadowsocks'}
+                $import=Get-RouterVPNRegisteredImport $available.SelectedItem
+                if($import){$mode=$import}
                 $proposed=@($rows.ToArray())+@([pscustomobject]@{id=[string]$available.SelectedValue;mode=[string]$mode})
                 if(-not(Test-RouterVPNOrderedAppendNodes $proposed $store.profiles 95)){throw 'Choose a supported transport for this complete original prefix.'}
                 [void]$rows.Add([pscustomobject]@{id=[string]$available.SelectedValue;mode=[string]$mode});&$refresh;$list.SelectedIndex=$rows.Count-1
                 if($dialog.FindName('MeasureNext').IsEnabled){$dialog.FindName('MeasureNext').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))}
                 return
             }
-if(Test-RouterVPNOrderedImportedMiddle $available.SelectedItem){if([string]$finalMode.SelectedValue-cne'shadowsocks'){throw 'Choose a Shadowsocks 2022 exit before adding an imported middle.'};$mode=Get-RouterVPNOrderedImportedMode $available.SelectedItem}else{
-                $hysteriaEdit=Test-RouterVPNOrderedHysteriaEdit $rows $rows.Count $available.SelectedValue $mode $id $finalMode.SelectedValue ([string](Control 'UnifiedExecution').SelectedItem.Tag) $store.profiles
-                $selectedStream=$mode -ceq 'shadowsocks' -and (Test-RouterVPNOrderedStreamEdit $rows $rows.Count $available.SelectedValue $id $finalMode.SelectedValue ([string](Control 'UnifiedExecution').SelectedItem.Tag) $store.profiles)
-                if(-not(Test-RouterVPNOrderedPrefixMode $mode) -and -not $selectedStream -and -not $hysteriaEdit){throw 'Choose an available transport for this paired node.'}
-                if($rows.Count -ge 7 -and -not $selectedStream -and -not $hysteriaEdit -and ($mode -cne 'wg' -or [string](Control 'UnifiedExecution').SelectedItem.Tag -cne 'local')){throw 'Choose an available transport for this extended path.'}
-            };[void]$rows.Add([pscustomobject]@{id=[string]$available.SelectedValue;mode=$mode});&$refresh;$list.SelectedIndex=$rows.Count-1
+            $import=Get-RouterVPNRegisteredImport $available.SelectedItem
+            if($import){$mode=$import}
+            if($mode -cnotin @(Get-RouterVPNOrderedAppendModes $available.SelectedItem $rows.Count)){throw 'Choose the linked transport for this node.'};[void]$rows.Add([pscustomobject]@{id=[string]$available.SelectedValue;mode=$mode});&$refresh;$list.SelectedIndex=$rows.Count-1
             if($dialog.FindName('MeasureNext').IsEnabled){$dialog.FindName('MeasureNext').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))}
             }}catch{$status.Text=$_.Exception.Message}})
         $dialog.FindName('ChangeMode').Add_Click({try{
@@ -1100,8 +1059,15 @@ if(Test-RouterVPNOrderedImportedMiddle $available.SelectedItem){if([string]$fina
                 if($source.Count-ne1-or-not(Test-RouterVPNOrderedAppendNodes $proposed $store.profiles 95)){throw 'Keep the exact supported prefix; a Shadowsocks or Hysteria2 entry requires every member paired and unlayered.'}
                 $rows[$at]=[pscustomobject]@{id=$rows[$at].id;mode=[string]$prefixMode.SelectedValue};&$refresh;$list.SelectedIndex=$at;return
             }
-if($dialog.FindName('Final').Tag -and ($list.SelectedIndex -ne 0 -or -not (Test-RouterVPNOrderedPrefixMode $prefixMode.SelectedValue))){return};if($list.SelectedIndex-ge0-and$list.SelectedIndex-lt$rows.Count){$mode=$prefixMode.SelectedValue;$position=$list.SelectedIndex;$source=@($store.profiles|Where-Object{[string]$_.id-ceq$rows[$position].id});if($source.Count-ne1){throw 'The source changed.'};$hysteriaEdit=Test-RouterVPNOrderedHysteriaEdit $rows $position $rows[$position].id $mode $id $finalMode.SelectedValue ([string](Control 'UnifiedExecution').SelectedItem.Tag) $store.profiles;if(Test-RouterVPNOrderedImportedMiddle $source[0]){if($mode-cne(Get-RouterVPNOrderedImportedMode $source[0])){throw 'The imported hop retains its saved transport.'}}elseif(-not(Test-RouterVPNOrderedPrefixMode $mode) -and -not $hysteriaEdit -and -not ($mode -ceq 'shadowsocks' -and
-                (Test-RouterVPNOrderedStreamEdit $rows $position $rows[$position].id $id $finalMode.SelectedValue ([string](Control 'UnifiedExecution').SelectedItem.Tag) $store.profiles))){throw 'Choose an available transport for this paired node.'};if($rows.Count -ge 8 -and -not $hysteriaEdit -and -not(Test-RouterVPNOrderedImportedMiddle $source[0]) -and $mode -cne 'wg' -and -not @($rows|Where-Object {$_.mode -ceq 'shadowsocks'}).Count){throw 'Choose WireGuard for this extended all-paired path.'};$rows[$position]=[pscustomobject]@{id=$rows[$position].id;mode=$mode};&$refresh;$list.SelectedIndex=$position}}catch{$status.Text=$_.Exception.Message}})
+            $at=$list.SelectedIndex
+            if($at -lt 0 -or $at -ge $rows.Count){return}
+            $source=@($store.profiles|Where-Object{$_.id -ceq $rows[$at].id})
+            $mode=[string]$prefixMode.SelectedValue
+            if($source.Count -ne 1 -or $mode -cnotin @(Get-RouterVPNOrderedAppendModes $source[0] $at)){throw 'Choose the linked transport for this node.'}
+            $rows[$at]=[pscustomobject]@{id=$rows[$at].id;mode=$mode}
+            &$refresh
+            $list.SelectedIndex=$at
+        }catch{$status.Text=$_.Exception.Message}})
         $dialog.FindName('Remove').Add_Click({if($list.SelectedIndex-ge0 -and (-not $dialog.FindName('Final').Tag -or $list.SelectedIndex -gt 0)){
             if($dialog.Tag.Append){$remaining=@(for($i=0;$i-lt$rows.Count;$i++){if($i-ne$list.SelectedIndex){$rows[$i]}});if($remaining.Count-gt0-and-not(Test-RouterVPNOrderedAppendNodes $remaining $store.profiles)){return}}
             $rows.RemoveAt($list.SelectedIndex);&$refresh}})
@@ -1115,7 +1081,7 @@ if($dialog.FindName('Final').Tag -and ($list.SelectedIndex -ne 0 -or -not (Test-
             $dialog.FindName('Up').IsEnabled=$movable -and $list.SelectedIndex -gt $(if($external){1}else{0})
             $dialog.FindName('Down').IsEnabled=$movable -and $list.SelectedIndex -lt $rows.Count-1
             $dialog.FindName('Remove').IsEnabled=$movable
-            $dialog.FindName('ChangeMode').IsEnabled=$list.SelectedIndex -ge 0 -and (-not $external -or $list.SelectedIndex -eq 0)
+            $dialog.FindName('ChangeMode').IsEnabled=$list.SelectedIndex -ge 0
         })
         $dialog.FindName('Cancel').Add_Click({$dialog.Close()})
         $captureEditor={
@@ -1125,7 +1091,7 @@ if($dialog.FindName('Final').Tag -and ($list.SelectedIndex -ne 0 -or -not (Test-
                 foreach($key in $ids){$origin=@($store.profiles|Where-Object{[string]$_.id-ceq$key});if($origin.Count-ne1){throw 'The original prefix or device catalog changed.'};$tokens.Add($key,$origin[0].profile_token)}
                 $choice=[string]$appendMode.SelectedValue;$nextMode=Get-RouterVPNOrderedAppendChoiceMode $choice;$requested=Get-RouterVPNOrderedAppendChoiceExecution $choice
                 $capture=[ordered]@{purpose='draft-prefix-append';control_id=$id;nodes=$nodes;profile_tokens=$tokens;execution='local';draft_revision=[string]$dialog.Tag.Revision;next_mode=$nextMode}
-                if($choice-ceq'external-shadowsocks'){$capture['next_kind']='external'}
+                if($choice -cmatch '^(server-|auto-)?external-'){$capture['next_kind']='external'}
                 if($requested-cin@('server','auto')){$capture['purpose']='draft-prefix-append-execution';$capture['requested_execution']=$requested}
                 return [pscustomobject]$capture
             }

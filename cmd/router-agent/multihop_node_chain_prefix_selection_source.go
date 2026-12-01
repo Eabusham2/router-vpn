@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync/atomic"
+	"time"
 
 	"router-vpn/internal/mobilemultihop"
 	"router-vpn/internal/multihoprelay"
@@ -31,13 +32,15 @@ type relayPrefixCatalogOwner struct {
 }
 
 type relaySelectedPrefixSource struct {
-	self       *relaySelectedPrefixSource
-	catalog    *relayPrefixCatalogOwner
-	request    multihoprelay.NodeChainPrefixSelectionRequest
-	descriptor multihoprelay.NodeChainPrefixDescriptor
-	policy     *mobilemultihop.NodeChainServerPrefixPolicy
-	gate       chan struct{}
-	closed     atomic.Bool
+	self               *relaySelectedPrefixSource
+	catalog            *relayPrefixCatalogOwner
+	request            multihoprelay.NodeChainPrefixSelectionRequest
+	descriptor         multihoprelay.NodeChainPrefixDescriptor
+	policy             *mobilemultihop.NodeChainServerPrefixPolicy
+	complete           *mobilemultihop.NodeChainServerPolicy
+	completeDescriptor multihoprelay.NodeChainDescriptor
+	gate               chan struct{}
+	closed             atomic.Bool
 }
 
 func (r *relayNodeChainExecRunner) capturePrefixCatalog(reference multihoprelay.NodeChainPrefixCatalogReference, node string) (*relayPrefixCatalogOwner, error) {
@@ -162,6 +165,15 @@ func (c *relayPrefixCatalogOwner) SelectContext(ctx context.Context, q multihopr
 	source := &relaySelectedPrefixSource{catalog: c, request: q.Clone(),
 		descriptor: descriptor.Clone(), policy: policy, gate: make(chan struct{}, 1)}
 	source.self = source
+	if q.Schema == 3 && len(q.Candidates) == 1 {
+		var completeErr error
+		source.complete, completeErr = policy.RegisteredCompletePolicy()
+		if completeErr != nil || source.complete == nil {
+			err = errors.Join(err, completeErr, multihoprelay.ErrOwnership)
+		} else {
+			source.completeDescriptor = source.complete.Descriptor()
+		}
+	}
 	if descriptorErr != nil || !q.MatchesSelectedDescriptor(descriptor) {
 		err = errors.Join(err, descriptorErr, multihoprelay.ErrOwnership)
 	}
@@ -209,6 +221,13 @@ func (s *relaySelectedPrefixSource) GenerationSHA256() string {
 	}
 	return s.request.CatalogGenerationSHA256
 }
+
+func (s *relaySelectedPrefixSource) CompleteDescriptor() (multihoprelay.NodeChainDescriptor, error) {
+	if s == nil || s.self != s || s.closed.Load() || s.request.Schema != 3 || len(s.request.Candidates) != 1 || s.completeDescriptor.Schema != 9 || s.completeDescriptor.Validate() != nil {
+		return multihoprelay.NodeChainDescriptor{}, multihoprelay.ErrOwnership
+	}
+	return s.completeDescriptor.Clone(), nil
+}
 func (s *relaySelectedPrefixSource) acquire(ctx context.Context) error {
 	if ctx == nil || s == nil || s.self != s || s.closed.Load() {
 		return multihoprelay.ErrOwnership
@@ -235,6 +254,17 @@ func (s *relaySelectedPrefixSource) currentLocked(ctx context.Context) error {
 		!s.request.MatchesSelectedDescriptor(actual) {
 		return multihoprelay.ErrOwnership
 	}
+	if s.request.Schema == 3 && len(s.request.Candidates) == 1 {
+		complete, err := s.policy.RegisteredCompletePolicy()
+		if err != nil || complete != s.complete {
+			return multihoprelay.ErrOwnership
+		}
+		got, err := complete.Descriptor().Digest()
+		want, other := s.completeDescriptor.Digest()
+		if err != nil || other != nil || got != want {
+			return multihoprelay.ErrOwnership
+		}
+	}
 	if err := s.catalog.CurrentContext(ctx); err != nil {
 		return err
 	}
@@ -259,6 +289,7 @@ func (s *relaySelectedPrefixSource) CloseContext(ctx context.Context) error {
 	case s.gate <- struct{}{}:
 		defer func() { <-s.gate }()
 		s.policy = nil
+		s.complete = nil
 		return ctx.Err()
 	case <-ctx.Done():
 		return ctx.Err()
@@ -285,4 +316,30 @@ func (r *relayNodeChainExecRunner) StartSelectedPrefix(ctx context.Context, capt
 	}
 	current := func(currentContext context.Context) bool { return source.CurrentContext(currentContext) == nil }
 	return r.startPrefixWithSource(ctx, capture, policy, current)
+}
+
+func (r *relayNodeChainExecRunner) StartSelectedGraph(ctx context.Context, capture multihoprelay.NodeChainCapture, selected multihoprelay.NodeChainGraphSelectionSource) (multihoprelay.NodeChainProcess, error) {
+	source, ok := selected.(*relaySelectedPrefixSource)
+	if r == nil || ctx == nil || ctx.Err() != nil || capture.Validate() != nil || !ok || source == nil || source.self != source ||
+		source.catalog == nil || source.catalog.runner != r || source.catalog != r.prefixCatalog ||
+		source.request.Peer != capture.Request.Peer || source.request.EntryNodeID != capture.Request.EntryNodeID {
+		return nil, multihoprelay.ErrOwnership
+	}
+	if err := source.acquire(ctx); err != nil {
+		return nil, err
+	}
+	err := source.currentLocked(ctx)
+	policy := source.complete
+	want, wantErr := source.completeDescriptor.Digest()
+	got, gotErr := capture.Source.Digest()
+	<-source.gate
+	if err != nil || policy == nil || wantErr != nil || gotErr != nil || got != want {
+		return nil, multihoprelay.ErrOwnership
+	}
+	current := func() bool {
+		check, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		return source.CurrentContext(check) == nil
+	}
+	return r.startChainWithSource(ctx, capture, policy, current)
 }

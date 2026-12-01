@@ -182,9 +182,9 @@ func compileDesktopExternalCapturedExecution(ctx context.Context, profile, entry
 			p.MultihopEntryMode = mode
 			ownedFiles, ownedStart := files, start
 			if e.Endpoint != entry.Endpoint {
-				ownedFiles, err = freezeDesktopNodeAssets(files, entry.Endpoint, e.Endpoint)
+				ownedFiles, err = mobilemultihop.FreezeNodeTransportAssets(files, entry.Endpoint, e.Endpoint)
 				if err == nil {
-					ownedStart, err = freezeDesktopNodeAssets(start, entry.Endpoint, e.Endpoint)
+					ownedStart, err = mobilemultihop.FreezeNodeTransportAssets(start, entry.Endpoint, e.Endpoint)
 				}
 				if err != nil {
 					return nil, err

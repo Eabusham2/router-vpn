@@ -124,3 +124,25 @@ func (m *RouterNodeChain) ValidateExternalFinalLatencyCapture(raw string) error 
 	}
 	return m.chain.ValidateExternalFinalLatencyCapture(raw)
 }
+
+func RouterNodeChainRegisteredExternalMemberInput(config, capture string) (string, error) {
+	return mobilemultihop.NodeChainRegisteredExternalMemberInput(config, capture)
+}
+func RouterNodeChainEnrolledMemberInput(mode, files, profile, start, bootstrap string) (string, error) {
+	return mobilemultihop.CaptureEnrolledPeerInput(mode, files, profile, start, bootstrap)
+}
+func RouterNodeChainStoredLastLimit(raw string) int32 {
+	return int32(mobilemultihop.StoredNodeChainLastLimit(raw))
+}
+func (m *RouterNodeChain) RegisteredGraphNodeCount() int32 {
+	if m == nil || m.self != m {
+		return 0
+	}
+	return int32(m.chain.RegisteredGraphNodeCount())
+}
+func (m *RouterNodeChain) OriginalPairedGraphNodeCount() int32 {
+	if m == nil || m.self != m {
+		return 0
+	}
+	return int32(m.chain.OriginalPairedGraphNodeCount())
+}

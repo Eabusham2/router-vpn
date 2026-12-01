@@ -152,7 +152,7 @@ func (r *relayNodeChainExecRunner) captureSource(source multihoprelay.NodeChainD
 		if err != nil || sha256.Sum256(raw) != fingerprint {
 			return false
 		}
-		if source.Schema == 8 {
+		if source.Schema == 8 || source.Schema == 9 {
 			// The public suffix compiler already verified these exact private
 			// bytes. Its immutable descriptor must still be the captured lease.
 			got, err := policy.Descriptor().Digest()
@@ -171,6 +171,19 @@ func (r *relayNodeChainExecRunner) StartChain(ctx context.Context, capture multi
 	}
 	policy, sourceCurrent, err := r.captureSource(capture.Source, capture.Request.EntryNodeID)
 	if err != nil {
+		return nil, bad
+	}
+	return r.startChainWithSource(ctx, capture, policy, sourceCurrent)
+}
+
+func (r *relayNodeChainExecRunner) startChainWithSource(ctx context.Context, capture multihoprelay.NodeChainCapture, policy *mobilemultihop.NodeChainServerPolicy, sourceCurrent func() bool) (multihoprelay.NodeChainProcess, error) {
+	bad := errors.New("owned ordered relay could not start")
+	if r == nil || ctx == nil || ctx.Err() != nil || capture.Validate() != nil || policy == nil || sourceCurrent == nil || !sourceCurrent() {
+		return nil, bad
+	}
+	want, err := capture.Source.Digest()
+	got, other := policy.Descriptor().Digest()
+	if err != nil || other != nil || got != want {
 		return nil, bad
 	}
 	image, info, digest, err := captureRelayNodeChainImage(r.core)

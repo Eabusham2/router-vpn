@@ -3,6 +3,7 @@ package mobilemultihop
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 func compileNodeChain(nodes []*NodeProfile) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
@@ -86,23 +87,19 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	fail := func(err error) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 		return "", nil, NodeChainDNSCapture{}, nil, err
 	}
-	for i, node := range nodes {
-		if node.profile["dns_parallel"] == true && i != len(nodes)-1 {
-			return fail(errors.New("configure parallel DNS on the final node that owns application DNS"))
-		}
-	}
+	registered, _ := completeScope.(*registeredGraphScope)
 	// A literal imported intermediate has no application resolver. A closed
 	// test may keep the original entry resolver attached to its own outbound.
 	// Only the separately owned closed-ingress constructor can request this.
 	resolverPosition := len(nodes) - 1
 	if completeScope != nil {
-		if connect != nil || server != nil || closed != nil || home != nil || appendScope != nil || completeScope.validate(nodes, closures, expected) != nil {
+		if connect != nil || server != nil || closed != nil || home != nil && registered == nil || appendScope != nil || completeScope.validate(nodes, closures, expected) != nil {
 			return fail(bad)
 		}
 		// A complete source keeps its actual final application resolver.
 	}
 	if appendScope != nil {
-		if connect != nil || server != nil || closed != nil || home != nil || appendScope.validate(nodes, closures, expected) != nil {
+		if connect != nil || server != nil || closed != nil || home != nil && registered == nil || appendScope.validate(nodes, closures, expected) != nil {
 			return fail(bad)
 		}
 		// The literal stream stop owns no application resolver. Its separate
@@ -133,7 +130,7 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	graph := map[string]any{"log": last.graph["log"], "inbounds": []any{tun},
 		"outbounds": []any{}, "endpoints": []any{}, "route": route, "dns": dns}
 	if home != nil {
-		if connect != nil || server != nil || closed != nil || len(nodes) < 2 || !nodes[len(nodes)-1].imported {
+		if connect != nil || server != nil || closed != nil || len(nodes) < 2 && registered == nil || !nodes[len(nodes)-1].imported {
 			return fail(bad)
 		}
 		graph["outbounds"] = []any{home.outbound()}
@@ -150,13 +147,25 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 			dnsNames[tag] = nodeChainNamespace(position, node.source, "dns", tag)
 		}
 		finalTag := names[closure.finalTag]
-		outer := closure.final
-		for depth := 0; outer["detour"] != nil; depth++ {
-			owner := predecessorText(outer, "detour")
-			if depth > 1 || owner != NativeStartLayerTag || closure.nodes[owner] == nil {
-				return fail(bad)
+		var roots []map[string]any
+		if registered != nil {
+			for _, r := range registered.roots[position] {
+				root := closure.nodes[r.Tag]
+				if root == nil || root["type"] != r.Type || root["detour"] != nil {
+					return fail(bad)
+				}
+				roots = append(roots, root)
 			}
-			outer = closure.nodes[owner]
+		} else {
+			outer := closure.final
+			for depth := 0; outer["detour"] != nil; depth++ {
+				owner := predecessorText(outer, "detour")
+				if depth > 1 || owner != NativeStartLayerTag || closure.nodes[owner] == nil {
+					return fail(bad)
+				}
+				outer = closure.nodes[owner]
+			}
+			roots = []map[string]any{outer}
 		}
 		for _, family := range []string{"endpoints", "outbounds"} {
 			rows, _ := closure.graph[family].([]any)
@@ -181,7 +190,41 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 		if position != 0 {
 			// The captured layer, when present, remains between this node's
 			// inner protocol and the entire preceding selected-node prefix.
-			outer["detour"] = proofs[position-1].Tag
+			for j, root := range roots {
+				lower := proofs[position-1].Tag
+				root["detour"] = lower
+				if registered != nil && registered.enrolled[position] != nil && registered.enrolled[position].enrolledPeer != nil {
+					prior := closures[position-1].graph["dns"].(map[string]any)
+					resolver := nodeChainNamespace(position-1, nodes[position-1].source, "dns", predecessorText(prior, "final"))
+					if !resolverOwnedBy(servers, resolver, lower) {
+						return fail(bad)
+					}
+					profiles := make([]map[string]any, len(nodes))
+					for k, m := range nodes {
+						profiles[k] = m.profile
+					}
+					excluded := enrolledExcluded(profiles, registered.roots)
+					if err := bindEnrolledPeer(registered.enrolled[position], root, registered.roots[position][j], resolver, lower, excluded, dns["strategy"] == "ipv4_only"); err != nil {
+						return fail(err)
+					}
+				}
+			}
+		}
+		if registered != nil {
+			rows, _ := closure.graph["services"].([]any)
+			for _, raw := range rows {
+				service, _ := raw.(map[string]any)
+				service["tag"] = nodeChainNamespace(position, node.source, "service", predecessorText(service, "tag"))
+				for _, field := range []string{"proof_tag", "packet_tag"} {
+					tag := names[predecessorText(service, field)]
+					if tag == "" {
+						return fail(bad)
+					}
+					service[field] = tag
+				}
+				services, _ := graph["services"].([]any)
+				graph["services"] = append(services, service)
+			}
 		}
 		originalDNS := closure.graph["dns"].(map[string]any)
 		for _, raw := range originalDNS["servers"].([]any) {
@@ -259,12 +302,32 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	}
 	traversal.serverHome = home
 	for _, proof := range proofs {
-		physical, err = traversal.physical([]string{"tcp", "udp"}, nil, proof.Tag, false)
-		if err != nil || !aggregate && !aggregateProxy && !nodeChainSamePhysical(physical, expected) {
+		networks := []string{"tcp", "udp"}
+		if registered != nil && (proof.Mode == "http-connect" || proof.Mode == "https-connect") {
+			networks = []string{"tcp"}
+		}
+		physical, err = traversal.physical(networks, nil, proof.Tag, false)
+		if err != nil || registered == nil && !aggregate && !aggregateProxy && !nodeChainSamePhysical(physical, expected) {
 			return fail(errors.New("ordered chain introduced physical egress outside its original first node"))
 		}
-		if aggregate || aggregateProxy {
+		if registered != nil || aggregate || aggregateProxy {
 			projections = append(projections, append([]PhysicalEgress(nil), physical...))
+		}
+	}
+	if registered != nil {
+		physical = nil
+		for _, projection := range projections {
+			for _, root := range projection {
+				if !slices.Contains(expected, root) {
+					return fail(bad)
+				}
+				if !slices.Contains(physical, root) {
+					physical = append(physical, root)
+				}
+			}
+		}
+		if !nodeChainSamePhysical(physical, expected) {
+			return fail(bad)
 		}
 	}
 	if aggregate {
