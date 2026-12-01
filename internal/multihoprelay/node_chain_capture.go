@@ -19,7 +19,7 @@ const NodeChainMaximumMembers = 7
 const NodeChainExtendedMaximumMembers = hopmeasure.PhysicalTraversalDepth - 1
 
 func validMemberCount(schema, count int) bool {
-	return count >= 1 && (count <= NodeChainMaximumMembers || (schema == 6 || schema == 8) && count <= NodeChainExtendedMaximumMembers)
+	return count >= 1 && (count <= NodeChainMaximumMembers || (schema == 6 || schema == 8 || schema == 9) && count <= NodeChainExtendedMaximumMembers)
 }
 
 var nodeChainCaptureError = errors.New("invalid captured ordered server path")
@@ -68,6 +68,7 @@ type NodeChainDescriptor struct {
 	DNSPolicySHA256 string                         `json:"dns_policy_sha256"`
 	Members         []NodeChainMember              `json:"members"`
 	ExternalFinal   *NodeChainExternalFinalBinding `json:"external_final,omitempty"`
+	Graph           *NodeChainRegisteredGraph      `json:"graph,omitempty"`
 }
 
 type NodeChainUser struct {
@@ -171,6 +172,12 @@ func (s NodeChainDescriptor) PrivateStreamAt(position int) bool {
 }
 
 func (s NodeChainDescriptor) Validate() error {
+	if s.Schema == 9 {
+		return s.validateRegisteredGraph()
+	}
+	if s.Graph != nil {
+		return nodeChainCaptureError
+	}
 	if s.Schema == 8 {
 		return s.validateExternalFinal()
 	}
@@ -308,6 +315,12 @@ func (s NodeChainDescriptor) SameExternalFinalEntry(other NodeChainDescriptor) b
 }
 
 func (s NodeChainDescriptor) Clone() NodeChainDescriptor {
+	if s.Graph != nil {
+		g := *s.Graph
+		g.EntryPeerAddresses = slices.Clone(g.EntryPeerAddresses)
+		g.Pairs = slices.Clone(g.Pairs)
+		s.Graph = &g
+	}
 	if s.ExternalFinal != nil {
 		binding := *s.ExternalFinal
 		binding.EntryPeerAddresses = slices.Clone(binding.EntryPeerAddresses)
@@ -334,15 +347,17 @@ func (s NodeChainDescriptor) Digest() (string, error) {
 		domain = "routervpn-server-node-chain-descriptor-v6"
 	} else if s.Schema == 8 {
 		domain = "routervpn-server-node-chain-descriptor-v8"
+	} else if s.Schema == 9 {
+		domain = "routervpn-server-node-chain-descriptor-v9"
 	}
 	return nodeChainDigest(domain, s)
 }
 
 func (q NodeChainRequest) validateShape() error {
-	if (q.Schema != 1 && q.Schema != 2 && q.Schema != 3 && q.Schema != 4 && q.Schema != 5 && q.Schema != 6 && q.Schema != 8) || !nonce.MatchString(q.SessionID) || !proofID.MatchString(q.EntryNodeID) || !proofID.MatchString(q.SourceSHA256) ||
+	if (q.Schema != 1 && q.Schema != 2 && q.Schema != 3 && q.Schema != 4 && q.Schema != 5 && q.Schema != 6 && q.Schema != 8 && q.Schema != 9) || !nonce.MatchString(q.SessionID) || !proofID.MatchString(q.EntryNodeID) || !proofID.MatchString(q.SourceSHA256) ||
 		!proofID.MatchString(q.DescriptorSHA256) || !proofID.MatchString(q.DNSPolicySHA256) || !proofID.MatchString(q.Epoch) ||
 		!nodeChainPrivateAddress(q.Peer) || q.AcquireExpiresAt <= 0 || q.Port < 1024 || q.Port > 65535 ||
-		!validMemberCount(q.Schema, len(q.Users)) || len(q.Users) > NodeChainMaximumMembers && len(q.LocalPacketPublicKeys) != 1 {
+		!validMemberCount(q.Schema, len(q.Users)) || q.Schema != 9 && len(q.Users) > NodeChainMaximumMembers && len(q.LocalPacketPublicKeys) != 1 {
 		return nodeChainCaptureError
 	}
 	if q.HasRegisteredFronts() {
@@ -354,6 +369,15 @@ func (q NodeChainRequest) validateShape() error {
 	if q.Schema == 1 {
 		if len(q.LocalPacketPublicKeys) != len(q.Users) || len(q.LocalPacketPositions) != 0 {
 			return nodeChainCaptureError
+		}
+	} else if q.Schema == 9 {
+		if q.LocalPacketPublicKeys == nil || len(q.LocalPacketPublicKeys) != len(q.LocalPacketPositions) || len(q.LocalPacketPositions) > len(q.Users)+1 {
+			return nodeChainCaptureError
+		}
+		for i, position := range q.LocalPacketPositions {
+			if position < 0 || position > len(q.Users) || i > 0 && position <= q.LocalPacketPositions[i-1] {
+				return nodeChainCaptureError
+			}
 		}
 	} else if q.Schema == 8 {
 		if len(q.Users) < 2 || len(q.LocalPacketPublicKeys) != 1 || len(q.LocalPacketPositions) != 1 || q.LocalPacketPositions[0] != 0 {
@@ -416,6 +440,9 @@ func (q NodeChainRequest) validateAgainstDescriptor(source NodeChainDescriptor, 
 		q.DescriptorSHA256 != digest || q.DNSPolicySHA256 != source.DNSPolicySHA256 || len(q.Users) != len(source.Members) {
 		return nodeChainCaptureError
 	}
+	if source.Schema == 9 && q.validateRegisteredGraph(source) != nil {
+		return nodeChainCaptureError
+	}
 	if source.Schema == 8 && (q.LocalPacketPublicKeys[0] != source.ExternalFinal.EntryClientPublicKey || !slices.Contains(source.ExternalFinal.EntryPeerAddresses, q.Peer)) {
 		return nodeChainCaptureError
 	}
@@ -449,8 +476,8 @@ func (q NodeChainRequest) validateAgainstDescriptor(source NodeChainDescriptor, 
 }
 
 func (q NodeChainRequest) Clone() NodeChainRequest {
-	q.LocalPacketPublicKeys = append([]string(nil), q.LocalPacketPublicKeys...)
-	q.LocalPacketPositions = append([]int(nil), q.LocalPacketPositions...)
+	q.LocalPacketPublicKeys = slices.Clone(q.LocalPacketPublicKeys)
+	q.LocalPacketPositions = slices.Clone(q.LocalPacketPositions)
 	q.Users = append([]NodeChainUser(nil), q.Users...)
 	return q
 }
@@ -474,6 +501,8 @@ func (q NodeChainRequest) Digest() (string, error) {
 		domain = "routervpn-server-node-chain-request-v6"
 	} else if q.Schema == 8 {
 		domain = "routervpn-server-node-chain-request-v8"
+	} else if q.Schema == 9 {
+		domain = "routervpn-server-node-chain-request-v9"
 	}
 	return nodeChainDigest(domain, q)
 }

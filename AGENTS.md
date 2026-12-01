@@ -50,3 +50,5 @@ Maintain exactly two workflows: `.github/workflows/ci.yml` for routine checks an
 ## Source consolidation
 
 RouterVPN alone follows the owner’s strict main-only branch policy. Use Git history as the reference for original behavior, not a reason to retain multiple active copies of an implementation. Preserve useful original behavior and the latest requested features in one canonical source; remove proven unused copies and test-only scaffolding. Preserve platform-specific behavior, fail-closed boundaries and explicitly requested features. Do not treat filename version suffixes as evidence that a separate feature module is obsolete. Avoid broad rewrites solely to reduce the number of files.
+
+For the current restoration, commit the reconstructed work before continuing with remaining requirements. Then finish the requirements, read the complete final diff, and commit again. Start a regular release only after the work is complete; do not start an early release or prerelease. Keep changes compact and reuse the existing focused tests.

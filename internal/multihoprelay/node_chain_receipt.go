@@ -101,7 +101,7 @@ func ValidateNodeChainReceipt(receipt NodeChainReceipt, capture NodeChainCapture
 	// comes from the authenticated worker. Pending and private-final receipts
 	// have no external-exit observation.
 	expectedExit := ""
-	if receipt.Phase == NodeChainReady && capture.Source.Schema == 8 {
+	if receipt.Phase == NodeChainReady && (capture.Source.Schema == 8 || capture.Source.Schema == 9) {
 		expectedExit = capture.Source.Members[len(capture.Source.Members)-1].ExpectedPublicIP
 	}
 	if receipt.ExitIP != expectedExit {

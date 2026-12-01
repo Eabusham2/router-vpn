@@ -19,7 +19,7 @@ const (
 	nodeChainAttemptLimit   = 1024
 	// Discovery carries up to 64 public descriptors with seven suffix rows.
 	// It is separate from the unchanged bounded mutation and IPC bodies.
-	MaxNodeChainCapabilitiesBytes = 512 << 10
+	MaxNodeChainCapabilitiesBytes = 8 << 20
 )
 
 // NodeChainRunner is an explicit native capability, not a fallback to Runner.Start.
@@ -378,7 +378,7 @@ func (m *Manager) validateChainRequest(peer netip.Addr, q NodeChainRequest) erro
 func (m *Manager) ChainAvailable(peer netip.Addr) (ExternalPacketChallenge, []NodeChainDescriptor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.cfg.NodeChains) == 0 {
+	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.cfg.NodeChains) == 0 && m.selectedGraphLocked(PeerKey(peer)) == nil {
 		return ExternalPacketChallenge{}, nil, ErrUnavailable
 	}
 	challenge := ExternalPacketChallenge{Epoch: m.packetEpoch, Peer: PeerKey(peer), ExpiresAt: m.now().Add(packetAcquireLifetime).Unix()}
@@ -387,10 +387,16 @@ func (m *Manager) ChainAvailable(peer netip.Addr) (ExternalPacketChallenge, []No
 	}
 	sources := make([]NodeChainDescriptor, 0, len(m.cfg.NodeChains))
 	for _, source := range m.cfg.NodeChains {
+		if source.Schema == 9 && !slices.Contains(source.Graph.EntryPeerAddresses, challenge.Peer) {
+			continue
+		}
 		if source.Schema == 8 && !slices.Contains(source.ExternalFinal.EntryPeerAddresses, challenge.Peer) {
 			continue
 		}
 		sources = append(sources, source.Clone())
+	}
+	if a := m.selectedGraphLocked(challenge.Peer); a != nil {
+		sources = append(sources, a.completeDescriptor.Clone())
 	}
 	if len(sources) == 0 {
 		return ExternalPacketChallenge{}, nil, ErrUnavailable
@@ -403,7 +409,7 @@ func (m *Manager) ChainAvailable(peer netip.Addr) (ExternalPacketChallenge, []No
 func (m *Manager) ChainPortRange(peer netip.Addr) (int, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.cfg.NodeChains) == 0 {
+	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.cfg.NodeChains) == 0 && m.selectedGraphLocked(PeerKey(peer)) == nil {
 		return 0, 0, ErrUnavailable
 	}
 	if peer.Zone() != "" || !nodeChainPrivateAddress(PeerKey(peer)) {
@@ -413,6 +419,12 @@ func (m *Manager) ChainPortRange(peer netip.Addr) (int, int, error) {
 }
 
 func (m *Manager) chainSourceLocked(q NodeChainRequest) (NodeChainDescriptor, error) {
+	if a := m.selectedGraphLocked(q.Peer); a != nil && a.completeDescriptor.SourceSHA256 == q.SourceSHA256 {
+		if q.Validate(a.completeDescriptor) != nil {
+			return NodeChainDescriptor{}, ErrOwnership
+		}
+		return a.completeDescriptor.Clone(), nil
+	}
 	for _, source := range m.cfg.NodeChains {
 		if source.SourceSHA256 == q.SourceSHA256 {
 			if q.Validate(source) != nil {
@@ -518,7 +530,7 @@ func (m *Manager) CreateChain(ctx context.Context, peer netip.Addr, request Node
 		return NodeChainLease{}, ErrUnavailable
 	}
 	source, err := m.chainSourceLocked(q)
-	if err == nil && source.Schema == 8 {
+	if err == nil && (source.Schema == 8 || source.Schema == 9) {
 		err = CheckNodeChainLeaseResponseCapacity(source, q, m.cfg.ListenIP)
 	}
 	if err == nil {
@@ -581,6 +593,11 @@ func (m *Manager) CreateChain(ctx context.Context, peer netip.Addr, request Node
 		return NodeChainLease{}, ErrOwnership
 	}
 	if err := m.rememberChainAttemptLocked(peer, q, false); err != nil {
+		m.mu.Unlock()
+		return NodeChainLease{}, err
+	}
+	runner, err = m.graphRunnerLocked(q, runner)
+	if err != nil {
 		m.mu.Unlock()
 		return NodeChainLease{}, err
 	}
@@ -690,7 +707,7 @@ func (m *Manager) DeleteChain(ctx context.Context, peer netip.Addr, request Node
 	}
 	// A DELETE which overtakes its PUT retires exactly that captured attempt.
 	// Registry removal must not prevent retirement of an existing owner.
-	if active == nil && q.Schema == 8 && q.AcquireExpiresAt > m.now().Unix() {
+	if active == nil && (q.Schema == 8 || q.Schema == 9) && q.AcquireExpiresAt > m.now().Unix() {
 		previous, known := m.chainAttempts[nodeChainAttemptKey(peer, q)]
 		if !known || !sameNodeChainRequest(previous.request, q) {
 			if _, err := m.chainSourceLocked(q); err != nil {

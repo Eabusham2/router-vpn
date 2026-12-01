@@ -33,9 +33,10 @@ static gboolean linux_performance_local_source_v17(JsonObject *obj, int count, c
     if (packet_prefixes < 0 || (packet_prefixes > 0 && (selected || paired))) return FALSE;
     gboolean mapped = source && json_object_has_member(source, selected ? "selected_roles_json" : "local_roles_json");
     g_autoptr(JsonNode) role_inventory = mapped ? linux_ol_source_roles_v1(source, count, selected) : NULL;
-    if (mapped && (external || paired || packet_prefixes != 0 || !role_inventory)) return FALSE;
+    if (mapped && (paired || packet_prefixes != 0 || !role_inventory || external != !g_strcmp0(
+        json_array_get_string_element(json_node_get_array(role_inventory), (guint)count-1), "public-path"))) return FALSE;
     JsonArray *ids = linux_ol_array_v1(source, "node_ids");
-    if (count < (external ? 3 : 9) || count > 96 || source == NULL || json_object_get_size(source) != (selected ? (mapped || external ? 6u : 5u) : external || paired || packet_prefixes > 0 || mapped ? 4u : 3u) ||
+    if (count < (mapped ? 2 : external ? 3 : 9) || count > 96 || source == NULL || json_object_get_size(source) != ((selected ? 5u : 3u) + mapped + external + paired + (packet_prefixes > 0)) ||
         !linux_ol_hex_v1(linux_ol_string_v1(source, "source_sha256"), 64) ||
         !linux_ol_hex_v1(linux_ol_string_v1(source, "config_sha256"), 64) ||
         ids == NULL || json_array_get_length(ids) != (guint)count) return FALSE;
@@ -83,7 +84,7 @@ static gboolean linux_performance_local_result_v17(LinuxPerformanceV17 *p, JsonO
         if (n == NULL || !JSON_NODE_HOLDS_OBJECT(n)) return FALSE;
         JsonObject *row = json_node_get_object(n), *speed = linux_ol_object_v1(row, "speed");
         const char *id = json_array_get_string_element(ids, i), *role = i == 0 ? "entry" : i+1 == count ? "exit" : "intermediate";
-        gboolean public_path = external ? i > 0 : mapped ? !g_strcmp0(json_array_get_string_element(roles, i), "public-path") : !paired && i >= (guint)MAX(1, packet_prefixes) && i+1 < count;
+        gboolean public_path = mapped ? !g_strcmp0(json_array_get_string_element(roles, i), "public-path") : external ? i > 0 : !paired && i >= (guint)MAX(1, packet_prefixes) && i+1 < count;
         const char *suffix = public_path ? " to the public benchmark" : "";
         char speed_label[128], latency_label[128];
         g_snprintf(speed_label, sizeof(speed_label), "Cumulative%s%s path through node %u of %u%s transfer", selected ? " " : "", selected ? winner : "", i+1, count, suffix);

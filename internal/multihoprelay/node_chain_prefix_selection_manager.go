@@ -21,6 +21,7 @@ type nodeChainPrefixSelectionAttempt struct {
 	previous                                       *nodeChainPrefixSelectionAttempt
 	source                                         NodeChainPrefixSelectionSource
 	descriptor                                     NodeChainPrefixDescriptor
+	completeDescriptor                             NodeChainDescriptor
 	sourceSHA, descriptorSHA                       string
 	admitted, published, retired, drained          bool
 	retirementOnly                                 bool
@@ -277,6 +278,10 @@ func (m *Manager) SelectPrefix(ctx context.Context, peer netip.Addr, request Nod
 	if err == nil {
 		err = source.CurrentContext(a.ctx)
 	}
+	var complete NodeChainDescriptor
+	if err == nil {
+		complete, err = selectedCompleteGraph(source, q, descriptor)
+	}
 	if err == nil && previous != nil {
 		m.mu.Lock()
 		valid := !m.closed && a.ctx.Err() == nil && !a.retired && m.prefixSelectionPending[key] == a &&
@@ -298,9 +303,10 @@ func (m *Manager) SelectPrefix(ctx context.Context, peer netip.Addr, request Nod
 	m.mu.Lock()
 	valid := err == nil && a.ctx.Err() == nil && !m.closed && !a.retired &&
 		m.prefixSelectionPending[key] == a && m.leases[key] == nil && m.prefixSelections[key] == nil &&
-		m.prefixSelectionSlotsLocked() <= MaxPairedExits && !m.prefixSelectionOverlapsLocked(key, q, nil)
+		m.prefixSelectionSlotsLocked() <= MaxPairedExits && !m.prefixSelectionOverlapsLocked(key, q, nil) && !m.graphSelectionOverlapsLocked(complete)
 	if valid {
 		a.descriptor, a.sourceSHA, a.descriptorSHA = descriptor.Clone(), descriptor.SourceSHA256, descriptorSHA
+		a.completeDescriptor = complete.Clone()
 		a.published = true
 		m.prefixSelections[key] = a
 		delete(m.prefixSelectionPending, key)

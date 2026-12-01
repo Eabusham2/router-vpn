@@ -40,6 +40,8 @@ type NodeChainPrefixSelectionCandidate struct {
 	CompanionSHA256          string `json:"companion_sha256,omitempty"`
 	CompanionClientPublicKey string `json:"companion_client_public_key,omitempty"`
 	CompanionServerPublicKey string `json:"companion_server_public_key,omitempty"`
+	ExpectedPublicIP         string `json:"expected_public_ip,omitempty"`
+	OpenVPNPairSHA256        string `json:"openvpn_pair_sha256,omitempty"`
 }
 type NodeChainPrefixSelectionRequest struct {
 	Schema                  int                                 `json:"schema"`
@@ -184,6 +186,19 @@ func (c NodeChainPrefixSelectionCandidate) valid(mode string) bool {
 	return false
 }
 func (q NodeChainPrefixSelectionRequest) Validate() error {
+	if q.Schema == 3 {
+		return q.validateGraph()
+	}
+	for _, member := range q.LocalPrefix {
+		if member.ExpectedPublicIP != "" || member.OpenVPNPairSHA256 != "" {
+			return errNodeChainPrefix
+		}
+	}
+	for _, candidate := range q.Candidates {
+		if candidate.ExpectedPublicIP != "" || candidate.OpenVPNPairSHA256 != "" {
+			return errNodeChainPrefix
+		}
+	}
 	if q.Schema == 2 {
 		return q.validateProxyEntry()
 	}
@@ -256,6 +271,9 @@ func (q NodeChainPrefixSelectionRequest) Digest() (string, error) {
 	if q.Schema == 2 {
 		return nodeChainDigest("routervpn-node-chain-prefix-selection-request-v2", q)
 	}
+	if q.Schema == 3 {
+		return nodeChainDigest("routervpn-node-chain-prefix-selection-request-v3", q)
+	}
 	return nodeChainDigest("routervpn-node-chain-prefix-selection-request-v1", q)
 }
 func (q NodeChainPrefixSelectionRequest) MatchesCapability(c NodeChainPrefixSelectionCapability) bool {
@@ -269,6 +287,12 @@ func prefixSelectionLocalDescriptor(q NodeChainPrefixSelectionRequest, d NodeCha
 		slices.Contains(d.EntryPeerAddresses, q.Peer) && slices.Equal(d.LocalPrefix, q.LocalPrefix)
 }
 func prefixSelectionCandidateMatches(selected NodeChainPrefixSelectionCandidate, d NodeChainPrefixDescriptor, i int) bool {
+	if i < 0 || i >= len(d.Candidates) {
+		return false
+	}
+	if d.Schema == 8 {
+		return len(d.GraphCandidatePairs) == len(d.Candidates) && selected.GraphMember(len(d.LocalPrefix)) == d.GraphCandidatePairs[i].Local
+	}
 	c := d.Candidates[i]
 	if c.ProfileID != selected.ProfileID || c.NodeID != selected.NodeID || c.Mode != selected.Mode ||
 		c.StartLayer != selected.StartLayer || c.SourceSHA256 != selected.SourceSHA256 {

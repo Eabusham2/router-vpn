@@ -18,9 +18,19 @@ func (m *Manager) finishPrefixSelection(ctx context.Context, a *nodeChainPrefixS
 		m.mu.Unlock()
 		return ctx.Err()
 	}
-	if m.leases[a.peer] != nil {
+	if active := m.leases[a.peer]; active != nil {
+		if active.chain == nil || a.completeDescriptor.Schema != 9 || !sameNodeChainSource(active.chain.capture.Source, a.completeDescriptor) {
+			m.mu.Unlock()
+			return ErrBusy
+		}
+		a.retired = true
+		a.cancel()
+		peer, request := active.peer, active.chain.capture.Request.Clone()
 		m.mu.Unlock()
-		return ErrBusy
+		if err := m.DeleteChain(ctx, peer, request); err != nil {
+			return err
+		}
+		return m.finishPrefixSelection(ctx, a)
 	}
 	a.retired = true
 	if !a.retirementOnly {
@@ -70,6 +80,7 @@ func (m *Manager) finishPrefixSelection(ctx context.Context, a *nodeChainPrefixS
 	a.source, a.previous = nil, nil
 	a.request = NodeChainPrefixSelectionRequest{}
 	a.descriptor = NodeChainPrefixDescriptor{}
+	a.completeDescriptor = NodeChainDescriptor{}
 	if m.prefixSelections[a.peer] == a {
 		delete(m.prefixSelections, a.peer)
 	}

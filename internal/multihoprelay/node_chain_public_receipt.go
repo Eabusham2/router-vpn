@@ -166,7 +166,7 @@ func MarshalNodeChainWorkerResponse(r NodeChainIPCResponse, c NodeChainCapture) 
 		return nil, err
 	}
 	w := nodeChainPublicIPCResponse{Schema: r.Schema, Operation: r.Operation, Nonce: r.Nonce, CaptureSHA256: r.CaptureSHA256, OK: r.OK}
-	if c.Source.Schema == 6 {
+	if c.Source.Schema == 6 || c.Source.Schema == 9 {
 		w.PrivateReceipt = &proof
 	} else {
 		w.PublicReceipt = &proof
@@ -186,7 +186,7 @@ func DecodeNodeChainWorkerResponse(raw []byte, c NodeChainCapture) (NodeChainIPC
 	}
 	var w nodeChainPublicIPCResponse
 	if decodeNodeChainJSON(raw, &w, NodeChainIPCMaximumBytes) != nil || w.Schema != 1 || w.Operation != "snapshot" || !w.OK ||
-		(w.PublicReceipt != nil) != (c.Source.Schema == 8) || (w.PrivateReceipt != nil) != (c.Source.Schema == 6) {
+		(w.PublicReceipt != nil) != (c.Source.Schema == 8) || (w.PrivateReceipt != nil) != (c.Source.Schema == 6 || c.Source.Schema == 9) {
 		return NodeChainIPCResponse{}, nodeChainCaptureError
 	}
 	proof := w.PublicReceipt

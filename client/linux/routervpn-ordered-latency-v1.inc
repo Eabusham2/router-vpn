@@ -60,7 +60,7 @@ static int linux_ol_paired_prefix_v1(JsonObject *source, int count) {
 }
 static JsonNode *linux_ol_source_roles_v1(JsonObject *source, int count, gboolean selected) {
     const char *text = linux_ol_string_v1(source, selected ? "selected_roles_json" : "local_roles_json");
-    if (!text || strlen(text) > 2048 || count < 9 || count > 96) return NULL;
+    if (!text || strlen(text) > 2048 || count < 2 || count > 96) return NULL;
     g_autoptr(JsonParser) parser = json_parser_new();
     if (!json_parser_load_from_data(parser, text, -1, NULL)) return NULL;
     JsonNode *root = json_parser_get_root(parser);
@@ -68,23 +68,16 @@ static JsonNode *linux_ol_source_roles_v1(JsonObject *source, int count, gboolea
     JsonArray *roles = json_node_get_array(root);
     if (json_array_get_length(roles) != (guint)count) return NULL;
     g_autoptr(GString) canonical = g_string_new("[");
-    gboolean public = FALSE;
-    guint private_interior = 0;
     for (int i = 0; i < count; i++) {
         JsonNode *value = json_array_get_element(roles, (guint)i);
         if (!value || !JSON_NODE_HOLDS_VALUE(value) || json_node_get_value_type(value) != G_TYPE_STRING) return NULL;
         const char *kind = json_node_get_string(value);
         if (g_strcmp0(kind, "private-node") && g_strcmp0(kind, "public-path")) return NULL;
-        if ((i == 0 || i == count - 1) && g_strcmp0(kind, "private-node")) return NULL;
-        public = public || !g_strcmp0(kind, "public-path");
-        if (i > 0 && i < count - 1 && !g_strcmp0(kind, "private-node")) {
-            if (selected && i == 1) return NULL;
-            private_interior++;
-        }
+        if (i == 0 && g_strcmp0(kind, "private-node")) return NULL;
         g_string_append_printf(canonical, "%s\"%s\"", i ? "," : "", kind);
     }
     g_string_append_c(canonical, ']');
-    return public && private_interior && !strcmp(text, canonical->str) ? json_node_copy(root) : NULL;
+    return !strcmp(text, canonical->str) ? json_node_copy(root) : NULL;
 }
 static JsonNode *linux_ol_local_roles_v1(JsonObject *source, int count) {
     return linux_ol_source_roles_v1(source, count, FALSE);
@@ -104,15 +97,16 @@ static JsonNode *linux_ol_selected_v1(JsonObject *capture) {
     JsonObject *selected = json_node_get_object(root);
     gboolean multiple = json_object_has_member(selected, "multiple_imported");
     gboolean external = json_object_has_member(selected, "external_final");
-    if ((multiple && external) || strlen(raw) > (external ? 65536u : old_limit) ||
-        json_object_get_size(selected) != ((multiple || external) ? 7u : 6u) || !linux_ol_number_v1(selected, "schema", 1, 1, TRUE)) goto done;
+    gboolean graph = json_object_has_member(selected, "registered_graph");
+    if (multiple + external + graph > 1 || strlen(raw) > (external ? 65536u : old_limit) ||
+        json_object_get_size(selected) != ((multiple || external || graph) ? 7u : 6u) || !linux_ol_number_v1(selected, "schema", 1, 1, TRUE)) goto done;
     const char *keys[] = {"source_sha256", "config_sha256", "generation_sha256"};
     for (guint i = 0; i < G_N_ELEMENTS(keys); i++)
         if (!linux_ol_hex_v1(linux_ol_string_v1(selected, keys[i]), 64) || g_strcmp0(linux_ol_string_v1(selected, keys[i]), linux_ol_string_v1(capture, keys[i]))) goto done;
     const char *execution = linux_ol_string_v1(selected, "selected_execution");
     if (g_strcmp0(execution, "local") && g_strcmp0(execution, "server")) goto done;
     JsonArray *nodes = linux_ol_array_v1(selected, "nodes");
-    if (nodes == NULL || json_array_get_length(nodes) < (external ? 3u : 2u) || (extended ? ((!multiple && !external) || json_array_get_length(nodes) != count) : json_array_get_length(nodes) > 8)) goto done;
+    if (nodes == NULL || json_array_get_length(nodes) < (external ? 3u : 2u) || (extended ? ((!multiple && !external && !graph) || json_array_get_length(nodes) != count) : json_array_get_length(nodes) > 8)) goto done;
     JsonArray *public = NULL;
     guint seen = 0;
     gboolean earlier_public = FALSE;
@@ -127,12 +121,12 @@ static JsonNode *linux_ol_selected_v1(JsonObject *capture) {
             (g_strcmp0(dns, "entry-home") && g_strcmp0(dns, "external-final"))) goto done;
         public = linux_ol_array_v1(final, "public");
         if (!public || json_array_get_length(public) != json_array_get_length(nodes)-1) goto done;
-    } else if (multiple) {
-        JsonObject *original = linux_ol_object_v1(selected, "multiple_imported");
-        if (original == NULL || json_object_get_size(original) != 3 || !linux_ol_number_v1(original, "schema", 6, 6, TRUE) ||
+    } else if (multiple || graph) {
+        JsonObject *original = linux_ol_object_v1(selected, graph ? "registered_graph" : "multiple_imported");
+        if (original == NULL || json_object_get_size(original) != 3 || !linux_ol_number_v1(original, "schema", graph ? 9 : 6, graph ? 9 : 6, TRUE) ||
             !linux_ol_hex_v1(linux_ol_string_v1(original, "original_source_sha256"), 64)) goto done;
         public = linux_ol_array_v1(original, "public");
-        if (public == NULL || json_array_get_length(public) == 0) goto done;
+        if (public == NULL || (!graph && json_array_get_length(public) == 0)) goto done;
     }
     for (guint position = 0; position < json_array_get_length(nodes); position++) {
         JsonNode *raw_node = json_array_get_element(nodes, position);
@@ -145,9 +139,9 @@ static JsonNode *linux_ol_selected_v1(JsonObject *capture) {
         if (external) {
             if (g_strcmp0(kind, position ? "public-path" : "private-node") ||
                 (!position && g_strcmp0(id, linux_ol_string_v1(capture, "profile_id")))) goto done;
-        } else if (g_strcmp0(kind, "private-node") && (g_strcmp0(kind, "public-path") || position == 0 || position + 1 >= json_array_get_length(nodes) || (!multiple && position != json_array_get_length(nodes)-2))) goto done;
-        if (extended && position == 1 && g_strcmp0(kind, "public-path")) goto done;
-        if ((multiple || external) && !g_strcmp0(kind, "public-path")) {
+        } else if (g_strcmp0(kind, "private-node") && (g_strcmp0(kind, "public-path") || position == 0 || (!graph && position + 1 >= json_array_get_length(nodes)) || (!graph && !multiple && position != json_array_get_length(nodes)-2))) goto done;
+        if (!graph && extended && position == 1 && g_strcmp0(kind, "public-path")) goto done;
+        if ((multiple || external || graph) && !g_strcmp0(kind, "public-path")) {
             if (seen >= json_array_get_length(public)) goto done;
             JsonNode *raw_row = json_array_get_element(public, seen++);
             if (!JSON_NODE_HOLDS_OBJECT(raw_row)) goto done;
@@ -156,6 +150,16 @@ static JsonNode *linux_ol_selected_v1(JsonObject *capture) {
             if (json_object_get_size(row) != 3 || !linux_ol_number_v1(row, "position", position, position, TRUE) ||
                 !linux_ol_hex_v1(linux_ol_string_v1(row, "source_sha256"), 64) || !linux_ol_text_v1(tag, 128)) goto done;
             for (const char *ch = tag; *ch; ch++) if ((guchar)*ch < 33 || (guchar)*ch > 126) goto done;
+            if (graph) {
+                const char *source = linux_ol_string_v1(row, "source_sha256");
+                g_autofree char *expected = !strcmp(execution, "server")
+                    ? g_strdup_printf("routervpn-chain-server-%u-%.16s", position, linux_ol_string_v1(selected, "source_sha256"))
+                    : g_strdup_printf("routervpn-chain-%u-%.12s-node-", position, source);
+                if (!strcmp(execution, "server") ? strcmp(tag, expected) != 0 :
+                    !g_str_has_prefix(tag, expected) || !linux_ol_hex_v1(tag + strlen(expected), 12)) goto done;
+                if (position + 1 == json_array_get_length(nodes) && g_strcmp0(
+                    linux_ol_string_v1(json_array_get_object_element(nodes, 0), "node_id"), linux_ol_string_v1(capture, "profile_id"))) goto done;
+            }
             if (external) {
                 for (guint prior = 0; prior+1 < seen; prior++)
                     if (!g_strcmp0(tag, linux_ol_string_v1(json_array_get_object_element(public, prior), "tag"))) goto done;
@@ -167,7 +171,7 @@ static JsonNode *linux_ol_selected_v1(JsonObject *capture) {
         for (guint before = 0; before < position; before++)
             if (!g_strcmp0(id, linux_ol_string_v1(json_array_get_object_element(nodes, before), "node_id"))) goto done;
     }
-    if (multiple && (!earlier_public || seen != json_array_get_length(public))) goto done;
+    if ((multiple && !earlier_public) || (public && seen != json_array_get_length(public))) goto done;
     result = json_node_copy(root);
 done:
     g_object_unref(parser); return result;
@@ -182,17 +186,18 @@ static gboolean linux_ol_capture_v1(JsonObject *c) {
     gboolean external_final = json_object_has_member(c, "external_final_node_id");
     if (external_final) {
         const char *exit = linux_ol_string_v1(c, "external_final_node_id");
-        if (selected || original || mixed || roles || !linux_ol_text_v1(exit, 64) ||
+        if (selected || original || mixed || !linux_ol_text_v1(exit, 64) ||
             strspn(exit, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(exit) || !g_strcmp0(exit, linux_ol_string_v1(c, "profile_id"))) return FALSE;
     }
     if (original && (!selected || extended)) return FALSE;
-    if (roles && (!extended || selected || original || mixed || !linux_ol_number_v1(c, "extended_local_nodes", 9, 96, TRUE))) return FALSE;
+    if (roles && (!extended || selected || original || mixed || !linux_ol_number_v1(c, "extended_local_nodes", 2, 96, TRUE))) return FALSE;
     g_autoptr(JsonNode) role_inventory = roles ? linux_ol_local_roles_v1(c, (int)json_object_get_int_member(c, "extended_local_nodes")) : NULL;
-    if (roles && !role_inventory) return FALSE;
+    if (roles && (!role_inventory || external_final != !g_strcmp0(json_array_get_string_element(json_node_get_array(role_inventory),
+        (guint)json_object_get_int_member(c, "extended_local_nodes") - 1), "public-path"))) return FALSE;
     if (mixed && (!extended || selected || original || !linux_ol_number_v1(c, "extended_local_nodes", 9, 96, TRUE) ||
         linux_ol_paired_prefix_v1(c, (int)json_object_get_int_member(c, "extended_local_nodes")) <= 0)) return FALSE;
     if (json_object_get_size(c) != 6u + selected + extended + original + mixed + roles + external_final || (extended && (selected ||
-        !linux_ol_number_v1(c, "extended_local_nodes", 9, 96, TRUE)))) return FALSE;
+        !linux_ol_number_v1(c, "extended_local_nodes", roles ? 2 : 9, 96, TRUE)))) return FALSE;
     const char *session = linux_ol_string_v1(c, "session_id");
     if (!linux_ol_text_v1(linux_ol_string_v1(c, "profile_id"), 128) || !linux_ol_text_v1(session, 64) ||
         !g_regex_match_simple("^session-[0-9]+-[0-9]+$", session, 0, 0)) return FALSE;
@@ -243,7 +248,7 @@ static JsonObject *linux_ol_custom_entry_v1(JsonObject *capture, JsonArray *node
 }
 static gboolean linux_ol_selected_node_v1(JsonObject *capture, JsonObject *node, int count);
 static int linux_ol_extended_family_v1(JsonObject *capture, JsonArray *nodes, int count) {
-    if (!capture || !nodes || count < 9 || count > 96 || json_array_get_length(nodes) != (guint)count ||
+    if (!capture || !nodes || count < (json_object_has_member(capture, "local_roles_json") ? 2 : 9) || count > 96 || json_array_get_length(nodes) != (guint)count ||
         json_object_has_member(capture, "selected_capture") || !linux_ol_number_v1(capture, "extended_local_nodes", count, count, TRUE)) return -1;
     int prefix = linux_ol_paired_prefix_v1(capture, count);
     if (prefix < 0) return -1;
@@ -267,6 +272,16 @@ static gboolean linux_ol_bound_node_v1(JsonObject *n, int position, int count, J
     const char *id = linux_ol_string_v1(n, "node_id"), *kind = linux_ol_string_v1(n, "kind");
     const char *role = position == 0 ? "entry" : position == count - 1 ? "exit" : "intermediate";
     gboolean public_path = g_strcmp0(kind, "public-path") == 0;
+    if (capture && json_object_has_member(capture, "local_roles_json")) {
+        const char *exit = linux_ol_string_v1(capture, "external_final_node_id");
+        return position >= 0 && position < count && linux_ol_capture_v1(capture) &&
+            linux_ol_extended_family_v1(capture, original_nodes, count) == 3 && json_array_get_object_element(original_nodes, (guint)position) == n &&
+            linux_ol_text_v1(id, 64) && strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == strlen(id) &&
+            (position != (exit ? 0 : count-1) || !g_strcmp0(id, linux_ol_string_v1(capture, "profile_id"))) && (!exit || position != count-1 || !g_strcmp0(id, exit)) &&
+            !g_strcmp0(linux_ol_string_v1(n,"role"), role) && linux_ol_number_v1(n, "position", position, position, TRUE) &&
+            linux_ol_label_kind_v1(n, position, count) == 0 && !g_strcmp0(linux_ol_string_v1(n,"measurement"),
+                public_path ? "routed-https-response-after-tls" : "routed-private-response-including-connection");
+    }
     if (capture && json_object_has_member(capture, "external_final_node_id")) {
         gboolean extended = json_object_has_member(capture, "extended_local_nodes");
         const char *exit = linux_ol_string_v1(capture, "external_final_node_id");
@@ -285,7 +300,7 @@ static gboolean linux_ol_bound_node_v1(JsonObject *n, int position, int count, J
         JsonNode *selected = capture != NULL ? linux_ol_selected_v1(capture) : NULL;
         if (selected == NULL) return FALSE;
         gboolean multiple = json_object_has_member(json_node_get_object(selected), "multiple_imported");
-        gboolean registered = json_object_has_member(json_node_get_object(selected), "external_final");
+        gboolean registered = json_object_has_member(json_node_get_object(selected), "external_final") || json_object_has_member(json_node_get_object(selected), "registered_graph");
         json_node_free(selected);
         if (!multiple && !registered) return FALSE;
         selected_public_exit = registered && position == count-1 && original_nodes &&

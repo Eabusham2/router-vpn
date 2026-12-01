@@ -42,8 +42,7 @@ func desktopNodeChainExternalFinalSchema(members []desktopNodeChainMember) (int,
 }
 
 func desktopNodeChainHasExternalFinal(members []desktopNodeChainMember) bool {
-	_, err := desktopNodeChainExternalFinalSchema(members)
-	return err == nil
+	return len(members) >= 2 && members[len(members)-1].Profile.NodeKind == "external" && members[len(members)-1].Profile.External != nil
 }
 
 func desktopNodeChainControlCurrent(control common.RouterProfile, members []desktopNodeChainMember) bool {
@@ -92,7 +91,7 @@ func desktopNodeChainMetadataMatchesSelection(meta mobilemultihop.DesktopNodeCha
 	entry, final := meta.Prefixes[0], meta.Prefixes[len(meta.Prefixes)-1]
 	return entry.ProfileID == selection.Control.ID && entry.NodeID == selection.Control.NodeProofID && entry.NodeKind == "" && entry.Mode == selection.Nodes[0].Mode &&
 		final.ProfileID == selection.Exit.ID && final.NodeID == "" && final.NodeKind == "external" && final.Kind == "public-path" &&
-		final.Mode == "shadowsocks" && final.Tag == meta.FinalTag && meta.ExternalFinal.SourceSHA256 == final.SourceSHA256
+		final.Mode == selection.ExitMode && final.Tag == meta.FinalTag && meta.ExternalFinal.SourceSHA256 == final.SourceSHA256
 }
 
 // Selected execution routes applications through its selector. The final

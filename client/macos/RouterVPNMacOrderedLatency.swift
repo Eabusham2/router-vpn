@@ -42,11 +42,11 @@ struct RouterVPNOrderedCapture: Codable, Equatable {
             throw orderedLatencyIssue("The connected route has no complete measurement identity.")
         }
         if let count = extended_local_nodes {
-            guard selected_capture == nil, extended_original_nodes == nil, (9...96).contains(count) else { throw orderedLatencyIssue("Invalid extended Local inventory.") }
+            guard selected_capture == nil, extended_original_nodes == nil, ((local_roles_json == nil ? 9 : 2)...96).contains(count) else { throw orderedLatencyIssue("Invalid extended Local inventory.") }
         }
         if let exit = external_final_node_id {
             guard exit != profile_id, exit.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil,
-                  selected_capture == nil, extended_original_nodes == nil, paired_prefix_nodes == nil, local_roles_json == nil else {
+                  selected_capture == nil, extended_original_nodes == nil, paired_prefix_nodes == nil else {
                 throw orderedLatencyIssue("Invalid external exit capture.")
             }
         }
@@ -55,7 +55,7 @@ struct RouterVPNOrderedCapture: Codable, Equatable {
         }
         if local_roles_json != nil {
             guard paired_prefix_nodes == nil, selected_capture == nil, extended_original_nodes == nil,
-                  localRoles() != nil else { throw orderedLatencyIssue("Invalid original Local role inventory.") }
+                  let roles = localRoles(), (roles.last == "public-path") == (external_final_node_id != nil) else { throw orderedLatencyIssue("Invalid original Local role inventory.") }
         }
         _ = try selected()
     }
@@ -75,7 +75,7 @@ struct RouterVPNOrderedCapture: Codable, Equatable {
               let rawNodes = object["nodes"] as? [[String: Any]], RouterVPNSelectedPublicInventory.valid(object, nodes: rawNodes),
               RouterVPNSelectedPublicInventory.selectedSize(extended_original_nodes, capture: object, nodes: rawNodes),
               rawNodes.allSatisfy({ Set($0.keys) == Set(["node_id", "position", "role", "kind"]) }),
-              !object.keys.contains("external_final") || rawNodes.first?["node_id"] as? String == profile_id else {
+              rawNodes.last?["kind"] as? String != "public-path" || rawNodes.first?["node_id"] as? String == profile_id else {
             throw orderedLatencyIssue("The selected measurement lost its complete native capture.")
         }
         let value = try JSONDecoder().decode(RouterVPNOrderedSelectedCapture.self, from: data)
@@ -95,7 +95,7 @@ struct RouterVPNOrderedCapture: Codable, Equatable {
     }
     func admits(count: Int) -> Bool {
         if let original = extended_original_nodes { return selected_capture != nil && extended_local_nodes == nil && original == count && (9...96).contains(count) }
-        return extended_local_nodes.map { $0 == count && selected_capture == nil && (9...96).contains(count) } ?? (2...8).contains(count)
+        return extended_local_nodes.map { $0 == count && selected_capture == nil && ((local_roles_json == nil ? 9 : 2)...96).contains(count) } ?? (2...8).contains(count)
     }
     func hasPairedLocalInventory(_ rows: [RouterVPNOrderedLatencyNode]) -> Bool {
         guard let count = extended_local_nodes, rows.count == count, selected_capture == nil, paired_prefix_nodes == nil, local_roles_json == nil else { return false }
@@ -110,12 +110,13 @@ struct RouterVPNOrderedCapture: Codable, Equatable {
     func validateNode(_ node: RouterVPNOrderedLatencyNode, count: Int) throws {
         guard admits(count: count) else { throw orderedLatencyIssue("The measured inventory changed its captured size.") }
         if let exit = external_final_node_id {
-            guard count >= 3, node.kind == (node.position == 0 ? "private-node" : "public-path"),
+            guard local_roles_json != nil || count >= 3 && node.kind == (node.position == 0 ? "private-node" : "public-path"),
                   node.position != 0 || node.node_id == profile_id,
                   node.position != count - 1 || node.node_id == exit else { throw orderedLatencyIssue("The measured row differs from its original external-final route.") }
         }
         if let roles = localRoles() {
-            guard roles.count == count, roles.indices.contains(node.position), roles[node.position] == node.kind else {
+            guard roles.count == count, roles.indices.contains(node.position), roles[node.position] == node.kind,
+                  node.position != (external_final_node_id == nil ? count-1 : 0) || node.node_id == profile_id else {
                 throw orderedLatencyIssue("The measured hop changed its original private or public role.")
             }
         }
@@ -151,7 +152,7 @@ struct RouterVPNOrderedSelectedCapture: Decodable {
     let source_sha256, config_sha256, generation_sha256, selected_execution: String
     let nodes: [Node]
     struct Imported: Decodable { let schema: Int }
-    let multiple_imported: Imported?
+    let multiple_imported, registered_graph: Imported?
     struct ExternalFinal: Decodable { let schema: Int }
     let external_final: ExternalFinal?
 }
@@ -170,10 +171,10 @@ struct RouterVPNOrderedLatencyNode: Decodable, Equatable {
     func validate(count: Int = 3, multipleImported: Bool = false, extendedLocalCount: Int? = nil, extendedOriginalCount: Int? = nil, pairedLocal: Bool = false, pairedPrefixNodes: Int? = nil, localRoles: [String]? = nil, customEntry: Self? = nil, externalFinal: RouterVPNOrderedCapture? = nil) throws {
         let expectedRole = position == 0 ? "entry" : position == count - 1 ? "exit" : "intermediate"
         let isPublic = kind == "public-path"
-        if let capture = externalFinal, let selected = try capture.selected(), selected.external_final != nil {
+        if let capture = externalFinal, let selected = try capture.selected(), selected.external_final != nil || selected.registered_graph != nil {
             try capture.validate()
             try capture.validateNode(self, count: count)
-            guard (3...96).contains(count), position >= 0, position < count, role == expectedRole,
+            guard ((selected.registered_graph == nil ? 3 : 2)...96).contains(count), position >= 0, position < count, role == expectedRole,
                   node_id.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil,
                   receiptKind(count: count) == selected.selected_execution,
                   measurement == (isPublic ? "routed-https-response-after-tls" : "routed-private-response-including-connection") else {
@@ -181,7 +182,7 @@ struct RouterVPNOrderedLatencyNode: Decodable, Equatable {
             }
             return
         }
-        if let capture = externalFinal, capture.external_final_node_id != nil {
+        if let capture = externalFinal, capture.external_final_node_id != nil || capture.local_roles_json != nil {
             try capture.validate()
             try capture.validateNode(self, count: count)
             guard position >= 0, position < count, role == expectedRole, RouterVPNOrderedCapture.text(node_id, maximum: 64),

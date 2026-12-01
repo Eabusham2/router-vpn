@@ -87,6 +87,13 @@ func (p *NodeProfile) LaunchInput() (string, error) {
 	if p.validateNodeDesktopCapture() != nil {
 		return "", nodeLaunchInputError
 	}
+	if p.enrolledPeer != nil {
+		raw, err := json.Marshal(p.enrolledPeer)
+		if err != nil || len(raw) > NodeLaunchInputLimit || externalDigest(raw) != p.enrolledSHA {
+			return "", nodeLaunchInputError
+		}
+		return string(raw), nil
+	}
 	record := nodeLaunchInputRecord{
 		Schema: 1, Kind: "routervpn-node-launch-input", nodeProfileInputs: p.inputs,
 		SourceSHA256: p.source, ConfigSHA256: externalDigest([]byte(p.config)),

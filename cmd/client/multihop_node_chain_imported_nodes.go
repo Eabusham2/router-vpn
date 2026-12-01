@@ -117,9 +117,70 @@ func desktopNodeChainLaterHostnameImport(members []desktopNodeChainMember, posit
 	return true
 }
 
+// Shape checks describe linked profiles only. Start, restoration and measurement
+// each reopen the original private transport and independently verify its source.
+func desktopRegisteredImportMode(mode string) bool {
+	switch mode {
+	case "wireguard", "amneziawg", "shadowsocks", "openvpn", "hysteria2", "socks5", "http-connect", "https-connect":
+		return true
+	}
+	return false
+}
+
+func desktopRegisteredImportedMember(p common.RouterProfile, mode string) bool {
+	if p.NodeKind != "external" || p.NodeProofID != "" || p.External == nil || p.External.Protocol != mode || !desktopRegisteredImportMode(mode) || !desktopCONNECTExecutionPairedLayer(p.StartLayer) {
+		return false
+	}
+	p = common.CloneRouterProfile(p)
+	if err := common.NormalizeRouterProfile(&p); err != nil {
+		return false
+	}
+	if _, err := standardExitFromExternalProfile(p); err != nil {
+		return false
+	}
+	return true
+}
+
+func desktopRegisteredMembers(members []desktopNodeChainMember) bool {
+	if len(members) < 2 || len(members) > common.MultihopPhysicalTraversalDepth || members[0].Profile.External != nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, m := range members {
+		p := m.Profile
+		if !validProfileID(p.ID) || seen[p.ID] {
+			return false
+		}
+		seen[p.ID] = true
+		if p.NodeKind == "external" || p.External != nil {
+			if !desktopRegisteredImportedMember(p, m.Mode) {
+				return false
+			}
+		} else if p.NodeKind != "" && p.NodeKind != "router-vpn" || !common.ValidNodeProofID(p.NodeProofID) || !mobilemultihop.NodeMultihopEntryMode(m.Mode) || !desktopCONNECTExecutionPairedLayer(p.StartLayer) {
+			return false
+		}
+	}
+	return true
+}
+
+func desktopNodeChainSourceSchema(members []desktopNodeChainMember) (int, error) {
+	if schema, err := desktopLegacyNodeChainSourceSchema(members); err == nil {
+		return schema, nil
+	}
+	if desktopRegisteredMembers(members) {
+		for _, m := range members {
+			if m.Profile.External != nil {
+				return 9, nil
+			}
+		}
+		return 1, nil
+	}
+	return 0, errors.New("ordered source lost an original linked transport")
+}
+
 // Source shape only. The complete native compiler still captures each private
 // import, original public proof and selected DNS before a connection can run.
-func desktopNodeChainSourceSchema(members []desktopNodeChainMember) (int, error) {
+func desktopLegacyNodeChainSourceSchema(members []desktopNodeChainMember) (int, error) {
 	bad := errors.New("ordered imports require their complete Local source and supported positions")
 	if len(members) < 2 || len(members) > mobilemultihop.NodeChainExtendedLocalMaximumNodes {
 		return 0, bad

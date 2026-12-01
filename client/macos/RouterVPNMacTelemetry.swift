@@ -587,23 +587,22 @@ private final class RouterVPNMacPerformanceMeasurement {
             }
             let selectedSource = root["ordered_original_source"] != nil
             let key = selectedSource ? "ordered_original_source" : "ordered_local_source"
-            guard (3...96).contains(count), root[selectedSource ? "ordered_local_source" : "ordered_original_source"] == nil,
+            guard (2...96).contains(count), root[selectedSource ? "ordered_local_source" : "ordered_original_source"] == nil,
                   let record = root[key] as? [String: Any] else { return nil }
+            let mapped = record.keys.contains(selectedSource ? "selected_roles_json" : "local_roles_json")
             if record.keys.contains("external_final_node_id") {
                 guard let id = record["external_final_node_id"] as? String, id == exit, id != entry,
-                      selectedSource || root["execution"] as? String == "local" && Set(record.keys) == ["source_sha256","config_sha256","node_ids","external_final_node_id"] else { return nil }
+                      mapped || count >= 3 else { return nil }
                 externalFinal = id
             } else {
-                guard count >= 9 else { return nil }
+                guard mapped || count >= 9 else { return nil }
                 externalFinal = nil
             }
             if selectedSource {
                 var fields: Set<String> = ["source_sha256", "config_sha256", "generation_sha256", "selected_execution", "node_ids"]
-                if externalFinal != nil {
-                    fields.insert("external_final_node_id"); localRoles = nil
-                } else if record.keys.contains("selected_roles_json") {
-                    guard let roles = RouterVPNSelectedPublicInventory.localRoles(record["selected_roles_json"], count: count),
-                          RouterVPNSelectedPublicInventory.selectedPrivateRoles(roles) else { return nil }
+                if externalFinal != nil { fields.insert("external_final_node_id") }
+                if mapped {
+                    guard let roles = RouterVPNSelectedPublicInventory.localRoles(record["selected_roles_json"], count: count) else { return nil }
                     fields.insert("selected_roles_json"); localRoles = roles
                 } else { localRoles = nil }
                 guard Set(record.keys) == fields,
@@ -628,9 +627,10 @@ private final class RouterVPNMacPerformanceMeasurement {
                           let roles = RouterVPNSelectedPublicInventory.localRoles(record["local_roles_json"], count: count) else { return nil }
                     fields.insert("local_roles_json"); localRoles = roles
                 } else { localRoles = nil }
-                guard Set(record.keys) == fields else { return nil }
+                guard Set(record.keys) == fields, root["execution"] as? String == "local", externalFinal == nil || (!pairedWireGuard && pairedPrefixNodes == nil) else { return nil }
                 selected = nil; generation = nil
             }
+            if let roles = localRoles, (roles.last == "public-path") != (externalFinal != nil) { return nil }
             guard let source = digest(record["source_sha256"]), let config = digest(record["config_sha256"]),
                   let ids = record["node_ids"] as? [String], ids.count == count, Set(ids).count == count,
                   ids.first == entry, ids.last == exit, ids.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 && $0.rangeOfCharacter(from: .controlCharacters) == nil }) else { return nil }
@@ -647,7 +647,7 @@ private final class RouterVPNMacPerformanceMeasurement {
             for (i, row) in rows.enumerated() {
                 let interior = i > 0 && i < ids.count - 1
                 let role = i == 0 ? "entry" : interior ? "intermediate" : "exit"
-                let publicPath = externalFinal != nil ? i > 0 : localRoles.map { $0[i] == "public-path" } ?? (interior && !pairedWireGuard && i >= (pairedPrefixNodes ?? 1))
+                let publicPath = localRoles.map { $0[i] == "public-path" } ?? (externalFinal != nil ? i > 0 : interior && !pairedWireGuard && i >= (pairedPrefixNodes ?? 1))
                 let prefix = (selected.map { "Cumulative " + $0 + " path through node " } ?? "Cumulative path through node ") + "\(i+1) of \(ids.count)" + (publicPath ? " to the public benchmark" : "")
                 guard row["role"] as? String == role, row["router_id"] as? String == ids[i],
                       row["speed_label"] as? String == prefix + " transfer", row["latency_label"] as? String == prefix + " HTTP response",

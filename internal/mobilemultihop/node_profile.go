@@ -24,6 +24,8 @@ type NodeProfile struct {
 	profile                  map[string]any
 	inputs                   nodeProfileInputs
 	desktopSeal              string
+	enrolledPeer             *nodeChainEnrolledPeer
+	enrolledSHA              string
 }
 
 func (p *NodeProfile) Config() string       { return p.config }

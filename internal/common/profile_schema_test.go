@@ -54,8 +54,8 @@ func TestProfileSchemaAndRouteAdmissionFailClosed(t *testing.T) {
 		t.Fatal("complete original Local packet route rejected")
 	}
 	p.MultihopExecution = "server"
-	if validateRouterProfileNodeChain(&p) == nil {
-		t.Fatal("Local-only packet route acquired Server authority")
+	if validateRouterProfileNodeChain(&p) != nil {
+		t.Fatal("saved Server choice lost its original packet roster")
 	}
 	nodes[2].ID = nodes[0].ID
 	if PairedPacketLocalMultihopSelection(nodes) {

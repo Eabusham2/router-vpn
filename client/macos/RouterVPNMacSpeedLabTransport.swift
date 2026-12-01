@@ -8,10 +8,9 @@ import FoundationNetworking
 // hops. The controller verifies the private source seals against the live owner.
 enum RouterVPNSelectedPublicInventory {
     static func localRoles(_ value: Any?, count: Int) -> [String]? {
-        guard (9...96).contains(count), let text = value as? String, text.utf8.count <= 2048,
+        guard (2...96).contains(count), let text = value as? String, text.utf8.count <= 2048,
               let data = text.data(using: .utf8), let roles = try? JSONDecoder().decode([String].self, from: data),
-              roles.count == count, roles.first == "private-node", roles.last == "private-node",
-              roles.contains("public-path"), roles.dropFirst().dropLast().contains("private-node"),
+              roles.count == count, roles.first == "private-node",
               roles.allSatisfy({ $0 == "private-node" || $0 == "public-path" }),
               text == "[" + roles.map({ "\"" + $0 + "\"" }).joined(separator: ",") + "]" else { return nil }
         return roles
@@ -50,6 +49,9 @@ enum RouterVPNSelectedPublicInventory {
         return capture["selected_execution"] as? String != "server" || rows.last?["source_sha256"] as? String == original["registered_final_source_sha256"] as? String
     }
     static func selectedSize(_ count: Int?, capture: [String: Any], nodes: [[String: Any]]) -> Bool {
+        if capture.keys.contains("registered_graph") {
+            return (2...96).contains(nodes.count) && (nodes.count <= 8 ? count == nil : count == nodes.count)
+        }
         if capture.keys.contains("external_final") {
             return externalFinal(capture, nodes: nodes) && (nodes.count <= 8 ? count == nil : count == nodes.count)
         }
@@ -64,8 +66,10 @@ enum RouterVPNSelectedPublicInventory {
     static func valid(_ capture: [String: Any], nodes: [[String: Any]]) -> Bool {
         if capture.keys.contains("external_final") { return externalFinal(capture, nodes: nodes) }
         let positions = nodes.indices.filter { nodes[$0]["kind"] as? String == "public-path" }
-        guard positions.allSatisfy({ $0 > 0 && $0 < nodes.count - 1 }) else { return false }
-        guard capture.keys.contains("multiple_imported") else {
+        let graph = capture.keys.contains("registered_graph")
+        let field = graph ? "registered_graph" : "multiple_imported"
+        guard positions.allSatisfy({ $0 > 0 && (graph || $0 < nodes.count - 1) }) else { return false }
+        guard capture.keys.contains(field) else {
             return Set(capture.keys) == fields && positions.allSatisfy { $0 == nodes.count - 2 }
         }
         func integer(_ value: Any?, _ expected: Int) -> Bool {
@@ -76,17 +80,26 @@ enum RouterVPNSelectedPublicInventory {
             guard let s = value as? String else { return false }
             return s.utf8.count == 64 && s.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
-        guard Set(capture.keys) == fields.union(["multiple_imported"]),
-              let original = capture["multiple_imported"] as? [String: Any],
+        guard Set(capture.keys) == fields.union([field]),
+              let original = capture[field] as? [String: Any],
               Set(original.keys) == Set(["schema", "original_source_sha256", "public"]),
-              integer(original["schema"], 6), digest(original["original_source_sha256"]),
+              integer(original["schema"], graph ? 9 : 6), digest(original["original_source_sha256"]),
               let rows = original["public"] as? [[String: Any]], rows.count == positions.count,
-              positions.contains(where: { $0 < nodes.count - 2 }) else { return false }
+              graph || positions.contains(where: { $0 < nodes.count - 2 }) else { return false }
+        var tags = Set<String>()
         return zip(rows, positions).allSatisfy { row, position in
             guard Set(row.keys) == Set(["position", "tag", "source_sha256"]),
                   integer(row["position"], position), digest(row["source_sha256"]),
                   let tag = row["tag"] as? String, !tag.isEmpty, tag.utf8.count <= 128,
-                  tag.utf8.allSatisfy({ (33...126).contains($0) }) else { return false }
+                  tag.utf8.allSatisfy({ (33...126).contains($0) }), tags.insert(tag).inserted else { return false }
+            if graph {
+                guard let source = row["source_sha256"] as? String, let frame = capture["source_sha256"] as? String else { return false }
+                if capture["selected_execution"] as? String == "server" {
+                    return tag == "routervpn-chain-server-\(position)-\(frame.prefix(16))"
+                }
+                let prefix = "routervpn-chain-\(position)-\(source.prefix(12))-node-"
+                return tag.hasPrefix(prefix) && tag.dropFirst(prefix.count).range(of: #"\A[0-9a-f]{12}\z"#, options: .regularExpression) != nil
+            }
             return true
         }
     }
@@ -234,6 +247,21 @@ final class RouterVPNMacSpeedLabTransport: NSObject, URLSessionDataDelegate, @un
                 let ordinaryKeys = Set(["session_id", "profile_id", "profile_token", "source_sha256", "config_sha256", "generation_sha256"])
                 let extendedCount = (capture["extended_local_nodes"] ?? capture["extended_original_nodes"]) as? NSNumber
                 func selectedCaptureValid() -> Bool {
+                    if capture.keys.contains("local_roles_json") {
+                        guard let count = extendedCount, CFGetTypeID(count) != CFBooleanGetTypeID(), let size = Int(count.stringValue),
+                              let roles = RouterVPNSelectedPublicInventory.localRoles(capture["local_roles_json"], count: size),
+                              let position, CFGetTypeID(position) != CFBooleanGetTypeID(), let index = Int(position.stringValue),
+                              roles.indices.contains(index), let node = body?["node_id"] as? String else { return false }
+                        var keys = ordinaryKeys.union(["extended_local_nodes", "local_roles_json"])
+                        if roles.last == "public-path" {
+                            guard let exit = capture["external_final_node_id"] as? String,
+                                  exit.range(of: #"\A[A-Za-z0-9_-]{1,64}\z"#, options: .regularExpression) != nil,
+                                  let control = capture["profile_id"] as? String, exit != control,
+                                  (index == 0) == (node == control), (index == size - 1) == (node == exit) else { return false }
+                            keys.insert("external_final_node_id")
+                        } else if (index == size - 1) != (node == capture["profile_id"] as? String) { return false }
+                        return Set(capture.keys) == keys
+                    }
                     if capture.keys.contains("external_final_node_id") {
                         guard let exit = capture["external_final_node_id"] as? String,
                               exit.range(of: #"\A[A-Za-z0-9_-]{1,64}\z"#, options:.regularExpression) != nil,
@@ -252,10 +280,6 @@ final class RouterVPNMacSpeedLabTransport: NSObject, URLSessionDataDelegate, @un
                         guard let count = extendedCount, CFGetTypeID(count) != CFBooleanGetTypeID(),
                               count.doubleValue == Double(count.intValue), (9...96).contains(count.intValue) else { return false }
                         let required = ordinaryKeys.union(["extended_local_nodes"])
-                        if capture.keys.contains("local_roles_json") {
-                            return Set(capture.keys) == required.union(["local_roles_json"]) &&
-                                RouterVPNSelectedPublicInventory.localRoles(capture["local_roles_json"], count: count.intValue) != nil
-                        }
                         guard let raw = capture["paired_prefix_nodes"] else { return Set(capture.keys) == required }
                         guard let packets = raw as? NSNumber, CFGetTypeID(packets) != CFBooleanGetTypeID(),
                               let prefixCount = Int(packets.stringValue), (1..<count.intValue-1).contains(prefixCount) else { return false }
@@ -279,7 +303,7 @@ final class RouterVPNMacSpeedLabTransport: NSObject, URLSessionDataDelegate, @un
                           let execution = selected["selected_execution"] as? String, ["local", "server"].contains(execution),
                           let nodes = selected["nodes"] as? [[String: Any]], RouterVPNSelectedPublicInventory.selectedSize(selectedCount?.intValue, capture: selected, nodes: nodes),
                           RouterVPNSelectedPublicInventory.valid(selected, nodes: nodes),
-                          !selected.keys.contains("external_final") || nodes.first?["node_id"] as? String == capture["profile_id"] as? String, let position,
+                          nodes.last?["kind"] as? String != "public-path" || nodes.first?["node_id"] as? String == capture["profile_id"] as? String, let position,
                           CFGetTypeID(position) != CFBooleanGetTypeID(), position.doubleValue.rounded() == position.doubleValue,
                           nodes.indices.contains(position.intValue), nodes[position.intValue]["node_id"] as? String == body?["node_id"] as? String else { return false }
                     var ids = Set<String>()

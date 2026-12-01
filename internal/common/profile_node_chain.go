@@ -177,8 +177,8 @@ func PairedProxyEntryLocalMultihopSelection(nodes []MultihopNodeSelection) bool 
 // ValidateMultihopNodes checks the saved selection independently of transport
 // admission. The native compiler must also prove each complete selected source.
 func ValidateMultihopNodes(nodes []MultihopNodeSelection) error {
-	if len(nodes) < 2 || len(nodes) > MultihopMaximumNodes && !ExtendedLocalMultihopSelection(nodes) && !ExtendedPairedLocalMultihopSelection(nodes) && ExtendedMixedLocalPacketCount(nodes) == 0 && !PairedHysteriaLocalMultihopSelection(nodes) && !PairedProxyEntryLocalMultihopSelection(nodes) {
-		return fmt.Errorf("ordered multihop requires at least two nodes; paths beyond %d require a supported complete ordered family", MultihopMaximumNodes)
+	if len(nodes) < 2 || len(nodes) > MultihopPhysicalTraversalDepth {
+		return fmt.Errorf("ordered multihop requires two to %d distinct original nodes", MultihopPhysicalTraversalDepth)
 	}
 	seen := make(map[string]bool, len(nodes))
 	for _, node := range nodes {
@@ -207,15 +207,6 @@ func validateRouterProfileNodeChain(p *RouterProfile) error {
 	if len(p.MultihopNodes) != 0 {
 		if err := ValidateMultihopNodes(p.MultihopNodes); err != nil {
 			return err
-		}
-		if RetainedHysteriaLocalMultihopSelection(p.MultihopNodes) && p.MultihopExecution != "local" {
-			return errors.New("retained Hysteria2 interiors require their complete paired Local route")
-		}
-		if PairedPacketLocalMultihopSelection(p.MultihopNodes) && p.MultihopExecution != "local" {
-			return errors.New("paired packet finals require Local execution")
-		}
-		if (ExtendedPairedLocalMultihopSelection(p.MultihopNodes) || ExtendedMixedLocalPacketCount(p.MultihopNodes) > 0) && !ExtendedAWGSelectedMultihopSelection(p.MultihopNodes) && p.MultihopExecution != "local" {
-			return errors.New("extended packet routes with paired intermediates or AmneziaWG require Local execution")
 		}
 		if p.MultihopExecution != "local" && p.MultihopExecution != "server" && p.MultihopExecution != "auto" {
 			return errors.New("ordered multihop requires explicit Local, Server or Compare execution")

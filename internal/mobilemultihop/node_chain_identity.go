@@ -17,6 +17,10 @@ func validateNodeChainIdentity(source string, node *NodeProfile) error {
 	if node == nil {
 		return bad
 	}
+	source, _, err := node.boundCompanion(source)
+	if err != nil {
+		return bad
+	}
 	files, err := nodeProfileAssets(source)
 	if err != nil {
 		return bad

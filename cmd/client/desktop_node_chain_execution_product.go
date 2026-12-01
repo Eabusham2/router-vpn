@@ -43,48 +43,9 @@ func desktopOrderedExecutionSelection(nodes []common.MultihopNodeSelection, requ
 	if err := common.ValidateMultihopNodes(nodes); err != nil {
 		return err
 	}
-	if mobilemultihop.NodeChainPrefixMode(nodes[len(nodes)-1].Mode) &&
-		(requested != "local" || !common.PairedPacketLocalMultihopSelection(nodes) && !common.PairedHysteriaPacketFinalMultihopSelection(nodes)) {
-		return errors.New("a packet final requires the complete bounded paired Local selection")
-	}
-	if requested != "local" && common.RetainedHysteriaLocalMultihopSelection(nodes) {
-		return errors.New("retained Hysteria2 interiors require their complete paired Local route")
-	}
-	if requested != "local" && (common.ExtendedPairedLocalMultihopSelection(nodes) || common.ExtendedMixedLocalPacketCount(nodes) > 0) && !common.ExtendedAWGSelectedMultihopSelection(nodes) {
-		return errors.New("extended paired WireGuard routes require Local execution")
-	}
-	if requested != "local" && nodes[len(nodes)-1].Mode != "shadowsocks" && !desktopHysteriaExecutionNodes(nodes) {
-		return errors.New("ordered Server and Compare require their captured Shadowsocks final or wholly paired Hysteria2 path")
-	}
-	if requested != "local" && desktopNodeChainHasOpenVPN(nodes) {
-		if len(nodes) < 3 || len(nodes) > mobilemultihop.NodeChainMaximumNodes || nodes[len(nodes)-2].Mode != "openvpn" {
-			return errors.New("OpenVPN execution requires its original paired packet prefix and SS final")
-		}
-		for _, node := range nodes[:len(nodes)-2] {
-			if !mobilemultihop.NodeChainPrefixMode(node.Mode) {
-				return errors.New("OpenVPN execution requires only paired packet prefixes")
-			}
-		}
-	}
-	if requested != "local" && desktopNodeChainHasSOCKS(nodes) {
-		if len(nodes) < 3 || len(nodes) > mobilemultihop.NodeChainMaximumNodes || nodes[len(nodes)-2].Mode != "socks5" {
-			return errors.New("SOCKS Server and Compare require their original complete packet prefix and paired final")
-		}
-		for _, node := range nodes[:len(nodes)-2] {
-			if !mobilemultihop.NodeChainPrefixMode(node.Mode) {
-				return errors.New("SOCKS Server and Compare require only paired WireGuard or AWG2 prefix members")
-			}
-		}
-	}
-	if requested != "local" && desktopNodeChainHasCONNECT(nodes) {
-		if len(nodes) < 3 || len(nodes) > mobilemultihop.NodeChainMaximumNodes ||
-			(nodes[len(nodes)-2].Mode != "http-connect" && nodes[len(nodes)-2].Mode != "https-connect") {
-			return errors.New("CONNECT Server and Compare require their original complete packet prefix and paired final")
-		}
-		for _, node := range nodes[:len(nodes)-2] {
-			if !mobilemultihop.NodeChainPrefixMode(node.Mode) {
-				return errors.New("CONNECT Server and Compare require only paired WireGuard or AWG2 prefix members")
-			}
+	for _, row := range nodes {
+		if !mobilemultihop.NodeMultihopEntryMode(row.Mode) && !desktopRegisteredImportMode(row.Mode) {
+			return errors.New("ordered execution requires a captured native transport at every position")
 		}
 	}
 	return nil

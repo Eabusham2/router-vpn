@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"router-vpn/internal/hopmeasure"
+	"router-vpn/internal/mobilemultihop"
 )
 
 // Ordered requests carry each node ID twice, in the path and in the original
@@ -30,8 +31,8 @@ func (q multihopConnectRequest) validateOrdered() error {
 		return err
 	}
 	if q.ExternalFinal {
-		if !desktopExternalFinalReferences(q.Nodes) || q.Nodes[0].ID != *q.ExpectedSelectedNodeID {
-			return errors.New("ordered external final requires its original selected WireGuard or AWG2 entry and complete literal public suffix")
+		if !mobilemultihop.NodeMultihopEntryMode(q.Nodes[0].Mode) || !desktopRegisteredImportMode(q.Nodes[len(q.Nodes)-1].Mode) || q.Nodes[0].ID != *q.ExpectedSelectedNodeID {
+			return errors.New("ordered external final requires its selected paired entry and complete public exit")
 		}
 	} else if q.Nodes[len(q.Nodes)-1].ID != *q.ExpectedSelectedNodeID {
 		return errors.New("ordered Connect must end at its original selected node")
@@ -126,6 +127,9 @@ func (a *app) resolveNativeMultihopRequestLocked(q multihopConnectRequest) (mult
 		return multihopSelection{}, errors.New("selected node is external; use External Connect for its captured path")
 	}
 	selection, err := resolveNativeMultihopSelection(control, store.Profiles, q)
+	if err == nil && q.ordered() && q.ExternalFinal != desktopNodeChainHasExternalFinal(selection.Nodes) {
+		return multihopSelection{}, errors.New("ordered final differs from its selected original node kind")
+	}
 	if err == nil && q.present() && !q.ordered() {
 		err = a.validateDesktopProfileExpectationsLocked(q.desktopProfileExpectations, []string{selection.Entry.ID, selection.Exit.ID}, false)
 	}

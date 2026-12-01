@@ -32,6 +32,8 @@ type NodeChainPrefixMember struct {
 	CompanionSHA256          string `json:"companion_sha256,omitempty"`
 	CompanionClientPublicKey string `json:"companion_client_public_key,omitempty"`
 	CompanionServerPublicKey string `json:"companion_server_public_key,omitempty"`
+	ExpectedPublicIP         string `json:"expected_public_ip,omitempty"`
+	OpenVPNPairSHA256        string `json:"openvpn_pair_sha256,omitempty"`
 }
 
 type NodeChainPrefixCandidate struct {
@@ -56,6 +58,7 @@ type NodeChainPrefixDescriptor struct {
 	Candidates             []NodeChainPrefixCandidate             `json:"candidates"`
 	PacketCandidatePairs   []NodeChainPrefixPacketCandidatePair   `json:"packet_candidate_pairs,omitempty"`
 	HysteriaCandidatePairs []NodeChainPrefixHysteriaCandidatePair `json:"hysteria_candidate_pairs,omitempty"`
+	GraphCandidatePairs    []NodeChainPrefixGraphCandidatePair    `json:"graph_candidate_pairs,omitempty"`
 }
 
 func prefixProfileID(v string) bool {
@@ -88,6 +91,19 @@ func (m NodeChainPrefixCandidate) valid() bool {
 }
 
 func (s NodeChainPrefixDescriptor) Validate() error {
+	if s.Schema == 8 {
+		return s.validateGraph()
+	}
+	if s.GraphCandidatePairs != nil {
+		return errNodeChainPrefix
+	}
+	for _, group := range [][]NodeChainPrefixMember{s.LocalPrefix, s.Members} {
+		for _, member := range group {
+			if member.ExpectedPublicIP != "" || member.OpenVPNPairSHA256 != "" {
+				return errNodeChainPrefix
+			}
+		}
+	}
 	if s.Schema == 7 {
 		return s.validateProxyEntry()
 	}
@@ -347,6 +363,7 @@ func (s NodeChainPrefixDescriptor) Clone() NodeChainPrefixDescriptor {
 	s.LocalPrefix, s.Members, s.Candidates = slices.Clone(s.LocalPrefix), slices.Clone(s.Members), slices.Clone(s.Candidates)
 	s.PacketCandidatePairs = slices.Clone(s.PacketCandidatePairs)
 	s.HysteriaCandidatePairs = slices.Clone(s.HysteriaCandidatePairs)
+	s.GraphCandidatePairs = slices.Clone(s.GraphCandidatePairs)
 	return s
 }
 func (s NodeChainPrefixDescriptor) Digest() (string, error) {
@@ -366,6 +383,8 @@ func (s NodeChainPrefixDescriptor) Digest() (string, error) {
 		domain = "routervpn-node-chain-prefix-descriptor-v6"
 	} else if s.Schema == 7 {
 		domain = "routervpn-node-chain-prefix-descriptor-v7"
+	} else if s.Schema == 8 {
+		domain = "routervpn-node-chain-prefix-descriptor-v8"
 	}
 	return nodeChainDigest(domain, s)
 }
@@ -395,17 +414,20 @@ func (q NodeChainPrefixRequest) validateShape() error {
 	if q.SelectionSHA256 != "" && !proofID.MatchString(q.SelectionSHA256) {
 		return errNodeChainPrefix
 	}
-	if q.Schema != 1 && q.Schema != 2 && q.Schema != 3 && q.Schema != 4 && q.Schema != 5 && q.Schema != 6 && q.Schema != 7 || q.Purpose != NodeChainPrefixPurpose || !nonce.MatchString(q.SessionID) || !proofID.MatchString(q.EntryNodeID) ||
+	if q.Schema != 1 && q.Schema != 2 && q.Schema != 3 && q.Schema != 4 && q.Schema != 5 && q.Schema != 6 && q.Schema != 7 && q.Schema != 8 || q.Purpose != NodeChainPrefixPurpose || !nonce.MatchString(q.SessionID) || !proofID.MatchString(q.EntryNodeID) ||
 		!proofID.MatchString(q.SourceSHA256) || !proofID.MatchString(q.DescriptorSHA256) || !proofID.MatchString(q.LocalSourceSHA256) ||
 		!proofID.MatchString(q.InventorySHA256) || !proofID.MatchString(q.Epoch) || !proofID.MatchString(q.FrontSeed) ||
 		!nodeChainPrivateAddress(q.Peer) || q.AcquireExpiresAt <= 0 || q.Port < 1024 || q.Port > 65535 ||
-		q.Schema != 7 && len(q.LocalPacketPublicKeys) < 1 || len(q.LocalPacketPublicKeys) > NodeChainPrefixMaximumMembers {
+		q.Schema != 7 && q.Schema != 8 && len(q.LocalPacketPublicKeys) < 1 || len(q.LocalPacketPublicKeys) > NodeChainPrefixMaximumMembers {
 		return errNodeChainPrefix
 	}
 	if (q.Schema == 1 || q.Schema == 3) && q.PrefixCount != 0 || (q.Schema == 2 || q.Schema == 4 || q.Schema == 6) && (q.PrefixCount < 2 || q.PrefixCount > NodeChainPrefixMaximumMembers || q.PrefixCount <= len(q.LocalPacketPublicKeys)) {
 		return errNodeChainPrefix
 	}
 	if q.Schema == 7 && (q.LocalPacketPublicKeys == nil || q.PrefixCount <= len(q.LocalPacketPublicKeys) || q.PrefixCount < 1 || q.PrefixCount > NodeChainPrefixMaximumMembers) {
+		return errNodeChainPrefix
+	}
+	if q.Schema == 8 && (q.LocalPacketPublicKeys == nil || q.PrefixCount < 1 || q.PrefixCount > NodeChainPrefixMaximumMembers || len(q.LocalPacketPublicKeys) > q.PrefixCount) {
 		return errNodeChainPrefix
 	}
 	if q.Schema == 5 && (q.PrefixCount < 1 || q.PrefixCount > NodeChainPrefixMaximumMembers || q.PrefixCount < len(q.LocalPacketPublicKeys)) {
@@ -428,7 +450,7 @@ func (q NodeChainPrefixRequest) Validate(s NodeChainPrefixDescriptor) error {
 	}
 	packetPosition := 0
 	for _, member := range s.LocalPrefix {
-		if !nodeChainPacketMode(member.Mode) {
+		if s.Schema == 8 && member.ClientPublicKey == "" || s.Schema != 8 && !nodeChainPacketMode(member.Mode) {
 			continue
 		}
 		if packetPosition >= len(q.LocalPacketPublicKeys) || q.LocalPacketPublicKeys[packetPosition] != member.ClientPublicKey {
@@ -474,6 +496,8 @@ func (q NodeChainPrefixRequest) Digest() (string, error) {
 		domain = "routervpn-node-chain-prefix-request-v6"
 	} else if q.Schema == 7 {
 		domain = "routervpn-node-chain-prefix-request-v7"
+	} else if q.Schema == 8 {
+		domain = "routervpn-node-chain-prefix-request-v8"
 	}
 	return nodeChainDigest(domain, q)
 }

@@ -500,7 +500,7 @@ func (m *Manager) CreatePrefix(ctx context.Context, peer netip.Addr, request Nod
 	}
 	var packetPins []string
 	for _, member := range source.Members {
-		if nodeChainPacketMode(member.Mode) {
+		if member.ClientPublicKey != "" {
 			packetPins = append(packetPins, member.ClientPublicKey)
 		}
 	}

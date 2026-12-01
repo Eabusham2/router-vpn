@@ -127,6 +127,10 @@ func (c NodeChainPrefixCandidateCapture) packetPair() (NodeChainPrefixPacketCand
 }
 
 func (c NodeChainPrefixCandidateCapture) validCandidate() bool {
+	if c.Request.IsGraph() {
+		_, err := c.GraphPair()
+		return err == nil
+	}
 	if c.Request.IsHysteria() {
 		if !c.Candidate.validHysteria() {
 			return false

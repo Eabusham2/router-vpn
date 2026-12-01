@@ -73,12 +73,12 @@ func CheckNodeChainLeaseResponseCapacity(source NodeChainDescriptor, request Nod
 		CaptureSHA256: hash, Nonce: hash, Sequence: math.MaxUint64, HeartbeatAt: math.MaxInt64,
 		Phase: NodeChainReady, FrontReady: true, TrafficAllowed: true, DNSProven: true, PublicProven: true, ProofAt: math.MaxInt64,
 	}
-	if source.Schema == 8 {
+	if source.Schema == 8 || source.Schema == 9 {
 		if source.Validate() != nil {
 			return nodeChainCaptureError
 		}
 		receipt.ExitIP = source.Members[len(source.Members)-1].ExpectedPublicIP
-		if request.FrontSeed == "" {
+		if !request.HasRegisteredFronts() {
 			statusRequest := struct {
 				NodeChainRequest
 				Nonce string `json:"status_nonce"`
@@ -173,7 +173,10 @@ func checkRegisteredNodeChainFrameCapacity(c NodeChainCapture, grant NodeChainLe
 	if c.Source.Schema == 6 {
 		candidate.Schema = 2
 	}
-	op := NodeChainCandidateCapture{1, c, candidate, c.Source.Members[candidate.Position-1], hash}
+	var op NodeChainCandidateCapture
+	if c.Source.Schema != 9 {
+		op = NodeChainCandidateCapture{1, c, candidate, c.Source.Members[candidate.Position-1], hash}
+	}
 	for _, frame := range []struct {
 		name   string
 		encode func() ([]byte, error)
@@ -190,6 +193,9 @@ func checkRegisteredNodeChainFrameCapacity(c NodeChainCapture, grant NodeChainLe
 			return MarshalNodeChainCandidateWorkerRequest(NodeChainCandidateIPCRequest{1, "candidate-prepare", hash, op})
 		}},
 	} {
+		if c.Source.Schema == 9 && strings.HasPrefix(frame.name, "candidate ") {
+			continue
+		}
 		raw, err := frame.encode()
 		clear(raw)
 		if err != nil {

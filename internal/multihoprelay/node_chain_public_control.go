@@ -50,6 +50,8 @@ func (q NodeChainRequest) registeredBinding() (string, nodeChainFrontSeed) {
 	switch {
 	case q.Schema == 8 && q.PrivateFrontSeed == "" && q.FrontSeed != "":
 		return "public-final", q.FrontSeed
+	case q.Schema == 9 && q.FrontSeed == "" && q.PrivateFrontSeed != "":
+		return "native-graph-final", q.PrivateFrontSeed
 	case q.Schema == 6 && q.FrontSeed == "" && q.PrivateFrontSeed != "":
 		return "extended-private-final", q.PrivateFrontSeed
 	}
@@ -70,7 +72,7 @@ func newRegisteredFrontCredentials(q NodeChainRequest, positions int) (NodeChain
 	}
 	key, err := nodeChainSecret()
 	q = q.Clone()
-	if q.Schema == 6 {
+	if q.Schema == 6 || q.Schema == 9 {
 		q.PrivateFrontSeed = nodeChainFrontSeed(key)
 	} else {
 		q.FrontSeed = nodeChainFrontSeed(key)
@@ -86,7 +88,7 @@ func newRegisteredFrontCredentials(q NodeChainRequest, positions int) (NodeChain
 
 func (q NodeChainRequest) registeredFronts(count int) ([]NodeChainUser, error) {
 	family, seed := q.registeredBinding()
-	if family == "" || count < 2 || q.Schema == 6 && count <= NodeChainMaximumMembers || !validMemberCount(q.Schema, count) || !proofID.MatchString(string(seed)) ||
+	if family == "" || count < 1 || q.Schema != 9 && count < 2 || q.Schema == 6 && count <= NodeChainMaximumMembers || !validMemberCount(q.Schema, count) || !proofID.MatchString(string(seed)) ||
 		!proofID.MatchString(q.DescriptorSHA256) || !nonce.MatchString(q.SessionID) {
 		return nil, nodeChainCaptureError
 	}
@@ -130,7 +132,7 @@ func compactNodeChainRequest(q NodeChainRequest) (nodeChainRequestWire, error) {
 	row := nodeChainRequestWire{NodeChainRequest: q}
 	if q.HasRegisteredFronts() {
 		count := len(q.Users)
-		if q.Schema == 6 {
+		if q.Schema == 6 || q.Schema == 9 {
 			row.PrivateFrontCount = &count
 		} else {
 			row.PublicFrontCount = &count
@@ -290,13 +292,15 @@ func NodeChainRegisteredCaptureSchema(raw []byte) int {
 			return 8
 		case "extended-private-final-capture-v1":
 			return 6
+		case "native-graph-final-capture-v1":
+			return 9
 		}
 	}
 	return 0
 }
 
 func DecodeNodeChainRegisteredCapture(raw []byte, source NodeChainDescriptor) (NodeChainCapture, error) {
-	if (source.Schema != 6 && source.Schema != 8) || NodeChainRegisteredCaptureSchema(raw) != source.Schema {
+	if (source.Schema != 6 && source.Schema != 8 && source.Schema != 9) || NodeChainRegisteredCaptureSchema(raw) != source.Schema {
 		return NodeChainCapture{}, nodeChainCaptureError
 	}
 	var w nodeChainPublicCapture
