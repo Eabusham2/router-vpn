@@ -408,6 +408,12 @@ func (r *NodeChainCandidatePreparationRuntime) IdentityContext(ctx context.Conte
 	raw, err := json.Marshal([]any{identity, r.preparation.capture})
 	return string(raw), err
 }
+
+// IdentityContext verifies the live prefix and its captured inventory before returning the identity.
+func (r *NodeChainCandidatePreparationRuntime) VerifyMeasurementIdentityContext(ctx context.Context) (string, error) {
+	return r.IdentityContext(ctx)
+}
+
 func (r *NodeChainCandidatePreparationRuntime) BeginMeasurementContext(ctx context.Context) (func(), error) {
 	if err := r.VerifyMeasurement(ctx); err != nil {
 		return nil, err
