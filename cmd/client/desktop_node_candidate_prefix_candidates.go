@@ -91,10 +91,11 @@ type desktopNodeCandidateAppendExecutionStatus struct {
 // The failure carries this exact original retirement handle. A later cleanup
 // must never look up a different request using the current profile or mailbox.
 type desktopNodeCandidatePrefixRetirement struct {
-	launch  *desktopNodeLaunch
-	request string
-	run     func(context.Context) error // serialized by the original measurementMu
-	joined  atomic.Bool
+	launch    *desktopNodeLaunch
+	request   string
+	published bool                        // protected by the original measurementMu
+	run       func(context.Context) error // serialized by the original measurementMu
+	joined    atomic.Bool
 }
 
 type desktopNodeCandidatePrefixPendingError struct {
@@ -155,7 +156,9 @@ func finishDesktopNodeCandidatePrefixRetirement(ctx context.Context, retirement 
 		return errors.New("prefix completion cannot consume another pending owner")
 	}
 	prefix.candidatePending = nil
-	prefix.candidateLast = retirement.request
+	if retirement.published {
+		prefix.candidateLast = retirement.request
+	}
 	retirement.joined.Store(true)
 	return ctx.Err()
 }
@@ -294,7 +297,6 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 	}
 	var started int64
 	var requestInfo os.FileInfo
-	exposed := false
 	read := func(call context.Context) (*desktopNodeCandidatePrefixResult, error) {
 		raw, err := readDesktopRuntimeFileContext(call, launch, "node-candidate-prefix-result.json", 128<<10)
 		if errors.Is(err, os.ErrNotExist) {
@@ -350,7 +352,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 		return errors.Join(requestErr, retireDesktopNodeCandidatePrefixCancel(call, launch, raw, cancelInfo), cleanup(call))
 	}
 	retirement.run = func(call context.Context) error {
-		if !exposed {
+		if !retirement.published {
 			return cleanup(call)
 		}
 		if result, err := read(call); err == nil && result != nil {
@@ -405,7 +407,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 	chain.mu.Unlock()
 	drain := func(cause error) (hopmeasure.CandidateStatus, error) {
 		budget := 7 * time.Second
-		if !exposed {
+		if !retirement.published {
 			budget = 2 * time.Second
 		}
 		joined, stop := context.WithTimeout(context.Background(), budget)
@@ -432,7 +434,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 	if err := publishDesktopNodeChainMeasurement(ctx, launch, "node-candidate-prefix-request.json", raw); err != nil {
 		return drain(err)
 	}
-	exposed = true
+	retirement.published = true
 	chain.candidateGeneration = request.Generation
 	requestInfo, _ = launch.directoryRoot.Lstat("node-candidate-prefix-request.json")
 	ticker := time.NewTicker(100 * time.Millisecond)

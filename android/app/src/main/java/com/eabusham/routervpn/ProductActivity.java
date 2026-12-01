@@ -1516,17 +1516,24 @@ public final class ProductActivity extends Activity {
     private void chooseOrderedMode(AndroidOrderedPathSelection draft,String id,int position){
         try {
             if(mutationBusy())throw new IllegalStateException("Finish the current VPN operation before choosing a transport.");
+            long revision=draft.revision();
             List<String> modes=draft.prefixModes(id);List<String> labels=new ArrayList<>();
             for(String mode:modes)labels.add(AndroidOrderedPathSelection.prefixModeTitle(mode));
             if(modes.isEmpty())throw new IllegalStateException("This original node has no supported intermediate transport.");
             choiceDialog("Intermediate transport", "Choose this node's own saved transport. Its exact keys and Amnezia parameters stay attached when the node is moved.")
                     .setItems(labels.toArray(new CharSequence[0]),(d,w)->{
                         try{
-                            if(mutationBusy())throw new IllegalStateException("The VPN state changed while choosing a transport.");
-                            if(position<0)draft.addPrefix(id,modes.get(w));
-                            else draft.setPrefixMode(position,modes.get(w));
-                            if(position<0&&draft.canAddPrefix())chooseOrderedNode(draft,false);
-                            else showOrderedEditor(draft);
+                            if(mutationBusy()||draft.revision()!=revision)throw new IllegalStateException("The VPN or draft changed while choosing a transport.");
+                            String mode=modes.get(w);
+                            if(position<0){
+                                draft.addPrefix(id,mode);
+                                if(draft.canAddPrefix()){chooseOrderedNode(draft,false);return;}
+                            }else if(!draft.members().get(position).mode.equals(mode)){
+                                draft.setPrefixMode(position,mode);
+                                if(!draft.unfinished()){continueOrderedDraft(draft,position);return;}
+                                if(draft.members().size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH){measureOrderedAppend(draft);return;}
+                            }
+                            showOrderedEditor(draft);
                         }
                         catch(Exception error){toast(safe(error));}
                     }).setNegativeButton("Back",(d,w)->showOrderedEditor(draft)).show();
@@ -1542,13 +1549,18 @@ public final class ProductActivity extends Activity {
             actions.add("Remove this intermediate node");destinations.add(-1);
         }
         actions.add("Change transport");destinations.add(-2);
-        if(draft.canMeasureThrough(position) || position==0 && draft.members().size()>=3 && draft.members().get(draft.members().size()-1).source.imported){actions.add("Measure candidates through this hop");destinations.add(-3);}
+        if(canMeasureOrderedHop(draft,position)){actions.add("Measure candidates through this hop");destinations.add(-3);}
         new AlertDialog.Builder(this).setTitle("Hop "+(position+1)).setItems(actions.toArray(new CharSequence[0]),(d,w)->{
             try{if(mutationBusy())throw new IllegalStateException("The VPN state changed while editing the ordered path.");int target=destinations.get(w);
                 if(target==-3){measureOrderedDraft(draft,position);return;}
                 if(target==-2){chooseOrderedMode(draft,draft.members().get(position).source.id,position);return;}if(target<0)draft.removePrefix(position);else draft.movePrefix(position,target);showOrderedEditor(draft);}
             catch(Exception error){toast(safe(error));}
         }).setNegativeButton("Back",(d,w)->showOrderedEditor(draft)).show();
+    }
+
+    private boolean canMeasureOrderedHop(AndroidOrderedPathSelection draft,int position) {
+        var members=draft.members();
+        return draft.canMeasureThrough(position) || !draft.unfinished() && position==0 && members.size()>=3 && members.get(members.size()-1).source.imported;
     }
 
     private void continueOrderedDraft(AndroidOrderedPathSelection draft,int inserted) {
@@ -1566,7 +1578,7 @@ public final class ProductActivity extends Activity {
                 showOrderedEditor(draft);return;
             }
             boolean canRetest=members.size()<AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH || members.get(members.size()-1).source.imported;
-            if(canRetest && draft.canMeasureThrough(inserted)) {
+            if(canRetest && canMeasureOrderedHop(draft,inserted)) {
                 measureOrderedDraft(draft,inserted);
                 return;
             }

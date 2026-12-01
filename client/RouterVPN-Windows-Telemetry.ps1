@@ -163,6 +163,11 @@ function ClearUnifiedGlobeRoute {
  $script:UnifiedRoute=$null;$script:UnifiedMapPhase=0.0;$script:UnifiedMapRouteID=''
  $script:UnifiedDisplayedRoute=$null;$script:UnifiedMapLatency=$null
 }
+function UpdateUnifiedGlobePathLabel($Label){
+ $latency=$script:UnifiedMapLatency
+ $text=if($latency -and $latency.token -ceq $script:UnifiedMapRouteID -and [DateTimeOffset]::UtcNow -lt $latency.expires){'PATH {0:N1} ms' -f $latency.ms}else{'Connected route • direction'}
+ if($Label.Text -cne $text){$Label.Text=$text}
+}
 function AddGlobeLine($x1,$y1,$x2,$y2,[string]$Color,[double]$Thickness=1){
  $Line=New-Object Windows.Shapes.Line;$Line.X1=$x1;$Line.Y1=$y1;$Line.X2=$x2;$Line.Y2=$y2;$Line.Stroke=$Color;$Line.StrokeThickness=$Thickness;$Line.StrokeStartLineCap='Round';$Line.StrokeEndLineCap='Round';[void]$MapCanvas.Children.Add($Line);return $Line
 }
@@ -256,8 +261,8 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
   $script:UnifiedRoute=@{segments=$segments;count=$vertices.Count-1}
   $Packet=New-Object Windows.Shapes.Ellipse;$Packet.Width=8;$Packet.Height=8;$Packet.Fill='White';$Packet.IsHitTestVisible=$false;$Packet.Visibility='Collapsed'
   [Windows.Controls.Panel]::SetZIndex($Packet,3);[void]$MapCanvas.Children.Add($Packet);$script:UnifiedRoutePacket=$Packet
-  $PathLabel=New-Object Windows.Controls.TextBlock;$latency=$script:UnifiedMapLatency
-  $PathLabel.Text=if($latency -and $latency.token -ceq $routeID -and [DateTimeOffset]::UtcNow -lt $latency.expires){'PATH {0:N1} ms' -f $latency.ms}else{'Connected route • direction'}
+  $PathLabel=New-Object Windows.Controls.TextBlock
+  UpdateUnifiedGlobePathLabel $PathLabel
   $PathLabel.Foreground='#CBE7FF';[Windows.Controls.Canvas]::SetLeft($PathLabel,18);[Windows.Controls.Canvas]::SetTop($PathLabel,30);[void]$MapCanvas.Children.Add($PathLabel);$script:UnifiedRoute.label=$PathLabel
  }
  $button=New-Object Windows.Controls.Button;$button.Content='Show my location';$button.ToolTip='Show a current position from Windows location services.';$button.Add_Click({ToggleUnifiedLocation});[Windows.Controls.Canvas]::SetRight($button,18);[Windows.Controls.Canvas]::SetTop($button,10);[Windows.Controls.Panel]::SetZIndex($button,4);[void]$MapCanvas.Children.Add($button)
@@ -274,6 +279,7 @@ function TickUnifiedMapAnimation{
  UpdateUnifiedLocation
  if($null -eq $script:UnifiedRoutePacket -or $null -eq $script:UnifiedRoute){return}
  $route=$script:UnifiedRoute
+ UpdateUnifiedGlobePathLabel $route.label
  $script:UnifiedMapPhase=($script:UnifiedMapPhase+.025)%$route.count
  $index=[int][Math]::Floor($script:UnifiedMapPhase);$leg=$route.segments[$index]
  if($null -eq $leg){$script:UnifiedRoutePacket.Visibility='Collapsed';return}

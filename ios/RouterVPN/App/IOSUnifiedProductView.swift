@@ -583,14 +583,11 @@ struct IOSUnifiedProductView: View {
                     let actions = stackControls ? AnyLayout(VStackLayout(spacing: 7)) : AnyLayout(HStackLayout(spacing: 7))
                     actions {
                         if canRankRouters || canRankExternal {
-                            Menu {
-                                if canRankRouters {
-                                    Button { Task { await selectFastest(connect: true) } } label: { Label(telemetry.isTestingFastest ? "Testing Router TCP…" : "Connect to fastest Router · 50 TCP samples", systemImage: "bolt.fill") }
-                                        .disabled(telemetry.isTestingFastest || model.profileMutationBlocked || externalComparison.running || externalBenchmark.running)
-                                }
+                            let bolt = Image(systemName: "bolt.fill").frame(minWidth: 28, minHeight: 32)
+                            let choices = Group {
                                 if canRankRouters {
                                     Button("Measure & select fastest Router") { Task { await selectFastest(connect: false) } }
-                                        .disabled(telemetry.isTestingFastest || model.profileMutationBlocked || externalComparison.running || externalBenchmark.running)
+                                        .disabled(!canStartRouterComparison)
                                 }
                                 if canRankExternal {
                                     Button("Compare external paths · 50 HTTPS responses") { startExternalComparison(connectFastest: false) }
@@ -605,8 +602,15 @@ struct IOSUnifiedProductView: View {
                                         Text(ms > 0 ? String(format: "%@ • %.1f ms", profile.name, ms) : profile.name)
                                     }.disabled(model.profileMutationBlocked || externalComparison.running || externalBenchmark.running)
                                 }
-                            } label: { Image(systemName: "bolt.fill").frame(minWidth: 28, minHeight: 32) }
-                            .buttonStyle(.bordered).accessibilityLabel("Compare Router nodes by TCP or external paths by 50 routed HTTPS responses, or choose a Router node")
+                            }
+                            if canStartRouterComparison {
+                                Menu { choices } label: { bolt } primaryAction: { Task { await selectFastest(connect: true) } }
+                                    .buttonStyle(.bordered).accessibilityLabel("Connect to fastest Router")
+                                    .accessibilityHint("Touch and hold for measurement and node choices.")
+                            } else {
+                                Menu { choices } label: { bolt }
+                                    .buttonStyle(.bordered).accessibilityLabel("Compare or select nodes")
+                            }
                         }
                         Toggle(isOn: Binding(get: { model.unifiedQuickKillSwitch }, set: { model.setUnifiedQuickKillSwitch($0) })) { Image(systemName: "lock.shield.fill") }
                             .toggleStyle(.button).buttonStyle(.bordered).accessibilityLabel("Kill switch")
@@ -724,13 +728,16 @@ struct IOSUnifiedProductView: View {
         externalComparison.running || externalBenchmark.running || telemetry.measuring ||
             telemetry.isTestingFastest || !IOSExternalNodeComparison.available(model)
     }
+    private var canStartRouterComparison: Bool {
+        canRankRouters && !telemetry.measuring && !model.profileMutationBlocked && !externalComparison.running && !externalBenchmark.running
+    }
     private func startExternalComparison(connectFastest: Bool) {
         guard !externalComparisonUnavailable else { return }
         externalComparison.start(model: model, connectFastest: connectFastest)
         showingPerformance = true
     }
     @MainActor private func selectFastest(connect: Bool) async {
-        guard canRankRouters, !model.profileMutationBlocked, !externalComparison.running, !externalBenchmark.running else { return }
+        guard canStartRouterComparison else { return }
         let mode = selectedMode
         let results = await telemetry.measureFastest(routerProfiles, model: model)
         guard !model.profileMutationBlocked, !externalComparison.running, !externalBenchmark.running else {
