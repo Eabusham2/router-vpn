@@ -155,10 +155,14 @@ def _captured_protection_pairs(pairs, mode):
                 values[i] = replaced
         if old_display in values[0]:
             display_count += 1
+            # The following AUTO requirements rendering belongs to the shipping view.
+            context = values[0].splitlines(keepends=True)[-1]
+            if not context.lstrip().startswith('var active: [String] = []') or not values[1].endswith(context):
+                raise SystemExit("captured protection display boundary drifted")
             for i, value in enumerate(values):
                 if value.count(old_read) != 1 or value.count(old_display) != 1:
                     raise SystemExit("captured protection display anchor drifted")
-                values[i] = value.replace(old_read, new_read).replace(old_display, "")
+                values[i] = value.removesuffix(context).replace(old_read, new_read).replace(old_display, "")
         result.append([base64.b64encode(value.encode("utf-8")).decode("ascii") for value in values])
     if callback_count != 1 or display_count != 1:
         raise SystemExit("captured protection mutation pair count drifted")
