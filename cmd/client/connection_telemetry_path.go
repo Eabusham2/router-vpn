@@ -101,7 +101,7 @@ func (a *app) connectedMultihopLiveLatency(w http.ResponseWriter, r *http.Reques
 		"note": "independent cryptographic node-identity HTTP RTTs through the actual entry and exit proof lanes; current_path is the measured exit path, never an arithmetic hop estimate",
 	}
 	if graph.ChainNodes > 0 {
-		measuredEndpoints, err := a.orderedLiveResponse(measured, graph, entry, exit, samples)
+		response, err := a.orderedLiveResponse(measured, graph, entry, exit, samples)
 		if err != nil || validate() != nil {
 			if !asyncMeasurementRequestError(w, r.Context(), measured, "ordered private path latency") {
 				http.Error(w, "The original ordered private response is unavailable.", http.StatusConflict)
@@ -112,6 +112,10 @@ func (a *app) connectedMultihopLiveLatency(w http.ResponseWriter, r *http.Reques
 		if !ok || !sameActiveMultihopGraph(current, graph) {
 			http.Error(w, "The ordered path changed during measurement.", http.StatusConflict)
 			return
+		}
+		measuredEndpoints := response.Endpoints
+		if prefix := response.Prefix; prefix != nil {
+			payload["prefix_response"] = map[string]any{"position": prefix.Position, "node_id": prefix.ID, "kind": prefix.Kind, "response_ms": prefix.Milliseconds}
 		}
 		if measuredEndpoints[0].Connected {
 			payload["entry"] = hopLatencyForNativeUI(entry, measuredEndpoints[0])

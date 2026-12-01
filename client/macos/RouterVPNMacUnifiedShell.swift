@@ -735,7 +735,11 @@ extension ProductWindowController {
                 let connected = status["connected"] as? Bool ?? false; let phase = status["phase"] as? String ?? "off"
                 if let button = self.findUnifiedView("unified-connect") as? NSButton { let transitioning = !connected && (phase.contains("trying") || phase == "starting" || phase == "checking" || phase.contains("proving")); button.title = connected || transitioning ? "Disconnect" : "Connect" }
                 if let requirements = self.findUnifiedView("unified-auto-requirements") as? NSTextField {
-                    var active: [String] = []; if settings["auto_require_encrypted"] as? Bool ?? false { active.append("Encrypted") }; if settings["auto_require_obfuscation"] as? Bool ?? false { active.append("Obfuscation") }; requirements.stringValue = active.isEmpty ? "AUTO requirements: Off" : "AUTO requirements: " + active.joined(separator: " + ")
+                    var active: [String] = []
+                    if settings["auto_require_encrypted"] as? Bool == true { active.append("Encrypted") }
+                    if settings["auto_require_obfuscation"] as? Bool == true { active.append("Obfuscation") }
+                    if settings["auto_require_pq"] as? Bool == true { active.append("Post-quantum") }
+                    requirements.stringValue = active.isEmpty ? "AUTO requirements: Off" : "AUTO requirements: " + active.joined(separator: " + ")
                 }
                 if let kill = self.findUnifiedView("unified-kill-switch") as? NSButton {
                     let index = self.routerPopup.indexOfSelectedItem
@@ -785,6 +789,7 @@ extension ProductWindowController {
 
     private func hopRole(for id: String) -> UnifiedHopRole {
         let ids = displayedMapIDs
+        if ids.count == 1 && ids.first == id { return .selected }
         if ids.first == id { return .entry }
         if ids.last == id { return .exit }
         if ids.contains(id) { return .hop }
@@ -806,7 +811,7 @@ extension ProductWindowController {
     }
 
     private func styleMapNode(_ view: MKMarkerAnnotationView, id: String, ids: [String]) {
-        if let index = ids.firstIndex(of: id) {
+        if ids.count > 1, let index = ids.firstIndex(of: id) {
             view.markerTintColor = mapColor(at: index, count: ids.count)
             view.glyphText = String(index + 1)
         } else {

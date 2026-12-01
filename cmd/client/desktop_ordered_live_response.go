@@ -10,8 +10,13 @@ import (
 	"router-vpn/internal/hopmeasure"
 )
 
-func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGraph, entry, exit common.RouterProfile, samples int) ([2]connectionLatencyResult, error) {
-	var output [2]connectionLatencyResult
+type orderedLivePathResponse struct {
+	Endpoints [2]connectionLatencyResult
+	Prefix    *hopmeasure.PrefixResponse
+}
+
+func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGraph, entry, exit common.RouterProfile, samples int) (orderedLivePathResponse, error) {
+	var output orderedLivePathResponse
 	ctx, cancel := context.WithTimeout(parent, hopmeasure.PathResponseTimeout)
 	defer cancel()
 	identity, _, err := captureSpeedLabIdentityContext(ctx, a)
@@ -149,8 +154,24 @@ func (a *app) orderedLiveResponse(parent context.Context, graph activeMultihopGr
 		if endpoints[i].Kind == "public-path" {
 			proof = endpoints[i].Label + " · HTTPS response after TLS through the captured external exit"
 		}
-		output[i] = connectionLatencyResult{Connected: true, Mode: "multihop", RouterID: profiles[i].ID, Name: profiles[i].Name, Samples: samples,
+		output.Endpoints[i] = connectionLatencyResult{Connected: true, Mode: "multihop", RouterID: profiles[i].ID, Name: profiles[i].Name, Samples: samples,
 			MinMs: d.Min, MedianMs: d.Median, AverageMs: d.Average, P90Ms: d.P90, MaxMs: d.Max, MeasuredAt: time.UnixMilli(at).UTC(), Proof: proof}
 	}
+	prefixResponse := status.Results[len(status.Results)-1].Response.Prefix
+	if prefixResponse != nil {
+		pos := prefixResponse.Position
+		if pos < 1 || pos >= len(frozen)-1 {
+			return output, errors.New("live response prefix is outside the captured path")
+		}
+		member := frozen[pos].Profile
+		kind := "private-node"
+		if member.NodeKind == "external" {
+			kind = "public-path"
+		}
+		if !prefixResponse.Matches(pos, member.ID, kind) {
+			return output, errors.New("live response prefix changed its captured node")
+		}
+	}
+	output.Prefix = prefixResponse
 	return output, current(ctx)
 }

@@ -20,32 +20,13 @@ The SwiftUI iOS/iPadOS app ships a real Packet Tunnel target. Current source inc
 
 The app follows real NetworkExtension status. It does not mark itself Connected merely because tunnel startup was requested.
 
-## Honest current boundary
+## Native modes and multihop
 
-The native Apple dataplanes currently present are not equivalent to the complete desktop engine set.
+Raw WireGuard and AmneziaWG can use the pinned Apple WireGuard-family engine. Adaptive MTU uses a supported Libbox session; WireGuardKit has no in-place adaptive Retest. Supported Libbox paths include WG/AWG with Rosenpass, REALITY, Shadowsocks, Hysteria2, Naive and composite transports. Complete MAX TLS and MAX QUIC require the selected node’s packet, transport and Rosenpass assets.
 
-- Raw WireGuard is a real pinned WireGuardKit path.
-- Supported imported Router VPN layered profiles use the pinned Libbox bridge.
-- External WireGuard/SOCKS5/Shadowsocks/Hysteria2 use the Libbox path with exact expected-exit proof.
-- Raw AmneziaWG Fast/Strong profiles use the pinned native Apple WireGuard-family engine. AWG/PQ and other composites still require their additional real engine layers.
-- The multihop candidate adds a raw WireGuard entry followed by a Router VPN Shadowsocks/Hysteria2 exit in one Libbox PacketTunnel; full desktop-equivalent and external-exit mixed graphs remain unfinished.
-- External OpenVPN remains unavailable because Router VPN does not ship a pinned native Apple OpenVPN dataplane.
-- MAX/ALL labels do not make an unsupported Apple graph Ready.
+The Multihop editor can combine paired nodes and compatible imports. Local runs the final transport on the device. Server and Compare require a paired entry with the credentials and authority to run the captured route. An ordinary imported entry can reach a paired final through Local execution. The selected carrier, Start Layers, DNS and MTU determine which combinations can run. External OpenVPN supports bounded inline `.ovpn` profiles. [Multihop combinations](MULTIHOP-EXECUTION.md) · [OpenVPN options](MOBILE-OPENVPN.md)
 
-Unsupported paths fail closed rather than substituting another engine or faking Connected.
-
-
-## Two-hop implementation candidate
-
-The local continuation based on `f73b177e49915a68c6d36ad99fe93bd802e3cda9` adds a native **Multihop** editor, non-secret whole-profile graph save/load, and current/temporary Speed Lab paths. It is an **unpublished source candidate**, not a newly certified native release. The baseline's green build does not certify these changes.
-
-The implemented graph is **paired Router VPN raw WireGuard entry → paired Router VPN Shadowsocks/Hysteria2 exit**. Both transport endpoints, the entry's private SOCKS endpoint, and the selected DNS resolver must be literal addresses. The entry must supply full dual-stack allowed routes; Start Layers, DAITA and Jumbo must be off. A requested LAN-Off policy is rejected because this candidate does not yet own its filtering. Existing split/bypass and custom DNS rules are rejected rather than erased. Ordinary data and DNS traverse the encrypted exit with no direct-exit fallback. IPv6 Off on either node is enforced by an in-TUN reject while retaining the IPv6 default capture.
-
-The extension captures complete entry and exit bundles before startup and owns one Libbox instance. Private `/health` checks are independently routed through loopback-only entry port 1098 and exit port 1099. Both paired identities and the still-owned engine must match before connection completion or exit forwarding-master availability. These identity checks are not a substitute for physical public-exit/leak testing.
-
-Connection profiles retain only node references and graph choices, never copied keys or tokens. Loading another node fetches that node's complete private bundle. Speed Lab can test an already saved graph temporarily and uses its existing persistence-recovery journal and teardown path. Speed Lab compares the actual NetworkExtension connection date and frozen entry/exit bundle bytes, not only displayed node/mode labels; a reconnect or graph replacement invalidates the measurement. Unknown tunnel status locks mutation/measurement instead of pretending the VPN is disconnected. Direct cached node RTT is not relabeled as routed-hop RTT. Independent per-hop throughput/latency on iOS remains unfinished.
-
-`deploy/test_ios_multihop_graph.py` and `deploy/test_ios_multihop_profiles.py` execute shipping graph/serialization logic offline. The native build also invokes `deploy/test_ios_multihop_pinned.sh`, which compiles the CLI from the exact shipped Libbox source pin and runs configuration checks (not tunnels). The candidate still needs that native gate, Xcode compilation, signed-device install, actual two-node traffic/exit/DNS/leak proof, reconnect/cancel/permission tests, and a same-SHA release.
+Saved connection profiles refer to private nodes by ID. Speed Lab can measure the current path or temporarily use another supported route and restore the prior connection. On supported ordered paths it measures routed latency and throughput at individual positions. The client checks the active NetworkExtension session and its captured route before adopting results. [Speed Lab](SPEED-LAB.md)
 
 ## Setup Center profiles
 

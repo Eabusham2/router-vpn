@@ -157,21 +157,24 @@ func readDesktopRuntimeSnapshot(root *os.Root, name string, limit int64) ([]byte
 	return body, nil
 }
 
+func desktopRuntimeInputLimit(name string) int {
+	switch name {
+	case "node-source.json":
+		return mobilemultihop.NodeLaunchInputLimit
+	case "imported-source.json":
+		return mobilemultihop.ImportedLaunchInputLimit
+	case "node-candidate-prefix-source.json", "node-chain-source.json", "node-chain-socks-source.json", "node-chain-connect-source.json", "node-chain-execution-source.json":
+		return mobilemultihop.NodeChainInputLimit
+	default:
+		return 8 << 20
+	}
+}
+
 // Initial inputs and stop requests are immutable. O_EXCL prevents truncating a
 // replacement owner's file; retries may only accept the exact existing bytes.
 // The CLI ignores a not-yet-complete stop JSON record until this write finishes.
 func writeDesktopRuntimeFile(launch *desktopNodeLaunch, name string, data []byte, retry bool) error {
-	limit := 8 << 20
-	if launch != nil && name == "node-source.json" {
-		limit = mobilemultihop.NodeLaunchInputLimit
-	}
-	if launch != nil && name == "imported-source.json" {
-		limit = mobilemultihop.ImportedLaunchInputLimit
-	}
-	if launch != nil && (name == "node-chain-source.json" || name == "node-chain-socks-source.json" || name == "node-chain-connect-source.json" || name == "node-chain-execution-source.json") {
-		limit = mobilemultihop.NodeChainInputLimit
-	}
-	if launch == nil || !desktopRuntimeFilename(name) || len(data) == 0 || len(data) > limit {
+	if launch == nil || !desktopRuntimeFilename(name) || len(data) == 0 || len(data) > desktopRuntimeInputLimit(name) {
 		return errors.New("invalid native runtime input")
 	}
 	launch.workspaceMu.Lock()
@@ -226,17 +229,7 @@ func writeDesktopRuntimeFileContext(ctx context.Context, launch *desktopNodeLaun
 // original OpenFile is entered, its caller must retain uncertain ownership:
 // the native child may consume a complete input before the final readback.
 func writeDesktopRuntimeFileAdmissionContext(ctx context.Context, launch *desktopNodeLaunch, name string, data []byte, retry bool) (entered bool, failure error) {
-	limit := 8 << 20
-	if launch != nil && name == "node-source.json" {
-		limit = mobilemultihop.NodeLaunchInputLimit
-	}
-	if launch != nil && name == "imported-source.json" {
-		limit = mobilemultihop.ImportedLaunchInputLimit
-	}
-	if launch != nil && (name == "node-chain-source.json" || name == "node-chain-socks-source.json" || name == "node-chain-connect-source.json" || name == "node-chain-execution-source.json") {
-		limit = mobilemultihop.NodeChainInputLimit
-	}
-	if launch == nil || !desktopRuntimeFilename(name) || len(data) == 0 || len(data) > limit {
+	if launch == nil || !desktopRuntimeFilename(name) || len(data) == 0 || len(data) > desktopRuntimeInputLimit(name) {
 		return false, errors.New("invalid native runtime input")
 	}
 	if err := mobilemtu.LockContext(ctx, &launch.workspaceMu); err != nil {

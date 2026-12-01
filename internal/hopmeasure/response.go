@@ -16,11 +16,60 @@ const PathResponseTimeout = 10 * time.Second
 // proved external path. It is separate from the durable fifty-sample benchmark
 // and cannot enter direct-node TCP or ICMP rankings.
 type PathResponse struct {
-	Schema       int      `json:"schema"`
-	Measurement  string   `json:"measurement"`
-	Endpoint     string   `json:"endpoint"`
-	Attempts     int      `json:"attempts"`
-	Distribution *Latency `json:"distribution"`
+	Schema       int             `json:"schema"`
+	Measurement  string          `json:"measurement"`
+	Endpoint     string          `json:"endpoint"`
+	Attempts     int             `json:"attempts"`
+	Distribution *Latency        `json:"distribution"`
+	Prefix       *PrefixResponse `json:"prefix,omitempty"`
+}
+
+// PrefixResponse is one cumulative response through the native outbound at
+// Position. Public prefixes time HTTPS after TLS; private prefixes prove the node.
+type PrefixResponse struct {
+	Position     int     `json:"position"`
+	ID           string  `json:"node_id"`
+	Kind         string  `json:"kind"`
+	Tag          string  `json:"tag"`
+	Milliseconds float64 `json:"response_ms"`
+}
+
+func (p *PrefixResponse) Matches(position int, id, kind string) bool {
+	return p != nil && p.Position == position && p.ID == id && p.Kind == kind &&
+		(kind == "private-node" || kind == "public-path") && p.Milliseconds > 0 && p.Milliseconds <= float64(PathResponseTimeout.Milliseconds())
+}
+
+// Sample one original intermediate per poll. Reserve time for final owner
+// validation and keep a slow prefix from consuming the entire endpoint budget.
+func (s *Service) nextPrefixResponse(ctx context.Context, generation uint64) *PrefixResponse {
+	deadline, ok := ctx.Deadline()
+	if len(s.hops) < 3 || !ok {
+		return nil
+	}
+	count := uint64(len(s.hops) - 2)
+	if generation == 0 {
+		s.mu.Lock()
+		s.nextResponsePrefix = s.nextResponsePrefix%count + 1
+		generation = s.nextResponsePrefix
+		s.mu.Unlock()
+	}
+	position := 1 + int((generation-1)%count)
+	budget := min(1500*time.Millisecond, time.Until(deadline)-time.Second)
+	if budget <= 0 {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	hop := s.hops[position]
+	ms, err := s.prove(probe, hop)
+	if err != nil || probe.Err() != nil {
+		return nil
+	}
+	result := &PrefixResponse{position, hop.ID, hop.Kind, hop.Tag, ms}
+	if !result.Matches(position, hop.ID, hop.Kind) {
+		return nil
+	}
+	return result
 }
 
 // StartResponse accepts only the exit sealed into this retained native owner.
@@ -101,7 +150,7 @@ func (s *Service) runResponse(ctx context.Context, id string, hop Hop) {
 
 // StartOrderedResponseContext samples the retained private final and, when
 // paired, the retained private entry. Imported entries have no private API.
-func (s *Service) StartOrderedResponseContext(ctx context.Context, id string, samples int) error {
+func (s *Service) StartOrderedResponseContext(ctx context.Context, id string, samples int, generation uint64) error {
 	if s == nil || !s.ordered || len(s.hops) < 2 || samples < 1 || samples > 10 {
 		return errors.New("an ordered private path and 1–10 responses are required")
 	}
@@ -136,6 +185,9 @@ func (s *Service) StartOrderedResponseContext(ctx context.Context, id string, sa
 			method, target := orderedResponseMethod(hop)
 			rows = append(rows, Result{ID: hop.ID, Role: hop.Role, Kind: hop.Kind, Label: hop.Label, Ready: true,
 				Response: &PathResponse{Schema: 1, Measurement: method, Endpoint: target, Attempts: samples, Distribution: measured}})
+		}
+		if len(rows) == len(endpoints) && len(s.hops) > 2 && verify() == nil {
+			rows[len(rows)-1].Response.Prefix = s.nextPrefixResponse(worker, generation)
 		}
 		valid := len(rows) == len(endpoints) && verify() == nil && worker.Err() == nil
 		s.mu.Lock()
@@ -200,7 +252,7 @@ func orderedResponseLatencies(status Status, request string, samples int, endpoi
 		}
 		r := row.Response
 		method, target := orderedResponseMethod(original)
-		if original.ID == "" || original.Label == "" || row.ID != original.ID || row.Label != original.Label || row.Kind != original.Kind || row.Role != role || !row.Ready ||
+		if (i == 0 && r != nil && r.Prefix != nil) || original.ID == "" || original.Label == "" || row.ID != original.ID || row.Label != original.Label || row.Kind != original.Kind || row.Role != role || !row.Ready ||
 			row.Failure != "" || row.Idle != nil || row.Download != nil || row.Upload != nil || row.Benchmark != nil || r == nil || r.Schema != 1 ||
 			r.Measurement != method || r.Endpoint != target || r.Attempts != samples || r.Distribution == nil {
 			return values, bad
@@ -233,6 +285,15 @@ func (s *Service) CompletedOrderedResponseContext(ctx context.Context, request s
 	_, err := orderedResponseLatencies(state, request, samples, [2]Hop{s.hops[0], s.hops[len(s.hops)-1]}, s.orderedExternalFinal)
 	if err != nil {
 		return Status{}, err
+	}
+	if prefix := state.Results[len(state.Results)-1].Response.Prefix; prefix != nil {
+		if prefix.Position < 1 || prefix.Position >= len(s.hops)-1 {
+			return Status{}, ErrStale
+		}
+		original := s.hops[prefix.Position]
+		if prefix.Tag != original.Tag || !prefix.Matches(prefix.Position, original.ID, original.Kind) {
+			return Status{}, ErrStale
+		}
 	}
 	if err := s.valid(ctx); err != nil {
 		return Status{}, err

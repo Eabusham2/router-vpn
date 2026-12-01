@@ -28,6 +28,15 @@ production-approval job in the same source commit and workflow attempt. See
 
 ## Current source repairs
 
+- Live latency on supported ordered desktop routes rotates through one intermediate
+  node per refresh. The result measures the cumulative route to that node.
+  Android and iOS also show this result on supported ordered routes with an
+  external exit. Private-final mobile routes retain the live final response,
+  startup proof and manual per-hop measurements.
+- Setup Center sends authenticated Stop, Emergency Stop and Resume requests
+  through the admin proxy. Update recovery matches the request ID and full
+  commit SHA across a controller restart or a reload of the same browser tab.
+  An already-deployed revision and a health-verified deployment have distinct results.
 - Recursive candidate review retains each still-fresh result until its own
   deadline. The selected receipt is checked again at final adoption. Retiring
   a native packet candidate also cancels an admitted socket open and joins its
@@ -96,6 +105,13 @@ valid reply wins. Multihop and imported paths refuse this option. Android can
 include or exclude installed apps with its system VPN service. Personal iOS
 installs use device-wide routing. Apple per-app routing requires an
 administrator-managed VPN configuration. Desktop per-app selection is unavailable.
+
+Registered Server and Compare next-hop measurements require literal transport
+addresses and Start Layer Off. Protected Linux imported-entry routes still lack native handling
+for negotiated SOCKS UDP and imported OpenVPN on the physical interface.
+On iOS, adaptive MTU and Retest require a supported Libbox session. Raw
+WireGuardKit sessions have no adaptive MTU implementation.
+[Multihop support by route](MULTIHOP-EXECUTION.md)
 
 ## Product behavior retained
 

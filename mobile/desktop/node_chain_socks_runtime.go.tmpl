@@ -54,6 +54,7 @@ type routerVPNDesktopSOCKSRuntime struct {
  activity atomic.Pointer[routerVPNDesktopSOCKSActivity]
  mtu atomic.Pointer[routerVPNDesktopSOCKSMTU]
  measurement *routerVPNDesktopSOCKSMeasurement
+ responseGeneration uint64
  measurementGeneration uint64
  measurementLast string
  measurementHold atomic.Bool

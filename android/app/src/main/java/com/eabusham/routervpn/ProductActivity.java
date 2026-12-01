@@ -839,7 +839,7 @@ public final class ProductActivity extends Activity {
             telemetryBusy=false;if(!resumed||ticket!=telemetryGeneration||isFinishing()||isDestroyed())return;
             try{if(error!=null)throw new IllegalStateException(safe(error));if(path==null)throw new IllegalStateException("No current RTT result.");path.requireCurrent();currentPathReceipt=path;liveLatency.setText(String.format(Locale.US,"%.1f ms%s",path.medianMs,path.publicExitId.isEmpty()?"":" HTTPS"));}
             catch(Exception stale){clearCurrentTelemetry();}
-            refreshMultihopSummary();refreshLiveRoute();
+            refreshMultihopSummary();refreshMap();refreshLiveRoute();
         }));
     }
     private void refreshExternalTelemetry(boolean force,AndroidHomeStateStore.Snapshot home){
@@ -1155,6 +1155,8 @@ public final class ProductActivity extends Activity {
                 }
             }
             List<String> mapOrder=new ArrayList<>();AndroidOrderedPathPresentation presentation=currentOrderedPresentation();boolean liveOrdered=presentation!=null&&presentation.live;
+            AndroidTelemetry.PathResult response = currentPathReceipt;
+            if (response != null) try { response.requireCurrent(); } catch (Exception stale) { response = null; }
             if(presentation!=null) {
                 for(AndroidOrderedPathPresentation.Member member:presentation.members)
                     mapOrder.add((member.imported?AndroidUnifiedNodeCatalog.KIND_EXTERNAL:AndroidUnifiedNodeCatalog.KIND_ROUTER_VPN)+":"+member.id);
@@ -1203,6 +1205,8 @@ public final class ProductActivity extends Activity {
                 if(position>=0) {
                     ms=presentation.members.get(position).httpResponseMs;
                     metric=item.isRouterVpn()?"HTTP proof at startup":"public-path proof at startup";
+                    Double routed = liveOrdered && response != null ? response.routedNodes.get(presentation.members.get(position).profileId) : null;
+                    if (routed != null) { ms = routed; metric = item.isRouterVpn() ? "HTTP via node" : "HTTPS via node"; }
                 } else if(item.isRouterVpn()) {
                     if(!routedPair) {
                         ms=telemetry==null?0:telemetry.cachedMedian(item.id);
@@ -1825,7 +1829,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
             killSwitch.setChecked(false);
             return;
         }
-        if(autoRequirementsHint!=null){boolean encrypted=p!=null&&p.optBoolean("auto_require_encrypted",false),obfuscated=p!=null&&p.optBoolean("auto_require_obfuscation",false);String value=encrypted&&obfuscated?"Encrypted + Obfuscation":encrypted?"Encrypted":obfuscated?"Obfuscation":"Off";autoRequirementsHint.setText("AUTO requirements: "+value+" • Off by default • SMART never simplifies below enabled requirements");}
+        if(autoRequirementsHint!=null){String value=AndroidConnectionProfileStore.requirementSummary(p);autoRequirementsHint.setText("AUTO requirements: "+value+" • Off by default • SMART never simplifies below enabled requirements");}
     }
     private void showMtuHelp(){
         try{

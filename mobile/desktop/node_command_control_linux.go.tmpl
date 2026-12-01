@@ -115,10 +115,7 @@ func (owner *routerVPNLinuxNodeControl) original(ctx context.Context) error {
 	// native observation; caller cancellation still prevents admission below.
 	observation, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if err := owner.bootstrap.CheckCapture(observation, owner.commandHash); err != nil {
-		return err
-	}
-	_, engine, err := owner.bootstrap.Observations(observation)
+	_, engine, err := owner.bootstrap.ObservationsContext(observation, owner.commandHash)
 	image, imageErr := routerVPNLinuxImageObject(owner.image)
 	if err != nil || imageErr != nil || image != owner.imageObject || engine.Image != image || engine.ProcessID != os.Getpid() {
 		return errors.Join(err, imageErr, routerVPNExternalFailure)
@@ -299,10 +296,14 @@ func (owner *routerVPNLinuxNodeControl) admit(graph context.Context, prepared ro
 }
 
 func (owner *routerVPNLinuxNodeControl) current(ctx context.Context) error {
-	if owner == nil || owner.control == nil || owner.retiring.Load() || owner.original(ctx) != nil {
+	if owner == nil || owner.closed || owner.control == nil || owner.retiring.Load() || ctx == nil || ctx.Err() != nil {
 		return routerVPNExternalFailure
 	}
-	return owner.control.Current(ctx)
+	image, err := routerVPNLinuxImageObject(owner.image)
+	if err != nil || image != owner.imageObject {
+		return errors.Join(err, routerVPNExternalFailure)
+	}
+	return owner.control.CurrentChild(ctx, owner.bootstrap, owner.commandHash, image)
 }
 
 // The coordinator records the actual original graph join before its terminal

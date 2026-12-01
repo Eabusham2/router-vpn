@@ -38,6 +38,7 @@ type routerVPNNodeChainRuntime struct {
 	openVPNState          atomic.Pointer[nativeopenvpn.PacketObservation]
 	generation            uint64
 	measurement           *routerVPNNodeChainMeasurement
+	responseGeneration    uint64
 	measurementGeneration uint64
 	measurementLast       string
 	measurementHold       atomic.Bool

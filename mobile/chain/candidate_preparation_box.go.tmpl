@@ -219,7 +219,9 @@ func (e *RouterVPNNodeChainCandidatePreparationEngine) applicationClosed(ctx con
 }
 
 func (e *RouterVPNNodeChainCandidatePreparationEngine) ObservePreparationContext(ctx context.Context) (mobilemultihop.NodeChainIdentity, error) {
-	if e == nil || e.nativeCurrent(ctx) != nil || e.ingress == nil || e.ingress.Current(ctx) != nil || e.control == nil {
+	// The bound ingress checks e.nativeCurrent before and after reading the
+	// original gate and TUN. Retain the final check after observing control.
+	if e == nil || e.ingress == nil || e.ingress.Current(ctx) != nil || e.control == nil {
 		return mobilemultihop.NodeChainIdentity{}, errRouterVPNCandidatePreparation
 	}
 	state, err := e.control.Observe(ctx)

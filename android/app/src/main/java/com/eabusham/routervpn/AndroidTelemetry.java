@@ -32,6 +32,7 @@ final class AndroidTelemetry {
         final long measuredAt=android.os.SystemClock.elapsedRealtime();
         private LayeredVpnService.HopMeasurementOwner orderedOwner;
         String publicExitId="";
+        final java.util.Map<String, Double> routedNodes = new java.util.HashMap<>();
         PathResult(double median,int samples,int failed,String proof){this.medianMs=median;this.samples=samples;this.failed=failed;this.proof=proof;}
         void requireCurrent()throws Exception{
             if(android.os.SystemClock.elapsedRealtime()-measuredAt>15000)throw new IllegalStateException("The live path response expired. Measure again.");
@@ -187,6 +188,19 @@ final class AndroidTelemetry {
                             ||!Double.isFinite(median)||median<=0||median>10000)
                         throw new IllegalStateException("No complete current HTTPS response on the original ordered final.");
                     PathResult measured=new PathResult(median,3,0,"Public HTTPS response through the original complete ordered route.");
+                    JSONObject first = entry.getJSONObject("response");
+                    double entryMs = first.getJSONObject("distribution").getDouble("median_ms");
+                    if ("routed-private-response-including-connection".equals(first.optString("measurement")) &&
+                            first.optInt("attempts") == 3 && first.getJSONObject("distribution").optInt("samples") == 3 &&
+                            entryMs > 0 && entryMs <= 10000) measured.routedNodes.put(endpoints[0], entryMs);
+                    JSONObject prefix = response.optJSONObject("prefix");
+                    if (prefix != null) {
+                        int position = prefix.getInt("position");
+                        double ms = prefix.getDouble("response_ms");
+                        if (owner.matchesLivePrefix(position, prefix.getString("node_id"), prefix.getString("kind")) &&
+                                ms > 0 && ms <= 10000) measured.routedNodes.put(prefix.getString("node_id"), ms);
+                    }
+                    measured.routedNodes.put(exit, median);
                     measured.orderedOwner=owner;measured.publicExitId=exit;measured.requireCurrent();result[0]=measured;
                 }
                 public void finished(String status,Throwable error){

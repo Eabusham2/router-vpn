@@ -109,7 +109,7 @@ DNS
 ```
 
 - One primary button changes between Connect and Disconnect.
-- Fastest is a separate selector shown for multiple eligible comparable nodes: measure and select, then wait for Connect; node selection never silently starts a tunnel.
+- Fastest appears beside Connect when multiple eligible nodes can be compared. Choosing Fastest measures the candidates, selects the winner and starts its connection. Selecting a node directly leaves it selected until the user chooses Connect.
 - Compact kill-switch control and capability-gated forwarding-master control flank the primary connection action where supported.
 - Connected requires the actual tunnel/engine, frozen selected graph, route, DNS and public-exit proof—not process start.
 

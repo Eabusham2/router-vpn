@@ -803,8 +803,8 @@ func (a *app) connectionLiveLatency(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "The original ordered endpoints are unavailable.", http.StatusConflict)
 			return
 		}
-		endpoints, err := a.orderedLiveResponse(measured, graph, entry, exit, samples)
-		value, measureErr = endpoints[1], err
+		response, err := a.orderedLiveResponse(measured, graph, entry, exit, samples)
+		value, measureErr = response.Endpoints[1], err
 	} else {
 		value, measureErr = privatePathLatencyContext(measured, p, st, samples)
 	}

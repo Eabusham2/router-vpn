@@ -40,6 +40,7 @@ const (
 
 var (
 	shaRE                    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	requestIDRE              = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	githubRepoComponentRE    = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	customImageRE            = regexp.MustCompile(`(ghcr\.io/eabusham2/router-vpn-(?:init|agent|wireguard|awg2|rosenpass|naive|ss-v2ray|aux|updater):)([0-9a-f]{40})`)
 	brokerSHARe              = regexp.MustCompile(`(?m)^(\s*ROUTER_VPN_GITHUB_SHA:\s*)([0-9a-f]{40})(\s*)$`)
@@ -60,6 +61,7 @@ var (
 type updateState struct {
 	Version   int    `json:"version"`
 	Status    string `json:"status"`
+	RequestID string `json:"request_id,omitempty"`
 	FromSHA   string `json:"from_sha,omitempty"`
 	TargetSHA string `json:"target_sha,omitempty"`
 	Message   string `json:"message,omitempty"`
@@ -260,6 +262,9 @@ func validateUpdateState(s updateState) error {
 	if !validUpdateStatus(s.Status) {
 		return fmt.Errorf("unsupported update state status %q", s.Status)
 	}
+	if s.RequestID != "" && (!requestIDRE.MatchString(s.RequestID) || s.Status == "idle") {
+		return errors.New("invalid update state request ID")
+	}
 	if s.FromSHA != "" && !shaRE.MatchString(s.FromSHA) {
 		return errors.New("update state contains invalid from_sha")
 	}
@@ -316,7 +321,12 @@ func (c *controller) loadState() error {
 }
 
 func (c *controller) persistStateLocked(status, from, target, message string) error {
-	next := updateState{Version: 1, Status: status, FromSHA: from, TargetSHA: target, Message: message, UpdatedAt: time.Now().Unix()}
+	return c.writeStateLocked(updateState{Status: status, FromSHA: from, TargetSHA: target, Message: message, RequestID: c.state.RequestID})
+}
+
+func (c *controller) writeStateLocked(next updateState) error {
+	next.Version = 1
+	next.UpdatedAt = time.Now().Unix()
 	if err := validateUpdateState(next); err != nil {
 		return err
 	}
@@ -1039,26 +1049,35 @@ func (c *controller) status(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": configured, "configuration_reason": reason, "current_sha": current, "busy": busy, "state": state, "semantics": "Exact-SHA update requires a successful exact-source release attempt with completed production deployment approval; Portainer owns deployment; prune is always false; stack environment and previous exact compose are preserved; terminal failed is written only after exact prior-stack rollback is health-verified."})
 }
 
-func decodeSHARequest(w http.ResponseWriter, r *http.Request) (string, bool) {
-	var q struct {
-		SHA string `json:"sha"`
-	}
+type updateRequest struct {
+	SHA       string `json:"sha"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+func decodeSHARequest(w http.ResponseWriter, r *http.Request) (updateRequest, bool) {
+	var q updateRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	if err := dec.Decode(&q); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
-		return "", false
+		return q, false
 	}
-	return strings.ToLower(strings.TrimSpace(q.SHA)), true
+	if q.RequestID != "" && !requestIDRE.MatchString(q.RequestID) {
+		http.Error(w, "invalid request ID", http.StatusBadRequest)
+		return q, false
+	}
+	q.SHA = strings.ToLower(strings.TrimSpace(q.SHA))
+	return q, true
 }
 
 func (c *controller) check(w http.ResponseWriter, r *http.Request) {
 	if !c.require(w, r, http.MethodPost) {
 		return
 	}
-	sha, ok := decodeSHARequest(w, r)
+	request, ok := decodeSHARequest(w, r)
 	if !ok {
 		return
 	}
+	sha := request.SHA
 	stack, err := c.findStack()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -1095,11 +1114,12 @@ func (c *controller) applyUpdate(w http.ResponseWriter, r *http.Request) {
 	if !c.require(w, r, http.MethodPost) {
 		return
 	}
-	sha, ok := decodeSHARequest(w, r)
+	request, ok := decodeSHARequest(w, r)
 	if !ok {
 		return
 	}
-	if sha == "" {
+	sha := request.SHA
+	if !shaRE.MatchString(sha) {
 		http.Error(w, "exact target sha is required; use Check latest first", http.StatusBadRequest)
 		return
 	}
@@ -1109,6 +1129,16 @@ func (c *controller) applyUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c.mu.Lock()
+	if request.RequestID != "" && request.RequestID == c.state.RequestID {
+		target := c.state.TargetSHA
+		c.mu.Unlock()
+		if target != sha {
+			http.Error(w, "request ID already used for a different release", http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "tracked": true, "sha": sha, "request_id": request.RequestID})
+		return
+	}
 	if c.state.Status == "applying" || c.state.Status == "finalizing" || c.state.Status == "rolling-back" {
 		c.mu.Unlock()
 		http.Error(w, "an update is already in progress", http.StatusConflict)
@@ -1123,7 +1153,7 @@ func (c *controller) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot safely clear stale rollback snapshot before update: "+err.Error(), http.StatusConflict)
 		return
 	}
-	if err := c.persistStateLocked("applying", "", sha, "verifying exact release"); err != nil {
+	if err := c.writeStateLocked(updateState{Status: "applying", TargetSHA: sha, RequestID: request.RequestID, Message: "verifying exact release"}); err != nil {
 		c.mu.Unlock()
 		http.Error(w, "cannot persist update recovery state: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -1156,7 +1186,7 @@ func (c *controller) applyUpdate(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "cannot persist no-op update state: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "from_sha": from, "sha": sha, "no_change": true, "rolled_back": false})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "from_sha": from, "sha": sha, "request_id": request.RequestID, "no_change": true, "rolled_back": false})
 		return
 	}
 	if err := c.verifyStrictUpgrade(from, sha); err != nil {
@@ -1238,7 +1268,7 @@ func (c *controller) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "from_sha": from, "sha": sha, "rolled_back": false, "core_health_verified": true, "exact_compose_verified": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "from_sha": from, "sha": sha, "request_id": request.RequestID, "rolled_back": false, "core_health_verified": true, "exact_compose_verified": true})
 }
 
 func (c *controller) failState(target string, cause error) error {
@@ -1266,7 +1296,13 @@ func main() {
 	mux.HandleFunc("/api/admin/update/status", c.status)
 	mux.HandleFunc("/api/admin/update/check", c.check)
 	mux.HandleFunc("/api/admin/update/apply", c.applyUpdate)
-	go c.reconcileFinalizing()
+	switch c.state.Status {
+	case "idle", "failed", "complete":
+		// Finish terminal cleanup before a new HTTP request can enter applying.
+		c.reconcileFinalizing()
+	default:
+		go c.reconcileFinalizing()
+	}
 	server := &http.Server{Addr: c.listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	log.Printf("Router VPN exact-SHA update controller listening on %s", c.listen)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {

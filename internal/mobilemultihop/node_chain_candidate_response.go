@@ -707,10 +707,12 @@ func (r *NodeChainCandidatePacketRequest) ReadPrepared(ctx context.Context, read
 	}
 	if original.appendSource != nil || r.plan.appendSource != nil {
 		if original.appendSource == nil || original.appendSource != r.plan.appendSource ||
-			original.original != nil || r.plan.chain != nil || original.validateAppend() != nil || r.plan.validateAppend() != nil {
+			original.original != nil || r.plan.chain != nil {
 			return NodeChainIdentity{}, "", "", hopmeasure.ErrStale
 		}
 	}
+	// The retained engine verifies the exact preparation and its bound plan
+	// around the inventory read, including the complete append source.
 	native, err := r.prepared.retainedPacketEngine(ctx)
 	if err != nil || native != reader {
 		return NodeChainIdentity{}, "", "", errors.Join(err, hopmeasure.ErrStale)

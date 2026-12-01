@@ -92,7 +92,7 @@ func (m *RouterHopMeasurement) StartOrderedResponse(request string) error {
 	}
 	if local := m.localResponse; local != nil {
 		return local.begin(request, func() error {
-			return local.service.StartOrderedResponseContext(context.Background(), request, hopmeasure.PathResponseSamples)
+			return local.service.StartOrderedResponseContext(context.Background(), request, hopmeasure.PathResponseSamples, 0)
 		})
 	}
 	service, ok := m.service.(interface{ startOrderedResponse(string) error })

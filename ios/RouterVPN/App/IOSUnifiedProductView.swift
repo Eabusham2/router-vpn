@@ -192,6 +192,9 @@ struct IOSUnifiedMap: UIViewRepresentable {
             if profile.id == routeIDs.last, let ms = pathMS {
                 detail.append(String(format: "%.1f ms live route total (%@)", ms, publicFinal ? "public HTTPS" : "final node HTTP"))
             }
+            if publicFinal, pathMS != nil, let ms = IOSExternalLiveTelemetry.shared.routedNodes[profile.id] {
+                detail.append(String(format: "%.1f ms via this node (%@)", ms, profile.kind == "external" ? "public HTTPS" : "private HTTP"))
+            }
             if let ms = proofs?[profile.id] {
                 let metric = profile.kind == "external" ? "public-path verification" : "routed HTTP verification"
                 detail.append(String(format: "%.1f ms %@ at startup", ms, metric))
@@ -219,9 +222,9 @@ struct IOSUnifiedMap: UIViewRepresentable {
         for (position, edge) in zip(path, path.dropFirst()).enumerated() {
             guard let from = edge.0, let to = edge.1 else { continue }
             let segments = RouterVPNVectorMap.routes(from: from, to: to)
-            let origin = deviceLocation != nil && position == 0
+            let destination = routeIDs[position + (deviceLocation == nil ? 1 : 0)]
             for segment in segments {
-                segment.title = origin ? "device" : position == path.count - 2 ? "exit" : position == 0 ? "entry" : "hop"
+                segment.title = destination == exitID ? "exit" : destination == entryID ? "entry" : middleIDs.contains(destination) ? "hop" : "device"
             }
             map.addOverlays(segments, level: .aboveLabels)
         }
@@ -692,10 +695,11 @@ struct IOSUnifiedProductView: View {
         let p = selectedProfile
         let mtu = (p?.mtuPolicy ?? "auto").lowercased() == "manual" ? "MTU \(p?.manualMTU ?? 0)" : "Auto MTU"
         let ipv6 = (p?.ipv6Mode ?? "on").lowercased() == "off" ? "IPv6 Off" : "IPv6 On"
-        let encrypted = p?.autoRequireEncrypted ?? false
-        let obfuscated = p?.autoRequireObfuscation ?? false
-        let requirements = encrypted && obfuscated ? "AUTO Encrypted+Obfuscation" : encrypted ? "AUTO Encrypted" : obfuscated ? "AUTO Obfuscation" : "AUTO Off"
-        return "\(ipv6) • \(mtu) • \(requirements)"
+        var active: [String] = []
+        if p?.autoRequireEncrypted == true { active.append("Encrypted") }
+        if p?.autoRequireObfuscation == true { active.append("Obfuscation") }
+        if p?.autoRequirePQ == true { active.append("Post-quantum") }
+        return "\(ipv6) • \(mtu) • AUTO \(active.isEmpty ? "Off" : active.joined(separator: "+"))"
     }
 
     private func unifiedRow(icon: String, title: String, value: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
@@ -934,8 +938,6 @@ private struct IOSUnifiedSettingsView: View {
     @State private var showingPerformance = false
     @State private var showingProfiles = false
     @State private var showingDNS = false
-    @State private var requireEncrypted = false
-    @State private var requireObfuscation = false
 
     var body: some View {
         NavigationStack {
@@ -948,12 +950,13 @@ private struct IOSUnifiedSettingsView: View {
                 Section("Quick settings") {
                     Toggle("Kill switch", isOn: Binding(get: { model.unifiedQuickKillSwitch }, set: { model.setUnifiedQuickKillSwitch($0) }))
                         .disabled(model.profileMutationBlocked)
-                    Toggle("Require post-quantum key exchange", isOn: Binding(get: { model.unifiedRequirement("pq") },
-                        set: { model.setUnifiedRequirement("pq", enabled: $0) }))
-                        .disabled(model.profileMutationBlocked || model.unifiedSelectedProfile?.normalizedNodeKind != "router-vpn")
-                    Toggle("Require encrypted AUTO candidates", isOn: $requireEncrypted).disabled(model.profileMutationBlocked)
-                    Toggle("Require obfuscation for AUTO candidates", isOn: $requireObfuscation).disabled(model.profileMutationBlocked)
-                    Text("Both AUTO requirements are Off by default. They are stored in the selected schema-v4 Router VPN profile, shared with Advanced Settings, and filter candidates before the proof attempt; SMART cannot simplify into a candidate that violates them.").font(.caption).foregroundStyle(.secondary)
+                    ForEach([("pq", "Require post-quantum key exchange"), ("encrypted", "Require encrypted AUTO candidates"),
+                             ("obfuscation", "Require obfuscation for AUTO candidates")], id: \.0) { option in
+                        Toggle(option.1, isOn: Binding(get: { model.unifiedRequirement(option.0) },
+                            set: { model.setUnifiedRequirement(option.0, enabled: $0) }))
+                            .disabled(model.profileMutationBlocked || model.unifiedSelectedProfile?.normalizedNodeKind != "router-vpn")
+                    }
+                    Text("These requirements are off by default. AUTO and SMART only try modes that meet your requirements.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Defaults") {
                     LabeledContent("IPv6", value: (model.unifiedSelectedProfile?.ipv6Mode ?? "on").capitalized)
@@ -981,19 +984,15 @@ private struct IOSUnifiedSettingsView: View {
                     Text("Padding and Jumbo settings apply to compatible native paths. Multihop preserves each selected node and layer; external and Tor exits use their own DNS and exit proofs. Incoming forwarding requires a routable Router VPN path and the authenticated node's forwarding API.").font(.caption).foregroundStyle(.secondary)
                     Button("DNS details / Retest…") { showingDNS = true }
                 }
-                Section { Button("Done") { saveRequirements(); dismiss() } }
+                Section { Button("Done") { dismiss() } }
             }
             .navigationTitle("Settings")
-            .onAppear { requireEncrypted = model.unifiedRequirement("encrypted"); requireObfuscation = model.unifiedRequirement("obfuscation") }
-            .onChange(of: requireEncrypted) { value in model.setUnifiedRequirement("encrypted", enabled: value) }
-            .onChange(of: requireObfuscation) { value in model.setUnifiedRequirement("obfuscation", enabled: value) }
             .sheet(isPresented: $showingAdvanced) { IOSProfileSettingsView().environmentObject(model) }
             .sheet(isPresented: $showingPerformance) { IOSUnifiedPerformanceView(telemetry: telemetry).environmentObject(model) }
             .sheet(isPresented: $showingProfiles) { IOSConnectionProfilesView().environmentObject(model) }
             .sheet(isPresented: $showingDNS) { IOSDNSPolicyView().environmentObject(model) }
         }
     }
-    private func saveRequirements() { guard !model.profileMutationBlocked else { return }; model.setUnifiedRequirement("encrypted", enabled: requireEncrypted); model.setUnifiedRequirement("obfuscation", enabled: requireObfuscation) }
 }
 
 private struct IOSUnifiedPerformanceView: View {

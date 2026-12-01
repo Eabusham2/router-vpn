@@ -92,7 +92,11 @@ struct IOSHopMeasurementStatus: Decodable {
     }
 }
 struct IOSHopMeasurementResult: Decodable {
+    struct Prefix: Decodable {
+        let position: Int, node_id: String, kind: String, response_ms: Double
+    }
     struct Response: Decodable {
+        let prefix: Prefix?
         let schema: Int
         let measurement: String
         let endpoint: String

@@ -914,6 +914,14 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 return new String[]{chain.source.members.get(0).profileId,last.profileId};
             }
         }
+        boolean matchesLivePrefix(int position, String id, String kind) {
+            synchronized(service.lock) {
+                requireCurrent();
+                if (!orderedExternalFinal(chain) || position < 1 || position >= chain.source.members.size()-1) return false;
+                AndroidNodeStore.ChainSource member = chain.source.members.get(position);
+                return member.profileId.equals(id) && (member.imported ? "public-path" : "private-node").equals(kind);
+            }
+        }
         void startResponse()throws Exception{
             synchronized(service.lock){
                 requireResponseIdle();

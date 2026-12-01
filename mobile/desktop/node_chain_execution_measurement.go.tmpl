@@ -235,7 +235,8 @@ func (owner *routerVPNNodeChainExecutionRuntime) pollMeasurement(ctx context.Con
 		} else {
 			var startErr error
 			if request.Operation == "selected-private-response" {
-				startErr = op.throughput.StartOrderedResponseContext(work, request.Request, request.Samples)
+				owner.responseGeneration++
+				startErr = op.throughput.StartOrderedResponseContext(work, request.Request, request.Samples, owner.responseGeneration)
 			} else if op.throughput != nil {
 				startErr = op.throughput.StartContext(work, request.Request, request.Bytes)
 			} else {

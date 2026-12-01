@@ -298,7 +298,8 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 	var started int64
 	var requestInfo os.FileInfo
 	read := func(call context.Context) (*desktopNodeCandidatePrefixResult, error) {
-		raw, err := readDesktopRuntimeFileContext(call, launch, "node-candidate-prefix-result.json", 128<<10)
+		const resultLimit = 64 << 10 // Same private-file bound as the native publisher.
+		raw, err := readDesktopRuntimeFileContext(call, launch, "node-candidate-prefix-result.json", resultLimit)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -308,12 +309,12 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 		var result desktopNodeCandidatePrefixResult
 		if chain.executionPolicy != nil {
 			var wire desktopNodeCandidateAppendExecutionResult
-			if decodeRelayControlJSON(raw, &wire) != nil {
+			if decodePrivateControlJSONBounded(raw, &wire, resultLimit) != nil {
 				return nil, errors.New("append execution result is malformed")
 			}
 			result.desktopNodeCandidatePrefixRequest, result.CompletedAt = wire.desktopNodeCandidatePrefixRequest, wire.CompletedAt
 			result.executionStatus = append(json.RawMessage(nil), wire.Status...)
-		} else if decodeRelayControlJSON(raw, &result) != nil {
+		} else if decodePrivateControlJSONBounded(raw, &result, resultLimit) != nil {
 			return nil, errors.New("candidate result is malformed")
 		}
 		if result.Request != request.Request {

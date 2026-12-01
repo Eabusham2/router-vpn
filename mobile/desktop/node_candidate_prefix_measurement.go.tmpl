@@ -77,9 +77,8 @@ func (owner *routerVPNNodeCandidatePrefixRuntime) candidateInputCurrent(ctx cont
 		owner.state.Load() != op.state || owner.nativeCurrent(ctx, op.state) != nil {
 		return routerVPNExternalFailure
 	}
-	info, err := owner.files.root.Lstat("node-candidate-prefix-request.json")
-	raw, readErr := owner.files.read("node-candidate-prefix-request.json", 16384)
-	if err != nil || readErr != nil || !os.SameFile(info, op.info) || !bytes.Equal(raw, op.raw) {
+	raw, err := owner.files.readOriginal("node-candidate-prefix-request.json", 16384, op.info)
+	if err != nil || op.info == nil || !bytes.Equal(raw, op.raw) {
 		return routerVPNExternalFailure
 	}
 	var pulse routerVPNNodeCandidatePrefixPulse

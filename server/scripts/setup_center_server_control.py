@@ -11,8 +11,9 @@ SERVER_CONTROL_PANEL = r'''
 <script id="rvpn-server-control-script">
 (()=>{
  let installed=false;
+ const post={method:'POST',headers:{'Content-Type':'application/json'},body:'{}'};
  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
- async function api(path,opt={}){const r=await fetch(path,{credentials:'same-origin',cache:'no-store',...opt});let d={};try{d=await r.json()}catch{}if(!r.ok||d.ok===false)throw new Error(d.error||`HTTP ${r.status}`);return d}
+ async function api(path,opt={}){const r=await fetch(path,{credentials:'same-origin',cache:'no-store',...opt});let d={};try{d=await r.json()}catch{}if(!r.ok||d.ok!==true)throw new Error(d.error||`HTTP ${r.status}`);return d}
  function install(){
    if(installed)return true;
    const panel=document.querySelector('section[data-tab="server-admin"]');if(!panel)return false;
@@ -23,9 +24,9 @@ SERVER_CONTROL_PANEL = r'''
  }
  function render(d){const state=document.getElementById('rvpn-server-control-state'),note=document.getElementById('rvpn-server-control-note'),ports=document.getElementById('rvpn-server-control-ports');if(!state)return;state.textContent=d.emergency?'EMERGENCY STOPPED':d.paused?'STOPPED':'RUNNING';state.className='rvpn-control-state '+(d.emergency?'bad':d.paused?'warn':'ok');note.textContent=d.semantics||'';ports.textContent=Array.isArray(d.blocked_service_ports)&&d.blocked_service_ports.length?d.blocked_service_ports.join(', '):'No transport/service ports discovered';const paused=!!d.paused;document.getElementById('rvpn-stop-vpn').disabled=paused;document.getElementById('rvpn-emergency-stop-vpn').disabled=!!d.emergency;document.getElementById('rvpn-resume-vpn').disabled=!paused}
  window.refreshRouterVpnServerControl=async()=>{if(!install())return;try{render(await api('/api/admin/server-control'))}catch(e){const state=document.getElementById('rvpn-server-control-state'),note=document.getElementById('rvpn-server-control-note');if(state){state.textContent='UNAVAILABLE';state.className='rvpn-control-state bad'}if(note)note.textContent=e.message}};
- window.routerVpnStopServer=async()=>{if(!confirm('Stop Router VPN transport/service ingress? Setup Center/admin/recovery will remain reachable and profiles/keys will be preserved.'))return;try{render(await api('/api/admin/server-control/stop',{method:'POST'}))}catch(e){alert('Stop VPN failed: '+e.message)}};
- window.routerVpnEmergencyStopServer=async()=>{if(!confirm('Emergency Stop Router VPN? This immediately blocks transport/service ingress, removes live WireGuard-family peers, then verifies both wg and awg report no remaining peers. Profiles/keys remain stored for recovery.'))return;try{const d=await api('/api/admin/server-control/emergency-stop',{method:'POST'});await window.refreshRouterVpnServerControl();if(Number(d.live_peers_removed||0)>0)alert(`Emergency Stop removed ${d.live_peers_removed} live WireGuard-family peer(s).`)}catch(e){await window.refreshRouterVpnServerControl();alert('Emergency Stop incomplete; transport/service ingress may still be paused: '+e.message)}};
- window.routerVpnResumeServer=async()=>{try{render(await api('/api/admin/server-control/resume',{method:'POST'}))}catch(e){alert('Resume VPN failed: '+e.message)}};
+ window.routerVpnStopServer=async()=>{if(!confirm('Stop Router VPN transport/service ingress? Setup Center/admin/recovery will remain reachable and profiles/keys will be preserved.'))return;try{await api('/api/admin/server-control/stop',post);await window.refreshRouterVpnServerControl()}catch(e){alert('Stop VPN failed: '+e.message)}};
+ window.routerVpnEmergencyStopServer=async()=>{if(!confirm('Emergency Stop Router VPN? This immediately blocks transport/service ingress, removes live WireGuard-family peers, then verifies both wg and awg report no remaining peers. Profiles/keys remain stored for recovery.'))return;try{const d=await api('/api/admin/server-control/emergency-stop',post);await window.refreshRouterVpnServerControl();if(Number(d.live_peers_removed||0)>0)alert(`Emergency Stop removed ${d.live_peers_removed} live WireGuard-family peer(s).`)}catch(e){await window.refreshRouterVpnServerControl();alert('Emergency Stop incomplete; transport/service ingress may still be paused: '+e.message)}};
+ window.routerVpnResumeServer=async()=>{try{await api('/api/admin/server-control/resume',post);await window.refreshRouterVpnServerControl()}catch(e){alert('Resume VPN failed: '+e.message)}};
  let tries=0;const timer=setInterval(()=>{tries++;if(install()||tries>40){clearInterval(timer);if(installed)window.refreshRouterVpnServerControl()}},50);
 })();
 </script>

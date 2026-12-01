@@ -13,6 +13,7 @@ import Foundation
     private var worker: Task<Double, Error>?
     private var generation: UInt64 = 0
     private var receipt: IOSDNSMeasurementCapture?
+    private(set) var routedNodes: [String: Double] = [:]
     private var receiptSource: Data?
     private var receiptAt: TimeInterval = 0
     private var lastRefresh: TimeInterval = -.infinity
@@ -36,7 +37,7 @@ import Foundation
         if running { progress = "Cancelling live responses and waiting for the original native workers…" }
     }
 
-    private func clear() { milliseconds = nil; receipt = nil; receiptSource = nil; receiptAt = 0 }
+    private func clear() { routedNodes.removeAll(); milliseconds = nil; receipt = nil; receiptSource = nil; receiptAt = 0 }
 
     func currentMilliseconds(model: RouterVPNModel) -> Double? {
         guard let receipt, let source = receiptSource, Self.supported(model),
@@ -85,7 +86,7 @@ import Foundation
             let captured = capture
             let owner = try model.iosSpeedLabOwnership.begin { [weak self] in self?.cancel() }
             defer { model.iosSpeedLabOwnership.finish(owner) }
-            let value = try await IOSSpeedLabContext.$owner.withValue(owner) {
+            let (value, nodes) = try await IOSSpeedLabContext.$owner.withValue(owner) {
                 try await IOSMTUControl.withHold(model: model, idleOnly: true) {
                     try Task.checkCancellation(); try captured.requireCurrent(model: model)
                     try model.iosSpeedLabOwnership.require(owner)
@@ -136,23 +137,34 @@ import Foundation
                           result.role == "exit", result.kind == "public-path", result.ready,
                           result.failure == nil, result.idle == nil, result.download == nil, result.upload == nil, result.benchmark == nil,
                           let response = result.response, response.valid else { throw CancellationError() }
+                    var nodes: [String: Double] = [:]
                     if let publicIDs {
                         guard final.ordered_execution == initial.ordered_execution, final.local_public_final == initial.local_public_final,
                               status.results.count == 2, status.results.first?.node_id == publicIDs.first,
                               status.results.first?.role == "entry", status.results.first?.kind == "private-node",
                               status.results.first?.ready == true, result.node_id == publicIDs.last else { throw CancellationError() }
+                        if let entry = status.results.first, let r = entry.response,
+                           r.measurement == "routed-private-response-including-connection", r.attempts == 3, r.distribution.samples == 3,
+                           r.distribution.median_ms > 0, r.distribution.median_ms <= 10_000 {
+                            nodes[entry.node_id] = r.distribution.median_ms
+                        }
+                        if let prefix = response.prefix, prefix.position > 0, prefix.position < publicIDs.count-1,
+                           publicIDs[prefix.position] == prefix.node_id, prefix.kind == "public-path",
+                           prefix.response_ms > 0, prefix.response_ms <= 10_000 {
+                            nodes[prefix.node_id] = prefix.response_ms
+                        }
                     } else {
                         guard status.results.count == 1, result.node_id == captured.nodeID, final.node_id == captured.nodeID,
                               try IOSExternalNodeStatistics.PathReceipt(binding: final, requested: requested, network: network) == path else { throw CancellationError() }
                     }
-                    return response.distribution.median_ms
+                    return (response.distribution.median_ms, nodes)
                 }
             }
             try Task.checkCancellation(); try captured.requireCurrent(model: model)
             try model.iosSpeedLabOwnership.require(owner)
             guard generation == round, Self.storedCurrent(node: captured.nodeID, source: stored, model: model) else { throw CancellationError() }
             receipt = captured; receiptSource = stored; receiptAt = ProcessInfo.processInfo.systemUptime
-            milliseconds = value; progress = "Live HTTPS response through the captured external path."
+            routedNodes = nodes; milliseconds = value; progress = "Live HTTPS response through the captured external path."
             return value
         }
         worker = task

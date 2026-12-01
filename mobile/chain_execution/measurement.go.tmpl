@@ -195,7 +195,7 @@ func (s *routerNodeChainExecutionMeasurement) startOrderedResponse(request strin
 			return nil, errors.Join(err, errRouterNodeChainExecution)
 		}
 		// The worker has its own bounded request lifetime, like Start above.
-		if err := shared.StartOrderedResponseContext(context.Background(), request, 3); err != nil {
+		if err := shared.StartOrderedResponseContext(context.Background(), request, 3, 0); err != nil {
 			return nil, err
 		}
 		return &routerNodeChainExecutionThroughput{request: request, capture: capture, service: shared, response: true}, nil

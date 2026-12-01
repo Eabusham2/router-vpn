@@ -333,7 +333,15 @@ static gboolean linux_unified_render_v1(gpointer data, const LinuxShellReadings 
     else if(local_connect)gtk_button_set_label(GTK_BUTTON(state->connect),"Disconnect");
     gtk_widget_set_sensitive(state->connect,!local_stop&&!disconnecting&&(local_connect||(status_ok&&(!pending||busy))));
     busy=busy||pending;gtk_widget_set_sensitive(state->node,!busy);gtk_widget_set_sensitive(state->kill_switch,!busy);gtk_widget_set_sensitive(state->multihop,!busy);gtk_widget_set_sensitive(state->mode,!busy);gtk_widget_set_sensitive(state->dns,!busy);
-    out=(Buffer){0};err=NULL;if(linux_shell_read_v1(round, "/api/profile/settings","GET",NULL,3500,&out,&err)){JsonNode *root=parse_json(out.data);if(root!=NULL&&JSON_NODE_HOLDS_OBJECT(root)){JsonObject *obj=json_node_get_object(root);gboolean encrypted=json_object_has_member(obj,"auto_require_encrypted")&&json_object_get_boolean_member(obj,"auto_require_encrypted");gboolean obfuscated=json_object_has_member(obj,"auto_require_obfuscation")&&json_object_get_boolean_member(obj,"auto_require_obfuscation");const char *requirements=encrypted&&obfuscated?"Encrypted + Obfuscation":encrypted?"Encrypted":obfuscated?"Obfuscation":"Off";char *summary=g_strdup_printf("AUTO requirements: %s • Off by default • SMART never simplifies below enabled requirements",requirements);if(state->settings_summary!=NULL)gtk_label_set_text(GTK_LABEL(state->settings_summary),summary);g_free(summary);json_node_free(root);}}g_free(err);free(out.data);
+    out=(Buffer){0};err=NULL;if(linux_shell_read_v1(round, "/api/profile/settings","GET",NULL,3500,&out,&err)){JsonNode *root=parse_json(out.data);if(root!=NULL&&JSON_NODE_HOLDS_OBJECT(root)){JsonObject *obj=json_node_get_object(root);gchar *requirements[4] = {NULL};
+        guint count = 0;
+        if (json_object_get_boolean_member_with_default(obj, "auto_require_encrypted", FALSE)) requirements[count++] = "Encrypted";
+        if (json_object_get_boolean_member_with_default(obj, "auto_require_obfuscation", FALSE)) requirements[count++] = "Obfuscation";
+        if (json_object_get_boolean_member_with_default(obj, "auto_require_pq", FALSE)) requirements[count++] = "Post-quantum";
+        g_autofree char *enabled = g_strjoinv(" + ", requirements);
+        g_autofree char *summary = g_strdup_printf("AUTO requirements: %s", count ? enabled : "Off");
+        if (state->settings_summary) gtk_label_set_text(GTK_LABEL(state->settings_summary), summary);
+        json_node_free(root);}}g_free(err);free(out.data);
     gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(state->node));for(guint i=0;i<state->app->router_ids->len;i++){const char *id=g_ptr_array_index(state->app->router_ids,i);gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(state->node),id,id);}const char *active=active_router_id(state->app);if(active!=NULL)gtk_combo_box_set_active_id(GTK_COMBO_BOX(state->node),active);
     linux_unified_refresh_protection_v21(state,round);
     state->syncing=FALSE;refresh_home_summary_readings_v1(state->app,round);if(state->app->map!=NULL)gtk_widget_queue_draw(state->app->map);return G_SOURCE_CONTINUE;

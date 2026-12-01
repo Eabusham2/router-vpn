@@ -130,8 +130,9 @@ func linuxReceiveDump(ctx context.Context, file *os.File, port uint32) (result [
 		return nil, err
 	}
 	buffer := linuxDumpBuffers.Get().(*linuxDumpBuffer)
+	used := 0
 	defer func() {
-		clear(buffer[:])
+		clear(buffer[:used])
 		linuxDumpBuffers.Put(buffer)
 	}()
 	for {
@@ -143,6 +144,7 @@ func linuxReceiveDump(ctx context.Context, file *os.File, port uint32) (result [
 		var received error
 		err = raw.Read(func(fd uintptr) bool {
 			size, _, flags, sender, received = syscall.Recvmsg(int(fd), buffer[:], nil, syscall.MSG_DONTWAIT)
+			used = max(used, min(size, len(buffer)))
 			return received != syscall.EAGAIN && received != syscall.EWOULDBLOCK && received != syscall.EINTR
 		})
 		if err == nil {

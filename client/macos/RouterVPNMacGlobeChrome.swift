@@ -19,6 +19,7 @@ private final class RouterVPNMacRouteChromeView: NSView {
     var mutationGeneration: UUID?
     private var latencyDeadline = 0.0
     private var pathMs: Double = 0
+    private var measuredNodes: [Int: Double] = [:]
     private var userLocation: CLLocationCoordinate2D?
     private var phase: CGFloat = 0
     private var routeConnected = false
@@ -34,7 +35,13 @@ private final class RouterVPNMacRouteChromeView: NSView {
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func update(ids: [String]?, coordinates: [CLLocationCoordinate2D?], routeID: String, pathMs: Double, deadline: Double) {
+    func update(ids: [String]?, coordinates: [CLLocationCoordinate2D?], routeID: String, pathMs: Double, deadline: Double, receipt: RouterVPNMacLiveRouteReceipt? = nil) {
+        measuredNodes.removeAll()
+        if let receipt, let ids, !ids.isEmpty {
+            measuredNodes[0] = receipt.entry
+            measuredNodes[ids.count - 1] = receipt.exit
+            if let prefix = receipt.prefix { measuredNodes[prefix.position] = prefix.ms }
+        }
         latencyDeadline = deadline
         if self.routeID != routeID { phase = 0 }
         self.routeID = routeID
@@ -109,6 +116,14 @@ private final class RouterVPNMacRouteChromeView: NSView {
         let size = label.size(withAttributes: attrs)
         label.draw(at: NSPoint(x: mid.x - size.width / 2, y: mid.y - size.height / 2), withAttributes: attrs)
 
+        if ProcessInfo.processInfo.systemUptime < latencyDeadline {
+            for (position, ms) in measuredNodes {
+                guard coordinates.indices.contains(position), let coord = coordinates[position] else { continue }
+                let point = mapView.convert(coord, toPointTo: self)
+                let text = String(format: "%.1f ms via node", ms) as NSString
+                text.draw(at: NSPoint(x: point.x + 9, y: point.y + 4), withAttributes: attrs)
+            }
+        }
         var vertices = coordinates
         if let origin = userLocation {
             if let first = vertices.first ?? nil {
@@ -358,7 +373,7 @@ extension ProductWindowController {
                     chrome.update(ids: [directID], coordinates: [Self.unifiedMapCoordinate(profile)], routeID: "direct:" + directID, pathMs: 0, deadline: 0)
                 } else {
                     chrome.update(ids: retained ? ids : (connected == false ? nil : []), coordinates: retained ? coordinates : [],
-                                  routeID: retained ? token : "", pathMs: live?.exit ?? 0, deadline: live?.deadline ?? 0)
+                                  routeID: retained ? token : "", pathMs: live?.exit ?? 0, deadline: live?.deadline ?? 0, receipt: live)
                 }
                 self.refreshUnifiedHopOverlay()
             }

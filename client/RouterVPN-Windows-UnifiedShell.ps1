@@ -449,7 +449,7 @@ function ApplyUnifiedRefreshSnapshot($Status,$Store,$Session,$ModesRaw,$MH,$Time
             $SettingsSummary.Text="Node=$($Profile.name) Endpoint=$((UnifiedMultihopValue $Profile 'endpoint')) Location=$((UnifiedMultihopValue $Profile 'location'))"
             $UnifiedSettings=Control 'UnifiedSettingsSummary'
             if($null-ne$UnifiedSettings){
-                $AutoReq=@();if([bool]$Profile.auto_require_encrypted){$AutoReq+='Encrypted'};if([bool]$Profile.auto_require_obfuscation){$AutoReq+='Obfuscation'}
+                $AutoReq=@();if([bool]$Profile.auto_require_encrypted){$AutoReq+='Encrypted'};if([bool]$Profile.auto_require_obfuscation){$AutoReq+='Obfuscation'};if([bool](UnifiedMultihopValue $Profile 'auto_require_pq')){$AutoReq+='Post-quantum'}
                 $AutoReqText=if($AutoReq.Count){$AutoReq -join '+'}else{'Off'}
                 $UnifiedSettings.Text="IPv6=$((UnifiedMultihopValue $Profile 'ipv6_mode')) • MTU=$((UnifiedMultihopValue $Profile 'mtu_policy'))/$((UnifiedMultihopValue $Profile 'effective_mtu')) • LAN=$($Profile.home_lan_access) • AUTO requirements=$AutoReqText"
             }
@@ -1367,7 +1367,7 @@ $DnsButton.Add_Click({if(UnifiedAsyncBusy){Log 'DNS Retest refused: another Rout
     $ProductSource = $ProductSource.Replace($modeRefreshOld, '$ModesGrid.ItemsSource=$Modes;RefreshUnifiedModeChoices $Modes;')
 
     $headerOld = '$HeaderDetail.Text="Native Windows product - $($Profiles.Count) linked node(s) - order $($script:NodeSort)";'
-    $headerNew = '$HeaderDetail.Text="Native Windows product - $($Profiles.Count) linked node(s) - order $($script:NodeSort)";$ConnectionDetail.Text="Phase: $($Status.phase) • Logical: $($Status.logical_mode) • Runtime: $Runtime • Base: $($Status.base)";(Control ''UnifiedConnectButton'').Content=if($Connected -or ([string]$Status.phase -match ''starting|checking|trying|proving'')){''Disconnect''}else{''Connect''};$UnifiedSettings=(Control ''UnifiedSettingsSummary'');if($Selected.Count){$AutoReq=@();if([bool]$Profile.auto_require_encrypted){$AutoReq+="Encrypted"};if([bool]$Profile.auto_require_obfuscation){$AutoReq+="Obfuscation"};$AutoReqText=if($AutoReq.Count){$AutoReq -join "+"}else{"Off"};$UnifiedSettings.Text="IPv6=$($Profile.ipv6_mode) • MTU=$($Profile.mtu_policy)/$($Profile.effective_mtu) • LAN=$($Profile.home_lan_access) • AUTO requirements=$AutoReqText"};'
+    $headerNew = '$HeaderDetail.Text="Native Windows product - $($Profiles.Count) linked node(s) - order $($script:NodeSort)";$ConnectionDetail.Text="Phase: $($Status.phase) • Logical: $($Status.logical_mode) • Runtime: $Runtime • Base: $($Status.base)";(Control ''UnifiedConnectButton'').Content=if($Connected -or ([string]$Status.phase -match ''starting|checking|trying|proving'')){''Disconnect''}else{''Connect''};$UnifiedSettings=(Control ''UnifiedSettingsSummary'');if($Selected.Count){$AutoReq=@();if([bool]$Profile.auto_require_encrypted){$AutoReq+="Encrypted"};if([bool]$Profile.auto_require_obfuscation){$AutoReq+="Obfuscation"};if([bool](UnifiedMultihopValue $Profile ''auto_require_pq'')){$AutoReq+="Post-quantum"};$AutoReqText=if($AutoReq.Count){$AutoReq -join "+"}else{"Off"};$UnifiedSettings.Text="IPv6=$($Profile.ipv6_mode) • MTU=$($Profile.mtu_policy)/$($Profile.effective_mtu) • LAN=$($Profile.home_lan_access) • AUTO requirements=$AutoReqText"};'
     if (-not $ProductSource.Contains($headerOld)) { throw 'Windows unified shell: refresh header contract drifted.' }
     $ProductSource = $ProductSource.Replace($headerOld,$headerNew)
 

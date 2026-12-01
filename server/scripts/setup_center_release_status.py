@@ -19,22 +19,27 @@ def current_sha() -> str:
     return value if SHA_RE.fullmatch(value) else "unknown"
 
 
-def release_status(base: Path) -> dict:
+def release_status(base: Path, controller: dict) -> dict:
     sha = current_sha()
     config = base / "config"
     admin_state = base / "admin-state"
     downloads = base / "downloads"
+    configured = controller.get("ok") is True and controller.get("configured") is True
+    stack_sha = controller.get("current_sha")
+    available = configured and isinstance(stack_sha, str) and bool(SHA_RE.fullmatch(stack_sha))
+    if available:
+        reason = "The controller can read the current Portainer stack. Updates require same-commit production approval."
+    elif configured:
+        reason = "The controller could not verify the current Portainer stack revision."
+    else:
+        reason = controller.get("configuration_reason") or controller.get("error") or "Update controller unavailable."
     return {
         "ok": True,
         "deployed_sha": sha,
         "exact_sha": sha != "unknown",
         "production_model": "exact-sha-image-only",
-        "self_update_available": True,
-        "self_update_reason": (
-            "Update is delegated to the authenticated loopback-only update controller. It requires a server-side "
-            "Portainer API key + pinned local TLS certificate and accepts only an exact SHA whose release candidate, "
-            "ARM64 images, and production compose are all green."
-        ),
+        "self_update_available": available,
+        "self_update_reason": reason,
         "recovery": {
             "emergency_client_stop": "Use the Router VPN app Emergency stop for client-side rollback.",
             "server_config_present": config.is_dir(),

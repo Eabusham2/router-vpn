@@ -123,6 +123,7 @@ type Service struct {
 	ordered              bool
 	orderedExternalFinal bool
 	orderedLatency       *OrderedLatencyService
+	nextResponsePrefix   uint64
 	mu                   sync.Mutex
 	hops                 []Hop
 	engine               Engine

@@ -37,7 +37,9 @@ func linuxAttributes(body []byte, offset int) (map[uint16][]byte, error) {
 		if length < 4 || aligned > len(body)-offset || attributes[kind] != nil {
 			return nil, errors.New("Linux network attribute has invalid size or duplicate identity")
 		}
-		attributes[kind] = append([]byte(nil), body[offset+4:offset+length]...)
+		// Callers extract owned values before releasing the datagram. A
+		// zero-length view is still present for duplicate detection.
+		attributes[kind] = body[offset+4 : offset+length : offset+length]
 		offset += aligned
 	}
 	return attributes, nil

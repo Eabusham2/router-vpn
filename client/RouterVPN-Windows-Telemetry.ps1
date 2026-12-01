@@ -159,7 +159,10 @@ function GetUnifiedGlobePacket($Leg,[double]$Fraction){
 }
 function ClearUnifiedGlobeRoute {
  if($null -ne $script:UnifiedRoutePacket){$script:UnifiedRoutePacket.Visibility='Collapsed'}
- if($null -ne $script:UnifiedRoute -and $script:UnifiedRoute.ContainsKey('label')){$script:UnifiedRoute.label.Visibility='Collapsed'}
+ if($null -ne $script:UnifiedRoute -and $script:UnifiedRoute.ContainsKey('label')){
+  $script:UnifiedRoute.label.Visibility='Collapsed'
+  foreach($marker in $script:UnifiedRoute.labels.Values){$marker[1].Text=$marker[2]}
+ }
  $script:UnifiedRoute=$null;$script:UnifiedMapPhase=0.0;$script:UnifiedMapRouteID=''
  $script:UnifiedDisplayedRoute=$null;$script:UnifiedMapLatency=$null
 }
@@ -222,19 +225,20 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
  if($script:UnifiedMapRouteID -cne $routeID){$script:UnifiedMapPhase=0.0}
  $script:UnifiedMapRouteID=$routeID
  $script:UnifiedDisplayedRoute=$route
+ $routeLabels=@{}
  $Points=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal);$Count=0
  foreach($Profile in @($Profiles)){
   try{$Lat=[Convert]::ToDouble($Profile.latitude,[Globalization.CultureInfo]::InvariantCulture);$Lon=[Convert]::ToDouble($Profile.longitude,[Globalization.CultureInfo]::InvariantCulture)}catch{continue}
   if([double]::IsNaN($Lat) -or [double]::IsNaN($Lon) -or $Lat -lt -90 -or $Lat -gt 90 -or $Lon -lt -180 -or $Lon -gt 180 -or ($Lat -eq 0 -and $Lon -eq 0)){continue}
   $xy=GlobeXY $Lat $Lon $Width $Height;$X=[double]$xy[0];$Y=[double]$xy[1];$ID=[string]$Profile.id;$Points[$ID]=@($Lat,$Lon)
   $position=[Array]::IndexOf($IDs,$ID)
-  $Color=if($position -ge 0){GetUnifiedGlobeHopColor $position $IDs.Count}elseif($ID -ceq $Selected){'#916CFF'}elseif($Profile.node_kind -eq 'external'){'#F25BAC'}else{'#48C7D6'}
+  $Color=if($position -ge 0 -and $IDs.Count -gt 1){GetUnifiedGlobeHopColor $position $IDs.Count}elseif($position -eq 0 -or $ID -ceq $Selected){'#916CFF'}elseif($Profile.node_kind -eq 'external'){'#F25BAC'}else{'#48C7D6'}
   $Size=if($position -ge 0 -or $ID -ceq $Selected){16}else{12}
   $Dot=New-Object Windows.Shapes.Ellipse;$Dot.Width=$Size;$Dot.Height=$Size;$Dot.Fill=$Color
   $Dot.Stroke=if($Profile.node_kind -eq 'external'){'#F25BAC'}else{'#EAF3FF'}
   $Dot.StrokeThickness=if($Profile.node_kind -eq 'external'){2}else{1}
   $Dot.Tag=$ID;[Windows.Controls.Panel]::SetZIndex($Dot,2);$Dot.Cursor='Hand';$Dot.ToolTip="$($Profile.name) • real stored coordinate $Lat,$Lon";[Windows.Controls.Canvas]::SetLeft($Dot,$X-$Size/2);[Windows.Controls.Canvas]::SetTop($Dot,$Y-$Size/2);$Dot.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[void]$MapCanvas.Children.Add($Dot)
-  $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){'{0}  {1:N1} ms HTTPS'-f [string]$Profile.name,$Https}elseif($Ms -gt 0){'{0}  {1:N1} ms'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
+  $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){'{0}  {1:N1} ms HTTPS'-f [string]$Profile.name,$Https}elseif($Ms -gt 0){'{0}  {1:N1} ms saved'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0 -and $IDs.Count -gt 1){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text);$routeLabels[$position]=@($Profile.name,$Label,$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
  }
  $segments=@{}
  $vertices=@(foreach($id in $IDs){if($Points.ContainsKey($id)){,$Points[$id]}else{,$null}})
@@ -257,8 +261,8 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
    $line.IsHitTestVisible=$false;[Windows.Controls.Panel]::SetZIndex($line,1)
   }
  }
- if($routeID -and $segments.Count){
-  $script:UnifiedRoute=@{segments=$segments;count=$vertices.Count-1}
+ if($routeID -and ($segments.Count -or $routeLabels.Count)){
+  $script:UnifiedRoute=@{segments=$segments;count=$vertices.Count-1;labels=$routeLabels;applied=$null}
   $Packet=New-Object Windows.Shapes.Ellipse;$Packet.Width=8;$Packet.Height=8;$Packet.Fill='White';$Packet.IsHitTestVisible=$false;$Packet.Visibility='Collapsed'
   [Windows.Controls.Panel]::SetZIndex($Packet,3);[void]$MapCanvas.Children.Add($Packet);$script:UnifiedRoutePacket=$Packet
   $PathLabel=New-Object Windows.Controls.TextBlock
@@ -280,6 +284,16 @@ function TickUnifiedMapAnimation{
  if($null -eq $script:UnifiedRoutePacket -or $null -eq $script:UnifiedRoute){return}
  $route=$script:UnifiedRoute
  UpdateUnifiedGlobePathLabel $route.label
+ $receipt=$script:UnifiedMapLatency
+ if($receipt -and ($receipt.token -cne $script:UnifiedMapRouteID -or [DateTimeOffset]::UtcNow -ge $receipt.expires)){$receipt=$null}
+ if(-not [object]::ReferenceEquals($receipt,$route.applied)){
+  $route.applied=$receipt
+  foreach($position in $route.labels.Keys){
+   $marker=$route.labels[$position];$marker[1].Text=$marker[2]
+   if($receipt -and $receipt.nodes.ContainsKey($position)){$marker[1].Text=('{0}. {1}  {2:N1} ms via node' -f ($position+1),$marker[0],$receipt.nodes[$position])}
+  }
+ }
+ if($route.count -le 0){return}
  $script:UnifiedMapPhase=($script:UnifiedMapPhase+.025)%$route.count
  $index=[int][Math]::Floor($script:UnifiedMapPhase);$leg=$route.segments[$index]
  if($null -eq $leg){$script:UnifiedRoutePacket.Visibility='Collapsed';return}
@@ -445,7 +459,13 @@ function CompleteUnifiedTelemetryRefresh{
     if($path){
      $script:UnifiedRoutePathMs=UnifiedLiveNumber $path 'median_ms'
      if($routeID -and $script:UnifiedRoutePathMs -gt 0 -and $freshSeconds -gt 0){
-      $script:UnifiedMapLatency=@{token=$routeID;ms=$script:UnifiedRoutePathMs;expires=[DateTimeOffset]::UtcNow.AddSeconds($freshSeconds)}
+      $ids=$script:UnifiedTelemetryBoundRoute.IDs
+      $nodes=@{};$nodes[$ids.Count-1]=$script:UnifiedRoutePathMs
+      $entry=ExternalComparisonValue $multihop 'entry';$entryMs=UnifiedLiveNumber $entry 'median_ms'
+      if((ExternalComparisonValue $entry 'id') -ceq $ids[0] -and $entryMs -gt 0 -and $entryMs -le 10000){$nodes[0]=$entryMs}
+      $prefix=ExternalComparisonValue $multihop 'prefix_response'
+      if($prefix){$pos=UnifiedLiveNumber $prefix 'position';$ms=UnifiedLiveNumber $prefix 'response_ms';if($pos -gt 0 -and $pos -lt $ids.Count-1 -and $pos -eq [int]$pos -and (ExternalComparisonValue $prefix 'node_id') -ceq $ids[[int]$pos] -and $ms -gt 0 -and $ms -le 10000){$nodes[[int]$pos]=$ms}}
+      $script:UnifiedMapLatency=@{token=$routeID;nodes=$nodes;ms=$script:UnifiedRoutePathMs;expires=[DateTimeOffset]::UtcNow.AddSeconds($freshSeconds)}
      }
      $Bits+=('PATH {0:N1} ms' -f $script:UnifiedRoutePathMs)
     }

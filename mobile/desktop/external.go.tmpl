@@ -114,11 +114,15 @@ func routerVPNOpenExternalFiles(directory string) (*routerVPNExternalFiles, erro
 }
 
 func (f *routerVPNExternalFiles) read(name string, limit int64) ([]byte, error) {
+	return f.readOriginal(name, limit, nil)
+}
+
+func (f *routerVPNExternalFiles) readOriginal(name string, limit int64, original os.FileInfo) ([]byte, error) {
 	info, err := f.root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+	if original != nil && !os.SameFile(original, info) || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return nil, routerVPNExternalFailure
 	}
 	file, err := f.root.Open(name)
@@ -130,9 +134,10 @@ func (f *routerVPNExternalFiles) read(name string, limit int64) ([]byte, error) 
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, routerVPNExternalFailure
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	raw := make([]byte, info.Size())
+	_, err = io.ReadFull(file, raw)
 	after, statErr := f.root.Lstat(name)
-	if err != nil || statErr != nil || !os.SameFile(opened, after) || int64(len(raw)) != info.Size() || int64(len(raw)) > limit {
+	if err != nil || statErr != nil || !os.SameFile(opened, after) || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 		return nil, routerVPNExternalFailure
 	}
 	return raw, nil

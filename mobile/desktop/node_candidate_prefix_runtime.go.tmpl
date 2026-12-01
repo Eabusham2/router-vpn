@@ -124,9 +124,8 @@ func (owner *routerVPNNodeCandidatePrefixRuntime) sourceFilesCurrent(ctx context
 		{"sing-box.json", owner.configInfo, owner.config},
 		{"node-candidate-prefix-source.json", owner.sourceInfo, owner.input},
 	} {
-		info, err := owner.files.root.Lstat(item.name)
-		raw, readErr := owner.files.read(item.name, mobilemultihop.NodeChainInputLimit)
-		valid := err == nil && readErr == nil && item.info != nil && os.SameFile(info, item.info) && string(raw) == item.expected
+		raw, err := owner.files.readOriginal(item.name, mobilemultihop.NodeChainInputLimit, item.info)
+		valid := err == nil && item.info != nil && string(raw) == item.expected
 		clear(raw)
 		if !valid {
 			return routerVPNExternalFailure

@@ -171,7 +171,9 @@ func (c *controller) rollbackAfterDeploymentFailure(stack stackInfo, from, targe
 	if stateErr != nil {
 		terminal = fmt.Errorf("%v; initial rolling-back state persistence failed (%v)", terminal, stateErr)
 	}
-	if err := c.persistRecoveryState("failed", from, target, terminal.Error()); err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.persistStateLocked("failed", from, target, terminal.Error()); err != nil {
 		return fmt.Errorf("%v; prior stack is restored but terminal failed state could not be persisted: %w", terminal, err)
 	}
 	if err := c.clearRollbackCompose(); err != nil {
@@ -183,7 +185,9 @@ func (c *controller) rollbackAfterDeploymentFailure(stack stackInfo, from, targe
 }
 
 func (c *controller) completeRecoveredUpdate(state updateState, message string) error {
-	if err := c.persistRecoveryState("complete", state.FromSHA, state.TargetSHA, message); err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.persistStateLocked("complete", state.FromSHA, state.TargetSHA, message); err != nil {
 		return err
 	}
 	if err := c.clearRollbackCompose(); err != nil {
@@ -199,14 +203,15 @@ func (c *controller) completeRecoveredUpdate(state updateState, message string) 
 func (c *controller) reconcileRecovery() error {
 	c.mu.Lock()
 	state := c.state
-	c.mu.Unlock()
 	if state.Status == "idle" || state.Status == "complete" || state.Status == "failed" {
 		// Terminal cleanup is retryable after restart, but only when any retained
 		// rollback snapshot is provably the snapshot named by terminal from_sha.
 		// Idle state has no attributable prior SHA, so an unexpected snapshot
 		// blocks rather than being silently discarded.
+		defer c.mu.Unlock()
 		return c.clearTerminalRollbackSnapshot(state)
 	}
+	c.mu.Unlock()
 
 	if state.Status == "applying" && state.FromSHA == "" {
 		// The first applying checkpoint is written before stack discovery or any

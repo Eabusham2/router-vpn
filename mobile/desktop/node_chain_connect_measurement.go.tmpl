@@ -202,7 +202,7 @@ func (owner *routerVPNDesktopCONNECTRuntime) pollMeasurement(ctx context.Context
 			op.cancelInfo = info
 			cancel()
 		} else {
-			if err := op.start(work); err != nil {
+			if err := op.start(work, &owner.responseGeneration); err != nil {
 				cancel()
 				return err
 			}
@@ -320,9 +320,10 @@ func (r routerVPNDesktopCONNECTMeasurementRequest) validOperationForPolicy(polic
 		meta.Prefixes[r.Position].Position == r.Position && meta.Prefixes[r.Position].ProfileID == r.NodeID
 }
 
-func (op *routerVPNDesktopCONNECTMeasurement) start(ctx context.Context) error {
+func (op *routerVPNDesktopCONNECTMeasurement) start(ctx context.Context, responseGeneration *uint64) error {
 	if op.request.Schema == 3 {
-		return op.service.StartOrderedResponseContext(ctx, op.request.Request, op.request.Samples)
+		(*responseGeneration)++
+		return op.service.StartOrderedResponseContext(ctx, op.request.Request, op.request.Samples, *responseGeneration)
 	}
 	if op.latency != nil {
 		return op.latency.StartContext(ctx, op.request.Request, op.request.NodeID)

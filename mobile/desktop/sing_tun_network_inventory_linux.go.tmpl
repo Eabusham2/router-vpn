@@ -42,7 +42,7 @@ func routervpnLinuxAttributes(raw []byte) (map[uint16][]byte, error) {
 				return nil, errors.New("native network attribute padding changed")
 			}
 		}
-		result[kind] = append([]byte{}, raw[4:size]...)
+		result[kind] = raw[4:size:size]
 		raw = raw[aligned:]
 	}
 	return result, nil

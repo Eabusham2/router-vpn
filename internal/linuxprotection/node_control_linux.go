@@ -52,10 +52,10 @@ func newNodeControl(ctx context.Context, original *linuxprocess.Bootstrap, selec
 		return nil, errors.New("Linux Node control requires its original live bootstrap and sealed selection")
 	}
 	command, err := selection.CaptureSHA256()
-	if err != nil || original.CheckCapture(ctx, command) != nil {
+	if err != nil {
 		return nil, errors.New("Linux Node control changed its authenticated command capture")
 	}
-	parent, engine, err := original.Observations(ctx)
+	parent, engine, err := original.ObservationsContext(ctx, command)
 	if err != nil || parentSide && parent.ProcessID != os.Getpid() || !parentSide && engine.ProcessID != os.Getpid() {
 		return nil, errors.Join(err, errors.New("Linux Node control belongs to another native process role"))
 	}
@@ -96,10 +96,7 @@ func (c *NodeControl) current(ctx context.Context) error {
 	if c.uncertain != nil {
 		return c.uncertain
 	}
-	if err := c.bootstrap.CheckCapture(ctx, c.commandSHA256); err != nil {
-		return c.fail(err)
-	}
-	parent, engine, err := c.bootstrap.Observations(ctx)
+	parent, engine, err := c.bootstrap.ObservationsContext(ctx, c.commandSHA256)
 	if err != nil || parent != c.parent || engine != c.engine || ctx.Err() != nil {
 		return c.fail(errors.Join(err, ctx.Err(), errors.New("Linux Node control changed its original native participants")))
 	}
@@ -339,6 +336,15 @@ func (c *NodeControl) Current(ctx context.Context) error {
 		return err
 	}
 	return ctx.Err()
+}
+
+// CurrentChild binds the caller's original image and command to this child's
+// admission. Current observes both live processes on the same bootstrap.
+func (c *NodeControl) CurrentChild(ctx context.Context, original *linuxprocess.Bootstrap, command string, image linuxprocess.Object) error {
+	if c == nil || c.parentSide || c.bootstrap != original || c.commandSHA256 != command || c.engine.ProcessID != os.Getpid() || c.engine.Image != image {
+		return errors.New("Linux Node child changed its original image or command")
+	}
+	return c.Current(ctx)
 }
 
 // ReceiveRetirement retains a received original receipt even if a later

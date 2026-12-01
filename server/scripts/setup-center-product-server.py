@@ -337,7 +337,8 @@ class Handler(_ai.Handler):
         if urlparse(self.path).path == "/api/release-status":
             if not self._require_auth():
                 return
-            self._send_ai_json(200, _release.release_status(Path(self.server.base_dir)))
+            controller = self._loopback_admin_json(UPDATE_BASE, UPDATE_PREFIX + "/status")
+            self._send_ai_json(200, _release.release_status(Path(self.server.base_dir), controller))
             return
         super().do_GET()
 

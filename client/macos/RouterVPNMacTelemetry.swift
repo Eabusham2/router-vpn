@@ -74,6 +74,7 @@ struct RouterVPNMacLiveRouteReceipt {
     let externalFinal: Bool
     let token: String
     let entry: Double?
+    let prefix: (position: Int, ms: Double)?
     let exit: Double
     let deadline: TimeInterval
 
@@ -110,7 +111,13 @@ struct RouterVPNMacLiveRouteReceipt {
             // Longer original routes begin with the paired WireGuard node.
             return nil
         }
-        return Self(externalFinal: proof.hasSuffix(" · HTTPS response after TLS through the captured external exit"), token: token, entry: entry, exit: exit, deadline: uptime + remaining)
+        var prefix: (Int, Double)?
+        if let row = value["prefix_response"] as? [String: Any], let position = row["position"] as? Int,
+           position > 0, position < ids.count - 1, row["node_id"] as? String == ids[position],
+           let ms = RouterVPNLiveHTTPSReceipt.number(row, "response_ms"), ms > 0, ms <= 10_000 {
+            prefix = (position, ms)
+        }
+        return Self(externalFinal: proof.hasSuffix(" · HTTPS response after TLS through the captured external exit"), token: token, entry: entry, prefix: prefix, exit: exit, deadline: uptime + remaining)
     }
 }
 

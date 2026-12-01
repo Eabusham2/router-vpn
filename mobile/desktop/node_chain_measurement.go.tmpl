@@ -192,7 +192,7 @@ func (owner *routerVPNNodeChainRuntime) pollMeasurement(ctx context.Context) err
 			op.cancelInfo = info
 			cancel()
 		} else {
-			if err := op.start(work); err != nil {
+			if err := op.start(work, &owner.responseGeneration); err != nil {
 				cancel()
 				return err
 			}
@@ -306,9 +306,10 @@ func (r routerVPNNodeChainMeasurementRequest) validOperationForChain(chain *mobi
 	return r.Operation == "ordered-latency-50" && r.Samples == 0 && r.Bytes == 0 && r.Position >= 0 && r.Position < count &&
 		chain.ProofInventory()[r.Position].ProfileID == r.NodeID
 }
-func (op *routerVPNNodeChainMeasurement) start(ctx context.Context) error {
+func (op *routerVPNNodeChainMeasurement) start(ctx context.Context, responseGeneration *uint64) error {
 	if op.request.Schema == 3 {
-		return op.service.StartOrderedResponseContext(ctx, op.request.Request, op.request.Samples)
+		(*responseGeneration)++
+		return op.service.StartOrderedResponseContext(ctx, op.request.Request, op.request.Samples, *responseGeneration)
 	}
 	if op.latency != nil {
 		return op.latency.StartContext(ctx, op.request.Request, op.request.NodeID)
