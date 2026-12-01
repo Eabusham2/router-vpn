@@ -337,10 +337,15 @@ struct IOSCandidateMetadataPages {
     }
     private func validateFields(_ body: [String: Any], paged: Bool) throws {
         if family == .appendExecutionPreparation {
-            let fields: Set<String> = ["schema","purpose","capture_sha256","source_sha256","config_sha256","prefix_position","prefix_id","append_position","targets","measurement","candidate_mode","draft_revision","device_revision","device_source_sha256","device_mtu_revision","original_source_sha256","prefix_count","prefixes_sha256","mtu_sha256","append_source_metadata_sha256","application_open","dns_open","ready","stage","mtu_measurement","execution_source_sha256","requested_execution","execution_capture_sha256","original_preparation_source_sha256","original_preparation_capture_sha256"]
+            var fields: Set<String> = ["schema","purpose","capture_sha256","source_sha256","config_sha256","prefix_position","prefix_id","append_position","targets","measurement","candidate_mode","draft_revision","device_revision","device_source_sha256","device_mtu_revision","original_source_sha256","prefix_count","prefixes_sha256","mtu_sha256","append_source_metadata_sha256","application_open","dns_open","ready","stage","mtu_measurement","execution_source_sha256","requested_execution","execution_capture_sha256","original_preparation_source_sha256","original_preparation_capture_sha256"]
+            let kind = body["candidate_kind"] as? String ?? "router-vpn"
+            if body["candidate_kind"] != nil {
+                guard kind == "external" else { throw Self.issue() }
+                fields.insert("candidate_kind")
+            }
             guard !paged, Set(body.keys) == fields, Self.integer(body["schema"]) == 1,
-                  body["purpose"] as? String == "draft-prefix-append-execution", body["measurement"] as? String == "routed-candidate-response",
-                  IOSNodeCandidateAppendSource.executionNextModes.contains(body["candidate_mode"] as? String ?? ""), ["server", "auto"].contains(body["requested_execution"] as? String ?? ""),
+                  body["purpose"] as? String == "draft-prefix-append-execution", body["measurement"] as? String == IOSNodeCandidateAppendSource.measurement(kind: kind),
+                  IOSNodeCandidateAppendSource.supportsNext(kind: kind, mode: body["candidate_mode"] as? String ?? ""), ["server", "auto"].contains(body["requested_execution"] as? String ?? ""),
                   body["capture_sha256"] as? String == "", body["execution_capture_sha256"] as? String == "",
                   body["source_sha256"] as? String == body["execution_source_sha256"] as? String,
                   body["source_sha256"] as? String != body["original_source_sha256"] as? String,

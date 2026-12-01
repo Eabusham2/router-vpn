@@ -37,12 +37,16 @@ import Libbox
                         appendExecution: String = "local") throws -> (inventory: Data, rows: [Row]) {
         let appendResponse = proofs.indices.contains(prefixPosition) && proofs[prefixPosition].appendResponse(in: proofs)
         let appendSource: IOSNodeCandidateAppendSource?
+        var appendInputs: [String] = []
         if appendResponse {
             guard preparedResponse, !selectedResponse, let originalLaunch else { throw issue() }
             let captured = try IOSNodeCandidateAppendSource(input: String(decoding: originalLaunch, as: UTF8.self))
             guard captured.prefixes == proofs else { throw issue() }
             try captured.requireDeviceCurrent()
             if appendExecution != "local" { try captured.requireExecution(appendExecution) }
+            guard let record = try JSONSerialization.jsonObject(with: Data(captured.source.utf8)) as? [String: Any],
+                  let nodes = record["nodes"] as? [String], nodes.count == proofs.count else { throw issue() }
+            appendInputs = nodes
             appendSource = captured
         } else {
             guard appendExecution == "local", proofs.allSatisfy({ $0.purpose == nil && $0.candidate_kind == nil }) else { throw issue() }
@@ -58,7 +62,7 @@ import Libbox
         guard !connectedStream || !selectedResponse && !preparedResponse else { throw issue() }
         guard !selectedResponse || (!preparedResponse && (!pairedFinalResponse || selectedPacket != nil)) else { throw issue() }
         let candidateMode = proofs[prefixPosition].candidate_mode ?? "shadowsocks"
-        let companionInventory = appendSource?.plan.requiresCandidateGraphIdentity() == true || candidateMode == "hysteria2" && (!appendResponse || ["server", "auto"].contains(appendExecution)) ||
+        let companionInventory = appendSource?.plan.requiresCandidateGraphIdentity() == true || candidateMode == "hysteria2" && (!appendResponse || appendSource?.nextKind == "router-vpn" && ["server", "auto"].contains(appendExecution)) ||
             !appendResponse && !selectedResponse && !preparedResponse && proofs[prefixPosition].needsConnectedFinalIdentity(in: proofs)
         let packetResponse = proofs[prefixPosition].packetSuccessorResponse(in: proofs)
         if let selectedPacket, let selectedWinner {
@@ -86,7 +90,12 @@ import Libbox
                 if let original = originals.removeValue(forKey: id) {
                     let saved = try JSONDecoder().decode(RouterProfile.self, from: JSONSerialization.data(withJSONObject: profile))
                     let layerAllowed: Bool
-                    if (appendResponse || packetResponse && original.position <= prefixPosition ||
+                    if appendResponse {
+                        guard appendInputs.indices.contains(original.position),
+                              try IOSNodeCandidateAppendSource.memberInput(profile: profile, assets: files, mode: original.mode,
+                                registered: saved.normalizedNodeKind == "external") == appendInputs[original.position] else { throw issue() }
+                        layerAllowed = true
+                    } else if (packetResponse && original.position <= prefixPosition ||
                         selectedResponse && proofs[prefixPosition].typedImportedResponse && original.position < prefixPosition) &&
                        IOSMultihopNodeSelection.supportsNativePrefix(original.mode) {
                         _ = try IOSMultihopStartLayer.capture(profile: profile, profiles: files)

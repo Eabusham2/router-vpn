@@ -112,7 +112,7 @@ final class AndroidNodeCandidateMeasurement {
             if(!catalog.preparedAppendResponse()||append==null)throw new IllegalStateException("The append result lost its original closed owner.");
             append.requireCurrent();JSONObject captured=new JSONObject(append.metadata);
             if(append.appendExecution()) {
-                if(!catalog.originalSource.appendExecutionDraft()||!append.nativeMetadata.equals(first)||metadata.length()!=30
+                if(!catalog.originalSource.appendExecutionDraft()||!append.nativeMetadata.equals(first)||metadata.length()!=("external".equals(append.original.append.kind)?31:30)
                         ||!"draft-prefix-append-execution".equals(metadata.getString("purpose"))||!metadata.getString("execution_capture_sha256").isEmpty())
                     throw new IllegalStateException("The append execution metadata acquired foreign runtime authority.");
                 for(String key:new String[]{"execution_source_sha256","requested_execution","original_preparation_source_sha256","original_preparation_capture_sha256"})

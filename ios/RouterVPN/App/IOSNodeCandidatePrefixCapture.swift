@@ -68,9 +68,9 @@ struct IOSNodeCandidatePrefixCapture {
                   source.originalSourceSHA256() == original.sourceSHA256, execution.config() == source.config(),
                   execution.configSHA256() == source.configSHA256(), IOSCandidateCatalogPublication.digest(Data(execution.config().utf8)) == execution.configSHA256(),
                   execution.metadata() == source.metadata(), execution.appendSourceMetadata() == original.metadata,
-                  source.appendMetadata() == original.metadata, execution.candidateKind() == "router-vpn", source.candidateKind() == "router-vpn",
+                  source.appendMetadata() == original.metadata, execution.candidateKind() == original.nextKind, source.candidateKind() == original.nextKind,
                   execution.candidateMode() == original.nextMode, source.candidateMode() == original.nextMode,
-                  execution.candidateMeasurement() == "routed-candidate-response", source.candidateMeasurement() == "routed-candidate-response",
+                  execution.candidateMeasurement() == original.measurement, source.candidateMeasurement() == original.measurement,
                   Int(execution.appendPosition()) == original.members.count, source.appendPosition() == execution.appendPosition() else { throw IOSNodeCandidatePrefixCapture.issue() }
         }
         func fitsExecutionSource(_ input: String) -> Bool {
@@ -297,7 +297,8 @@ struct IOSNodeCandidatePrefixCapture {
                       appendProofs.indices.contains(index), appendProofs[index] == prefix,
                       appendTags.filter({ $0 == prefix.tag }).count == 1 else { throw Self.issue() }
                 if member.profile["node_kind"] as? String == "external" {
-                    guard member.mode == "shadowsocks", prefix.node_id.isEmpty, prefix.node_kind == "external", prefix.kind == "public-path" else { throw Self.issue() }
+                    guard RouterVPNExternalExitBuilder.ordinaryProtocols.contains(member.mode), prefix.node_id.isEmpty,
+                          prefix.node_kind == "external", prefix.kind == "public-path" else { throw Self.issue() }
                 } else {
                     guard member.profile["node_kind"] as? String == "router-vpn", member.profile["external"] == nil,
                           !prefix.node_id.isEmpty, prefix.node_id == member.profile["node_proof_id"] as? String,

@@ -488,7 +488,7 @@ func (b *DesktopSocketBroker) dialContext(ctx context.Context, network, address 
 	if err != nil {
 		return nil, err
 	}
-	s.application = application
+	s.application, s.applicationCurrent = application, current
 	defer release()
 	defer b.workers.Done()
 	defer close(s.operation)

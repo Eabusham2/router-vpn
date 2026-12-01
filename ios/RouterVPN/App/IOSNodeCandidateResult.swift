@@ -34,8 +34,8 @@ struct IOSNodeCandidateMetadata: Decodable {
     var original_preparation_capture_sha256: String? = nil
     func validateAppendExecution(prefix: IOSNodeCandidatePrefixCapture, ids: Set<String>) throws {
         guard prefix.isAppendExecution, prefix.native.isExecution, schema == 1,
-              purpose == "draft-prefix-append-execution", metric == "routed-candidate-response", candidate_mode == prefix.responseMode,
-              IOSNodeCandidateAppendSource.executionNextModes.contains(candidate_mode ?? ""), candidate_kind == nil,
+              purpose == "draft-prefix-append-execution", metric == prefix.metadata.measurement, candidate_mode == prefix.responseMode,
+              IOSNodeCandidateAppendSource.supportsNext(kind: candidate_kind ?? "router-vpn", mode: candidate_mode ?? ""), candidate_kind == prefix.responseKind,
               requested_execution == prefix.requestedExecution, ["server", "auto"].contains(requested_execution ?? ""),
               capture_sha256.isEmpty, execution_capture_sha256 == "", execution_source_sha256 == prefix.sourceSHA256,
               source_sha256 == prefix.sourceSHA256, config_sha256 == prefix.configSHA256, original_source_sha256 == prefix.originalSourceSHA256,
@@ -183,7 +183,7 @@ struct IOSNodeCandidateResult: Decodable {
     }
     var appendExecutionDetails: String? {
         guard purpose == "draft-prefix-append-execution" else { return nil }
-        return requested_execution == "server" ? "Server private response" : selection.map { "Compare both • " + $0.summary }
+        return requested_execution == "server" ? "Server \(IOSNodeCandidateMetadata.label(measurement))" : selection.map { "Compare both • " + $0.summary }
     }
     private struct ExecutionHeader: Decodable {
         let schema: Int, prefix_position: Int
@@ -202,7 +202,7 @@ struct IOSNodeCandidateResult: Decodable {
               object["results"] is [[String: Any]], object["failure"] == nil || object["failure"] is String else { throw issue() }
         let value = try JSONDecoder().decode(ExecutionHeader.self, from: raw)
         guard value.schema == 1, value.request_id == request, !completed || value.complete && value.drained,
-              value.purpose == "draft-prefix-append-execution", value.measurement == "routed-candidate-response",
+              value.purpose == "draft-prefix-append-execution", value.measurement == prefix.metadata.measurement,
               value.source_sha256 == prefix.originalSourceSHA256, value.execution_source_sha256 == prefix.sourceSHA256,
               value.requested_execution == prefix.requestedExecution, ["server", "auto"].contains(value.requested_execution),
               value.capture_sha256 == runtimeCapture, value.execution_capture_sha256 == runtimeCapture,
@@ -228,7 +228,7 @@ struct IOSNodeCandidateResult: Decodable {
     }
     func requireAppendExecution(prefix: IOSNodeCandidatePrefixCapture, runtimeCapture: String) throws {
         guard prefix.isAppendExecution, purpose == "draft-prefix-append-execution", requested_execution == prefix.requestedExecution,
-              measurement == "routed-candidate-response", prefix_position == prefix.metadata.prefix_position, prefix_id == prefix.metadata.prefix_id,
+              measurement == prefix.metadata.measurement, prefix_position == prefix.metadata.prefix_position, prefix_id == prefix.metadata.prefix_id,
               source_sha256 == prefix.originalSourceSHA256, execution_source_sha256 == prefix.sourceSHA256,
               IOSCandidateCatalogPublication.isDigest(runtimeCapture), capture_sha256 == runtimeCapture, execution_capture_sha256 == runtimeCapture,
               IOSCandidateCatalogPublication.validRequest(request_id), let winner = winning_execution,
@@ -267,7 +267,12 @@ struct IOSNodeCandidateResult: Decodable {
         case "routed-tcp-connect": kind = "tcp-connect"
         case "routed-candidate-response": kind = "private-agent-response"
         case "routed-public-candidate-response":
-            if let requested = metadata.requested_execution {
+            if metadata.purpose == "draft-prefix-append-execution" {
+                guard let expectedCapture, expectedCapture == execution_capture_sha256,
+                      purpose == metadata.purpose, requested_execution == metadata.requested_execution,
+                      metadata.candidate_kind == "external", metadata.execution == nil, metadata.selection_epoch == nil,
+                      metadata.preparation_source_sha256 == nil, metadata.preparation_config_sha256 == nil else { throw Self.issue() }
+            } else if let requested = metadata.requested_execution {
                 guard let selectedPublic, selectedPublic.supported, selectedPublic.metric == measurement,
                       selectedPublic.position == metadata.prefix_position, selectedPublic.profile_id == metadata.prefix_id,
                       ["server", "auto"].contains(requested), let winner = metadata.execution,

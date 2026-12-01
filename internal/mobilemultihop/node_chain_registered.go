@@ -157,6 +157,20 @@ func compileRegisteredPathOwned(nodes []*NodeProfile, imports []*registeredImpor
 			sortPhysicalEgress(scope.physical)
 		}
 	}
+	if home != nil {
+		address, err := netip.ParseAddrPort(home.Address)
+		if err != nil || !address.Addr().IsPrivate() || address.Addr().Is4In6() || address.Addr().Zone() != "" || address.Port() == 0 ||
+			address.String() != home.Address || home.Network != "tcp" && home.Network != "udp" || !proofID.MatchString(home.SourceSHA256) {
+			return fail(nodeChainError)
+		}
+		// This separate private DNS owner is part of the Server worker's
+		// physical inventory, never an additional first-node transport root.
+		target := PhysicalEgress{Host: address.Addr().String(), Port: int(address.Port()), Network: home.Network}
+		if !slices.Contains(scope.physical, target) {
+			scope.physical = append(scope.physical, target)
+			sortPhysicalEgress(scope.physical)
+		}
+	}
 	return compileNodeChainGraphWithOwnedScopes(members, closures, scope.physical, nil, nil, nil, home, nil, scope)
 }
 

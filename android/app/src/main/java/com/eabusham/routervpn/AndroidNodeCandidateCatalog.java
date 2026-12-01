@@ -240,7 +240,7 @@ final class AndroidNodeCandidateCatalog implements RouterNodeChainCandidateCatal
                     Libbox.routerNodeChainConnectedPacketSuccessorCandidateMode(originalPlan,prefix);
             if(!responseMode.equals(expected))throw new IllegalStateException("The original candidate measurement purpose changed.");
         }
-        boolean companionInventory=appendSource!=null && appendSource.plan.requiresCandidateGraphIdentity() || "hysteria2".equals(responseMode)&&(appendSource==null||source.appendExecutionDraft()) || connectedProxyAWGFinal();
+        boolean companionInventory=appendSource!=null && appendSource.plan.requiresCandidateGraphIdentity() || "hysteria2".equals(responseMode)&&(appendSource==null||"router-vpn".equals(appendSource.kind)&&source.appendExecutionDraft()) || connectedProxyAWGFinal();
         boolean publicResponse="routed-public-candidate-response".equals(metric);
         if(publicResponse && appendSource==null && (!java.util.List.of("local","server","auto").contains(source.execution) || !source.members.get(source.members.size()-1).imported))throw new IllegalStateException("A public exit response requires the original imported exit.");
         if(!publicResponse&&!"routed-candidate-response".equals(metric)&&!"routed-tcp-connect".equals(metric))throw new IllegalStateException("This prefix has no supported candidate measurement; no score is available.");

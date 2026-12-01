@@ -48,7 +48,9 @@ final class AndroidNodeCandidateResult {
         String capture=prefix.plan.captureSHA256(),requested=prefix.requestedExecution();
         if(!capture.matches("[0-9a-f]{64}")||!"draft-prefix-append-execution".equals(status.getString("purpose"))
                 ||!"draft-prefix-append-execution".equals(metadata.getString("purpose"))||!metadata.getString("capture_sha256").isEmpty()
-                ||!metadata.getString("execution_capture_sha256").isEmpty()||!"routed-candidate-response".equals(status.getString("measurement"))
+                ||!metadata.getString("execution_capture_sha256").isEmpty()||!prefix.original.append.measurement.equals(status.getString("measurement"))
+                ||!prefix.original.append.measurement.equals(metadata.getString("measurement"))
+                ||("external".equals(prefix.original.append.kind)?!"external".equals(metadata.optString("candidate_kind")):metadata.has("candidate_kind"))
                 ||integer(status,"schema")!=1||!request.equals(status.getString("request_id"))||!request.matches("[0-9a-f]{32}")
                 ||!Boolean.TRUE.equals(status.get("complete"))||!Boolean.TRUE.equals(status.get("drained"))
                 ||!prefix.original.append.sourceSHA256.equals(status.getString("source_sha256"))||!prefix.sourceSHA256.equals(status.getString("execution_source_sha256"))
@@ -63,7 +65,7 @@ final class AndroidNodeCandidateResult {
         String winner=status.getString("winning_execution"),selection="",details;
         if("server".equals(requested)) {
             if(!"server".equals(winner)||status.has("selection")||!prefix.plan.selectionJSON().isEmpty())throw executionInvalid();
-            details="Server private response";
+            details="external".equals(prefix.original.append.kind)?"Server public HTTPS response":"Server private response";
         } else if("auto".equals(requested)) {
             if(!java.util.Set.of("local","server").contains(winner)||!(status.opt("selection") instanceof JSONObject))throw executionInvalid();
             String original=prefix.plan.selectionJSON();
@@ -73,7 +75,7 @@ final class AndroidNodeCandidateResult {
             String entry=prefix.original.append.original.members.get(0).profileId;
             details=compareDetails(comparison,entry,id,winner);selection=comparison.toString();
         } else throw executionInvalid();
-        AndroidNodeCandidateResult measured=capture(raw,request,metadata,id,name,now,false,false,capture);
+        AndroidNodeCandidateResult measured=capture(raw,request,metadata,id,name,now,false,"external".equals(prefix.original.append.kind),capture);
         if(measured==null)throw executionInvalid();
         prefix.requireCurrent();if(!capture.equals(prefix.plan.captureSHA256()))throw executionInvalid();
         return new AndroidNodeCandidateResult(measured,prefix,request,capture,winner,selection,details);

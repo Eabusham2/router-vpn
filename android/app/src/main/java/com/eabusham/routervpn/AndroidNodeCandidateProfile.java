@@ -241,7 +241,7 @@ final class AndroidNodeCandidateProfile {
             requireSavedCurrent();
             if(preparedPacketAppend) {
                 AndroidNodeStore.ChainSource candidate=sources.get(catalog.prefix+1);
-                String input=AndroidNodeChainCapture.memberInput(candidate,modes.get(catalog.prefix+1),candidate.profile());
+                String input=AndroidNodeChainCapture.memberInput(candidate,modes.get(catalog.prefix+1),candidate.profile(),candidate.imported);
                 if(catalog.session.capture.append==null||!catalog.session.capture.append.fits(input))throw new IllegalStateException("The original append no longer fits its captured prefix.");
                 if(catalog.originalSource.appendExecutionDraft()) {
                     result.requireAppendExecution(catalog.session.candidatePrefix,false);

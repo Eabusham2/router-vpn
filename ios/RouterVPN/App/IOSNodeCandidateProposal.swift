@@ -39,17 +39,18 @@ import Libbox
         var profiles: [RouterProfile] = []
         for (index, member) in original.members.enumerated() {
             let captured = try IOSNodeCandidateAppendSource.saved(member.id, records: records)
-            guard try IOSNodeCandidateAppendSource.memberInput(profile: captured.profile, assets: captured.assets, mode: member.mode) == originals[index] else {
+            guard try IOSNodeCandidateAppendSource.memberInput(profile: captured.profile, assets: captured.assets,
+                mode: member.mode, registered: captured.profile["node_kind"] as? String == "external") == originals[index] else {
                 throw IOSNodeCandidateCapture.issue()
             }
             profiles.append(try JSONDecoder().decode(RouterProfile.self, from: JSONSerialization.data(withJSONObject: captured.profile)))
         }
         let candidate = try IOSNodeCandidateAppendSource.saved(candidateID, records: records)
-        if original.nextKind == "external" {
-            let typed = try JSONDecoder().decode(RouterProfile.self, from: JSONSerialization.data(withJSONObject: candidate.profile))
-            guard original.nextMode == "shadowsocks", typed.normalizedNodeKind == "external",
-                  IOSImportedShadowsocksSource.eligible(typed) else { throw IOSNodeCandidateCapture.issue() }
-        } else if ["shadowsocks", "hysteria2"].contains(original.nextMode) {
+        let typed = try JSONDecoder().decode(RouterProfile.self, from: JSONSerialization.data(withJSONObject: candidate.profile))
+        guard typed.normalizedNodeKind == original.nextKind,
+              IOSNodeCandidateAppendSource.prefixModes(typed, position: original.members.count).contains(original.nextMode)
+        else { throw IOSNodeCandidateCapture.issue() }
+        if original.nextKind == "router-vpn" {
             guard candidate.profile["node_kind"] as? String == "router-vpn", candidate.profile["external"] == nil else {
                 throw IOSNodeCandidateCapture.issue()
             }
@@ -57,7 +58,8 @@ import Libbox
             // the measured proxy transport; retain the original asset map in records.
             _ = try IOSNodeCandidateAppendSource.memberInput(profile: candidate.profile, assets: candidate.assets, mode: "wg")
         }
-        guard try IOSNodeCandidateCapture.member(profile: candidate.profile, files: candidate.assets, mode: original.nextMode) == measuredInput,
+        guard try IOSNodeCandidateAppendSource.memberInput(profile: candidate.profile, assets: candidate.assets,
+                mode: original.nextMode, registered: original.nextKind == "external") == measuredInput,
               try original.fits(measuredInput) else { throw IOSNodeCandidateCapture.issue() }
         profiles.append(try JSONDecoder().decode(RouterProfile.self, from: JSONSerialization.data(withJSONObject: candidate.profile)))
         let nodes = original.members.map { IOSMultihopNodeSelection(id: $0.id, mode: $0.mode) } +

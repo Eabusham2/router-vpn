@@ -66,7 +66,9 @@ func compileRegisteredWorkerPath(nodes []*NodeProfile, imports []*registeredImpo
 			if err != nil {
 				return nil, err
 			}
-			_, meta, err := externalSelectedDNS(selection, ipv6, externalUDP(last.mode))
+			// Home uses the independently captured entry, including when the
+			// imported final carries only TCP.
+			_, meta, err := externalSelectedDNS(selection, ipv6, true)
 			if err != nil {
 				return nil, err
 			}
