@@ -614,9 +614,11 @@ func (h *desktopMacOSCandidatePrefixHost) closeCaptured(ctx context.Context, hol
 			return errors.New("macOS candidate prefix retirement cannot erase a connected graph")
 		}
 		h.parent.session.candidatePrefix = nil
+		if captured != nil || !restoreCandidatePreparationHomeLocked(a, h.launch, h.operation) {
+			a.state.Connected, a.state.Mode, a.state.LogicalMode, a.state.RuntimeMode, a.state.Base = false, "off", "", "", ""
+			a.state.Phase, a.state.LastError = "off", ""
+		}
 		a.cmd = nil
-		a.state.Connected, a.state.Mode, a.state.LogicalMode, a.state.RuntimeMode, a.state.Base = false, "off", "", "", ""
-		a.state.Phase, a.state.LastError = "off", ""
 	}
 	delete(h.parent.session.dependents, h)
 	if h.process != nil {

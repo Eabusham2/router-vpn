@@ -19,6 +19,20 @@ func orderedCandidateLaunchBound(p *orderedCandidatePreparation, launch *desktop
 	return p.prefixPreparation == nil && launch.chain != nil && launch.chain.preparation == p
 }
 
+// Called under app.mu after native retirement, while the host still owns its
+// published command. An editor measurement returns Home to its captured state.
+func restoreCandidatePreparationHomeLocked(a *app, launch *desktopNodeLaunch, operation context.Context) bool {
+	p := a.candidatePreparation
+	if p == nil || p.app != a || !orderedCandidateLaunchBound(p, launch) ||
+		operation == nil || p.operation != operation || a.connectionContext != operation || a.connectionCancelIntent == operation ||
+		launch.command == nil || a.cmd != launch.command || a.state.Connected || a.profiles.SelectedID != p.selection.Control.ID ||
+		a.state.DAITA != p.state.DAITA || a.state.Jumbo != p.state.Jumbo || a.state.Socks != p.state.Socks {
+		return false
+	}
+	a.state = p.state
+	return true
+}
+
 func closeOrderedCandidateNativeLaunch(ctx context.Context, p *orderedCandidatePreparation, launch *desktopNodeLaunch) error {
 	if ctx == nil || !orderedCandidateLaunchBound(p, launch) {
 		return errors.New("candidate disconnect lost its original immutable launch")

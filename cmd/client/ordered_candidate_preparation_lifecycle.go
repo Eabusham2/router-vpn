@@ -254,8 +254,6 @@ func (p *orderedCandidatePreparation) retireNative(ctx context.Context) error {
 				p.mu.Unlock()
 				return errors.New("candidate graph retirement did not confirm Home DOWN")
 			}
-			// The temporary host published its prefix mode and base over this idle snapshot.
-			p.app.state = p.state
 			p.app.connectionContext, p.app.connectionCancel = nil, nil
 			if p.app.connectionCancelIntent == p.operation {
 				p.app.connectionCancelIntent = nil

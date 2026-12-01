@@ -361,11 +361,13 @@ func (h *desktopLinuxNodeHost) retireForStopLocked(ctx context.Context, disconne
 			a.mu.Unlock()
 			return errors.New("Linux host retirement cannot change a replacement presentation")
 		}
+		if stop != nil || !restoreCandidatePreparationHomeLocked(a, h.launch, h.operation) {
+			a.state.Connected, a.state.Mode, a.state.RuntimeMode, a.state.Phase = false, "off", "", "off"
+		}
 		a.cmd = nil
 		if stop != nil && stop.host == h && stop.session.stopCompletion == stop && stop.completion.owner == stop {
 			stop.completion.commandRetired.Store(true)
 		}
-		a.state.Connected, a.state.Mode, a.state.RuntimeMode, a.state.Phase = false, "off", "", "off"
 	}
 	a.mu.Unlock()
 	return nil
