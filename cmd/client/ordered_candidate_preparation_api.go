@@ -258,8 +258,13 @@ func runOrderedCandidatePreparedJob(p *orderedCandidatePreparation, job *ordered
 			if err != nil {
 				row := viaEntryCandidateError{ID: id, Error: "No complete valid 50-sample receipt for the captured measurement."}
 				var failure *desktopNodeCandidatePrefixFailure
-				if errors.As(err, &failure) {
+				switch {
+				case errors.As(err, &failure):
 					row.Error, row.WorkerFailure = failure.Error(), failure.worker
+				case errors.Is(err, context.DeadlineExceeded):
+					row.Error = "The host stopped the candidate measurement (context deadline exceeded)."
+				case errors.Is(err, context.Canceled):
+					row.Error = "The host stopped the candidate measurement (context canceled)."
 				}
 				job.failures = append(job.failures, row)
 			} else {
