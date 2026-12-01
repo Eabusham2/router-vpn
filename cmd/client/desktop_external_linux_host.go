@@ -415,7 +415,7 @@ func newDesktopLinuxExternalTransactionWithStartup(startup context.Context, h *d
 	return finishDesktopLinuxNodeTransaction(t)
 }
 
-func (t *desktopLinuxNodeTransaction) validatePolicy() error {
+func (t *desktopLinuxNodeTransaction) validatePolicy(ctx context.Context) error {
 	if t.execution != nil && (desktopNodeChainConcretePolicyCount(t.chain, t.socksChain, t.connectChain) != 1 || t.candidatePrefix != nil || t.policy != nil || t.imported != nil || t.external != nil) {
 		return errors.New("Linux execution transaction mixed its original concrete source")
 	}
@@ -426,9 +426,13 @@ func (t *desktopLinuxNodeTransaction) validatePolicy() error {
 		meta := t.candidatePrefix.Metadata()
 		policyProfile, policyErr := mobilemultihop.ReadDesktopProtectionProfileID(t.candidatePrefix)
 		selection := t.prefixSources.selection
+		positionValid := meta.PrefixPosition >= 0 && meta.PrefixPosition < len(selection.Nodes)-1
+		if t.prefixSources.appendCapture != nil {
+			positionValid = meta.PrefixPosition == len(selection.Nodes)-1
+		}
 		wanted := linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256, Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}
-		if policyErr != nil || policyProfile != t.profileID || meta.PolicyProfileID != t.profileID || meta.TargetOS != "linux" || t.selection != wanted || t.mode != meta.Mode || selection.Native == nil || selection.Native.chain == nil || selection.Native.validate(selection) != nil ||
-			selection.Native.source != meta.OriginalSourceSHA256 || t.profileID != selection.Control.ID || meta.PrefixPosition < 0 || meta.PrefixPosition >= len(selection.Nodes)-1 ||
+		if policyErr != nil || policyProfile != t.profileID || meta.PolicyProfileID != t.profileID || meta.TargetOS != "linux" || t.selection != wanted || t.mode != meta.Mode || selection.Native == nil || selection.Native.chain == nil ||
+			validateDesktopCandidatePurposeSelection(ctx, selection, t.candidatePrefix.Preparation()) != nil || selection.Native.source != meta.OriginalSourceSHA256 || t.profileID != selection.Control.ID || !positionValid ||
 			len(meta.Prefixes) != meta.PrefixPosition+1 || meta.ApplicationOpen || meta.DNSOpen {
 			return errors.New("Linux candidate prefix changed its original source or closed purpose")
 		}

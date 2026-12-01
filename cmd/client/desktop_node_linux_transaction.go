@@ -264,7 +264,7 @@ func (t *desktopLinuxNodeTransaction) accepted(ctx context.Context) error {
 		return err
 	}
 	if t == nil || t.operation == nil || t.operation.Err() != nil || t.stopRequested.Load() || t.retiring || t.retired || t.closed ||
-		t.validatePolicy() != nil || t.network == "" {
+		t.validatePolicy(ctx) != nil || t.network == "" {
 		return errors.New("Linux Node preparation lost its accepted captured policy or network")
 	}
 	network, err := physicalNetworkIdentityContext(ctx)

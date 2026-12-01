@@ -101,7 +101,7 @@ func (capture *desktopNodeChainPlatformCapture) prepareCandidatePrefixForPurpose
 	return launch, image, h.current(ctx)
 }
 
-func (h *desktopLinuxNodeHost) currentCandidatePrefix(ctx context.Context) error {
+func (h *desktopLinuxNodeHost) currentCandidatePrefix(ctx context.Context, publishing bool) error {
 	if h == nil || ctx == nil || ctx.Err() != nil || h.closing || h.closed || h.operation == nil || h.parent == nil ||
 		h.candidatePrefix == nil || (h.chain != nil || h.socksChain != nil || h.connectChain != nil) || h.policy != nil || h.imported != nil || h.external != nil || h.launch == nil || h.launch.candidatePrefix == nil ||
 		h.launch.candidatePrefix.policy != h.candidatePrefix || h.launch.candidatePrefix.platform == nil || h.launch.ownedNode != nil {
@@ -140,7 +140,13 @@ func (h *desktopLinuxNodeHost) currentCandidatePrefix(ctx context.Context) error
 	if a.checkCapturedConnectionOperationLocked(h.operation) != nil || a.connectionCancelIntent == h.operation {
 		return errConnectionOperationCancelled
 	}
-	if h.process != nil && (a.cmd != h.process.command || a.state.RouterID != h.launch.policyProfileID || a.state.RuntimeMode != meta.Mode || a.state.Connected) {
+	if publishing {
+		// The host owns the started child before Home publishes its command.
+		if !h.startEntered || h.transaction != nil || !h.process.Started() || h.launch.command == nil ||
+			h.launch.command != h.process.command || a.cmd != nil || a.state.Connected {
+			return errors.New("Linux candidate prefix cannot publish its original process into Home")
+		}
+	} else if h.process != nil && (a.cmd != h.process.command || a.state.RouterID != h.launch.policyProfileID || a.state.RuntimeMode != meta.Mode || a.state.Connected) {
 		return errors.New("Linux candidate prefix belongs to a replaced native process or Home source")
 	}
 	if _, err := orderedCandidateLaunchPurposeLocked(a, h.launch); err != nil {

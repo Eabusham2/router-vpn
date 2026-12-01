@@ -124,7 +124,13 @@ func (h *desktopLinuxNodeHost) unoccupied(ctx context.Context) error {
 }
 
 func (h *desktopLinuxNodeHost) publishStarting(ctx context.Context) error {
-	if err := h.current(ctx); err != nil {
+	var err error
+	if h.candidatePrefix != nil {
+		err = h.currentCandidatePrefix(ctx, true)
+	} else {
+		err = h.current(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	a := h.parent.app

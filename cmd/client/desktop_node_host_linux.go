@@ -234,7 +234,7 @@ func (h *desktopLinuxNodeHost) enter(ctx context.Context) error {
 
 func (h *desktopLinuxNodeHost) current(ctx context.Context) error {
 	if h != nil && h.candidatePrefix != nil {
-		return h.currentCandidatePrefix(ctx)
+		return h.currentCandidatePrefix(ctx, false)
 	}
 	if h != nil && (h.chain != nil || h.socksChain != nil || h.connectChain != nil) {
 		return h.currentNodeChain(ctx)
