@@ -250,7 +250,7 @@ func (m *Manager) CreateChainCandidate(ctx context.Context, peer netip.Addr, req
 			if operationCtx.Err() != nil || ctx.Err() != nil || r.Validate(capture) != nil || !r.Prepared || r.Retired || r.Drained {
 				return r, ErrUnavailable
 			}
-			return r, m.candidateCurrent(ctx, peer, q, o)
+			return r, nil
 		}()
 		result <- preparationResult{receipt, workErr}
 	}()
@@ -264,6 +264,11 @@ func (m *Manager) CreateChainCandidate(ctx context.Context, peer netip.Addr, req
 		workErr = ctx.Err()
 	case <-operationCtx.Done():
 		workErr = operationCtx.Err()
+	}
+	// Teardown may hold Manager.mu while joining native work. Recheck the
+	// registry only after that work has released its constructor hold.
+	if workErr == nil {
+		workErr = m.candidateCurrent(ctx, peer, q, o)
 	}
 	if workErr == nil {
 		o.mu.Lock()
@@ -354,17 +359,6 @@ func (m *Manager) ChainCandidateStatus(ctx context.Context, peer netip.Addr, req
 			if r.Validate(op.capture) != nil || !r.Prepared || r.Retired || r.Drained || op.ctx.Err() != nil {
 				return NodeChainCandidateReceipt{}, ErrUnavailable
 			}
-			if err = m.candidateCurrent(ctx, peer, q, o); err != nil {
-				return NodeChainCandidateReceipt{}, err
-			}
-			o.mu.Lock()
-			op.mu.Lock()
-			valid := o.candidate == op && o.p == op.process && !op.retired
-			op.mu.Unlock()
-			o.mu.Unlock()
-			if !valid {
-				return NodeChainCandidateReceipt{}, ErrOwnership
-			}
 			return r, nil
 		}()
 		result <- statusResult{receipt, err}
@@ -381,6 +375,20 @@ func (m *Manager) ChainCandidateStatus(ctx context.Context, peer netip.Addr, req
 		case <-op.ctx.Done():
 			cancelRead()
 			return NodeChainCandidateReceipt{}, op.ctx.Err()
+		}
+		// The native read must join before any Manager lock needed by teardown.
+		if outcome.err == nil && ctx.Err() == nil && op.ctx.Err() == nil {
+			if err = m.candidateCurrent(ctx, peer, q, o); err != nil {
+				return NodeChainCandidateReceipt{}, err
+			}
+			o.mu.Lock()
+			op.mu.Lock()
+			valid := o.candidate == op && o.p == op.process && !op.retired
+			op.mu.Unlock()
+			o.mu.Unlock()
+			if !valid {
+				return NodeChainCandidateReceipt{}, ErrOwnership
+			}
 		}
 		if ctx.Err() != nil || op.ctx.Err() != nil {
 			return NodeChainCandidateReceipt{}, ErrUnavailable
