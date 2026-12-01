@@ -8,6 +8,19 @@ type NodeChainRegisteredGraph struct {
 	Pairs              []NodeChainPrefixGraphCandidatePair `json:"pairs"`
 }
 
+func (g NodeChainRegisteredGraph) PQRuntimeKeys() []string {
+	keys := []string{}
+	if g.Entry.PQClientIdentity != "" {
+		keys = append(keys, g.Entry.PQClientIdentity)
+	}
+	for _, pair := range g.Pairs {
+		if pair.Local.PQClientIdentity != "" {
+			keys = append(keys, pair.Local.PQClientIdentity, pair.Server.PQClientIdentity)
+		}
+	}
+	return keys
+}
+
 func GraphRegisteredMember(m NodeChainPrefixMember) NodeChainMember {
 	row := NodeChainMember{Position: m.Position, ProfileID: m.ProfileID, NodeID: m.NodeID, Mode: m.Mode, StartLayer: m.StartLayer,
 		ClientPublicKey: m.ClientPublicKey, ServerPublicKey: m.ServerPublicKey, SourceSHA256: m.SourceSHA256,

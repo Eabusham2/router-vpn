@@ -149,7 +149,7 @@ func (p *NodeChainServerPolicy) PacketRuntimeKeys() ([]string, error) {
 				keys = append(keys, member.ClientPublicKey, member.ServerPublicKey)
 			}
 		}
-		return keys, nil
+		return append(keys, p.descriptor.Graph.PQRuntimeKeys()...), nil
 	}
 	for _, node := range p.nodes {
 		if node == nil || !NodeChainPrefixMode(node.mode) {

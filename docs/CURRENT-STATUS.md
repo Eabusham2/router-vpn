@@ -8,6 +8,10 @@ device acceptance are separate results.
 
 ## Release and verification
 
+Release is on hold until every uncancelled requirement and its required acceptance
+is complete. Reviewed progress is committed on `main`; a successful build does not
+authorize an early release. See [the owner’s release order](../AGENTS.md#source-consolidation).
+
 There are exactly two workflows: [CI](../.github/workflows/ci.yml) for the small
 routine behavioral suite, and [Release](../.github/workflows/release.yml) for a
 manually selected, same-commit build and package run. The release workflow builds
@@ -66,16 +70,24 @@ production-approval job in the same source commit and workflow attempt. See
 - Imported Local entries use the shared complete paired-final compiler, including
   composite, PQ and MAX owners. Mobile pickers, connection, temporary Speed Lab
   and PacketTunnel admission now consult that same capability and original assets.
-- Protected Linux imported paths now reuse the existing sealed physical broker
-  for compatible static entries and their independent layers. Parent preflight
-  and child replay must agree on the exact physical destinations before firewall
-  staging; negotiated SOCKS UDP and OpenVPN require their separate native owners.
+- Protected Linux imported paths reuse the sealed physical broker and retain
+  their independent layers, negotiated SOCKS UDP associations and connected
+  OpenVPN remote. Parent preflight and child replay must agree on the captured
+  physical destinations before firewall staging.
 - Android settings preserve legacy strict kill-switch choices and bind edits to
   the original selected node. Stale or ambiguous explicit IDs cannot edit another
   profile; normal imports still select one eligible ordinary node by default.
 - DNS benchmark failures produce no winner. Home AdGuard remains the default;
   Fastest requires an actual successful measurement. Mobile summaries show only
   the selected resolver's measured transport, not a different resolver's RTT.
+- Native candidate adoption retains the captured paired/imported mode and private
+  or public measurement contract for Local, Server and Compare. Imported
+  Hysteria2 keeps its original transport without requiring a paired WG companion.
+- Registered packet/PQ graphs allow independent client credentials and reserve
+  their WG and KEM identities until native cleanup joins. Shared transport hashes
+  retain remote policy while each private source retains its own credentials.
+  Older sealed registrations affected by the normalization or missing KEM
+  fingerprints must be regenerated from their original paired bundles.
 
 ## Verified native baseline
 
@@ -91,6 +103,15 @@ unsigned iOS/iPadOS app and PacketTunnel build passed. Physical acceptance and
 the newer recursive-candidate source repairs remain separate.
 [Release run 46503303728](https://github.com/Eabusham2/router-vpn/actions/runs/46503303728)
 
+Current source validation on 2026-12-01 passed the routine core suite, the GTK
+build and startup checks, Windows/Linux candidate behavior checks, and Android
+Java compilation against SDK 36 and real generated Libbox bindings. Independently
+prepared Linux desktop and server engines compiled and launched with the pinned
+native PQ library; its existing exchange, rekey and handle-ownership tests passed.
+These local engines are unsealed build checks. They do not establish packaged
+or device acceptance. The current environment denied the netlink socket needed
+for live VPN smoke and the Unix socket needed for a graphical display.
+
 ## Current interface behavior
 
 The native map can show the device-to-first-node leg when both coordinates are
@@ -105,22 +126,24 @@ Queries follow that captured tunnel and the first valid reply wins. Transport
 restrictions still apply; Tor retains its separate circuit DNS policy.
 
 Android can include or exclude installed apps with its system VPN service.
-Windows, macOS and Linux provide native application pickers for public TCP
-routing on a single paired node with kill switch Off. A fresh native socket-owner
-check is required before bypass; DNS, UDP and unrecognized applications stay on
-the VPN. Personal iOS installs use device-wide routing; Apple per-app routing
-requires an administrator-managed VPN configuration.
+Windows, macOS and Linux provide native application pickers for public TCP and
+UDP routing on supported paired, imported and ordered paths with kill switch Off.
+A fresh native socket-owner check is required before bypass and remains attached
+to the socket. DNS and unidentified applications stay on the VPN; LAN traffic
+follows the saved LAN policy. Personal iOS installs use device-wide routing;
+Apple per-app routing requires an administrator-managed VPN configuration.
 
 Live ordered-route telemetry measures every retained prefix and expires with
 its exact route. These cumulative HTTP/HTTPS responses are not isolated
 router-to-router link RTTs. Legacy mobile two-node profiles retain endpoint-only
-live responses. Local candidate selection also supports paired
-REALITY Vision, REALITY PQ Vision and XHTTP finals after WG/AWG prefixes;
-Naive, composite and PQ packet candidate lifetimes remain separate work.
+live responses. Registered graph source includes paired and imported next-hop
+candidates, independent Start Layers and captured hostname resolution for Local,
+Server and Compare. Candidate adoption retains its original private-response or
+public-HTTPS measurement identity. This source support still needs full native
+protocol and device qualification.
 
-Registered Server and Compare next-hop measurements require literal transport
-addresses and Start Layer Off. Protected Linux imported-entry routes still lack native handling
-for negotiated SOCKS UDP and imported OpenVPN on the physical interface.
+Protected Linux imported-entry source includes negotiated SOCKS UDP and the
+original connected OpenVPN remote; their live physical-path checks remain open.
 On iOS, adaptive MTU and Retest require a supported Libbox session. Raw
 WireGuardKit sessions have no adaptive MTU implementation.
 [Multihop support by route](MULTIHOP-EXECUTION.md)
@@ -157,8 +180,8 @@ compile all 19 paired final transports through the shared Local owner. Plain
 HTTP/HTTPS CONNECT can carry the seven stream-compatible finals; it cannot carry
 a UDP-dependent outer transport without a real compatible carrier. Independent
 Start Layers, original credentials, DNS and MTU requirements are validated by the
-actual transport owner. Protected Linux additionally requires one sealed static
-physical carrier. The [multihop execution guide](MULTIHOP-EXECUTION.md)
+actual transport owner. Protected Linux requires its sealed physical socket
+owner and captured destinations. The [multihop execution guide](MULTIHOP-EXECUTION.md)
 records these boundaries. Source presence and constructor checks do not establish
 that every cross-product combination works on every device.
 
@@ -176,8 +199,11 @@ still requires the exact packaged application on its intended operating system.
 - Android emulator acceptance does not establish physical-device behavior,
   cellular handoff or production-key upgrade acceptance.
 - Third-party Simple Methods need actual compatible-client, off-LAN operation.
+  Stock OverTLS UDP reply-address interoperability remains unresolved; its
+  server-side DNS policy does not repair the separate client defect.
 - Production acceptance requires the matching image/Compose release, deliberate
   deployment, live smoke and relevant router-forwarding revalidation.
 
-Unavailable hardware or credentials must remain visible in release notes; they
-must not be simulated, relabeled as passing or replaced with weaker protection.
+Missing hardware, credentials or runtime permissions must remain visible as open
+acceptance. They must not be simulated, relabeled as passing or replaced with
+weaker protection; release stays on hold while required acceptance is incomplete.

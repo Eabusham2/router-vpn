@@ -474,8 +474,25 @@ func (m *Manager) rememberChainAttemptLocked(peer netip.Addr, q NodeChainRequest
 // starts and failed teardown. Never recompute an old owner's key from today's
 // registry. A chain also pins its client's independent local packet identities.
 func (m *Manager) validatePacketPinsLocked(pins []string) error {
+	return m.validatePacketPinsExceptLocked(pins, nil)
+}
+
+func (m *Manager) validatePacketPinsExceptLocked(pins []string, owner *nodeChainPrefixOwnedProcess) error {
 	for _, active := range m.leases {
+		var candidatePins []string
+		if active.prefix != nil && active.prefix != owner {
+			active.prefix.mu.Lock()
+			if candidate := active.prefix.candidate; candidate != nil {
+				candidatePins = candidate.packetPins
+			}
+			active.prefix.mu.Unlock()
+		}
 		for _, proposed := range pins {
+			for _, captured := range candidatePins {
+				if proposed == captured {
+					return errors.New("paired credentials already belong to an original candidate")
+				}
+			}
 			for _, captured := range active.packetPins {
 				if proposed == captured {
 					return errors.New("paired packet credentials already belong to an original relay owner")
@@ -570,6 +587,9 @@ func (m *Manager) CreateChain(ctx context.Context, peer netip.Addr, request Node
 		if member.ClientPublicKey != "" {
 			packetPins = append(packetPins, member.ClientPublicKey)
 		}
+	}
+	if source.Graph != nil {
+		packetPins = append(packetPins, source.Graph.PQRuntimeKeys()...)
 	}
 	if err := m.validatePacketPinsLocked(append(append([]string(nil), packetPins...), q.LocalPacketPublicKeys...)); err != nil {
 		m.mu.Unlock()

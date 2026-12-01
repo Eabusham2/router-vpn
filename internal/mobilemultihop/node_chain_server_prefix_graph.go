@@ -218,9 +218,9 @@ func (p *NodeChainServerPrefixPolicy) GraphCandidateRuntimeKeys(c multihoprelay.
 		return nil, "", errNodeChainAppendExecution
 	}
 	digest, err := pair.Digest()
-	keys := []string{}
-	if pair.Server.ClientPublicKey != "" {
-		keys = append(keys, pair.Server.ClientPublicKey, pair.Server.ServerPublicKey, pair.Local.ClientPublicKey)
+	if err != nil {
+		return nil, "", err
 	}
+	keys, err := pair.RuntimeKeys()
 	return keys, digest, err
 }

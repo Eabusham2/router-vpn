@@ -154,7 +154,7 @@ func registeredSelectionCandidate(m multihoprelay.NodeChainPrefixMember) multiho
 	return multihoprelay.NodeChainPrefixSelectionCandidate{ProfileID: m.ProfileID, NodeID: m.NodeID, Mode: m.Mode, StartLayer: m.StartLayer,
 		SourceSHA256: m.SourceSHA256, TransportSHA256: m.TransportSHA256, ClientPublicKey: m.ClientPublicKey, ServerPublicKey: m.ServerPublicKey,
 		CompanionSHA256: m.CompanionSHA256, CompanionClientPublicKey: m.CompanionClientPublicKey, CompanionServerPublicKey: m.CompanionServerPublicKey,
-		ExpectedPublicIP: m.ExpectedPublicIP, OpenVPNPairSHA256: m.OpenVPNPairSHA256}
+		ExpectedPublicIP: m.ExpectedPublicIP, OpenVPNPairSHA256: m.OpenVPNPairSHA256, PQClientIdentity: m.PQClientIdentity}
 }
 
 func registeredServerRecord(entry *nodeChainPlanNode, pairs []*registeredPlanPair) (nodeChainRegisteredServerSource, error) {

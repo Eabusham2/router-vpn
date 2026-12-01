@@ -85,7 +85,8 @@ static const char *linux_ordered_mode_name_v1(const char *mode) {
     if (!g_strcmp0(mode, "reality-vision")) return "REALITY Vision";
     if (!g_strcmp0(mode, "reality-pq-vision")) return "REALITY PQ Vision";
     if (!g_strcmp0(mode, "reality-xhttp")) return "REALITY XHTTP";
-    if (g_strcmp0(mode, "wg") == 0) return "WireGuard";
+    if (!g_strcmp0(mode, "wg") || !g_strcmp0(mode, "wireguard")) return "WireGuard";
+    if (!g_strcmp0(mode, "amneziawg")) return "AmneziaWG";
     if (g_strcmp0(mode, "awg2-fast") == 0) return "AWG2 Fast";
     if (g_strcmp0(mode, "awg2-strong") == 0) return "AWG2 Strong";
     if (g_strcmp0(mode, "shadowsocks") == 0) return "Shadowsocks 2022";
@@ -94,6 +95,17 @@ static const char *linux_ordered_mode_name_v1(const char *mode) {
     if (g_strcmp0(mode, "https-connect") == 0) return "HTTPS CONNECT";
     if (g_strcmp0(mode, "hysteria2") == 0) return "Hysteria2";
     if (g_strcmp0(mode, "openvpn") == 0) return "OpenVPN";
+    if (!g_strcmp0(mode, "wg-pq")) return "WireGuard + Rosenpass PQ";
+    if (!g_strcmp0(mode, "awg2-pq")) return "AmneziaWG + Rosenpass PQ";
+    if (!g_strcmp0(mode, "naive-h2")) return "Naive HTTPS HTTP/2";
+    if (!g_strcmp0(mode, "naive-h3")) return "Naive HTTPS HTTP/3 + QUIC";
+    if (!g_strcmp0(mode, "ss-v2ray")) return "Shadowsocks + V2Ray TLS";
+    if (!g_strcmp0(mode, "split")) return "Dual Transport";
+    if (!g_strcmp0(mode, "max")) return "PQ Dual Transport";
+    if (!g_strcmp0(mode, "max-tls-wg")) return "MAX TLS · WireGuard";
+    if (!g_strcmp0(mode, "max-tls-awg")) return "MAX TLS · AmneziaWG";
+    if (!g_strcmp0(mode, "max-quic-wg")) return "MAX QUIC · WireGuard";
+    if (!g_strcmp0(mode, "max-quic-awg")) return "MAX QUIC · AmneziaWG";
     return "Unavailable transport";
 }
 
@@ -388,12 +400,6 @@ static gboolean linux_ordered_literal_import_off_v1(JsonObject *profile) {
 
 
 static gboolean linux_ordered_hostname_import_off_v1(JsonObject *profile);
-
-/* This capability came from the captured Custom TCP source compiler. */
-static gboolean linux_ordered_append_import_off_v1(JsonObject *profile) {
-    return !strcmp(linux_ordered_imported_mode_v1(profile), "shadowsocks") &&
-        (linux_ordered_literal_import_off_v1(profile) || linux_ordered_hostname_import_off_v1(profile));
-}
 
 /* Prefix-only append has its own source family; complete-route modes stay unchanged. */
 static gboolean linux_ordered_append_member_v1(JsonObject *profile, const char *mode, guint position) {
@@ -1082,27 +1088,6 @@ static const char *linux_ordered_editor_exit_v1(const LinuxOrderedEditorV1 *edit
     return editor->external_exit ? editor->external_exit : editor->control;
 }
 
-static gboolean linux_ordered_editor_hysteria_v1(LinuxOrderedEditorV1 *editor, int position, const char *id,
-                                                   const char *mode, const char *final_mode) {
-    const char *execution = editor->execution ? gtk_combo_box_get_active_id(GTK_COMBO_BOX(editor->execution)) : NULL;
-    if (editor->external_exit || !final_mode || g_strcmp0(execution, "local") || position < -1 ||
-        position > (int)editor->ids->len || (position >= 0 && (!id || !mode))) return FALSE;
-    guint final = editor->ids->len + (position == (int)editor->ids->len);
-    g_autoptr(JsonArray) nodes = json_array_new();
-    for (guint i = 0; i <= final; i++) {
-        JsonObject *row = json_object_new();
-        const char *source = i == final ? editor->control : (int)i == position ? id : g_ptr_array_index(editor->ids, i);
-        const char *transport = i == final ? final_mode : (int)i == position ? mode : g_ptr_array_index(editor->modes, i);
-        json_object_set_string_member(row, "id", source);
-        json_object_set_string_member(row, "mode", transport);
-        json_array_add_object_element(nodes, row);
-    }
-    LinuxOrderedSelectionV1 proposal = {.nodes = nodes, .execution = (char *)execution};
-    return linux_ordered_rows_v1(nodes, editor->control) &&
-        (linux_ordered_hysteria_local_path_v1(&proposal, json_node_get_object(editor->catalog)) ||
-         linux_ordered_paired_proxy_entry_path_v1(&proposal, json_node_get_object(editor->catalog)));
-}
-
 static gboolean linux_ordered_editor_final_allowed_v1(LinuxOrderedEditorV1 *editor, const char *mode) {
     JsonObject *p=external_source_profile_v24(json_node_get_object(editor->catalog),linux_ordered_editor_exit_v1(editor));
     return editor->external_exit ? mode && *mode && !g_strcmp0(mode,linux_ordered_registered_import_v1(p)) : linux_ordered_final_profile_v1(p,mode);
@@ -1162,7 +1147,7 @@ static gboolean linux_ordered_editor_can_extend_v1(LinuxOrderedEditorV1 *editor)
     for (guint i=0;i<editor->ids->len;i++) if (!g_strcmp0(id,g_ptr_array_index(editor->ids,i))) return FALSE;
     JsonObject *profile = external_source_profile_v24(json_node_get_object(editor->catalog),id);
     if (linux_ordered_paired_layer_v1(profile,TRUE)) return TRUE;
-    return linux_ordered_registered_import_v1(profile)[0] && (editor->ids->len > 0 || !editor->append_only && !g_strcmp0(linux_ordered_registered_import_v1(profile),"shadowsocks"));
+    return linux_ordered_registered_import_v1(profile)[0] && (editor->ids->len > 0 || (!editor->append_only && !g_strcmp0(linux_ordered_registered_import_v1(profile),"shadowsocks")));
 }
 
 static void linux_ordered_selected_v1(GtkListBox *box, GtkListBoxRow *row, gpointer data) {

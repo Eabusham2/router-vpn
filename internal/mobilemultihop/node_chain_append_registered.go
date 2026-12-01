@@ -62,7 +62,7 @@ func (m *registeredAppendMembers) identities() (map[string]bool, error) {
 	return used, nil
 }
 func claimGraphIdentities(used map[string]bool, d multihoprelay.NodeChainPrefixMember) bool {
-	keys := []string{d.NodeID, d.ProfileID, d.SourceSHA256, d.ClientPublicKey, d.ServerPublicKey, d.CompanionClientPublicKey, d.CompanionServerPublicKey}
+	keys := []string{d.NodeID, d.ProfileID, d.SourceSHA256, d.ClientPublicKey, d.ServerPublicKey, d.CompanionClientPublicKey, d.CompanionServerPublicKey, d.PQClientIdentity}
 	for _, k := range keys {
 		if k != "" && used[k] {
 			return false

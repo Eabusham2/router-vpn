@@ -350,10 +350,6 @@ function global:Get-RouterVPNRegisteredImport($Profile) {
 function global:Test-RouterVPNOrderedXrayMode($Mode){
     return $Mode -cin @('reality-vision','reality-pq-vision','reality-xhttp')
 }
-function global:Test-RouterVPNOrderedXrayPrefix($Nodes){
-    $rows=@($Nodes)
-    return $rows.Count -ge 1 -and $rows.Count -lt 8 -and @($rows | Where-Object {-not (Test-RouterVPNOrderedPrefixMode $_.mode)}).Count -eq 0
-}
 function global:Get-RouterVPNOrderedFinalModes {
     param($Profile,$Prefixes,[string]$Execution,$ProfileIndex)
     if(Test-RouterVPNOrderedPairedLayer $Profile -AllowAuthenticated){return @(Get-RouterVPNOrderedPairedModes)}
@@ -369,6 +365,8 @@ function global:Get-RouterVPNOrderedModeTitle {
         'reality-pq-vision' {return 'REALITY PQ Vision'}
         'reality-xhttp' {return 'REALITY XHTTP'}
         'wg' {return 'WireGuard'}
+        'wireguard' {return 'WireGuard'}
+        'amneziawg' {return 'AmneziaWG'}
         'awg2-fast' {return 'AmneziaWG Fast'}
         'awg2-strong' {return 'AmneziaWG Strong'}
         'shadowsocks' {return 'Shadowsocks 2022'}
@@ -377,6 +375,17 @@ function global:Get-RouterVPNOrderedModeTitle {
         'https-connect' {return 'HTTPS CONNECT'}
         'openvpn' {return 'OpenVPN'}
         'hysteria2' {return 'Hysteria2'}
+        'wg-pq' {return 'WireGuard + Rosenpass PQ'}
+        'awg2-pq' {return 'AmneziaWG + Rosenpass PQ'}
+        'naive-h2' {return 'Naive HTTPS HTTP/2'}
+        'naive-h3' {return 'Naive HTTPS HTTP/3 + QUIC'}
+        'ss-v2ray' {return 'Shadowsocks + V2Ray TLS'}
+        'split' {return 'Dual Transport'}
+        'max' {return 'PQ Dual Transport'}
+        'max-tls-wg' {return 'MAX TLS · WireGuard'}
+        'max-tls-awg' {return 'MAX TLS · AmneziaWG'}
+        'max-quic-wg' {return 'MAX QUIC · WireGuard'}
+        'max-quic-awg' {return 'MAX QUIC · AmneziaWG'}
         default {throw 'The ordered node has an unsupported exact transport.'}
     }
 }
@@ -1672,7 +1681,7 @@ function Convert-RouterVPNOrderedAppendChoice($Draft,$Body,$Choice,$Store){
   throw 'The measured append no longer belongs to this original closed prefix.'
  }
  if($remote-and((Get-RouterVPNOrderedValue $Body 'requested_execution')-cne$requested-or
-    (Get-RouterVPNOrderedValue $Choice 'execution_source_sha256')-cnotmatch'\A[0-9a-f]{64}\z'-or-not(Test-RouterVPNOrderedPairedLiteralOff $candidate))){throw 'The measured append changed its requested execution or paired candidate source.'}
+    (Get-RouterVPNOrderedValue $Choice 'execution_source_sha256')-cnotmatch'\A[0-9a-f]{64}\z')){throw 'The measured append changed its requested execution or candidate source.'}
  for($i=0;$i-lt$original.Count;$i++){foreach($key in @('id','mode')){if($path[$i].$key-cne$original[$i].$key){throw 'The measured append changed an original prefix node.'}}}
  $issued=$Choice.expected_profile_tokens;$keys=if($issued-is[Collections.IDictionary]){@($issued.Keys)}else{@($issued.PSObject.Properties.Name)}
  if($keys.Count-ne$path.Count){throw 'The appended profile expectations changed.'}

@@ -1692,7 +1692,7 @@ private enum RouterVPNOrderedCandidateDisplay {
         guard let result=score(row,measurement:measurement) else { return nil }
         guard draft?["purpose"] as? String == "draft-prefix-append-execution" else { return result }
         guard let view, appendSource(view,position:position,draft:draft) != nil, let requested=appendRequested(draft),
-              measurement == "routed-candidate-response", number(row,"schema") == 1,
+              measurement == view["measurement"] as? String, number(row,"schema") == 1,
               row["purpose"] as? String == "draft-prefix-append-execution", row["requested_execution"] as? String == requested,
               row["source_sha256"] as? String == view["source_sha256"] as? String,
               row["execution_source_sha256"] as? String == view["execution_source_sha256"] as? String,
@@ -1730,18 +1730,18 @@ private enum RouterVPNOrderedCandidateDisplay {
         let external=draft?["next_kind"] as? String == "external"
         let executionAppend=draft?["purpose"] as? String == "draft-prefix-append-execution"
         let metric=external ? "routed-public-candidate-response":"routed-candidate-response"
-        guard let draft, draft["next_kind"] == nil || external && draft["next_mode"] as? String == "shadowsocks",
+        guard let draft, draft["next_kind"] == nil || external,
               external ? value["candidate_kind"] as? String == "external":value["candidate_kind"] == nil,
               let requested=appendRequested(draft), let scope=draft["purpose"] as? String, draft["execution"] as? String == "local",
                purpose(value,scope:scope), value["purpose"] as? String == scope,
                value["origin"] as? String == "editor-draft", value["requested_execution"] as? String == requested,
-               !executionAppend || !external && draft["next_kind"] == nil && ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains(draft["next_mode"] as? String ?? "") && appendDigest(value["execution_source_sha256"]),
+               !executionAppend || appendDigest(value["execution_source_sha256"]),
                executionAppend || ["execution_source_sha256","execution_capture_sha256","winning_execution","selection"].allSatisfy({value[$0] == nil}),
               number(value,"schema") == 1, number(value,"prefix_position") == Double(position),
               value["measurement"] as? String == metric,
-              let mode=value["candidate_mode"] as? String, RouterVPNOrderedNodes.finalModes.contains(mode), mode == draft["next_mode"] as? String,
+              let mode=value["candidate_mode"] as? String,
+              (external ? RouterVPNOrderedNodes.externalModes : RouterVPNOrderedNodes.finalModes).contains(mode), mode == draft["next_mode"] as? String,
               let nodes=value["response_source_nodes"] as? [[String:String]], (1...95).contains(nodes.count), position == nodes.count-1,
-              !RouterVPNOrderedNodes.xrayModes.contains(mode) || !external && RouterVPNOrderedNodes.xrayPrefix(nodes.compactMap { $0["mode"] }),
               number(value,"append_position") == Double(nodes.count), number(draft,"append_position") == Double(nodes.count),
               let original=draft["nodes"] as? [[String:String]], original.count == nodes.count,
               let revision=value["draft_revision"] as? String, revision == draft["draft_revision"] as? String,
@@ -1753,25 +1753,13 @@ private enum RouterVPNOrderedCandidateDisplay {
                   guard let token=value[key] as? String else { return false }
                   return token.range(of:#"\A[0-9a-f]{64}\z"#,options:.regularExpression) != nil
               }) else { return nil }
-        let proxyEntry=nodes[0]["kind"] == "router-vpn" && ["shadowsocks","hysteria2"].contains(nodes[0]["mode"] ?? "")
-        guard !proxyEntry || !external else { return nil }
-        if executionAppend {
-            if proxyEntry {
-                guard nodes.allSatisfy({$0["kind"] == "router-vpn"}),
-                      nodes.dropFirst().allSatisfy({["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
-            } else {
-                guard nodes[0]["kind"] == "router-vpn", ["wg","awg2-fast","awg2-strong"].contains(nodes[0]["mode"] ?? ""),
-                      nodes.allSatisfy({$0["kind"] == "router-vpn" && ["wg","awg2-fast","awg2-strong","shadowsocks","hysteria2"].contains($0["mode"] ?? "")}) else { return nil }
-            }
-        }
         var ids=Set<String>()
         guard nodes.enumerated().allSatisfy({ i,node in
-            let packet=node["kind"] == "router-vpn" && ["wg","awg2-fast","awg2-strong"].contains(node["mode"] ?? "")
-            let stream=(i > 0 || proxyEntry) && node["mode"] == "shadowsocks" && ["router-vpn","external"].contains(node["kind"] ?? "")
-            let hy2=(i > 0 || proxyEntry) && node["mode"] == "hysteria2" && node["kind"] == "router-vpn"
+            let paired=node["kind"] == "router-vpn" && RouterVPNOrderedNodes.finalModes.contains(node["mode"] ?? "")
+            let imported=i > 0 && node["kind"] == "external" && RouterVPNOrderedNodes.externalModes.contains(node["mode"] ?? "")
             guard node.count == 3, let id=node["id"],
                   id.range(of:#"\A[A-Za-z0-9_-]{1,64}\z"#,options:.regularExpression) != nil,
-                  ids.insert(id).inserted, packet || stream || hy2, !proxyEntry || node["kind"] == "router-vpn" else { return false }
+                  ids.insert(id).inserted, paired || imported else { return false }
             return original[i].count == 2 && original[i]["id"] == id && original[i]["mode"] == node["mode"]
         }) else { return nil }
         return nodes
@@ -2380,7 +2368,7 @@ private final class RouterVPNMacOrderedCandidates: NSWindowController, NSWindowD
             }
             self.position=position;initialCatalogRequest=false
             view=value;choices=candidates;rows=candidates;receipts=[:];prefix.removeAllItems();for item in value["prefixes"] as? [[String:Any]] ?? [] {guard let p=RouterVPNOrderedCandidateDisplay.number(item,"position") else{continue};prefix.addItem(withTitle:"After node \(Int(p)+1) · \(item["name"] as? String ?? "") · \(item["mode"] as? String ?? "")");prefix.lastItem?.representedObject=Int(p);if Int(p)==position{prefix.select(prefix.lastItem)}};table.reloadData()
-            status.stringValue=isExecutionAppend ? "Each candidate retains its own Server or Compare execution. Compare uses the same last-node and HTTPS target, then the winner must complete 50 fresh private responses. The original draft stays Local.":isAppend ? (value["candidate_kind"] as? String == "external" ? "Measure 50 verified public HTTPS responses through this incomplete prefix. Choose appends only after native DOWN.":"Measure 50 authenticated responses through this incomplete prefix. Choose appends only after native DOWN. Select a real final before saving a connection."):preparedMode ? "Measure 50 authenticated responses through the selected prefix. The route closes before a replacement can be used or saved.":packetMode ? "Measure 50 authenticated responses through a candidate tunnel. Save replaces this intermediate node and retains the complete prefix and suffix.":value["original_final"] != nil ?
+            status.stringValue=isExecutionAppend ? "Each candidate retains its own Server or Compare execution. Compare uses the same last-node and HTTPS target, then the winner completes 50 responses through the captured candidate transport. The original draft stays Local.":isAppend ? (value["candidate_kind"] as? String == "external" ? "Measure 50 verified public HTTPS responses through this incomplete prefix. Choose appends only after native DOWN.":"Measure 50 authenticated responses through this incomplete prefix. Choose appends only after native DOWN. Select a real final before saving a connection."):preparedMode ? "Measure 50 authenticated responses through the selected prefix. The route closes before a replacement can be used or saved.":packetMode ? "Measure 50 authenticated responses through a candidate tunnel. Save replaces this intermediate node and retains the complete prefix and suffix.":value["original_final"] != nil ?
                 "Measure 50 authenticated responses through the captured Local prefix. Save replaces only the final node in a separate profile for the next connection.":
                 RouterVPNOrderedCandidateDisplay.connectedPairedStreamCatalog(value,position:position) ?
                 "Measure 50 authenticated responses through the captured Local prefix. Save retains the original prefix and suffix in a separate profile for the next connection.":

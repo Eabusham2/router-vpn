@@ -250,7 +250,7 @@ func registeredLocalChain(source NodeChainSource, operatorPreview bool) (*NodeCh
 			hasImport = true
 		}
 		owner.sources[i] = descriptor.SourceSHA256
-		for _, id := range []string{descriptor.ProfileID, descriptor.NodeID, descriptor.SourceSHA256, descriptor.ClientPublicKey, descriptor.ServerPublicKey, descriptor.CompanionClientPublicKey, descriptor.CompanionServerPublicKey} {
+		for _, id := range []string{descriptor.ProfileID, descriptor.NodeID, descriptor.SourceSHA256, descriptor.ClientPublicKey, descriptor.ServerPublicKey, descriptor.CompanionClientPublicKey, descriptor.CompanionServerPublicKey, descriptor.PQClientIdentity} {
 			if id == "" {
 				continue
 			}

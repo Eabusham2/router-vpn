@@ -27,9 +27,6 @@ static const char*linux_oc_measurement_kind(const char*measurement){
 static gboolean linux_oc_response_measurement(const char *measurement) {
     return !strcmp(measurement,"routed-candidate-response") || !strcmp(measurement,"routed-public-candidate-response");
 }
-static gboolean linux_oc_xray_mode(const char *mode) {
-    return !strcmp(mode,"reality-vision") || !strcmp(mode,"reality-pq-vision") || !strcmp(mode,"reality-xhttp");
-}
 static gboolean linux_oc_packet_mode(const char *mode) {
     return !strcmp(mode,"wg") || !strcmp(mode,"awg2-fast") || !strcmp(mode,"awg2-strong");
 }
@@ -352,8 +349,7 @@ static JsonArray *linux_oc_append_source(JsonObject *view, JsonObject *draft, in
     gboolean execution_append=!strcmp(purpose,"draft-prefix-append-execution");
     JsonNode *kind=linux_ec_member(draft,"next_kind");
     gboolean external=!strcmp(linux_ec_string(draft,"next_kind"),"external");
-    if(kind && (!JSON_NODE_HOLDS_VALUE(kind) || json_node_get_value_type(kind)!=G_TYPE_STRING || !external ||
-       strcmp(linux_ec_string(draft,"next_mode"),"shadowsocks")))return NULL;
+    if(kind && (!JSON_NODE_HOLDS_VALUE(kind) || json_node_get_value_type(kind)!=G_TYPE_STRING || !external))return NULL;
     if(external?strcmp(linux_ec_string(view,"candidate_kind"),"external"):linux_ec_member(view,"candidate_kind")!=NULL)return NULL;
     if (!draft || !requested[0] ||
         strcmp(linux_ec_string(draft,"execution"),"local") || strcmp(linux_ec_string(view,"scope"),purpose) ||
@@ -361,12 +357,10 @@ static JsonArray *linux_oc_append_source(JsonObject *view, JsonObject *draft, in
         strcmp(linux_ec_string(view,"requested_execution"),requested) || strcmp(linux_ec_string(view,"proof_scope"),"selected-prefix") ||
         linux_ec_number(view,"schema")!=1 || linux_ec_number(view,"prefix_position")!=position ||
         strcmp(linux_ec_string(view,"measurement"),external?"routed-public-candidate-response":"routed-candidate-response") ||
-        (!linux_oc_packet_mode(linux_ec_string(view,"candidate_mode")) && strcmp(linux_ec_string(view,"candidate_mode"),"shadowsocks") &&
-          strcmp(linux_ec_string(view,"candidate_mode"),"hysteria2") && !linux_oc_xray_mode(linux_ec_string(view,"candidate_mode"))) ||
+        !(external ? g_strv_contains(ordered_external_modes,linux_ec_string(view,"candidate_mode")) : linux_ordered_final_v1(linux_ec_string(view,"candidate_mode"))) ||
         strcmp(linux_ec_string(view,"candidate_mode"),linux_ec_string(draft,"next_mode"))) return NULL;
     if (execution_append) {
-        if (kind || external || (!linux_oc_packet_mode(linux_ec_string(draft,"next_mode")) && strcmp(linux_ec_string(draft,"next_mode"),"shadowsocks") && strcmp(linux_ec_string(draft,"next_mode"),"hysteria2")) ||
-            !linux_ec_token(linux_ec_string(view,"execution_source_sha256"),64)) return NULL;
+        if (!linux_ec_token(linux_ec_string(view,"execution_source_sha256"),64)) return NULL;
     } else {
         const char *execution_fields[]={"execution_source_sha256","execution_capture_sha256","winning_execution","selection"};
         for (guint i=0;i<G_N_ELEMENTS(execution_fields);i++) if (linux_ec_member(view,execution_fields[i])) return NULL;
@@ -388,26 +382,16 @@ static JsonArray *linux_oc_append_source(JsonObject *view, JsonObject *draft, in
     guint count=nodes?json_array_get_length(nodes):0;
     if (count<1 || count>95 || position!=(int)count-1 || linux_ec_number(view,"append_position")!=count ||
         linux_ec_number(draft,"append_position")!=count || !original || json_array_get_length(original)!=count) return NULL;
-    JsonObject *first=linux_oc_root(json_array_get_element(nodes,0));
-    gboolean proxy_entry=!strcmp(linux_ec_string(first,"kind"),"router-vpn") &&
-        (!strcmp(linux_ec_string(first,"mode"),"shadowsocks") || !strcmp(linux_ec_string(first,"mode"),"hysteria2"));
-    gboolean xray=linux_oc_xray_mode(linux_ec_string(view,"candidate_mode"));
-    if((proxy_entry && external) || (xray && (count>7 || execution_append || external)))return NULL;
-    gboolean server_proxy_entry=execution_append && proxy_entry;
     g_autoptr(GHashTable) ids=g_hash_table_new(g_str_hash,g_str_equal);
     for (guint i=0;i<count;i++) {
         JsonObject *node=linux_oc_root(json_array_get_element(nodes,i)), *row=linux_oc_root(json_array_get_element(original,i));
         const char *kind=linux_ec_string(node,"kind"), *mode=linux_ec_string(node,"mode");
-        gboolean packet=!strcmp(kind,"router-vpn") && linux_oc_packet_mode(mode);
-        gboolean stream=(i>0 || proxy_entry) && !strcmp(mode,"shadowsocks") && (!strcmp(kind,"router-vpn") || !strcmp(kind,"external"));
-        gboolean hy2=(i>0 || proxy_entry) && !strcmp(mode,"hysteria2") && !strcmp(kind,"router-vpn");
+        gboolean paired=!strcmp(kind,"router-vpn") && linux_ordered_final_v1(mode);
+        gboolean imported=i>0 && !strcmp(kind,"external") && g_strv_contains(ordered_external_modes,mode);
         if (!node || json_object_get_size(node)!=3 || !row || json_object_get_size(row)!=2 ||
             !linux_oc_response_id(linux_ec_string(node,"id")) ||
-            !g_hash_table_add(ids,(gpointer)linux_ec_string(node,"id")) || (!packet && !stream && !hy2) || (xray && !packet) || (proxy_entry && strcmp(kind,"router-vpn")) ||
+            !g_hash_table_add(ids,(gpointer)linux_ec_string(node,"id")) || (!paired && !imported) ||
             strcmp(linux_ec_string(row,"id"),linux_ec_string(node,"id")) || strcmp(linux_ec_string(row,"mode"),linux_ec_string(node,"mode"))) return NULL;
-        if (execution_append) {
-            if (strcmp(kind,"router-vpn") || (!server_proxy_entry && i==0 && !packet)) return NULL;
-        }
     }
     return nodes;
 }
@@ -853,7 +837,7 @@ static gboolean linux_oc_execution_receipt(LinuxOrderedCandidates *s, JsonObject
     const char *requested=linux_oc_append_requested(draft);
     JsonArray *nodes=linux_oc_append_source(view,draft,s->position);
     if (!nodes || strcmp(linux_ec_string(row,"purpose"),"draft-prefix-append-execution") ||
-        linux_ec_number(row,"schema")!=1 || strcmp(linux_ec_string(row,"measurement"),"routed-candidate-response") ||
+        linux_ec_number(row,"schema")!=1 || strcmp(linux_ec_string(row,"measurement"),linux_ec_string(view,"measurement")) ||
         strcmp(linux_ec_string(row,"requested_execution"),requested) ||
         strcmp(linux_ec_string(row,"source_sha256"),linux_ec_string(view,"source_sha256")) ||
         strcmp(linux_ec_string(row,"execution_source_sha256"),linux_ec_string(view,"execution_source_sha256")) ||
@@ -1410,7 +1394,7 @@ static gboolean linux_oc_receive(LinuxOrderedCandidates*s,JsonObject*o,int phase
             JsonObject*p=linux_oc_root(json_array_get_element(prefixes,i));double value=linux_ec_number(p,"position");
             /* This offers a fresh capture, not permission to use the old catalog
              * for this prefix. The returned final transport and path must validate. */
-            gboolean packet_response=linux_ec_member(o,"candidate_mode")&&linux_oc_packet_mode(linux_ec_string(p,"mode"))&&
+            gboolean packet_response=linux_ec_member(o,"candidate_mode")&&(append_mode||linux_oc_packet_mode(linux_ec_string(p,"mode")))&&
                 !strcmp(linux_ec_string(p,"measurement"),append_mode?linux_ec_string(o,"measurement"):"routed-candidate-response");
             gboolean connected_prefix=!s->saved_path&&!s->draft&&
                 (linux_oc_connected_paired_prefixes(o) || (value==1&&linux_oc_connected_packet_stream_prefixes(o)));
@@ -1419,7 +1403,7 @@ static gboolean linux_oc_receive(LinuxOrderedCandidates*s,JsonObject*o,int phase
             gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(s->prefix),id,name);if((int)value==s->position)gtk_combo_box_set_active_id(GTK_COMBO_BOX(s->prefix),id);g_free(id);g_free(name);
         }
         const char*note=!strcmp(linux_oc_scope(s),"draft-prefix-append-execution")?
-            "Each candidate keeps its own Server or Compare execution. Compare uses the same private last-node and HTTPS target; its winner then needs 50 fresh private responses. The draft remains Local.":append_mode && !strcmp(linux_ec_string(o,"candidate_kind"),"external")?
+            "Each candidate keeps its own Server or Compare execution. Compare uses the same last-node and HTTPS target; its winner then completes 50 responses through the captured candidate transport. The draft remains Local.":append_mode && !strcmp(linux_ec_string(o,"candidate_kind"),"external")?
             "Measure 50 verified public HTTPS responses through this incomplete prefix. Choose appends the original import only after the temporary path fully stops.":prepared_mode?
             "Measure 50 authenticated candidate responses through this selected prefix. The route must close before using a measured replacement or saving a future profile.":
             !strcmp(linux_ec_string(o,"measurement"),"routed-public-candidate-response")?

@@ -42,6 +42,7 @@ type NodeChainPrefixSelectionCandidate struct {
 	CompanionServerPublicKey string `json:"companion_server_public_key,omitempty"`
 	ExpectedPublicIP         string `json:"expected_public_ip,omitempty"`
 	OpenVPNPairSHA256        string `json:"openvpn_pair_sha256,omitempty"`
+	PQClientIdentity         string `json:"pq_client_identity,omitempty"`
 }
 type NodeChainPrefixSelectionRequest struct {
 	Schema                  int                                 `json:"schema"`
@@ -190,12 +191,12 @@ func (q NodeChainPrefixSelectionRequest) Validate() error {
 		return q.validateGraph()
 	}
 	for _, member := range q.LocalPrefix {
-		if member.ExpectedPublicIP != "" || member.OpenVPNPairSHA256 != "" {
+		if member.ExpectedPublicIP != "" || member.OpenVPNPairSHA256 != "" || member.PQClientIdentity != "" {
 			return errNodeChainPrefix
 		}
 	}
 	for _, candidate := range q.Candidates {
-		if candidate.ExpectedPublicIP != "" || candidate.OpenVPNPairSHA256 != "" {
+		if candidate.ExpectedPublicIP != "" || candidate.OpenVPNPairSHA256 != "" || candidate.PQClientIdentity != "" {
 			return errNodeChainPrefix
 		}
 	}

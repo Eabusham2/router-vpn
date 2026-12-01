@@ -168,6 +168,15 @@ func graphTransportKeys(c *externalPredecessor) (string, string, error) {
 		// Local and registered workers own independent device identities. All remote policy, including the peer and cover transports, is committed below.
 		delete(v, "private_key")
 		delete(v, "address")
+		delete(peer, "pre_shared_key")
+		if v["type"] == PQType {
+			pq, ok := v["pq"].(map[string]any)
+			if !ok {
+				return "", "", nodeChainError
+			}
+			delete(pq, "secret")
+			delete(pq, "public")
+		}
 	}
 	return client, server, nil
 }
@@ -205,6 +214,12 @@ func registeredPairedMember(n *NodeProfile, identity string, position int) (mult
 	m.TransportSHA256, m.ClientPublicKey, m.ServerPublicKey, e = graphTransportSHA(closure, m.Mode)
 	if e != nil {
 		return m, e
+	}
+	if IsPQMode(m.Mode) || MAXMode(m.Mode) {
+		m.PQClientIdentity, e = n.PQClientIdentity()
+		if e != nil {
+			return m, e
+		}
 	}
 	id, profile, e := n.boundCompanion(identity)
 	if e != nil {

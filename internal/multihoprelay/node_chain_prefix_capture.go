@@ -34,6 +34,7 @@ type NodeChainPrefixMember struct {
 	CompanionServerPublicKey string `json:"companion_server_public_key,omitempty"`
 	ExpectedPublicIP         string `json:"expected_public_ip,omitempty"`
 	OpenVPNPairSHA256        string `json:"openvpn_pair_sha256,omitempty"`
+	PQClientIdentity         string `json:"pq_client_identity,omitempty"`
 }
 
 type NodeChainPrefixCandidate struct {
@@ -99,7 +100,7 @@ func (s NodeChainPrefixDescriptor) Validate() error {
 	}
 	for _, group := range [][]NodeChainPrefixMember{s.LocalPrefix, s.Members} {
 		for _, member := range group {
-			if member.ExpectedPublicIP != "" || member.OpenVPNPairSHA256 != "" {
+			if member.ExpectedPublicIP != "" || member.OpenVPNPairSHA256 != "" || member.PQClientIdentity != "" {
 				return errNodeChainPrefix
 			}
 		}

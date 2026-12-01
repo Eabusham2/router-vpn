@@ -18,11 +18,8 @@ func (r *relayNodeChainPacketKeyLedger) reservePrefixCandidate(p *relayNodeChain
 		if err != nil {
 			return nil, multihoprelay.ErrOwnership
 		}
-		expected := []string{}
-		if pair.Server.ClientPublicKey != "" {
-			expected = []string{pair.Server.ClientPublicKey, pair.Server.ServerPublicKey, pair.Local.ClientPublicKey}
-		}
-		if !slices.Equal(keys, expected) {
+		expected, err := pair.RuntimeKeys()
+		if err != nil || !slices.Equal(keys, expected) {
 			return nil, multihoprelay.ErrOwnership
 		}
 	} else {

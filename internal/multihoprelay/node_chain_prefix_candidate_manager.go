@@ -14,6 +14,7 @@ type nodeChainPrefixCandidateOwned struct {
 	process    NodeChainPrefixProcess
 	owner      *nodeChainPrefixOwnedProcess
 	capture    NodeChainPrefixCandidateCapture
+	packetPins []string
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -182,30 +183,30 @@ func (m *Manager) CreatePrefixCandidate(ctx context.Context, peer netip.Addr, re
 	if active := m.leases[PeerKey(peer)]; active != nil && active.prefix == o && !active.retired {
 		leaseExpiry = active.ExpiresAt
 	}
-	m.mu.Unlock()
 	o.mu.Lock()
+	unlock := func() { o.mu.Unlock(); m.mu.Unlock() }
 	capability, ok := o.p.(NodeChainPrefixCandidateProcess)
 	if !ok {
-		o.mu.Unlock()
+		unlock()
 		return NodeChainPrefixCandidateReceipt{}, ErrUnavailable
 	}
 	if o.phase != NodeChainPrefixPrepared || o.ctx.Err() != nil {
-		o.mu.Unlock()
+		unlock()
 		return NodeChainPrefixCandidateReceipt{}, ErrUnavailable
 	}
 	if o.candidate != nil {
-		o.mu.Unlock()
+		unlock()
 		return NodeChainPrefixCandidateReceipt{}, ErrBusy
 	}
 	// Check replay identity before eviction: changing an old deadline must not
 	// erase that same operation's conflict under capacity pressure.
 	if _, exists := o.candidateAttempts[q.OperationID]; exists {
-		o.mu.Unlock()
+		unlock()
 		return NodeChainPrefixCandidateReceipt{}, ErrOwnership
 	}
 	for _, previous := range o.candidateAttempts {
 		if previous.TrialID == q.TrialID {
-			o.mu.Unlock()
+			unlock()
 			return NodeChainPrefixCandidateReceipt{}, ErrOwnership
 		}
 	}
@@ -214,19 +215,43 @@ func (m *Manager) CreatePrefixCandidate(ctx context.Context, peer netip.Addr, re
 		o.candidateAttempts = make(map[string]NodeChainPrefixCandidateRequest)
 	}
 	if len(o.candidateAttempts) >= nodeChainPrefixAttemptLimit {
-		o.mu.Unlock()
+		unlock()
 		return NodeChainPrefixCandidateReceipt{}, ErrOwnership
 	}
 	capture, err := NewNodeChainPrefixCandidateCapture(o.capture, q, leaseExpiry, m.now())
 	if err != nil {
-		o.mu.Unlock()
+		unlock()
+		return NodeChainPrefixCandidateReceipt{}, err
+	}
+	var pins []string
+	if q.IsGraph() {
+		pair, pairErr := capture.GraphPair()
+		if pairErr == nil {
+			pins, pairErr = pair.RuntimeKeys()
+		}
+		if pairErr != nil {
+			unlock()
+			return NodeChainPrefixCandidateReceipt{}, pairErr
+		}
+	} else if q.IsPacket() {
+		pair, pairErr := capture.PacketPair()
+		if pairErr != nil {
+			unlock()
+			return NodeChainPrefixCandidateReceipt{}, pairErr
+		}
+		pins = []string{pair.ServerClientPublicKey, pair.PeerPublicKey, pair.LocalClientPublicKey}
+	}
+	// Admission and publication share the Manager lock. The immutable pins stay
+	// visible until the original candidate's native close has joined.
+	if err = m.validatePacketPinsExceptLocked(pins, o); err != nil {
+		unlock()
 		return NodeChainPrefixCandidateReceipt{}, err
 	}
 	operationCtx, cancel := context.WithDeadline(o.ctx, time.UnixMilli(q.ExpiresAt))
-	op := &nodeChainPrefixCandidateOwned{owner: o, process: o.p, capture: capture, ctx: operationCtx, cancel: cancel, done: make(chan struct{}), expiryDone: make(chan struct{}), closeGate: make(chan struct{}, 1)}
+	op := &nodeChainPrefixCandidateOwned{owner: o, process: o.p, capture: capture, packetPins: pins, ctx: operationCtx, cancel: cancel, done: make(chan struct{}), expiryDone: make(chan struct{}), closeGate: make(chan struct{}, 1)}
 	o.candidateAttempts[q.OperationID] = q.Clone()
 	o.candidate = op
-	o.mu.Unlock()
+	unlock()
 	go op.runExpiry()
 	// HTTP cancellation revokes this operation while construction is admitted.
 	// Stop the callback only after a successful complete before/after bracket.

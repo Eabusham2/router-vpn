@@ -429,32 +429,16 @@ func (m *Manager) Create(ctx context.Context, peer netip.Addr, q Request) (Lease
 			return Lease{}, err
 		}
 		packetPins = []string{identity}
-		if err := m.validatePacketPinsLocked(packetPins); err != nil {
-			return Lease{}, err
-		}
 	}
 	if mobilepq.IsMode(exit.Mode) || CompleteMAXMode(exit.Mode) {
 		identity, err := pqIdentity(relayPacketTransport(*exit))
 		if err != nil {
 			return Lease{}, err
 		}
-		for _, active := range m.leases {
-			if !mobilepq.IsMode(active.ExitMode) && !CompleteMAXMode(active.ExitMode) {
-				continue
-			}
-			for _, paired := range m.cfg.Exits {
-				if paired.ID != active.ExitID || paired.Mode != active.ExitMode || ExitLayerMode(paired) != active.ExitStartLayer {
-					continue
-				}
-				other, err := pqIdentity(relayPacketTransport(paired))
-				if err != nil {
-					return Lease{}, err
-				}
-				if identity == other {
-					return Lease{}, errors.New("paired PQ credentials already own another relay; provision independent PQ client keys")
-				}
-			}
-		}
+		packetPins = append(packetPins, identity)
+	}
+	if err := m.validatePacketPinsLocked(packetPins); err != nil {
+		return Lease{}, err
 	}
 	used := map[int]bool{}
 	for _, s := range m.leases {

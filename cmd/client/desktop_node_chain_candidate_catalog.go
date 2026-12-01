@@ -207,11 +207,11 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		(appendRequest.validate() != nil || appendRequest.Purpose != scope || appendRequest.NextMode != mode || appendRequest.candidateKind() != appendSource.CandidateKind()) {
 		return nil, errors.New("append inventory lost its original captured request")
 	}
-	companionInventory := desktopCandidateNeedsWGIdentity(launch, position, mode, scope)
+	publicAppend := appendSource != nil && appendSource.CandidateKind() == "external"
+	companionInventory := !publicAppend && desktopCandidateNeedsWGIdentity(launch, position, mode, scope)
 	if appendRequest != nil && appendSource.RequiresCandidateGraphIdentity() {
 		companionInventory = appendRequest.NextKind == ""
 	}
-	publicAppend := appendSource != nil && appendSource.CandidateKind() == "external"
 	if publicAppend && (!desktopRegisteredImportMode(mode) || appendSource.CandidateMeasurement() != hopmeasure.CandidatePublicResponseMeasurement) {
 		return nil, errors.New("imported response inventory lost its original public append purpose")
 	}

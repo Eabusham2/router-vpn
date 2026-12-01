@@ -504,6 +504,7 @@ func (m *Manager) CreatePrefix(ctx context.Context, peer netip.Addr, request Nod
 			packetPins = append(packetPins, member.ClientPublicKey)
 		}
 	}
+	packetPins = append(packetPins, source.PQRuntimeKeys()...)
 	if err := m.validatePacketPinsLocked(append(append([]string(nil), packetPins...), q.LocalPacketPublicKeys...)); err != nil {
 		m.mu.Unlock()
 		return NodeChainPrefixLease{}, err

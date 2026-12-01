@@ -1149,7 +1149,7 @@ function OrderedCandidateReceiptScore($S,$Row,[long]$Now,[string]$Metric){
  $score=OrderedCandidateScore $Row $Now $Metric
  if($null-eq$score-or(OrderedCandidateScope $S)-cne'draft-prefix-append-execution'){return $score}
  $view=ExternalComparisonValue $S 'View';$requested=OrderedCandidateAppendRequested $S
- if($Metric-cne'routed-candidate-response'-or$requested-cnotin@('server','auto')-or
+ if($Metric-cne(OrderedCandidateViewMetric $S $view)-or$requested-cnotin@('server','auto')-or
     (OrderedCandidateNumber $Row 'schema')-ne1-or(ExternalComparisonValue $Row 'purpose')-cne'draft-prefix-append-execution'-or
     (ExternalComparisonValue $Row 'source_sha256')-cne(ExternalComparisonValue $view 'source_sha256')-or
     (ExternalComparisonValue $Row 'execution_source_sha256')-cne(ExternalComparisonValue $view 'execution_source_sha256')-or
@@ -1166,7 +1166,7 @@ function OrderedCandidateReceiptScore($S,$Row,[long]$Now,[string]$Metric){
  return $score
 }
 function OrderedCandidateExecutionSummary($S,$Row){
- if((OrderedCandidateScope $S)-cne'draft-prefix-append-execution'-or$null-eq(OrderedCandidateReceiptScore $S $Row ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) 'routed-candidate-response')){return ''}
+ if((OrderedCandidateScope $S)-cne'draft-prefix-append-execution'-or$null-eq(OrderedCandidateReceiptScore $S $Row ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) (OrderedCandidateViewMetric $S $S.View))){return ''}
  $winner=[string](ExternalComparisonValue $Row 'winning_execution');$selection=ExternalComparisonValue $Row 'selection'
  if($null-eq$selection){return 'Measured execution: '+$winner+'. This receipt does not change the draft execution.'}
  $lines=@('Compare winner: '+$winner+' · '+[string]$selection.target)
@@ -1178,7 +1178,7 @@ function OrderedCandidateExecutionSummary($S,$Row){
 function TestOrderedCandidateAppendEnvelope($S,$Value){
  $draft=ExternalComparisonValue $S 'Draft';$purpose=ExternalComparisonValue $draft 'purpose';$requested=OrderedCandidateAppendRequested $S;$executionAppend=$purpose-ceq'draft-prefix-append-execution'
  $nextKind=ExternalComparisonValue $draft 'next_kind'
- if($null-ne$nextKind-and($nextKind-isnot[string]-or$nextKind-cne'external'-or(ExternalComparisonValue $draft 'next_mode')-cne'shadowsocks')){return $false}
+ if($null-ne$nextKind-and($nextKind-isnot[string]-or$nextKind-cne'external')){return $false}
  $external=$nextKind-ceq'external';$metric=if($external){'routed-public-candidate-response'}else{'routed-candidate-response'}
  if($null-eq$draft -or -not$requested -or
     (ExternalComparisonValue $draft 'execution')-cne'local' -or -not[bool](ExternalComparisonValue $S 'SavedPath') -or
@@ -1195,15 +1195,15 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
  }
  if($executionAppend){
   $executionSource=ExternalComparisonValue $Value 'execution_source_sha256'
-  if($external-or(ExternalComparisonValue $draft 'next_mode')-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-or$executionSource-isnot[string]-or$executionSource-cnotmatch'\A[0-9a-f]{64}\z'){return $false}
+  if($executionSource-isnot[string]-or$executionSource-cnotmatch'\A[0-9a-f]{64}\z'){return $false}
  }else{foreach($name in @('execution_source_sha256','execution_capture_sha256','winning_execution','selection')){if($name-cin$fields){return $false}}}
  $mode=ExternalComparisonValue $Value 'candidate_mode';$nodes=$null
  if($Value-is[Collections.IDictionary]){$nodes=$Value['response_source_nodes']}else{$property=$Value.PSObject.Properties['response_source_nodes'];if($null-ne$property){$nodes=$property.Value}}
- if(($mode-cnotin@('wg','awg2-fast','awg2-strong','shadowsocks','hysteria2')-and-not(Test-RouterVPNOrderedXrayMode $mode))-or$mode-cne(ExternalComparisonValue $draft 'next_mode')-or
+ $supportedMode=if($external){$mode-cin@(Get-RouterVPNOrderedExternalModes)}else{Test-RouterVPNOrderedFinalMode $mode}
+ if(-not$supportedMode-or$mode-cne(ExternalComparisonValue $draft 'next_mode')-or
     $nodes-isnot[array]-or$nodes.Count-lt1-or$nodes.Count-ge96-or$draft.nodes-isnot[array]-or$draft.nodes.Count-ne$nodes.Count-or
     $S.Position-ne$nodes.Count-1-or(OrderedCandidateNumber $Value 'append_position')-ne$nodes.Count-or
     (OrderedCandidateNumber $draft 'append_position')-ne$nodes.Count){return $false}
- if((Test-RouterVPNOrderedXrayMode $mode)-and($external-or$executionAppend-or-not(Test-RouterVPNOrderedXrayPrefix $nodes))){return $false}
  $revision=ExternalComparisonValue $draft 'draft_revision';$device=ExternalComparisonValue $draft 'expected_selected_node_id'
  $token=ExternalComparisonValue (ExternalComparisonValue $draft 'expected_profile_tokens') $device
  if($revision-isnot[string]-or$revision-cnotmatch'\A[0-9a-f]{32}\z'-or(ExternalComparisonValue $Value 'draft_revision')-cne$revision-or
@@ -1213,24 +1213,17 @@ function TestOrderedCandidateAppendEnvelope($S,$Value){
   $valueHash=ExternalComparisonValue $Value $name
   if($valueHash-isnot[string]-or$valueHash-cnotmatch'\A[0-9a-f]{64}\z'){return $false}
  }
- $proxyEntry=$nodes[0].kind-ceq'router-vpn'-and$nodes[0].mode-cin@('shadowsocks','hysteria2')
- $serverProxyEntry=$executionAppend-and$proxyEntry
- if($proxyEntry-and$external){return $false}
  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
  for($i=0;$i-lt$nodes.Count;$i++){
   $node=$nodes[$i];$original=$draft.nodes[$i]
   $keys=if($node-is[Collections.IDictionary]){$node.Keys}else{$node.PSObject.Properties.Name}
   $originalKeys=if($original-is[Collections.IDictionary]){$original.Keys}else{$original.PSObject.Properties.Name}
-  $packet=$node.kind-ceq'router-vpn'-and$node.mode-cin@('wg','awg2-fast','awg2-strong')
-  $stream=($i-gt0-or$proxyEntry)-and$node.kind-cin@('router-vpn','external')-and$node.mode-ceq'shadowsocks'
-  $hy2=($i-gt0-or$proxyEntry)-and$node.kind-ceq'router-vpn'-and$node.mode-ceq'hysteria2'
+  $paired=$node.kind-ceq'router-vpn'-and(Test-RouterVPNOrderedFinalMode $node.mode)
+  $imported=$i-gt0-and$node.kind-ceq'external'-and$node.mode-cin@(Get-RouterVPNOrderedExternalModes)
   if(@($keys).Count-ne3-or'id'-cnotin$keys-or'mode'-cnotin$keys-or'kind'-cnotin$keys-or@($originalKeys).Count-ne2-or
      'id'-cnotin$originalKeys-or'mode'-cnotin$originalKeys-or$node.id-isnot[string]-or$node.id-cnotmatch'\A[A-Za-z0-9_-]{1,64}\z'-or
-     -not$ids.Add($node.id)-or-not($packet-or$stream-or$hy2)-or($proxyEntry-and$node.kind-cne'router-vpn')-or
+     -not$ids.Add($node.id)-or-not($paired-or$imported)-or
      $original.id-cne$node.id-or$original.mode-cne$node.mode){return $false}
-  if($executionAppend){
-   if($node.kind-cne'router-vpn'-or(-not$serverProxyEntry-and$i-eq0-and-not$packet)){return $false}
-  }
  }
  return $true
 }
@@ -1832,7 +1825,7 @@ function ReceiveOrderedCandidates($S,$Value,[string]$Phase){
       -not (TestOrderedCandidateDraftInsertion $S $matches[0] (ExternalComparisonValue $matches[0] 'draft_path')) -or
       -not (TestOrderedCandidateDraftInsertion $S $matches[0] (ExternalComparisonValue $Value 'proposed_path')) -or
       -not $ownerMatches){throw 'The chosen path differs from the measured draft update.'}
-    if((OrderedCandidateScope $S)-ceq'draft-prefix-append-execution'){$retained=@($S.Rows|Where-Object{$_.ID-ceq$S.ChoiceID});if($retained.Count-ne1-or$null-eq(OrderedCandidateReceiptScore $S $retained[0].Receipt ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) 'routed-candidate-response')){throw 'The original per-candidate execution receipt expired or changed before Choose.'}}
+    if((OrderedCandidateScope $S)-ceq'draft-prefix-append-execution'){$retained=@($S.Rows|Where-Object{$_.ID-ceq$S.ChoiceID});if($retained.Count-ne1-or$null-eq(OrderedCandidateReceiptScore $S $retained[0].Receipt ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) (OrderedCandidateViewMetric $S $S.View))){throw 'The original per-candidate execution receipt expired or changed before Choose.'}}
    foreach($field in @('chosen','drained','native_down')){
     $flag=ExternalComparisonValue $Value $field
     if($flag -isnot [bool] -or -not $flag){throw 'The measured draft choice did not finish cleanup.'}
@@ -1932,7 +1925,7 @@ function ShowOrderedCandidates{
  $S.Client.Timeout=[System.Threading.Timeout]::InfiniteTimeSpan;$script:RouterVPNOrderedCandidates=$S
  if($SavedPrefix){$D.Title='Test saved prefix';$D.FindName('PurposeNote').Text='Temporarily measure each supported candidate through the selected prefix. Packet prefixes time 50 TCP handshakes. Eligible Shadowsocks prefixes time 50 private-agent responses or HTTPS responses through an independent imported candidate. HTTPS timing starts after TLS and verifies the expected exit IP. The current exit does not need to respond. The VPN returns to Disconnected before choices appear. Choose a measured candidate to save a future profile.'}elseif($SavedPath){$D.Title='Test saved Local path';$D.FindName('PurposeNote').Text='Temporarily prove the complete saved Local path. For each eligible candidate, measure 50 TCP handshakes through a packet prefix or 50 responses through a Shadowsocks prefix. Paired candidates answer private-agent challenges; imported candidates use HTTPS after TLS with their expected exit IP. The path returns to Disconnected before future-profile choices appear. Choose a measured candidate to save a future profile.'}
  if($null-ne$Draft){$D.Owner=$Editor;$D.Title='Measure the next hop';$S.ProfileName.Parent.Visibility='Collapsed';$S.Save.Content='Add measured hop to draft';$D.FindName('PurposeNote').Text='Measure 50 samples per eligible linked candidate through the selected draft prefix. The captured prefix determines whether each sample times a TCP handshake, a private-agent response, or HTTPS through an imported candidate after TLS and exit-IP verification. Add one measured hop after the temporary route closes.'}
- if((OrderedCandidateAppendScope $S)){$D.Title='Measure next node';$D.FindName('PurposeNote').Text=if((OrderedCandidateScope $S)-ceq'draft-prefix-append-execution'){'Measure this captured prefix through Server, or compare Local and Server using the same private last-node and HTTPS target. Each candidate then needs 50 fresh private responses. Choose appends one node after shutdown; the draft remains Local.'}elseif((ExternalComparisonValue $Draft 'next_kind')-ceq'external'){'Measure 50 verified public HTTPS responses through this incomplete prefix. Each response must match the expected exit captured from the import. Application traffic and DNS remain closed. Choose appends only after the temporary path fully stops.'}else{'Measure 50 authenticated responses through this incomplete prefix. Application traffic and DNS remain closed. Choose appends the measured node only after the temporary path fully stops. Select a real final before saving a connection.'};$S.Save.Visibility='Collapsed'}
+ if((OrderedCandidateAppendScope $S)){$D.Title='Measure next node';$D.FindName('PurposeNote').Text=if((OrderedCandidateScope $S)-ceq'draft-prefix-append-execution'){'Measure this captured prefix through Server, or compare Local and Server using the same last-node and HTTPS target. Each candidate then completes 50 responses through its captured transport. Choose appends one node after shutdown; the draft remains Local.'}elseif((ExternalComparisonValue $Draft 'next_kind')-ceq'external'){'Measure 50 verified public HTTPS responses through this incomplete prefix. Each response must match the expected exit captured from the import. Application traffic and DNS remain closed. Choose appends only after the temporary path fully stops.'}else{'Measure 50 authenticated responses through this incomplete prefix. Application traffic and DNS remain closed. Choose appends the measured node only after the temporary path fully stops. Select a real final before saving a connection.'};$S.Save.Visibility='Collapsed'}
  $S.Refresh.Add_Click({if(-not$S.SavedPath-and$null-eq$S.Draft-and$null-eq$S.Prefix.SelectedValue){$S.Status.Text='No captured prefix is available. Close and reopen this chooser for a fresh connected capture.';return};if($null-ne$S.Prefix.SelectedValue){$S.Position=[int]$S.Prefix.SelectedValue};$S.View=$null;$S.Receipt=$null;StartOrderedCandidateRequest $S 'catalog' (OrderedCandidateCatalogPath $S) $S.Draft}.GetNewClosure())
  $S.Run.Add_Click({SetOrderedCandidateControls $S;if(-not$S.Run.IsEnabled){$S.Status.Text='Capture the selected prefix before testing.';return};if([long]$S.View.expires_at-le[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){$S.Status.Text='The catalog expired. Capture this prefix again before testing.';return};$IDs=@($S.Table.SelectedItems|ForEach-Object{[string]$_.ID});if($IDs.Count-lt1){$S.Status.Text='Select at least one candidate row.';return};$S.RequestID=[Guid]::NewGuid().ToString('N');$S.SelectedWinner='';$S.SelectedEpoch=0;$S.Receipt=$null;$S.PendingDrain=$true;$S.CancelWanted=$false;$S.SavedAdmitted=$false;StartOrderedCandidateRequest $S 'run' (OrderedCandidateBase $S) (OrderedCandidateScopedBody $S @{request_id=$S.RequestID;view_token=[string]$S.View.view_token;prefix_position=$S.Position;candidate_ids=$IDs;samples=50})}.GetNewClosure())
  $S.Prefix.Add_SelectionChanged({SetOrderedCandidateControls $S}.GetNewClosure())

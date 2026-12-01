@@ -1,5 +1,7 @@
 package multihoprelay
 
+import "router-vpn/internal/mobilepq"
+
 // Registered graphs retain both original projections. A public commitment is
 // descriptive; only the matching private catalog can construct its transport.
 type NodeChainPrefixGraphCandidatePair struct {
@@ -36,6 +38,10 @@ func (m NodeChainPrefixMember) ValidGraph(position int) bool {
 	if packet && (!nodeChainPacketPublic(m.ClientPublicKey) || !nodeChainPacketPublic(m.ServerPublicKey) || m.ClientPublicKey == m.ServerPublicKey) {
 		return false
 	}
+	pq := mobilepq.IsMode(m.Mode) || CompleteMAXMode(m.Mode)
+	if pq && (!packet || !proofID.MatchString(m.PQClientIdentity)) || !pq && m.PQClientIdentity != "" {
+		return false
+	}
 	if m.ExpectedPublicIP != "" {
 		return position > 0 && m.NodeID == "" && graphImportedMode(m.Mode) && externalPublicIP(m.ExpectedPublicIP) &&
 			m.CompanionSHA256 == "" && m.CompanionClientPublicKey == "" && m.CompanionServerPublicKey == "" &&
@@ -58,6 +64,9 @@ func (p NodeChainPrefixGraphCandidatePair) Validate() error {
 	if a.ClientPublicKey != "" && (a.ClientPublicKey == b.ClientPublicKey || a.SourceSHA256 == b.SourceSHA256) {
 		return errNodeChainPrefix
 	}
+	if a.PQClientIdentity != "" && a.PQClientIdentity == b.PQClientIdentity {
+		return errNodeChainPrefix
+	}
 	if a.ExpectedPublicIP != "" {
 		if a.Mode == "openvpn" && a.SourceSHA256 == b.SourceSHA256 {
 			return errNodeChainPrefix
@@ -71,6 +80,36 @@ func (p NodeChainPrefixGraphCandidatePair) Validate() error {
 		}
 	}
 	return nil
+}
+
+// The existing process ledger reserves both native identities. A different WG
+// key cannot make concurrent Rosenpass negotiations with one KEM identity safe.
+func (p NodeChainPrefixGraphCandidatePair) RuntimeKeys() ([]string, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	keys := []string{}
+	if p.Server.ClientPublicKey != "" {
+		keys = append(keys, p.Server.ClientPublicKey, p.Server.ServerPublicKey, p.Local.ClientPublicKey)
+	}
+	if p.Server.PQClientIdentity != "" {
+		keys = append(keys, p.Server.PQClientIdentity, p.Local.PQClientIdentity)
+	}
+	return keys, nil
+}
+
+// PQRuntimeKeys is public identity readback for the existing owner ledger.
+// Candidates acquire their own reservation only when their operation starts.
+func (s NodeChainPrefixDescriptor) PQRuntimeKeys() []string {
+	var keys []string
+	for _, members := range [][]NodeChainPrefixMember{s.LocalPrefix, s.Members} {
+		for _, member := range members {
+			if member.PQClientIdentity != "" {
+				keys = append(keys, member.PQClientIdentity)
+			}
+		}
+	}
+	return keys
 }
 
 func (p NodeChainPrefixGraphCandidatePair) Digest() (string, error) {
@@ -95,7 +134,7 @@ func (v graphMemberInventory) add(m NodeChainPrefixMember, owner int) bool {
 		values map[string]int
 		value  string
 	}{{v.ids, m.ProfileID}, {v.nodes, m.NodeID}, {v.sources, m.SourceSHA256}, {v.companions, m.CompanionSHA256},
-		{v.keys, m.ClientPublicKey}, {v.keys, m.ServerPublicKey}, {v.keys, m.CompanionClientPublicKey}, {v.keys, m.CompanionServerPublicKey}} {
+		{v.keys, m.ClientPublicKey}, {v.keys, m.ServerPublicKey}, {v.keys, m.CompanionClientPublicKey}, {v.keys, m.CompanionServerPublicKey}, {v.keys, m.PQClientIdentity}} {
 		if field.value == "" {
 			continue
 		}
@@ -150,7 +189,7 @@ func (c NodeChainPrefixSelectionCandidate) GraphMember(position int) NodeChainPr
 	return NodeChainPrefixMember{Position: position, ProfileID: c.ProfileID, NodeID: c.NodeID, Mode: c.Mode, StartLayer: c.StartLayer,
 		SourceSHA256: c.SourceSHA256, TransportSHA256: c.TransportSHA256, ClientPublicKey: c.ClientPublicKey, ServerPublicKey: c.ServerPublicKey,
 		CompanionSHA256: c.CompanionSHA256, CompanionClientPublicKey: c.CompanionClientPublicKey, CompanionServerPublicKey: c.CompanionServerPublicKey,
-		ExpectedPublicIP: c.ExpectedPublicIP, OpenVPNPairSHA256: c.OpenVPNPairSHA256}
+		ExpectedPublicIP: c.ExpectedPublicIP, OpenVPNPairSHA256: c.OpenVPNPairSHA256, PQClientIdentity: c.PQClientIdentity}
 }
 
 func (q NodeChainPrefixSelectionRequest) validateGraph() error {
