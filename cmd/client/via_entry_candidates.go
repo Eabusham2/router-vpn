@@ -21,6 +21,7 @@ import (
 
 	"router-vpn/internal/common"
 	"router-vpn/internal/desktopnetwork"
+	"router-vpn/internal/hopmeasure"
 	"router-vpn/internal/mobilemultihop"
 )
 
@@ -52,8 +53,9 @@ type viaEntryRequest struct {
 }
 
 type viaEntryCandidateError struct {
-	ID    string `json:"id"`
-	Error string `json:"error"`
+	ID            string                                  `json:"id"`
+	Error         string                                  `json:"error"`
+	WorkerFailure *hopmeasure.CandidateFailureObservation `json:"worker_failure,omitempty"`
 }
 
 type viaEntryReceipt struct {

@@ -37,8 +37,9 @@ type routerVPNNodeCandidatePrefixPulse struct {
 
 type routerVPNNodeCandidatePrefixResult struct {
 	routerVPNNodeCandidatePrefixRequest
-	CompletedAt int64                      `json:"completed_at"`
-	Status      hopmeasure.CandidateStatus `json:"status"`
+	CompletedAt   int64                                   `json:"completed_at"`
+	Status        hopmeasure.CandidateStatus              `json:"status"`
+	WorkerFailure *hopmeasure.CandidateFailureObservation `json:"worker_failure,omitempty"`
 }
 
 type routerVPNNodeCandidatePrefixOperation struct {
@@ -191,6 +192,11 @@ func (owner *routerVPNNodeCandidatePrefixRuntime) pollCandidates(ctx context.Con
 		return routerVPNExternalFailure
 	}
 	result := routerVPNNodeCandidatePrefixResult{routerVPNNodeCandidatePrefixRequest: op.request, CompletedAt: time.Now().UnixMilli(), Status: status}
+	if op.started && op.state.execution == nil && (status.Failure != "" || len(status.Results) != 1 || !status.Results[0].Ready) {
+		if observation, ok := op.service.FailureObservation(op.request.Request); ok {
+			result.WorkerFailure = &observation
+		}
+	}
 	if result.CompletedAt > op.request.Deadline || op.cancelInfo != nil {
 		// Execution status is never rewritten to synthesize a winning, failed
 		// or cancelled receipt. Retire the original request without admission.

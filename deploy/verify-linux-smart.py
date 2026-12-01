@@ -2069,6 +2069,22 @@ def ordered_measure_next(request, peers, prefix, candidate, device, tokens, evid
                               if isinstance(status.get(key), bool)}
         evidence['worker_errors'] = [diagnostic_error(message) for message in
                                      (status.get('failure'), status.get('cleanup_error')) if message]
+        errors = status.get('errors')
+        for row in errors[:1] if isinstance(errors, list) else []:
+            if not isinstance(row, dict):
+                continue
+            evidence['worker_errors'].append(diagnostic_error(row.get('error')))
+            observed = row.get('worker_failure')
+            if (isinstance(observed, dict) and observed.get('stage') in ('initial-boundary', 'response-open', 'sample-phase',
+                    'sample-response', 'sample-boundary', 'response-retirement', 'final-boundary', 'final-source', 'request')
+                    and type(observed.get('completed_samples')) is int and 0 <= observed['completed_samples'] <= 50):
+                safe = {key: observed[key] for key in ('stage', 'completed_samples')}
+                cause = ('present', 'deadline', 'cancelled', 'eof', 'unexpected_eof', 'closed_network', 'stale', 'not_registered', 'timeout')
+                sample = ('clock_error', 'response_error', 'elapsed_error', 'connection_close_error', 'probe_error', 'missing_connection', 'invalid_elapsed')
+                for group, fields in (('cause', cause), ('retirement', cause), ('sample', sample)):
+                    flags = observed.get(group)
+                    safe[group] = [key for key in fields if isinstance(flags, dict) and flags.get(key) is True]
+                evidence['native_worker_failure'] = safe
         try:
             evidence['encrypted_at_failure'] = peers.observation()
         except Exception as observation:

@@ -256,7 +256,12 @@ func runOrderedCandidatePreparedJob(p *orderedCandidatePreparation, job *ordered
 			p.control.mu.Lock()
 			defer p.control.mu.Unlock()
 			if err != nil {
-				job.failures = append(job.failures, viaEntryCandidateError{ID: id, Error: "No complete valid 50-sample receipt for the captured measurement."})
+				row := viaEntryCandidateError{ID: id, Error: "No complete valid 50-sample receipt for the captured measurement."}
+				var failure *desktopNodeCandidatePrefixFailure
+				if errors.As(err, &failure) {
+					row.Error, row.WorkerFailure = failure.Error(), failure.worker
+				}
+				job.failures = append(job.failures, row)
 			} else {
 				job.results = append(job.results, result)
 			}

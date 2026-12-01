@@ -41,9 +41,16 @@ type desktopNodeCandidatePrefixPulse struct {
 
 type desktopNodeCandidatePrefixResult struct {
 	desktopNodeCandidatePrefixRequest
-	CompletedAt     int64                      `json:"completed_at"`
-	Status          hopmeasure.CandidateStatus `json:"status"`
+	CompletedAt     int64                                   `json:"completed_at"`
+	Status          hopmeasure.CandidateStatus              `json:"status"`
+	WorkerFailure   *hopmeasure.CandidateFailureObservation `json:"worker_failure,omitempty"`
 	executionStatus json.RawMessage
+}
+
+// Only fixed native failure categories may be reported for the joined request.
+type desktopNodeCandidatePrefixFailure struct {
+	error
+	worker *hopmeasure.CandidateFailureObservation
 }
 
 // Only the dedicated execution command returns the enriched raw status. Its
@@ -420,12 +427,23 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 			if err := finishDesktopNodeCandidatePrefixRetirement(ctx, retirement); err != nil {
 				return empty, &desktopNodeCandidatePrefixPendingError{retirement, err}
 			}
+			if worker := result.WorkerFailure; worker != nil {
+				if worker.CompletedSamples < 0 || worker.CompletedSamples > hopmeasure.LatencyBenchmarkSamples || worker.Control != nil {
+					return empty, errors.New("candidate worker failure observation is invalid")
+				}
+				switch worker.Stage {
+				case "initial-boundary", "response-open", "sample-phase", "sample-response", "sample-boundary", "response-retirement", "final-boundary", "final-source", "request":
+					return empty, &desktopNodeCandidatePrefixFailure{errors.New("The native candidate worker could not certify all fifty responses."), worker}
+				default:
+					return empty, errors.New("candidate worker failure stage is invalid")
+				}
+			}
 			if result.CompletedAt > request.Deadline || result.Status.Failure != "" {
 				failure := errors.New("candidate timing failed, changed, or expired")
 				if chain.executionPolicy != nil {
 					return result.Status, failure
 				}
-				return empty, failure
+				return empty, &desktopNodeCandidatePrefixFailure{failure, nil}
 			}
 			if err := check(ctx); err != nil {
 				return empty, err
@@ -441,7 +459,7 @@ func exchangeDesktopNodeCandidatePrefixObserved(parent context.Context, runtime 
 					return result.Status, err
 				}
 			} else if err := validateDesktopNodeCandidatePrefixStatus(projected, id, result.Status, time.Now()); err != nil {
-				return empty, err
+				return empty, &desktopNodeCandidatePrefixFailure{err, nil}
 			}
 			return result.Status, nil
 		}
