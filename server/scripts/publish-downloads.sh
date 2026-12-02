@@ -120,7 +120,7 @@ for item in wanted:
     if item not in arr: arr.append(item)
 data['downloads']=arr
 data['download_policy']={
-  'mode':'on-demand','preferred_source':'github-actions','fallback':'router-local-generic-build',
+  'mode':'on-demand','preferred_source':'github-release','sources':['github-release','github-actions','router-local-generic-build'],'fallback':'github-actions',
   'local_build_scope':'requested-generic-package-only','local_build_platforms':['windows-amd64','windows-arm64','windows-portable-amd64','windows-portable-arm64'],
   'generic_packages_secret_free':True,'node_linking':'separate-bundle-or-pairing',
   'setup_center_auth':'required-for-private-ui-and-build-actions',
@@ -161,8 +161,8 @@ stage_private "$BUNDLE/setup-assets.json"
 cat <<'JSON' | python3 "$PRIVATE_WRITE" "$WORK/out/download-policy.json"
 {
   "mode": "on-demand",
-  "preferred_source": "github-actions",
-  "fallback": "router-local-generic-build",
+  "preferred_source": "github-release", "sources": ["github-release", "github-actions", "router-local-generic-build"],
+  "fallback": "github-actions",
   "local_build_scope": "requested-generic-package-only",
   "local_build_platforms": ["windows-amd64", "windows-arm64", "windows-portable-amd64", "windows-portable-arm64"],
   "generic_packages_secret_free": true,

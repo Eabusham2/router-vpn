@@ -12,8 +12,12 @@ RUNTIME="$JFFS_DIR/router-vpn-forward.sh"
 CONFIG="$JFFS_DIR/router-vpn-forward.conf"
 NAT_START="$JFFS_DIR/nat-start"
 FIREWALL_START="$JFFS_DIR/firewall-start"
+SERVICES_START="$JFFS_DIR/services-start"
+WATCH_JOB=RouterVPNForwardHealth
+WATCH_SPEC="* * * * * $RUNTIME watch"
 TAG=ROUTER_VPN
 SELF=$0
+ACTION=${1:-install}
 
 # The saved config is shell syntax, so validate its leaf and JFFS directory
 # before sourcing anything from persistent storage. A symlink here would turn a
@@ -34,6 +38,21 @@ if [ -d "$JFFS_DIR" ]; then
     exit 1
   fi
 fi
+case "$ACTION" in
+  status|verify) ;;
+  *)
+    if [ "$JFFS_DIR" = /jffs/scripts ]; then
+      LOCK=/var/lock/router-vpn-forward.lock
+    else
+      mkdir -p "$JFFS_DIR"
+      LOCK="$JFFS_DIR/.router-vpn-forward.lock"
+    fi
+    [ ! -L "$LOCK" ] && { [ ! -e "$LOCK" ] || [ -f "$LOCK" ]; } || exit 1
+    umask 077
+    exec 9>>"$LOCK"
+    flock -x 9 || exit 1
+    ;;
+esac
 if [ -L "$CONFIG" ]; then
   printf 'ERROR: refusing symlinked Router VPN forwarding config: %s\n' "$CONFIG" >&2
   exit 1
@@ -62,7 +81,9 @@ ACME_EXTERNAL_PORT=${ACME_EXTERNAL_PORT:-80}
 ACME_INTERNAL_PORT=${ACME_INTERNAL_PORT:-18080}
 ROUTER_VPN_WAN_INTERFACE=${ROUTER_VPN_WAN_INTERFACE:-}
 ROUTER_VPN_HEALTH_PORT=${ROUTER_VPN_HEALTH_PORT:-8786}
-ROUTER_VPN_HEALTH_PATH=${ROUTER_VPN_HEALTH_PATH:-/healthz}
+ROUTER_VPN_HEALTH_PATH=${ROUTER_VPN_HEALTH_PATH:-/forwarding-healthz}
+# Earlier installers persisted the generic Setup Center liveness endpoint.
+[ "$ROUTER_VPN_HEALTH_PATH" != /healthz ] || ROUTER_VPN_HEALTH_PATH=/forwarding-healthz
 
 IPTABLES=${ROUTER_VPN_IPTABLES:-}
 
@@ -112,15 +133,18 @@ commit_jffs_tmp(){
 validate_port(){
   NAME=$1; VALUE=$2
   case "$VALUE" in
-    ''|*[!0-9]*) invalid "$NAME must be a numeric TCP/UDP port."; return 1 ;;
+    ''|0*|*[!0-9]*) invalid "$NAME must be a numeric TCP/UDP port."; return 1 ;;
   esac
-  [ "$VALUE" -ge 1 ] && [ "$VALUE" -le 65535 ] || { invalid "$NAME must be between 1 and 65535."; return 1; }
+  [ "${#VALUE}" -le 5 ] && [ "$VALUE" -ge 1 ] && [ "$VALUE" -le 65535 ] || { invalid "$NAME must be between 1 and 65535."; return 1; }
 }
 
 validate_settings(){
   case "$DST" in
     ''|*[!0-9.]*) invalid 'ROUTER_VPN_HOST must be a literal IPv4 address.'; return 1 ;;
   esac
+  if ! printf '%s\n' "$DST" | awk -F. 'NF != 4 {exit 1} {for (i=1;i<=4;i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i+0 > 255) exit 1}'; then
+    invalid 'ROUTER_VPN_HOST must be a literal IPv4 address.'; return 1
+  fi
   if [ -n "$ROUTER_VPN_WAN_INTERFACE" ]; then
     case "$ROUTER_VPN_WAN_INTERFACE" in
       *[!A-Za-z0-9._:-]*) invalid 'ROUTER_VPN_WAN_INTERFACE contains unsupported characters.'; return 1 ;;
@@ -149,6 +173,22 @@ validate_settings(){
   validate_port ACME_EXTERNAL_PORT "$ACME_EXTERNAL_PORT" || return 1
   validate_port ACME_INTERNAL_PORT "$ACME_INTERNAL_PORT" || return 1
   validate_port ROUTER_VPN_HEALTH_PORT "$ROUTER_VPN_HEALTH_PORT" || return 1
+  for PORT in "$ACME_EXTERNAL_PORT" "$WG_PORT" "$AWG_PORT" "$ROSENPASS_PORT" "$REALITY_PORT" \
+    "$HY2_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$XRAY_PQ_PORT" "$XHTTP_PORT" \
+    "$SS_V2RAY_PORT" "$NAIVE_PORT" "$OVERTLS_PORT" "$SSR_PORT"; do
+    if is_private_port "$PORT"; then invalid "Port $PORT is reserved for a private service."; return 1; fi
+  done
+  if [ "$ACME_INTERNAL_PORT" = 80 ] || { is_private_port "$ACME_INTERNAL_PORT" && [ "$ACME_INTERNAL_PORT" != 18080 ]; } ||
+     [ "$ACME_INTERNAL_PORT" = "$ROUTER_VPN_HEALTH_PORT" ]; then
+    invalid 'The ACME destination must be its challenge listener.'; return 1
+  fi
+}
+
+is_private_port(){
+  case "$1" in
+    22|53|1080|3000|878[6-9]|879[0-3]|9443|14444|18080|45999|"$ROUTER_VPN_HEALTH_PORT") return 0 ;;
+  esac
+  [ "$1" -ge 26240 ] && [ "$1" -le 26271 ]
 }
 
 resolve_iptables(){
@@ -163,6 +203,7 @@ resolve_iptables(){
 need_router(){
   if [ "$JFFS_DIR" = /jffs/scripts ]; then
     [ -d /jffs ] || fail 'This installer must run on the ASUS Asuswrt-Merlin router.'
+    if [ "${ACTION:-}" = install ] && [ ! -e "$JFFS_DIR" ]; then mkdir -p "$JFFS_DIR"; fi
   else
     [ ! -L "$JFFS_DIR" ] || fail "refusing symlinked Router VPN JFFS directory: $JFFS_DIR"
     [ -d "$JFFS_DIR" ] || mkdir -p "$JFFS_DIR"
@@ -186,17 +227,18 @@ wan_if(){
   printf '%s\n' "$IF"
 }
 
-health_ok(){
-  URL="http://$DST:$ROUTER_VPN_HEALTH_PORT$ROUTER_VPN_HEALTH_PATH"
+health_response(){
+  URL="http://$DST:$ROUTER_VPN_HEALTH_PORT$1"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --connect-timeout 1 --max-time 1 "$URL" >/dev/null 2>&1
-    return $?
+    curl -fsS --connect-timeout 1 --max-time 4 "$URL" 2>/dev/null
+  else
+    wget -q -T 4 -O - "$URL" 2>/dev/null
   fi
-  if command -v wget >/dev/null 2>&1; then
-    wget -q -T 1 -O /dev/null "$URL" >/dev/null 2>&1
-    return $?
-  fi
-  return 1
+}
+
+health_ok(){
+  REPLY=$(health_response /forwarding-healthz) && [ "$REPLY" = ready ] || return 1
+  [ "$ROUTER_VPN_HEALTH_PATH" = /forwarding-healthz ] || health_response "$ROUTER_VPN_HEALTH_PATH" >/dev/null
 }
 
 require_health(){
@@ -223,17 +265,21 @@ rule_field(){
     END { exit !selected }'
 }
 
-preflight_port_conflicts(){
-  WAN=$1
-  RULES=$("$IPTABLES" -t nat -S PREROUTING 2>/dev/null || true)
-  for SPEC in \
-    "tcp:$ACME_EXTERNAL_PORT" "tcp:$REALITY_PORT" "udp:$AWG_PORT" \
+forward_specs(){
+  printf '%s\n' \
+    "tcp:$ACME_EXTERNAL_PORT:$ACME_INTERNAL_PORT" "tcp:$REALITY_PORT" "udp:$AWG_PORT" \
     "tcp:$SS_PORT" "udp:$SS_PORT" "tcp:$START_LAYER_XOR_PORT" "udp:$START_LAYER_XOR_PORT" "udp:$HY2_PORT" \
     "tcp:$XRAY_PQ_PORT" "tcp:$XHTTP_PORT" "tcp:$SS_V2RAY_PORT" \
     "tcp:$NAIVE_PORT" "udp:$NAIVE_PORT" "tcp:$OVERTLS_PORT" \
     "tcp:$SSR_PORT" "udp:$SSR_PORT" "udp:$WG_PORT" "udp:$ROSENPASS_PORT"
+}
+
+preflight_port_conflicts(){
+  WAN=$1
+  RULES=$("$IPTABLES" -t nat -S PREROUTING) || return 1
+  for SPEC in $(forward_specs)
   do
-    PROTO=${SPEC%%:*}; PORT=${SPEC#*:}
+    PROTO=${SPEC%%:*}; PORT=${SPEC#*:}; PORT=${PORT%%:*}
     if printf '%s\n' "$RULES" | rule_field -i "$WAN" | rule_field -p "$PROTO" | rule_field --dport "$PORT" | rule_field -j DNAT | rule_field --comment "$TAG" 1 >/dev/null 2>&1; then
       warn "Existing non-Router-VPN DNAT owns $PROTO/$PORT; refusing to compete with or reorder that ASUS/add-on forward."
       return 1
@@ -242,30 +288,45 @@ preflight_port_conflicts(){
   return 0
 }
 
-ensure_nat(){
-  WAN=$1 PROTO=$2 EXT=$3 INT=$4
-  if ! "$IPTABLES" -t nat -C PREROUTING -i "$WAN" -p "$PROTO" --dport "$EXT" -m comment --comment "$TAG" -j DNAT --to-destination "$DST:$INT" >/dev/null 2>&1; then
-    "$IPTABLES" -t nat -A PREROUTING -i "$WAN" -p "$PROTO" --dport "$EXT" -m comment --comment "$TAG" -j DNAT --to-destination "$DST:$INT"
-  fi
-}
-
-ensure_fwd(){
-  WAN=$1 PROTO=$2 PORT=$3
-  if ! "$IPTABLES" -C FORWARD -i "$WAN" -d "$DST" -p "$PROTO" --dport "$PORT" -m state --state NEW -m comment --comment "$TAG" -j ACCEPT >/dev/null 2>&1; then
-    "$IPTABLES" -A FORWARD -i "$WAN" -d "$DST" -p "$PROTO" --dport "$PORT" -m state --state NEW -m comment --comment "$TAG" -j ACCEPT
-  fi
+apply_specs(){
+  TABLE=$1 WAN=$2 OP=${3:-apply}
+  for SPEC in $(forward_specs); do
+    PROTO=${SPEC%%:*}; PORTS=${SPEC#*:}; EXT=${PORTS%%:*}; INT=${PORTS##*:}
+    if [ "$TABLE" = nat ]; then
+      CHAIN=PREROUTING
+      set -- -i "$WAN" -p "$PROTO" --dport "$EXT" -m comment --comment "$TAG" -j DNAT --to-destination "$DST:$INT"
+    else
+      CHAIN=FORWARD
+      set -- -i "$WAN" -d "$DST" -p "$PROTO" --dport "$INT" -m state --state NEW -m comment --comment "$TAG" -j ACCEPT
+    fi
+    if ! "$IPTABLES" -t "$TABLE" -C "$CHAIN" "$@" >/dev/null 2>&1; then
+      [ "$OP" = apply ] && "$IPTABLES" -t "$TABLE" -A "$CHAIN" "$@" || return 1
+    fi
+  done
 }
 
 remove_owned_from_chain(){
   TABLE=$1 CHAIN=$2
-  "$IPTABLES" -t "$TABLE" -S "$CHAIN" 2>/dev/null | rule_field --comment "$TAG" | while IFS= read -r RULE; do
-    [ -n "$RULE" ] || continue
+  LIST=$("$IPTABLES" -t "$TABLE" -S "$CHAIN") || return 1
+  RULES=$(printf '%s\n' "$LIST" | rule_field --comment "$TAG" || true)
+  FAILED=0
+  while IFS= read -r RULE; do
     case "$RULE" in
-      "-A $CHAIN "*) SPEC=$(printf '%s\n' "$RULE" | sed "s/^-A $CHAIN //") ;;
+      "-A $CHAIN "*) SPEC=${RULE#"-A $CHAIN "} ;;
       *) continue ;;
     esac
-    "$IPTABLES" -t "$TABLE" -D "$CHAIN" $SPEC >/dev/null 2>&1 || true
-  done
+    "$IPTABLES" -t "$TABLE" -D "$CHAIN" $SPEC >/dev/null || FAILED=1
+  done <<RULE_LIST
+$RULES
+RULE_LIST
+  [ "$FAILED" = 0 ] || { warn "Could not withdraw every tagged $TABLE/$CHAIN rule."; return 1; }
+}
+
+withdraw_owned(){
+  WITHDRAW_FAILED=0
+  remove_owned_from_chain nat PREROUTING || WITHDRAW_FAILED=1
+  remove_owned_from_chain filter FORWARD || WITHDRAW_FAILED=1
+  return "$WITHDRAW_FAILED"
 }
 
 remove_legacy_chains(){
@@ -285,130 +346,45 @@ remove_legacy_chains(){
 
 remove_rules(){
   need_router
-  remove_owned_from_chain nat PREROUTING
-  remove_owned_from_chain filter FORWARD
+  withdraw_owned
   remove_legacy_chains
 }
 
-apply_nat(){
+apply_forwarding(){
+  SCOPE=${1:-both}
   need_router
-  if ! validate_settings; then
-    remove_owned_from_chain nat PREROUTING
-    warn 'Invalid Router VPN forwarding configuration; Router VPN NAT exposure was removed while ordinary Internet rules were left untouched.'
-    return 1
-  fi
-  WAN=$(wan_if)
-  if [ "${ROUTER_VPN_PREFLIGHT_DONE:-0}" != 1 ]; then
-    if ! require_health || ! preflight_port_conflicts "$WAN"; then
-      remove_owned_from_chain nat PREROUTING
-      return 1
+  if validate_settings && WAN=$(wan_if) && require_health && preflight_port_conflicts "$WAN"; then
+    remove_legacy_chains
+    if { [ "$SCOPE" = filter ] || apply_specs nat "$WAN"; } &&
+       { [ "$SCOPE" = nat ] || apply_specs filter "$WAN"; } && verify "$SCOPE"; then
+      return 0
     fi
   fi
-  if ! {
-    ensure_nat "$WAN" tcp "$ACME_EXTERNAL_PORT" "$ACME_INTERNAL_PORT" &&
-    ensure_nat "$WAN" tcp "$REALITY_PORT" "$REALITY_PORT" &&
-    ensure_nat "$WAN" udp "$AWG_PORT" "$AWG_PORT" &&
-    ensure_nat "$WAN" tcp "$SS_PORT" "$SS_PORT" &&
-    ensure_nat "$WAN" udp "$SS_PORT" "$SS_PORT" &&
-    ensure_nat "$WAN" tcp "$START_LAYER_XOR_PORT" "$START_LAYER_XOR_PORT" &&
-    ensure_nat "$WAN" udp "$START_LAYER_XOR_PORT" "$START_LAYER_XOR_PORT" &&
-    ensure_nat "$WAN" udp "$HY2_PORT" "$HY2_PORT" &&
-    ensure_nat "$WAN" tcp "$XRAY_PQ_PORT" "$XRAY_PQ_PORT" &&
-    ensure_nat "$WAN" tcp "$XHTTP_PORT" "$XHTTP_PORT" &&
-    ensure_nat "$WAN" tcp "$SS_V2RAY_PORT" "$SS_V2RAY_PORT" &&
-    ensure_nat "$WAN" tcp "$NAIVE_PORT" "$NAIVE_PORT" &&
-    ensure_nat "$WAN" udp "$NAIVE_PORT" "$NAIVE_PORT" &&
-    ensure_nat "$WAN" tcp "$OVERTLS_PORT" "$OVERTLS_PORT" &&
-    ensure_nat "$WAN" tcp "$SSR_PORT" "$SSR_PORT" &&
-    ensure_nat "$WAN" udp "$SSR_PORT" "$SSR_PORT" &&
-    ensure_nat "$WAN" udp "$WG_PORT" "$WG_PORT" &&
-    ensure_nat "$WAN" udp "$ROSENPASS_PORT" "$ROSENPASS_PORT";
-  }; then
-    remove_owned_from_chain nat PREROUTING
-    warn 'A Router VPN NAT rule could not be installed; all Router VPN NAT exposure was removed. Ordinary LAN/WAN forwarding was untouched.'
-    return 1
-  fi
-  say "Router VPN narrow NAT forwards active on $WAN -> $DST"
-}
-
-apply_filter(){
-  need_router
-  if ! validate_settings; then
-    remove_owned_from_chain filter FORWARD
-    warn 'Invalid Router VPN forwarding configuration; Router VPN FORWARD exposure was removed while ordinary Internet rules were left untouched.'
-    return 1
-  fi
-  WAN=$(wan_if)
-  if [ "${ROUTER_VPN_PREFLIGHT_DONE:-0}" != 1 ]; then
-    if ! require_health || ! preflight_port_conflicts "$WAN"; then
-      remove_owned_from_chain filter FORWARD
-      return 1
-    fi
-  fi
-  if ! {
-    ensure_fwd "$WAN" tcp "$ACME_INTERNAL_PORT" &&
-    ensure_fwd "$WAN" tcp "$REALITY_PORT" &&
-    ensure_fwd "$WAN" udp "$AWG_PORT" &&
-    ensure_fwd "$WAN" tcp "$SS_PORT" &&
-    ensure_fwd "$WAN" udp "$SS_PORT" &&
-    ensure_fwd "$WAN" tcp "$START_LAYER_XOR_PORT" &&
-    ensure_fwd "$WAN" udp "$START_LAYER_XOR_PORT" &&
-    ensure_fwd "$WAN" udp "$HY2_PORT" &&
-    ensure_fwd "$WAN" tcp "$XRAY_PQ_PORT" &&
-    ensure_fwd "$WAN" tcp "$XHTTP_PORT" &&
-    ensure_fwd "$WAN" tcp "$SS_V2RAY_PORT" &&
-    ensure_fwd "$WAN" tcp "$NAIVE_PORT" &&
-    ensure_fwd "$WAN" udp "$NAIVE_PORT" &&
-    ensure_fwd "$WAN" tcp "$OVERTLS_PORT" &&
-    ensure_fwd "$WAN" tcp "$SSR_PORT" &&
-    ensure_fwd "$WAN" udp "$SSR_PORT" &&
-    ensure_fwd "$WAN" udp "$WG_PORT" &&
-    ensure_fwd "$WAN" udp "$ROSENPASS_PORT";
-  }; then
-    remove_owned_from_chain filter FORWARD
-    warn 'A Router VPN FORWARD rule could not be installed; all Router VPN FORWARD exposure was removed. Ordinary LAN/WAN forwarding was untouched.'
-    return 1
-  fi
-  say "Router VPN narrow NEW-only FORWARD rules active on $WAN -> $DST"
-}
-
-apply_all(){
-  need_router
-  if ! validate_settings; then
-    remove_owned_from_chain nat PREROUTING
-    remove_owned_from_chain filter FORWARD
-    warn 'Invalid Router VPN forwarding configuration; all Router VPN WAN exposure was removed. Ordinary Internet rules were untouched.'
-    return 1
-  fi
-  WAN=$(wan_if)
-  if ! require_health || ! preflight_port_conflicts "$WAN"; then
-    remove_owned_from_chain nat PREROUTING
-    remove_owned_from_chain filter FORWARD
-    return 1
-  fi
-  remove_legacy_chains
-  ROUTER_VPN_PREFLIGHT_DONE=1
-  export ROUTER_VPN_PREFLIGHT_DONE
-  if ! apply_nat || ! apply_filter; then
-    remove_owned_from_chain nat PREROUTING
-    remove_owned_from_chain filter FORWARD
-    warn 'Router VPN apply failed closed for its own inbound services; ordinary household Internet rules were untouched.'
-    return 1
-  fi
-  verify
+  withdraw_owned || return 1
+  warn 'Forwarding is unavailable. Router VPN withdrew its tagged WAN rules.'
+  return 1
 }
 
 write_hook(){
   FILE=$1
   LINE="$2 || true"
   safe_jffs_file "$FILE"
+  if [ -f "$FILE" ] && grep -Fqx "$LINE" "$FILE"; then return 0; fi
   new_jffs_tmp "$FILE"
-  if [ -f "$FILE" ]; then
-    cat "$FILE" > "$ACTIVE_TMP"
+  if [ -s "$FILE" ]; then
+    # Existing hooks may exit early. Keep their shebang and execute all their
+    # original statements in order after our guarded forwarding invocation.
+    {
+      IFS= read -r FIRST || [ -n "$FIRST" ]
+      case "$FIRST" in
+        '#!'*) printf '%s\n%s\n' "$FIRST" "$LINE" ;;
+        *) printf '#!/bin/sh\n%s\n%s\n' "$LINE" "$FIRST" ;;
+      esac
+      cat
+    } < "$FILE" > "$ACTIVE_TMP"
   else
-    printf '#!/bin/sh\n' > "$ACTIVE_TMP"
+    printf '#!/bin/sh\n%s\n' "$LINE" > "$ACTIVE_TMP"
   fi
-  grep -Fqx "$LINE" "$ACTIVE_TMP" 2>/dev/null || printf '%s\n' "$LINE" >> "$ACTIVE_TMP"
   commit_jffs_tmp "$FILE" 755
 }
 
@@ -425,6 +401,8 @@ remove_hook_lines(){
              line == runtime " apply-filter || true" ||
              line == runtime " apply" ||
              line == runtime " apply || true" ||
+             line == runtime " schedule || true" ||
+             line == runtime " watch || true" ||
              line == "/jffs/scripts/router-vpn-forward.sh apply-nat" ||
              line == "/jffs/scripts/router-vpn-forward.sh apply-nat || true" ||
              line == "/jffs/scripts/router-vpn-forward.sh apply-filter" ||
@@ -473,9 +451,39 @@ write_config(){
   commit_jffs_tmp "$CONFIG" 600
 }
 
+watch_line(){
+  cru l | awk -v id="#$WATCH_JOB#" '$NF == id'
+}
+
+schedule_watch(){
+  command -v cru >/dev/null 2>&1 || { invalid 'Merlin cru is required for ongoing forwarding health checks.'; return 1; }
+  LINE=$(watch_line)
+  [ "$LINE" != "$WATCH_SPEC #$WATCH_JOB#" ] || return 0
+  [ -z "$LINE" ] || { invalid "Another cron entry already uses $WATCH_JOB."; return 1; }
+  cru a "$WATCH_JOB" "$WATCH_SPEC" && [ "$(watch_line)" = "$WATCH_SPEC #$WATCH_JOB#" ]
+}
+
+managed_watch(){
+  # A queued cron/hook invocation may outlive uninstall. Check the persistent
+  # registration again under our lock before it can recreate any public rule.
+  grep -Fqx "$RUNTIME schedule || true" "$SERVICES_START" || return 1
+  if ! schedule_watch; then
+    need_router
+    withdraw_owned
+    return 1
+  fi
+  [ "$ACTION" = schedule ] || apply_forwarding
+}
+
+unschedule_watch(){
+  if command -v cru >/dev/null 2>&1 && [ "$(watch_line)" = "$WATCH_SPEC #$WATCH_JOB#" ]; then
+    cru d "$WATCH_JOB" && [ -z "$(watch_line)" ]
+  fi
+}
+
 install(){
   need_router
-  validate_settings || { remove_owned_from_chain nat PREROUTING; remove_owned_from_chain filter FORWARD; return 1; }
+  validate_settings || { withdraw_owned; return 1; }
   mkdir -p "$JFFS_DIR"
   remove_rules
   if [ "$SELF" != "$RUNTIME" ]; then
@@ -490,13 +498,15 @@ install(){
   write_config
   remove_hook_lines "$NAT_START"
   remove_hook_lines "$FIREWALL_START"
-  write_hook "$NAT_START" "$RUNTIME apply"
-  write_hook "$FIREWALL_START" "$RUNTIME apply"
+  remove_hook_lines "$SERVICES_START"
+  write_hook "$SERVICES_START" "$RUNTIME schedule"
+  write_hook "$NAT_START" "$RUNTIME watch"
+  write_hook "$FIREWALL_START" "$RUNTIME watch"
   if [ "${ROUTER_VPN_SKIP_NVRAM:-0}" != 1 ]; then
     nvram set jffs2_scripts=1
     nvram commit
   fi
-  if "$RUNTIME" apply; then
+  if schedule_watch && apply_forwarding; then
     say 'Persistent narrow Merlin hooks installed. Existing nat-start/firewall-start content was preserved.'
     say "Saved forwarding overrides: $CONFIG"
   else
@@ -507,6 +517,8 @@ install(){
 
 remove(){
   remove_rules
+  remove_hook_lines "$SERVICES_START"
+  unschedule_watch
   remove_hook_lines "$NAT_START"
   remove_hook_lines "$FIREWALL_START"
   say 'Router VPN-owned forwarding rules/hooks removed. Helper/config were preserved for manual apply/reinstall; every unrelated JFFS line and ASUS firewall rule was preserved.'
@@ -554,37 +566,32 @@ verify(){
   validate_settings || return 1
   WAN=$(wan_if)
   ERR=0
-  NAT_RULES=$($IPTABLES -t nat -S PREROUTING 2>/dev/null || true)
-  FWD_RULES=$($IPTABLES -S FORWARD 2>/dev/null || true)
+  NAT_RULES=$("$IPTABLES" -t nat -S PREROUTING) || return 1
+  FWD_RULES=$("$IPTABLES" -S FORWARD) || return 1
   if printf '%s\n' "$NAT_RULES" | rule_field -j ROUTER_VPN_DNAT >/dev/null 2>&1; then warn 'broad legacy PREROUTING -> ROUTER_VPN_DNAT catch-all still exists'; ERR=1; fi
   if printf '%s\n' "$FWD_RULES" | rule_field -j ROUTER_VPN_FWD >/dev/null 2>&1; then warn 'broad legacy FORWARD -> ROUTER_VPN_FWD catch-all still exists'; ERR=1; fi
   NAT_OWNED=$(printf '%s\n' "$NAT_RULES" | rule_field --comment "$TAG" || true)
   FWD_OWNED=$(printf '%s\n' "$FWD_RULES" | rule_field --comment "$TAG" || true)
-  if printf '%s\n%s\n' "$NAT_OWNED" "$FWD_OWNED" | grep -E -- ' -j (DROP|REJECT)( |$)|(^| )-P( |$)| -s 192\.168\.50\.| -o ' >/dev/null 2>&1; then warn 'Router VPN-owned rule escaped narrow inbound-only scope'; ERR=1; fi
-  if printf '%s\n' "$NAT_OWNED" | grep -v '^$' | grep -v -F -- "-i $WAN" >/dev/null 2>&1; then warn 'Router VPN NAT rule lost WAN-interface scope'; ERR=1; fi
-  if printf '%s\n' "$FWD_OWNED" | grep -v '^$' | grep -v -F -- "-i $WAN -d $DST" >/dev/null 2>&1; then warn 'Router VPN FORWARD rule lost WAN/destination scope'; ERR=1; fi
-  if printf '%s\n' "$FWD_OWNED" | grep -v '^$' | grep -v -F -- '--state NEW' >/dev/null 2>&1; then warn 'Router VPN FORWARD rule is not NEW-only'; ERR=1; fi
-  for PORT in 22 53 1080 3000 8786 8787 8788 8789 8790 8791 8792 8793 9443 14444 18080 45999; do
-    if printf '%s\n' "$NAT_OWNED" | grep -E -- "--dport $PORT( |$)" >/dev/null 2>&1; then warn "forbidden/private WAN destination port $PORT is exposed"; ERR=1; fi
+  EXPECTED=$(forward_specs | wc -l)
+  for TABLE in nat filter; do
+    if [ "$TABLE" = nat ]; then RULES=$NAT_OWNED; else RULES=$FWD_OWNED; fi
+    if [ -z "$RULES" ] && [ "${1:-}" != both ] && [ "${1:-}" != "$TABLE" ]; then continue; fi
+    COUNT=$(printf '%s\n' "$RULES" | awk 'NF {n++} END {print n+0}')
+    if [ "$COUNT" -ne "$EXPECTED" ] || ! apply_specs "$TABLE" "$WAN" verify; then
+      warn "The tagged $TABLE rules differ from the configured exact forwarding set."; ERR=1
+    fi
   done
-  APPROVED=" $ACME_EXTERNAL_PORT $REALITY_PORT $AWG_PORT $SS_PORT $START_LAYER_XOR_PORT $HY2_PORT $XRAY_PQ_PORT $XHTTP_PORT $SS_V2RAY_PORT $NAIVE_PORT $OVERTLS_PORT $SSR_PORT $WG_PORT $ROSENPASS_PORT "
-  printf '%s\n' "$NAT_OWNED" | while IFS= read -r RULE; do
-    [ -n "$RULE" ] || continue
-    PORT=$(printf '%s\n' "$RULE" | sed -n 's/.*--dport \([0-9][0-9]*\).*/\1/p')
-    case "$APPROVED" in *" $PORT "*) : ;; *) exit 23 ;; esac
-  done || { warn 'Router VPN NAT contains a public port outside the approved allowlist'; ERR=1; }
-  if [ -n "$NAT_OWNED" ] && [ "$(printf '%s\n' "$NAT_OWNED" | sort | uniq -d | wc -l | tr -d ' ')" != 0 ]; then warn 'duplicate Router VPN NAT rules detected'; ERR=1; fi
-  if [ -n "$FWD_OWNED" ] && [ "$(printf '%s\n' "$FWD_OWNED" | sort | uniq -d | wc -l | tr -d ' ')" != 0 ]; then warn 'duplicate Router VPN FORWARD rules detected'; ERR=1; fi
   if command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | rule_field --comment "$TAG" >/dev/null 2>&1; then warn 'Router VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
   [ "$ERR" -eq 0 ] || return 1
   say 'VERIFY OK: only narrow Router-VPN-owned IPv4 WAN rules are present; no legacy catch-all, forbidden port, duplicate, LAN->WAN mutation, or Router-VPN IPv6 rule was found.'
 }
 
-case "${1:-install}" in
+case "$ACTION" in
   install) install ;;
-  apply) apply_all ;;
-  apply-nat) apply_nat ;;
-  apply-filter) apply_filter ;;
+  apply) apply_forwarding ;;
+  schedule|watch) managed_watch ;;
+  apply-nat) apply_forwarding nat ;;
+  apply-filter) apply_forwarding filter ;;
   status) status ;;
   verify) verify ;;
   remove) remove ;;

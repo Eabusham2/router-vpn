@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import http.client
+import json
 import os
 import re
+import runpy
 import stat
 from pathlib import Path
 
@@ -24,6 +28,7 @@ EXPECTED = {
 }
 
 MAX_COMPOSE_BYTES = 4 << 20
+REPOSITORY = "Eabusham2/router-vpn"
 
 
 def _read_compose(path: Path) -> str:
@@ -60,7 +65,7 @@ def fail(message: str) -> "NoReturn":
     raise SystemExit(message)
 
 
-def verify(path: Path) -> str:
+def verify(path: Path, approved_copy: Path | None = None) -> str:
     text = _read_compose(path)
     if re.search(r"(?m)^\s*build:\s*$", text):
         fail("production release compose contains build:")
@@ -91,17 +96,101 @@ def verify(path: Path) -> str:
         fail(f"ROUTER_VPN_GITHUB_SHA does not equal generated release SHA {target}")
     if "ROUTER_VPN_UPDATE_LISTEN: 127.0.0.1:8793" not in text:
         fail("update controller is not pinned to loopback")
+    if approved_copy:
+        approved_compose(text, target)
+        fd = os.open(approved_copy, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(text.encode("utf-8"))
     return target
+
+
+def github_metadata(path: str) -> dict:
+    # All inputs are local constants or verified SHAs/integers. Credentials
+    # are confined to the GitHub API connection and redirects are rejected.
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "router-vpn-terminal",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    connection = http.client.HTTPSConnection("api.github.com", timeout=15)
+    try:
+        connection.request("GET", f"/repos/{REPOSITORY}/{path}", headers=headers)
+        response = connection.getresponse()
+        if response.status != 200:
+            fail(f"GitHub could not verify the release (HTTP {response.status})")
+        body = response.read(MAX_COMPOSE_BYTES + 1)
+        if len(body) > MAX_COMPOSE_BYTES:
+            fail("GitHub release verification metadata exceeds the size limit")
+        result = json.loads(body)
+        if not isinstance(result, dict):
+            fail("GitHub returned invalid release verification metadata")
+        return result
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        fail(f"Cannot verify the production release with GitHub: {error}")
+    finally:
+        connection.close()
+
+
+def successful_workflow(workflow: str, target: str) -> dict:
+    path = f"actions/workflows/{workflow}/runs?branch=main&head_sha={target}&per_page=50"
+    candidates = [
+        run for run in github_metadata(path)["workflow_runs"]
+        if run.get("head_sha") == target and run.get("head_branch") == "main"
+        and run.get("path") == ".github/workflows/" + workflow
+        and (run.get("head_repository") or {}).get("full_name") == REPOSITORY
+        and run.get("conclusion") not in ("cancelled", "skipped")
+    ]
+    run = max(candidates, key=lambda item: item["id"], default={})
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        fail(f"{target} has no settled successful {workflow} run on main")
+    return run
+
+
+def approved_compose(text: str, target: str) -> None:
+    successful_workflow("ci.yml", target)
+    run = successful_workflow("release.yml", target)
+    run_id, attempt = run["id"], run["run_attempt"]
+    if (run.get("event") != "workflow_dispatch" or type(run_id) is not int or run_id < 1
+            or type(attempt) is not int or attempt < 1):
+        fail("Invalid production release workflow attempt")
+    jobs = github_metadata(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    rows = jobs["jobs"]
+    approvals = [job for job in rows if job.get("name") == "Approve production deployment"]
+    if len(rows) != jobs.get("total_count") or len(approvals) != 1:
+        fail(f"Missing or ambiguous production approval for {target}")
+    approval = approvals[0]
+    if (approval.get("head_sha") != target or approval.get("run_id") != run_id
+            or approval.get("run_attempt") != attempt or approval.get("status") != "completed" or approval.get("conclusion") != "success"):
+        fail(f"Production deployment has not been approved for {target}")
+
+    # Recreate the canonical file from the same public commit the approval
+    # names, independent of a local checksum supplied beside the Compose file.
+    template = github_metadata(f"contents/server/portainer-current.yaml?ref={target}")
+    if template.get("type") != "file" or template.get("encoding") != "base64":
+        fail("Missing exact-source production Compose template")
+    original = base64.b64decode("".join(template["content"].split()), validate=True).decode("utf-8")
+    materializer = Path(__file__).resolve().parents[2] / "deploy" / "materialize-production-compose.py"
+    expected = runpy.run_path(str(materializer))["materialize"](original, target)
+    if text != expected:
+        fail("Compose differs from the generated production file for this commit")
+    head = github_metadata("git/ref/heads/main").get("object") or {}
+    if head.get("type") != "commit" or head.get("sha") != target:
+        fail("The production Compose commit is no longer the current main commit")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify one generated exact-SHA Router VPN production compose.")
     parser.add_argument("compose")
+    parser.add_argument("--approved-copy", type=Path, metavar="PATH",
+                        help="verify GitHub production approval and write the exact checked bytes to a new private deployment copy")
     args = parser.parse_args()
     path = Path(args.compose)
     if not path.is_file():
         fail(f"production release compose not found: {path}")
-    print(verify(path))
+    print(verify(path, args.approved_copy))
     return 0
 
 

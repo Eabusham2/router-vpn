@@ -11,7 +11,10 @@ VERIFIED_READ="$ROOT_DIR/server/scripts/verified-regular-read.py"
 COMPOSE=${ROUTER_VPN_PRODUCTION_COMPOSE:-}
 [[ -n "$COMPOSE" ]] || { echo 'ROUTER_VPN_PRODUCTION_COMPOSE must point to a generated exact-SHA production compose; the tracked baseline is not a release.' >&2; exit 2; }
 [[ -f "$COMPOSE" ]] || { echo "Production release compose not found: $COMPOSE" >&2; exit 2; }
-RELEASE_SHA=$(python3 "$ROOT_DIR/server/scripts/verify-production-compose.py" "$COMPOSE") || exit $?
+VERIFIED_DIR=$(mktemp -d)
+trap 'rm -rf -- "$VERIFIED_DIR"' EXIT
+RELEASE_SHA=$(python3 "$ROOT_DIR/server/scripts/verify-production-compose.py" "$COMPOSE" --approved-copy "$VERIFIED_DIR/compose.yaml") || exit $?
+COMPOSE="$VERIFIED_DIR/compose.yaml"
 ENV_FILE=/opt/router-vpn/.env
 INIT_MARKER=/opt/router-vpn/.initialized
 if ! python3 "$VERIFIED_READ" --private "$ENV_FILE" >/dev/null; then

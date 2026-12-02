@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 BASE=${BASE:-/opt/router-vpn}
-VERIFIED_READ=/src/server/scripts/verified-regular-read.py
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
+VERIFIED_READ="$SCRIPT_DIR/verified-regular-read.py"
 [[ -f "$VERIFIED_READ" && ! -L "$VERIFIED_READ" ]] || { echo 'verified private-state reader missing or unsafe' >&2; exit 1; }
 verified_private(){ python3 "$VERIFIED_READ" --private "$1" >/dev/null 2>&1; }
 verified_private_text(){ python3 "$VERIFIED_READ" --private "$1" 2>/dev/null; }
@@ -95,7 +96,7 @@ else
   warn 'curl unavailable; broker HTTP checks skipped'
 fi
 
-python3 - "$BASE" <<'PY'
+python3 - "$BASE" "$VERIFIED_READ" <<'PY'
 import json,runpy,sys
 from pathlib import Path
 base=Path(sys.argv[1]); errors=[]
@@ -146,59 +147,11 @@ for mode in ss-v2ray naive-h2 naive-h3; do [[ -d "$BASE/client-bundle/generated/
 for mode in overtls shadowsocksr; do [[ -d "$BASE/client-bundle/generated/$mode" && ! -L "$BASE/client-bundle/generated/$mode" ]] && ok "generated/$mode compatibility profile" || warn "compatibility profile unavailable/redirected: $mode"; done
 for mode in max-tls-wg max-tls-awg max-quic-wg max-quic-awg; do
   env="$BASE/client-bundle/generated/$mode/chain.env"
-  if verified_private "$env" && grep -q '^CHAIN_READY=1done
-
-if command -v ss >/dev/null 2>&1; then
-  listeners=$(ss -lntuH 2>/dev/null || true)
-  for port in 443 585 8388 8443 10443 11443 12443 13443 14443 14444 15443 51820 51822; do
-    if grep -Eq "[:.]${port}[[:space:]]" <<<"$listeners"; then ok "listener $port present"; else warn "listener $port not seen (may be custom/optional)"; fi
-  done
-  grep -Eq '[:.]1080[[:space:]]' <<<"$listeners" && ok 'SOCKS5 listener 1080 present' || warn 'SOCKS5 listener 1080 not seen'
-fi
-
-if command -v nft >/dev/null 2>&1; then
-  rules=$(nft list table inet router_vpn_guard 2>/dev/null || true)
-  [[ -n $rules ]] && ok 'WAN guard nftables table present' || bad 'WAN guard nftables table missing'
-  for port in 22 53 1080 3000 8786 8787 8788 8789 8790 8791 8792 8793 9443 14444 45999; do
-    if grep -Eq "dport[[:space:]]+${port}([^0-9]|$).*accept" <<<"$rules"; then
-      bad "private/control port $port appears allowed from WAN"
-    else
-      ok "private/control port $port is not explicitly allowed from WAN"
-    fi
-  done
-else
-  warn 'nft command unavailable for firewall check'
-fi
-
-printf '\nResult: %d passed, %d warnings, %d failed\n' "$PASS" "$WARN" "$FAIL"
-(( FAIL == 0 ))
- "$env" && grep -q '^PQ_BASE=1done
-
-if command -v ss >/dev/null 2>&1; then
-  listeners=$(ss -lntuH 2>/dev/null || true)
-  for port in 443 585 8388 8443 10443 11443 12443 13443 14443 14444 15443 51820 51822; do
-    if grep -Eq "[:.]${port}[[:space:]]" <<<"$listeners"; then ok "listener $port present"; else warn "listener $port not seen (may be custom/optional)"; fi
-  done
-  grep -Eq '[:.]1080[[:space:]]' <<<"$listeners" && ok 'SOCKS5 listener 1080 present' || warn 'SOCKS5 listener 1080 not seen'
-fi
-
-if command -v nft >/dev/null 2>&1; then
-  rules=$(nft list table inet router_vpn_guard 2>/dev/null || true)
-  [[ -n $rules ]] && ok 'WAN guard nftables table present' || bad 'WAN guard nftables table missing'
-  for port in 22 53 1080 3000 8786 8787 8788 8789 8790 8791 8792 8793 9443 14444 45999; do
-    if grep -Eq "dport[[:space:]]+${port}([^0-9]|$).*accept" <<<"$rules"; then
-      bad "private/control port $port appears allowed from WAN"
-    else
-      ok "private/control port $port is not explicitly allowed from WAN"
-    fi
-  done
-else
-  warn 'nft command unavailable for firewall check'
-fi
-
-printf '\nResult: %d passed, %d warnings, %d failed\n' "$PASS" "$WARN" "$FAIL"
-(( FAIL == 0 ))
- "$env"; then ok "$mode validated with PQ base"; else warn "$mode is not validated with PQ base or state is unsafe"; fi
+  if chain=$(verified_private_text "$env") && grep -qx 'CHAIN_READY=1' <<<"$chain" && grep -qx 'PQ_BASE=1' <<<"$chain"; then
+    ok "$mode validated with PQ base"
+  else
+    warn "$mode is not validated with PQ base or state is unsafe"
+  fi
 done
 
 if command -v ss >/dev/null 2>&1; then

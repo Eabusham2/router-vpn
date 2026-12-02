@@ -226,10 +226,20 @@ func exactReleaseIdentity(rel release) (string, bool) {
 }
 
 func exactRelease() (release, string, error) {
+	// Each release includes its full asset list. Keep each response within the
+	// metadata limit while preserving the existing 50-release discovery window.
+	const pageSize = 10
 	var releases []release
-	endpoint := "https://api.github.com/repos/" + repository + "/releases?per_page=50"
-	if err := githubJSON(endpoint, &releases); err != nil {
-		return release{}, "", err
+	for page := 1; page <= 50/pageSize; page++ {
+		var batch []release
+		endpoint := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=%d&page=%d", repository, pageSize, page)
+		if err := githubJSON(endpoint, &batch); err != nil {
+			return release{}, "", err
+		}
+		releases = append(releases, batch...)
+		if len(batch) < pageSize {
+			break
+		}
 	}
 	sort.SliceStable(releases, func(i, j int) bool { return releases[i].PublishedAt.After(releases[j].PublishedAt) })
 	for _, rel := range releases {
@@ -255,7 +265,7 @@ func verifyStrictUpgrade(current, target string) error {
 		return nil
 	}
 	var comparison compareResult
-	endpoint := "https://api.github.com/repos/" + repository + "/compare/" + current + "..." + target
+	endpoint := "https://api.github.com/repos/" + repository + "/compare/" + current + "..." + target + "?per_page=1&page=2"
 	if err := githubJSON(endpoint, &comparison); err != nil {
 		return fmt.Errorf("verify exact-SHA update ancestry: %w", err)
 	}

@@ -466,9 +466,7 @@ def _desktop_github_sources(home_name: str):
     override = os.environ.get("ROUTER_VPN_GITHUB_ARTIFACT", "").strip()
     if override:
         return ((override, generic),), generic
-    return NATIVE_PACKAGE_ARTIFACTS.get(
-        home_name, (("RouterVPN-client-desktop-unix-ci", generic),)
-    ), generic
+    return NATIVE_PACKAGE_ARTIFACTS[home_name], generic
 
 
 def fetch_github_package(home_name: str, temp: Path, progress=None) -> Path:
@@ -832,8 +830,8 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path == "/api/download-policy":
             self._json(200, {
-                "mode": "on-demand", "preferred_source": "github-actions",
-                "fallback": "router-local-generic-build", "server_cache": False,
+                "mode": "on-demand", "preferred_source": "github-release", "sources": ["github-release", "github-actions", "router-local-generic-build"],
+                "fallback": "github-actions", "server_cache": False,
                 "generic_packages_secret_free": True, "node_linking": "separate-bundle-or-pairing",
                 "setup_center_auth": "required-for-private-ui-and-build-actions",
                 "local_build_scope": "requested-generic-package-only",

@@ -26,6 +26,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
@@ -136,13 +138,15 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
             String current = sourceSha(context);
             if (!validSha(current)) throw new IllegalStateException("This build has no exact source manifest; install a published generic package to use updates.");
             VerifiedUpdate update = newestVerifiedUpdate(current);
-            if(update!=null&&!compatibleInstalledSigning(context,current,update))update=null;
-            if (update == null) {
-                context.getSharedPreferences("router_vpn_updates",Context.MODE_PRIVATE).edit()
+            if (update == null || !compatibleInstalledSigning(context, current, update)) {
+                String message = update == null
+                        ? "No newer release with verified APK metadata is available."
+                        : "A newer APK is available. Router VPN could not verify a matching signing certificate and higher version for this installation.";
+                context.getSharedPreferences("router_vpn_updates", Context.MODE_PRIVATE).edit()
                         .remove("available_sha").remove("apk_url").remove("apk_size").remove("apk_sha256")
-                        .remove("verified_at_ms").putBoolean("release_manifest_verified",false)
-                        .putString("checked_from_sha",current)
-                        .putString("check_message","No newer exact-source release with compatible, verified APK metadata is available.").apply();
+                        .remove("apk_signing").remove("apk_version_code").remove("apk_certificate_sha256")
+                        .remove("verified_at_ms").putBoolean("release_manifest_verified", false)
+                        .putString("checked_from_sha", current).putString("check_message", message).apply();
                 return;
             }
             context.getSharedPreferences("router_vpn_updates", Context.MODE_PRIVATE)
@@ -269,24 +273,38 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
     }
 
     private static JSONObject newestExactRelease() throws Exception {
-        URL url = new URL("https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=50");
-        JSONArray releases = parseArray(downloadApi(url));
-        for (int i = 0; i < releases.length(); i++) {
-            JSONObject release = releases.optJSONObject(i);
-            // Build-all publishes exact-SHA mobile artifacts as prereleases only
-            // after the authoritative release matrix passes. Drafts remain forbidden.
-            if (release == null || release.optBoolean("draft")) continue;
-            String tag = release.optString("tag_name", "").toLowerCase(Locale.ROOT);
-            String sha = tag.startsWith(TAG_PREFIX) ? tag.substring(TAG_PREFIX.length()) : "";
-            if (validSha(sha) && sha.equals(release.optString("target_commitish", "").toLowerCase(Locale.ROOT))) {
-                return release;
+        final int pageSize = 10;
+        Instant newestPublished = Instant.EPOCH;
+        JSONObject newest = null;
+        for (int page = 1; page <= 50 / pageSize; page++) {
+            URL url = new URL("https://api.github.com/repos/" + REPOSITORY
+                    + "/releases?per_page=" + pageSize + "&page=" + page);
+            JSONArray releases = parseArray(downloadApi(url));
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject release = releases.optJSONObject(i);
+                if (release == null || release.optBoolean("draft")) continue;
+                String tag = release.optString("tag_name", "").toLowerCase(Locale.ROOT);
+                String sha = tag.startsWith(TAG_PREFIX) ? tag.substring(TAG_PREFIX.length()) : "";
+                if (validSha(sha) && sha.equals(release.optString("target_commitish", "").toLowerCase(Locale.ROOT))) {
+                    Instant published;
+                    try {
+                        published = Instant.parse(release.optString("published_at", ""));
+                    } catch (DateTimeParseException invalidDate) {
+                        continue;
+                    }
+                    if (published.isAfter(newestPublished)) {
+                        newestPublished = published;
+                        newest = release;
+                    }
+                }
             }
+            if (releases.length() < pageSize) break;
         }
-        return null;
+        return newest;
     }
 
     private static boolean strictUpgrade(String current, String target) throws Exception {
-        URL url = new URL("https://api.github.com/repos/" + REPOSITORY + "/compare/" + current + "..." + target);
+        URL url = new URL("https://api.github.com/repos/" + REPOSITORY + "/compare/" + current + "..." + target + "?per_page=1&page=2");
         JSONObject comparison = parseObject(downloadApi(url));
         JSONObject base = comparison.optJSONObject("base_commit");
         JSONObject mergeBase = comparison.optJSONObject("merge_base_commit");

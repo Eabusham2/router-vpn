@@ -66,7 +66,9 @@ Do not WAN-forward `8786`.
 Generic client-package download policy is:
 
 ```text
-matching same-SHA GitHub artifact
+exact-SHA GitHub Release asset
+↓ when unavailable
+matching same-SHA GitHub Actions artifact
 ↓ only for Windows x64/ARM64 installed/Portable when unavailable
 bounded local build of that requested generic Windows package only
 ↓
@@ -74,7 +76,7 @@ validate/package secret-free generic Windows app
 ↓
 stream
 ↓
-cleanup temporary output
+retain for 30 minutes from READY (cancel/delete/shutdown clean immediately)
 ```
 
 macOS and Linux require matching same-SHA artifacts or source built in their proper native build environments; the AI Board never substitutes for those native environments. Android and iOS/iPadOS never use router-local builds. Private node data is linked/imported/paired **separately after installation**. It is not baked into the public generic installer or Portable ZIP.
@@ -83,7 +85,7 @@ macOS and Linux require matching same-SHA artifacts or source built in their pro
 
 Use the Setup Center's `asus-merlin-router-vpn-forwards.sh`. The current helper is fail-open for ordinary household Internet: it installs only direct IPv4 WAN-interface + protocol + exact-port DNAT rules and matching destination-scoped NEW-only FORWARD rules, all tagged `ROUTER_VPN`. It does not use a broad WAN catch-all chain, change built-in policies, add DROP/REJECT, modify IPv6, touch unrelated ASUS/AT&T rules, or disable hardware acceleration.
 
-Before new exposure is added the helper requires the private Setup Center health endpoint on the AI Board. A failed health/config/rule install removes only Router VPN-owned exposure; LAN -> WAN Internet remains untouched. Repeated `nat-start` / `firewall-start` calls use `iptables -C` and do not duplicate or churn healthy rules.
+Merlin checks forwarding readiness on installation, on its NAT and firewall hooks, and once per minute through its named cron job. The services-start hook restores that job after a reboot. The AI Board’s private `/forwarding-healthz` checks the unpaused router agent, its forwarding table, the running WG/AWG interfaces and configured Shadowsocks/Hysteria listeners. An unavailable board, a failed readiness check, or a failed rule verification withdraws Router VPN’s tagged IPv4 rules. A later successful check restores them. Setup Center liveness remains available at `/healthz`.
 
 Default public listeners:
 
@@ -92,6 +94,7 @@ TCP      80      -> 18080
 TCP      24443   -> 24443
 UDP      585     -> 585
 TCP+UDP  8388    -> 8388
+TCP+UDP  8389    -> 8389
 UDP      8443    -> 8443
 TCP      10443   -> 10443
 TCP      11443   -> 11443
@@ -105,12 +108,12 @@ UDP      51822   -> 51822
 
 Standard REALITY defaults to `24443/TCP` on fresh installations; existing deployments preserve 443 until opt-in migration, documented in [AdGuard block-page / REALITY coexistence](NETWORKING-REFERENCE.md#section-adguard-blockpage-reality). External TCP `80` maps to internal `18080` for ACME. Current source still uses public OverTLS `14443/TCP` and legacy SSR `15443/TCP+UDP`. Never expose `22/53`, `1080`, `3000`, `8786-8793`, `9443`, `14444`, `45999`, SSH, Portainer or AdGuard management.
 
-The helper supports `status`, `apply`, `verify`, `remove`, and `uninstall`. Both persistent Merlin hooks call the same guarded `apply || true`; `remove` withdraws only Router-VPN rules/hooks while preserving the helper/config for recovery, and `uninstall` additionally removes the helper/config. Every unrelated line in `nat-start` and `firewall-start` is preserved.
+The helper supports `status`, `apply`, `verify`, `remove`, and `uninstall`. Both persistent Merlin hooks call the same guarded `watch || true`; `remove` withdraws only Router-VPN rules/hooks while preserving the helper/config for recovery, and `uninstall` additionally removes the helper/config. Every unrelated line in `nat-start` and `firewall-start` is preserved.
 
-No-reboot migration/update:
+Download **ASUS forwarding helper** in the signed-in Setup Center, then run this from the download folder with your LAN addresses.
 
 ```bash
-curl -fsS http://AI_BOARD_IP:8786/asus-merlin-router-vpn-forwards.sh | ssh ROUTER_USER@ROUTER_IP 'cat >/tmp/router-vpn-forwards.sh && chmod 755 /tmp/router-vpn-forwards.sh && ROUTER_VPN_HOST=AI_BOARD_IP sh /tmp/router-vpn-forwards.sh install && /jffs/scripts/router-vpn-forward.sh verify'
+ssh ROUTER_USER@ROUTER_IP 'set -e; helper=$(mktemp /tmp/router-vpn-forward.XXXXXX); trap "rm -f \"$helper\"" EXIT; cat > "$helper"; ROUTER_VPN_HOST=AI_BOARD_IP sh "$helper" install && /jffs/scripts/router-vpn-forward.sh verify' < ./asus-merlin-router-vpn-forwards.sh
 ```
 
 ## 6. Release/live validation

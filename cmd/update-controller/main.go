@@ -702,7 +702,7 @@ func (c *controller) verifyStrictUpgrade(current, target string) error {
 	if current == target {
 		return nil
 	}
-	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/compare/%s...%s", c.repo, current, target)
+	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/compare/%s...%s?per_page=1&page=2", c.repo, current, target)
 	var comparison githubCompare
 	if err := githubJSON(endpoint, &comparison); err != nil {
 		return fmt.Errorf("verify release ancestry: %w", err)

@@ -12,7 +12,6 @@ PRIVATE_WRITE="$ROOT_DIR/server/scripts/atomic-private-write.py"
 COMPOSE=${ROUTER_VPN_PRODUCTION_COMPOSE:-}
 [[ -n "$COMPOSE" ]] || { echo 'ROUTER_VPN_PRODUCTION_COMPOSE must point to a generated exact-SHA production compose; the tracked baseline is not a release.' >&2; exit 2; }
 [[ -f "$COMPOSE" ]] || { echo "Production release compose not found: $COMPOSE" >&2; exit 2; }
-RELEASE_SHA=$(python3 "$ROOT_DIR/server/scripts/verify-production-compose.py" "$COMPOSE") || exit $?
 INSTALL=/opt/router-vpn
 ENV_FILE="$INSTALL/.env"
 DEFAULT_WAN=$(ip -4 route show default 2>/dev/null | awk 'NR==1{print $5}')
@@ -71,6 +70,11 @@ case "$REALITY_CLIENT_CAPABILITY" in
   off) REALITY_CLIENT_FLOW=xtls-rprx-vision ;;
   *) echo 'Choose keep, on, or off for REALITY DoH3/QUIC support.' >&2; exit 2 ;;
 esac
+
+VERIFIED_DIR=$(mktemp -d)
+trap 'rm -rf -- "$VERIFIED_DIR"' EXIT
+RELEASE_SHA=$(python3 "$ROOT_DIR/server/scripts/verify-production-compose.py" "$COMPOSE" --approved-copy "$VERIFIED_DIR/compose.yaml") || exit $?
+COMPOSE="$VERIFIED_DIR/compose.yaml"
 
 umask 077
 python3 "$PRIVATE_WRITE" "$ENV_FILE" <<ENV

@@ -89,30 +89,38 @@ final class IOSUpdateChecker: ObservableObject {
     }
 
     private func newestExactRelease(session: URLSession) async throws -> [String: Any] {
-        guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=50") else {
-            throw URLError(.badURL)
-        }
-        let data = try await fetchAPI(url, session: session)
-        guard let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            throw URLError(.cannotParseResponse)
-        }
-        for release in releases {
-            // Build-all emits exact-SHA Apple artifacts as prereleases only after
-            // the authoritative native matrix passes. Drafts remain forbidden.
-            guard release["draft"] as? Bool != true,
-                  let tag = (release["tag_name"] as? String)?.lowercased(),
-                  tag.hasPrefix(prefix) else { continue }
-            let target = String(tag.dropFirst(prefix.count))
-            if Self.validSHA(target),
-               (release["target_commitish"] as? String)?.lowercased() == target {
-                return release
+        let pageSize = 10
+        let timestamps = ISO8601DateFormatter()
+        var newestPublished = Date.distantPast
+        var newest: [String: Any]?
+        for page in 1...(50 / pageSize) {
+            guard let url = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=\(pageSize)&page=\(page)") else {
+                throw URLError(.badURL)
             }
+            let data = try await fetchAPI(url, session: session)
+            guard let releases = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                throw URLError(.cannotParseResponse)
+            }
+            for release in releases {
+                guard release["draft"] as? Bool != true,
+                      let tag = (release["tag_name"] as? String)?.lowercased(),
+                      tag.hasPrefix(prefix) else { continue }
+                let target = String(tag.dropFirst(prefix.count))
+                guard Self.validSHA(target),
+                      (release["target_commitish"] as? String)?.lowercased() == target,
+                      let stamp = release["published_at"] as? String,
+                      let published = timestamps.date(from: stamp), published > newestPublished else { continue }
+                newestPublished = published
+                newest = release
+            }
+            if releases.count < pageSize { break }
         }
+        if let newest { return newest }
         throw URLError(.resourceUnavailable)
     }
 
     private func strictUpgrade(current: String, target: String, session: URLSession) async throws -> Bool {
-        guard let url = URL(string: "https://api.github.com/repos/\(repository)/compare/\(current)...\(target)") else {
+        guard let url = URL(string: "https://api.github.com/repos/\(repository)/compare/\(current)...\(target)?per_page=1&page=2") else {
             return false
         }
         let data = try await fetchAPI(url, session: session)

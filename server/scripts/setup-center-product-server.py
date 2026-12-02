@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -327,7 +328,47 @@ class Handler(_ai.Handler):
         self._proxy_admin(UPDATE_BASE, path, method)
         return True
 
+    def _forwarding_ready(self) -> bool:
+        control = self._loopback_admin_json(SERVER_CONTROL_BASE, SERVER_CONTROL_PREFIX)
+        if control.get("ok") is not True or control.get("paused") is not False or control.get("emergency") is not False:
+            return False
+        status = self._loopback_admin_json(_ai._core.ADMIN_READ_BASE, "/api/admin/status")
+        if status.get("ok") is not True or status.get("errors") != []:
+            return False
+        try:
+            # Host networking makes the actual WG/AWG interface flags available here.
+            for name in ("wg0", "awg0"):
+                if not int((Path("/sys/class/net") / name / "flags").read_text().strip(), 16) & 1:
+                    return False
+            config = Path(self.server.base_dir) / "config/transports/server.json"
+            raw = _ai._core._broker.read_verified_regular(config, 4 << 20, private=True)
+            ports = {row["tag"]: row["listen_port"] for row in json.loads(raw)["inbounds"]
+                     if row.get("tag") in ("hy2-in", "ss-in")}
+            expected = {("udp", ports["hy2-in"]), ("tcp", ports["ss-in"]), ("udp", ports["ss-in"])}
+            observed = {(row["protocol"], row["port"]) for row in status["listeners"]}
+            return expected.issubset(observed)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    def _serve_forwarding_health(self) -> None:
+        # Multiple requests share one bounded sample of the administrative services.
+        with self.server.forwarding_health_lock:
+            if time.monotonic() >= self.server.forwarding_health_expires:
+                self.server.forwarding_healthy = self._forwarding_ready()
+                self.server.forwarding_health_expires = time.monotonic() + 3
+            ready = self.server.forwarding_healthy
+        body = b"ready\n" if ready else b"unavailable\n"
+        self.send_response(200 if ready else 503)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
+        if urlparse(self.path).path == "/forwarding-healthz":
+            self._serve_forwarding_health()
+            return
         if self._proxy_update("GET"):
             return
         if self._proxy_server_control("GET"):
@@ -367,6 +408,12 @@ class Handler(_ai.Handler):
 
 
 class Server(_ai.Server):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.forwarding_health_lock = threading.Lock()
+        self.forwarding_health_expires = 0.0
+        self.forwarding_healthy = False
+
     require_verified_output = True
 
     def server_close(self):

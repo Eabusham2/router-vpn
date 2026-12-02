@@ -2,7 +2,7 @@
 
 Portainer is the normal ASUS AI Board deployment path. This terminal path is for Docker hosts where SSH access is actually available.
 
-The tracked `server/portainer-current.yaml` is only a reproducible image-only **template/baseline**. Terminal install/upgrade deliberately rejects it as a current release. First obtain and verify the generated `RouterVPN-Portainer-<release-sha>.yaml` from the **Exact-SHA production compose** workflow for the exact release SHA, following `docs/PRODUCTION-RELEASE.md`.
+The tracked `server/portainer-current.yaml` is only a reproducible image-only **template/baseline**. Terminal install/upgrade deliberately rejects it as a current release. First obtain and verify the generated `RouterVPN-Portainer-<release-sha>.yaml` from the **Materialize exact-head production compose** job in the **Router VPN Release** workflow for the exact release SHA, following `docs/PRODUCTION-RELEASE.md`.
 
 Then:
 
@@ -41,6 +41,6 @@ Setup Center:
 http://AI_BOARD_IP:8786/
 ```
 
-Client downloads remain GitHub-artifact-first; if the matching client artifact is unavailable, the Setup Center can compile only that requested client package locally and deletes the temporary build afterward.
+Client downloads use the exact-SHA GitHub Release first and matching Actions artifacts second. Only Windows installed and Portable packages support a router-local fallback. A package and its workspace remain available for 30 minutes from READY, or until cancellation, deletion or service shutdown.
 
 Do not WAN-forward `8786`.

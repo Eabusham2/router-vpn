@@ -35,47 +35,35 @@ EXACT_SHA_RELEASE_ASSETS: dict[str, str] = {
 NATIVE_PACKAGE_ARTIFACTS: dict[str, tuple[tuple[str, str], ...]] = {
     "router-vpn-windows-amd64.zip": (
         ("RouterVPN-generic-release-candidate", "RouterVPN-Windows-amd64.zip"),
-        ("RouterVPN-client-desktop-unix-ci", "RouterVPN-Windows-amd64.zip"),
     ),
     "router-vpn-windows-arm64.zip": (
         ("RouterVPN-generic-release-candidate", "RouterVPN-Windows-arm64.zip"),
-        ("RouterVPN-client-desktop-unix-ci", "RouterVPN-Windows-arm64.zip"),
     ),
     "router-vpn-windows-portable-amd64.zip": (
         ("RouterVPN-generic-release-candidate", "RouterVPN-Portable-Windows-amd64.zip"),
-        ("RouterVPN-client-desktop-unix-ci", "RouterVPN-Portable-Windows-amd64.zip"),
     ),
     "router-vpn-windows-portable-arm64.zip": (
         ("RouterVPN-generic-release-candidate", "RouterVPN-Portable-Windows-arm64.zip"),
-        ("RouterVPN-client-desktop-unix-ci", "RouterVPN-Portable-Windows-arm64.zip"),
     ),
     "router-vpn-macos-amd64.zip": (
         ("RouterVPN-macOS-release-candidate", "RouterVPN-darwin-amd64.tar.gz"),
-        ("RouterVPN-macOS-Native-CI", "RouterVPN-darwin-amd64.tar.gz"),
     ),
     "router-vpn-macos-arm64.zip": (
         ("RouterVPN-macOS-release-candidate", "RouterVPN-darwin-arm64.tar.gz"),
-        ("RouterVPN-macOS-Native-CI", "RouterVPN-darwin-arm64.tar.gz"),
     ),
     "router-vpn-linux-amd64.zip": (
         ("RouterVPN-Linux-amd64-release-candidate", "RouterVPN-linux-amd64.tar.gz"),
-        ("RouterVPN-Linux-Native-amd64-CI", "RouterVPN-linux-amd64.tar.gz"),
     ),
     "router-vpn-linux-arm64.zip": (
         ("RouterVPN-Linux-arm64-release-candidate", "RouterVPN-linux-arm64.tar.gz"),
-        ("RouterVPN-Linux-Native-arm64-CI", "RouterVPN-linux-arm64.tar.gz"),
     ),
 }
 
 _ANDROID_SOURCES = (
     ("RouterVPN-Android-release-candidate", "app-debug.apk"),
-    # Dedicated CI is a debug-only fallback; it does not promise a persistent
-    # production signer. Embedded Android delivery metadata keeps that explicit.
-    ("RouterVPN-Android-CI", "app-debug.apk"),
 )
 _IOS_SOURCES = (
     ("RouterVPN-iOS-release-candidate", "RouterVPN-native-unsigned-resignable.ipa"),
-    ("RouterVPN-iOS-Native-CI", "RouterVPN-native-unsigned-resignable.ipa"),
 )
 
 ARTIFACT_PRODUCER_WORKFLOWS: dict[str, str] = {
@@ -85,12 +73,6 @@ ARTIFACT_PRODUCER_WORKFLOWS: dict[str, str] = {
     "RouterVPN-Linux-arm64-release-candidate": "release.yml",
     "RouterVPN-Android-release-candidate": "release.yml",
     "RouterVPN-iOS-release-candidate": "release.yml",
-    "RouterVPN-client-desktop-unix-ci": "client-apps-ci.yml",
-    "RouterVPN-Android-CI": "client-apps-ci.yml",
-    "RouterVPN-iOS-Native-CI": "client-apps-ci.yml",
-    "RouterVPN-macOS-Native-CI": "macos-native-app.yml",
-    "RouterVPN-Linux-Native-amd64-CI": "linux-native-app.yml",
-    "RouterVPN-Linux-Native-arm64-CI": "linux-native-app.yml",
 }
 
 

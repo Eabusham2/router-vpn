@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import os, shlex, subprocess, tempfile
+import io, json, os, runpy, shlex, shutil, subprocess, tempfile, threading
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -27,7 +29,7 @@ def snap(state): return {p.name:p.read_text() for p in sorted(state.iterdir()) i
 
 def simulate(reality_port):
   with tempfile.TemporaryDirectory(prefix='rv-fwd-') as td:
-    b=Path(td); bin=b/'bin'; jffs=b/'jffs/scripts'; state=b/'state'; bin.mkdir(); jffs.mkdir(parents=True); state.mkdir()
+    b=Path(td).resolve(); bin=b/'bin'; jffs=b/'jffs/scripts'; state=b/'state'; bin.mkdir(); jffs.mkdir(parents=True); state.mkdir()
     (state/'nat.PREROUTING').write_text('-A PREROUTING -i eth0 -p tcp --dport 5555 -j DNAT --to-destination 192.168.50.99:5555\n-A PREROUTING -i eth0 -j ROUTER_VPN_DNAT\n')
     (state/'nat.ROUTER_VPN_DNAT').write_text('-A ROUTER_VPN_DNAT -p tcp --dport 443 -j DNAT --to-destination 192.168.50.133:443\n')
     (state/'filter.FORWARD').write_text('-A FORWARD -s 192.168.50.0/24 -o eth0 -j ACCEPT\n-A FORWARD -i eth0 -d 192.168.50.99 -p tcp --dport 5555 -j ACCEPT\n-A FORWARD -i eth0 -d 192.168.50.133 -j ROUTER_VPN_FWD\n')
@@ -53,18 +55,34 @@ case "$OP" in
  *) exit 2;;
 esac
 ''')
+    exe(bin/'cru', """#!/bin/sh
+jobs="$ROUTER_VPN_TEST_STATE/cron"
+case "$1" in
+ l) cat "$jobs" 2>/dev/null || true ;;
+ a|d) grep -v "#$2#$" "$jobs" > "$jobs.new" 2>/dev/null || true
+      [ "$1" != a ] || printf '%s #%s#\\n' "$3" "$2" >> "$jobs.new"
+      mv "$jobs.new" "$jobs" ;;
+ *) exit 2 ;;
+esac
+""")
+    if not shutil.which('flock'):
+        exe(bin/'flock', "#!/usr/bin/env python3\nimport fcntl, sys\nfcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX)\n")
     exe(bin/'curl',r'''#!/bin/sh
 C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || N=$(cat "$C"); printf '%s\n' $((N+1)) >"$C"; fi
-[ "${ROUTER_VPN_TEST_HEALTH:-up}" = up ]
+[ "${ROUTER_VPN_TEST_HEALTH:-up}" = up ] || exit 1
+printf '%s\n' "${ROUTER_VPN_TEST_RESPONSE:-ready}"
 ''')
     exe(bin/'ip6tables-save',"#!/bin/sh\nprintf '%s\\n' '*filter' '-A FORWARD -m comment --comment ROUTER_VPN_OTHER -j ACCEPT' 'COMMIT'\n")
     nat=jffs/'nat-start'; fw=jffs/'firewall-start'
+    (jffs/'services-start').write_text('#!/bin/sh\nexit 0\n')
     nat.write_text('#!/bin/sh\necho unrelated-nat-hook >/dev/null\n/jffs/scripts/router-vpn-forward.sh apply-nat\n')
-    fw.write_text('#!/bin/sh\n/jffs/scripts/cod-na-block.sh &\n/jffs/scripts/rogue-dhcp-ra-guard.sh\n/jffs/scripts/att-bgw-guard.sh\n/jffs/scripts/router-vpn-forward.sh apply-filter\n')
+    for name in ('cod-na-block.sh','rogue-dhcp-ra-guard.sh','att-bgw-guard.sh'):
+        exe(jffs/name,'#!/bin/sh\nexit 0\n')
+    fw.write_text(f'#!/bin/sh\n{jffs}/cod-na-block.sh &\n{jffs}/rogue-dhcp-ra-guard.sh\n{jffs}/att-bgw-guard.sh\n/jffs/scripts/router-vpn-forward.sh apply-filter\n')
     env=os.environ.copy(); env['REALITY_PORT']=str(reality_port); env.update(PATH=str(bin)+os.pathsep+env.get('PATH',''),ROUTER_VPN_JFFS_DIR=str(jffs),ROUTER_VPN_IPTABLES=str(bin/'iptables'),ROUTER_VPN_TEST_STATE=str(state),ROUTER_VPN_WAN_INTERFACE='eth0',ROUTER_VPN_SKIP_NVRAM='1',ROUTER_VPN_TEST_HEALTH='up',ROUTER_VPN_TEST_HEALTH_COUNT=str(b/'health-count'))
 
     run(['/bin/sh',str(HELPER),'install'],env); rt=jffs/'router-vpn-forward.sh'; cfg=jffs/'router-vpn-forward.conf'
-    assert rt.exists() and cfg.exists(); assert f'{rt} apply || true' in nat.read_text(); assert f'{rt} apply || true' in fw.read_text(); assert unrelated(state)==baseline
+    assert rt.exists() and cfg.exists(); assert f'{rt} watch || true' in nat.read_text(); assert f'{rt} watch || true' in fw.read_text(); assert unrelated(state)==baseline
     assert 'echo unrelated-nat-hook >/dev/null' in nat.read_text()
     for protected in ('cod-na-block.sh','rogue-dhcp-ra-guard.sh','att-bgw-guard.sh'): assert protected in fw.read_text()
     if os.name != 'nt':
@@ -75,6 +93,17 @@ C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || 
     run(['/bin/sh',str(rt),'verify'],env)
 
     hc=Path(env['ROUTER_VPN_TEST_HEALTH_COUNT']); hc.write_text('0\n'); run(['/bin/sh',str(rt),'apply'],env); assert hc.read_text().strip()=='1'
+    cron=state/'cron'; services=jffs/'services-start'
+    assert f'{rt} watch #RouterVPNForwardHealth#' in cron.read_text()
+    cron.write_text('12 7 * * * other #foreign#\n')
+    run(['/bin/sh',str(services)],env)
+    assert 'other #foreign#' in cron.read_text() and cron.read_text().count('#RouterVPNForwardHealth#')==1
+    # Invoke exactly the operation installed in Merlin's recurring job.
+    watch=['/bin/sh',*shlex.split(cron.read_text().splitlines()[-1])[5:7]]
+    run(watch,env|{'ROUTER_VPN_TEST_RESPONSE':'ok'},False)
+    assert unrelated(state)==baseline and owned(state)==([],[])
+    run(watch,env)
+    assert tuple(map(len,owned(state)))==(18,18)
     s=snap(state)
     for c in ([ '/bin/sh',str(rt),'apply'],['/bin/sh',str(nat)],['/bin/sh',str(fw)]): run(c,env)
     assert snap(state)==s
@@ -96,13 +125,28 @@ C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || 
     nf.write_text('\n'.join(x for x in lines(state,'nat','PREROUTING') if x!=independent)+'\n')
     assert unrelated(state)==baseline
 
+    # A failed readback after writes withdraws both sets. Use an extra same-tag
+    # rule on a previously configured port to represent a stale installation.
+    stale=f'-A PREROUTING -i eth0 -p tcp --dport 19876 -m comment --comment ROUTER_VPN -j DNAT --to-destination 192.168.50.133:19876'
+    nf.write_text(nf.read_text()+stale+'\n')
+    run(['/bin/sh',str(rt),'apply'],env,False)
+    assert unrelated(state)==baseline and owned(state)==([],[])
+    run(['/bin/sh',str(rt),'apply'],env)
+
     # force a fresh add, then inject failure
     run(['/bin/sh',str(rt),'remove'],env); assert rt.exists() and cfg.exists(); assert owned(state)==([],[])
     fail=env|{'ROUTER_VPN_TEST_FAIL_ADD_PORT':'8443'}; run(['/bin/sh',str(rt),'apply'],fail,False); assert unrelated(state)==baseline and owned(state)==([],[])
     run(['/bin/sh',str(rt),'apply'],env)
 
+    for override in ({'REALITY_PORT':'8786'}, {'ACME_INTERNAL_PORT':'8787'}, {'REALITY_PORT':'0080'}):
+        run(['/bin/sh',str(rt),'apply'],env|override,False)
+        assert unrelated(state)==baseline and owned(state)==([],[])
+        run(['/bin/sh',str(rt),'apply'],env)
     good=cfg.read_text(); cfg.write_text(good.replace(': "${WG_PORT:=51820}"','WG_PORT=not-a-port')); run(['/bin/sh',str(rt),'apply'],env,False); assert unrelated(state)==baseline and owned(state)==([],[]); cfg.write_text(good)
     run(['/bin/sh',str(rt),'apply'],env); run(['/bin/sh',str(rt),'remove'],env); assert rt.exists() and cfg.exists(); assert 'router-vpn-forward.sh' not in nat.read_text() and 'router-vpn-forward.sh' not in fw.read_text(); assert unrelated(state)==baseline
+    assert '#RouterVPNForwardHealth#' not in cron.read_text() and 'other #foreign#' in cron.read_text()
+    run(watch,env,False)
+    assert owned(state)==([],[])
     run(['/bin/sh',str(rt),'apply'],env); run(['/bin/sh',str(rt),'verify'],env)
 
     bad='-A PREROUTING -i eth0 -p udp --dport 45999 -m comment --comment ROUTER_VPN -j DNAT --to-destination 192.168.50.133:45999'; nf.write_text(nf.read_text()+bad+'\n'); run(['/bin/sh',str(rt),'verify'],env,False); nf.write_text('\n'.join(x for x in lines(state,'nat','PREROUTING') if x!=bad)+'\n'); run(['/bin/sh',str(rt),'verify'],env)
@@ -126,7 +170,38 @@ C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || 
     assert not list(real_scripts.iterdir()), 'redirected JFFS ancestry received Router VPN state'
   print(f'ASUS Router VPN fail-open forwarding simulation (REALITY {reality_port}): OK')
 
+def forwarding_health():
+    product = runpy.run_path(str(ROOT/'server/scripts/setup-center-product-server.py'))
+    with tempfile.TemporaryDirectory() as temp:
+        base = Path(temp).resolve()
+        config = base/'config/transports/server.json'
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"inbounds": [
+            {"tag": "hy2-in", "listen_port": 18001}, {"tag": "ss-in", "listen_port": 18002}]}))
+        config.chmod(0o600)
+        control = {"ok": True, "paused": False, "emergency": False}
+        status = {"ok": True, "errors": [], "listeners": [
+            {"protocol":"udp","port":18001}, {"protocol":"tcp","port":18002}, {"protocol":"udp","port":18002}]}
+        healthy = product["Handler"].__new__(product["Handler"])
+        healthy.server = SimpleNamespace(base_dir=base, forwarding_health_lock=threading.Lock())
+        healthy.path = "/forwarding-healthz"
+        healthy.send_response, healthy.send_header, healthy.end_headers = Mock(), Mock(), Mock()
+        def observe(paused=False, listeners=None, flags="0x91", errors=None):
+            healthy._loopback_admin_json = Mock(side_effect=[
+                dict(control, paused=paused), dict(status, listeners=status["listeners"] if listeners is None else listeners,
+                                                   errors=[] if errors is None else errors)])
+            healthy.wfile = io.BytesIO()
+            healthy.server.forwarding_health_expires = 0.0
+            with patch.object(Path, "read_text", return_value=flags):
+                healthy.do_GET()
+            return healthy.send_response.call_args.args[0], healthy.wfile.getvalue()
+        assert observe() == (200, b"ready\n")
+        for result in (observe(paused=True), observe(listeners=[]), observe(flags="0x90"), observe(errors=["nft unavailable"])):
+            assert result == (503, b"unavailable\n")
+    print("Setup Center forwarding readiness: OK")
+
 def main():
+  forwarding_health()
   for port in (24443, 443):
     simulate(port)
 
