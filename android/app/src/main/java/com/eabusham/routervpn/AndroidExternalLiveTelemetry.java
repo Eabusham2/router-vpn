@@ -3,8 +3,6 @@ package com.eabusham.routervpn;
 import android.content.Context;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.Locale;
 
 /** Short current-path HTTPS responses. This owner never writes benchmark history. */
@@ -19,6 +17,7 @@ final class AndroidExternalLiveTelemetry {
     final class Result {
         final String id;
         final double medianMs,minMs,averageMs,p90Ms,maxMs,jitterMs;
+        final java.util.Map<String,Double> hopMilliseconds=new java.util.HashMap<>();
         private final AndroidExternalNodeStatistics.Captured source;
         private final LayeredVpnService.HopMeasurementOwner owner;
         private final long epoch,completedAt;
@@ -28,18 +27,26 @@ final class AndroidExternalLiveTelemetry {
             JSONObject status=new JSONObject(raw);
             if(!owner.requestID().equals(text(status,"request_id"))||!"complete".equals(text(status,"stage"))||!bool(status,"complete")||!bool(status,"drained")||!status.optString("failure","").isEmpty())
                 throw new IllegalStateException("The live response did not complete and drain.");
-            JSONArray rows=status.getJSONArray("results");if(rows.length()!=1)throw new IllegalStateException("The live response returned another path.");
-            JSONObject row=rows.getJSONObject(0);
-            if(!id.equals(text(row,"node_id"))||!"exit".equals(text(row,"role"))||!"public-path".equals(text(row,"kind"))||!bool(row,"ready")||!row.optString("failure","").isEmpty()
-                    ||row.has("idle")||row.has("download")||row.has("upload")||row.has("benchmark"))throw new IllegalStateException("No complete live HTTPS response is available.");
-            JSONObject response=row.getJSONObject("response"),stats=response.getJSONObject("distribution");
-            exactKeys(response,"schema","measurement","endpoint","attempts","distribution");
-            exactKeys(stats,"samples","min_ms","median_ms","average_ms","p90_ms","max_ms","jitter_ms");
-            if(integer(response,"schema")!=1||!AndroidExternalNodeStatistics.MEASUREMENT.equals(text(response,"measurement"))||!AndroidExternalNodeStatistics.ENDPOINT.equals(text(response,"endpoint"))
-                    ||integer(response,"attempts")!=3||integer(stats,"samples")!=3)throw new IllegalStateException("The live response is not the captured three-sample HTTPS measurement.");
-            minMs=number(stats,"min_ms");medianMs=number(stats,"median_ms");averageMs=number(stats,"average_ms");p90Ms=number(stats,"p90_ms");maxMs=number(stats,"max_ms");jitterMs=number(stats,"jitter_ms");
-            for(double value:new double[]{minMs,medianMs,averageMs,p90Ms,maxMs})if(value<=0||value>10000)throw new IllegalArgumentException("Invalid live HTTPS response time.");
-            if(jitterMs<0||jitterMs>10000||minMs>medianMs||medianMs>p90Ms||p90Ms>maxMs||averageMs<minMs||averageMs>maxMs)throw new IllegalArgumentException("Inconsistent live HTTPS response statistics.");
+            boolean pair=!source.path.home.activeEntryId.isEmpty();
+            JSONArray rows=status.getJSONArray("results");if(rows.length()!=(pair?2:1))throw new IllegalStateException("The live response returned another path.");
+            if(pair){
+                String storeID=source.path.home.activeEntryId,nativeID=storeID;
+                boolean imported="external".equals(source.path.entryKind);
+                if(!imported){
+                    if(!"router-vpn".equals(source.path.entryKind)||source.routerFile==null)throw new IllegalStateException("The measured entry lost its original source.");
+                    byte[] bundle=AndroidPrivateFileStore.read(source.routerFile,AndroidNodeStore.MAX_BUNDLE);
+                    JSONObject profile=AndroidProfileSelection.selectedRouterProfile(new JSONObject(new String(bundle,java.nio.charset.StandardCharsets.UTF_8)));
+                    if(profile==null)throw new IllegalStateException("The measured entry lost its selected profile.");
+                    nativeID=profile.getString("id");
+                }
+                LayeredVpnService.HopMeasurementOwner.ResponseNode entry=new LayeredVpnService.HopMeasurementOwner.ResponseNode(storeID,nativeID,imported);
+                hopMilliseconds.put(entry.key(),entry.median(rows.getJSONObject(0),"entry"));
+            }
+            JSONObject row=rows.getJSONObject(rows.length()-1);
+            medianMs=new LayeredVpnService.HopMeasurementOwner.ResponseNode(id,id,true).median(row,"exit");
+            JSONObject stats=row.getJSONObject("response").getJSONObject("distribution");
+            minMs=stats.getDouble("min_ms");averageMs=stats.getDouble("average_ms");p90Ms=stats.getDouble("p90_ms");maxMs=stats.getDouble("max_ms");jitterMs=stats.getDouble("jitter_ms");
+            hopMilliseconds.put("external:"+id,medianMs);
         }
         /** Check again after UI queueing and before every reuse of this in-memory value. */
         void requireCurrent()throws Exception{
@@ -86,7 +93,4 @@ final class AndroidExternalLiveTelemetry {
     void cancel(){synchronized(this){cancellation++;}measurement.cancel();}
     private static String text(JSONObject value,String key)throws Exception{Object item=value.get(key);if(!(item instanceof String))throw new IllegalArgumentException("Invalid live response identity.");return (String)item;}
     private static boolean bool(JSONObject value,String key)throws Exception{Object item=value.get(key);if(!(item instanceof Boolean))throw new IllegalArgumentException("Invalid live response state.");return (Boolean)item;}
-    private static double number(JSONObject value,String key)throws Exception{Object item=value.get(key);if(!(item instanceof Number))throw new IllegalArgumentException("Invalid live response number.");double result=((Number)item).doubleValue();if(!Double.isFinite(result))throw new IllegalArgumentException("Non-finite live response number.");return result;}
-    private static long integer(JSONObject value,String key)throws Exception{double result=number(value,key);if(result!=Math.rint(result))throw new IllegalArgumentException("Invalid live response count.");return (long)result;}
-    private static void exactKeys(JSONObject value,String...names)throws Exception{HashSet<String> expected=new HashSet<>(Arrays.asList(names));if(value.length()!=expected.size())throw new IllegalArgumentException("Unexpected live response fields.");java.util.Iterator<String> keys=value.keys();while(keys.hasNext())if(!expected.contains(keys.next()))throw new IllegalArgumentException("Unexpected live response field.");}
 }

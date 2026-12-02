@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,14 +64,14 @@ func (o *PhysicalOutbound) bind(network *NetworkOwner, broker *mobiletor.Desktop
 	return nil
 }
 
-func (o *PhysicalOutbound) current(ctx context.Context) (*mobiletor.DesktopSocketBroker, error) {
+func (o *PhysicalOutbound) scoped(ctx context.Context) (*mobiletor.DesktopSocketBroker, error) {
 	if ctx == nil || ctx.Err() != nil || o.ctx.Err() != nil {
 		return nil, net.ErrClosed
 	}
 	o.mu.Lock()
 	network, broker, closed := o.network, o.broker, o.closed
 	o.mu.Unlock()
-	if closed || network == nil || broker == nil || ctx.Value(desktopPhysicalContextKey{}) != network || !network.Current() || !broker.Matches(network.brokerCapture()) {
+	if closed || network == nil || broker == nil || !network.capture.PhysicalBroker || ctx.Value(desktopPhysicalContextKey{}) != network || !network.Current() || !broker.Matches(network.brokerCapture()) {
 		return nil, errors.New("desktop physical socket has no exact native scope")
 	}
 	manager := service.FromContext[adapter.OutboundManager](o.ctx)
@@ -84,8 +85,38 @@ func (o *PhysicalOutbound) current(ctx context.Context) (*mobiletor.DesktopSocke
 	return broker, nil
 }
 
+// A paired Tor graph dials only the exact lower tuples projected from the
+// original predecessor. Its PT, bootstrap and proof still use that predecessor.
+func (o *PhysicalOutbound) current(ctx context.Context, network string, dst M.Socksaddr) (*mobiletor.DesktopSocketBroker, error) {
+	if ctx == nil || o.ctx.Err() != nil || adapter.RouterVPNLockContext(ctx, &o.mu) != nil {
+		return nil, net.ErrClosed
+	}
+	owner, broker, closed := o.network, o.broker, o.closed
+	o.mu.Unlock()
+	if owner == nil || closed || adapter.RouterVPNLockContext(ctx, &owner.mu) != nil {
+		return nil, net.ErrClosed
+	}
+	paired := len(owner.entrySockets) > 0
+	allowed := owner.entrySockets[externalPhysicalDestination{strings.TrimSuffix(strings.TrimSuffix(network, "4"), "6"), dst.AddrPort()}]
+	current := !owner.retired && owner.ctx.Err() == nil && owner.physical == o && owner.broker == broker
+	capture := owner.brokerCapture()
+	owner.mu.Unlock()
+	if !paired {
+		return o.scoped(ctx)
+	}
+	if !current || dst.IsDomain() || !dst.IsValid() || dst.Port == 0 || !allowed || broker == nil || broker.MatchesContext(ctx, capture) != nil {
+		return nil, net.ErrClosed
+	}
+	manager := service.FromContext[adapter.OutboundManager](o.ctx)
+	actual, found, err := adapter.RouterVPNOutboundContext(ctx, manager, PhysicalOutboundTag)
+	if err != nil || !found || actual != o {
+		return nil, net.ErrClosed
+	}
+	return broker, nil
+}
+
 func (o *PhysicalOutbound) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
-	broker, err := o.current(ctx)
+	broker, err := o.current(ctx, network, destination)
 	if err != nil {
 		return nil, err
 	}
@@ -96,14 +127,27 @@ func (o *PhysicalOutbound) DialContext(ctx context.Context, network string, dest
 }
 
 func (o *PhysicalOutbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (net.PacketConn, error) {
-	broker, err := o.current(ctx)
+	broker, err := o.current(ctx, "udp", destination)
 	if err != nil {
 		return nil, err
 	}
 	if destination.IsDomain() || !destination.IsValid() {
 		return nil, errors.New("desktop physical packets require an exact numeric family")
 	}
-	return broker.ListenPacket(ctx, "udp", destination.String())
+	packet, err := broker.ListenPacket(ctx, "udp", destination.String())
+	if err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	owner := o.network
+	o.mu.Unlock()
+	owner.mu.Lock()
+	paired := len(owner.entrySockets) > 0
+	owner.mu.Unlock()
+	if paired {
+		return &nodePhysicalPacket{PacketConn: packet, ctx: o.ctx, owner: o}, nil
+	}
+	return packet, nil
 }
 
 func (o *PhysicalOutbound) Close() error {
@@ -128,10 +172,10 @@ func physicalBrokerFromContext(ctx context.Context) (*mobiletor.DesktopSocketBro
 		return nil, nil
 	}
 	network.mu.Lock()
-	required, broker, physical, retired := network.capture.PhysicalBroker, network.broker, network.physical, network.retired
+	required, app, paired, broker, physical, retired := network.capture.PhysicalBroker, network.appTCP, len(network.entrySockets) > 0, network.broker, network.physical, network.retired
 	network.mu.Unlock()
-	if !required {
-		if broker != nil || physical != nil {
+	if !required || paired {
+		if app == nil && (broker != nil || physical != nil) {
 			return nil, errors.New("uncaptured desktop physical broker")
 		}
 		return nil, nil
@@ -139,7 +183,7 @@ func physicalBrokerFromContext(ctx context.Context) (*mobiletor.DesktopSocketBro
 	if retired || broker == nil || physical == nil {
 		return nil, errors.New("required desktop physical broker is unavailable")
 	}
-	actual, err := physical.current(ctx)
+	actual, err := physical.scoped(ctx)
 	if err != nil || actual != broker {
 		return nil, errors.New("desktop physical broker lost its native owner")
 	}

@@ -368,7 +368,13 @@ extension ProductWindowController {
                     (captured?.deadline ?? 0) > ProcessInfo.processInfo.systemUptime ? captured : nil
                 self.displayUnifiedLiveRoute(live)
                 if let directID, !directID.isEmpty, let profile = self.profiles.first(where: { $0["id"] as? String == directID }) {
-                    chrome.update(ids: [directID], coordinates: [Self.unifiedMapCoordinate(profile)], routeID: "direct:" + directID, pathMs: 0, deadline: 0)
+                    if let publicPath = self.currentExternalMapRoute(profileID: directID) {
+                        let coordinates = publicPath.ids.map { id in self.profiles.first(where: { $0["id"] as? String == id }).flatMap(Self.unifiedMapCoordinate) }
+                        chrome.update(ids: publicPath.ids, coordinates: coordinates, routeID: publicPath.receipt.token,
+                                      pathMs: publicPath.receipt.exit, deadline: publicPath.receipt.deadline, receipt: publicPath.receipt)
+                    } else {
+                        chrome.update(ids: [directID], coordinates: [Self.unifiedMapCoordinate(profile)], routeID: "direct:" + directID, pathMs: 0, deadline: 0)
+                    }
                 } else {
                     chrome.update(ids: retained ? ids : (connected == false ? nil : []), coordinates: retained ? coordinates : [],
                                   routeID: retained ? token : "", pathMs: live?.exit ?? 0, deadline: live?.deadline ?? 0, receipt: live)

@@ -147,13 +147,16 @@ final class AndroidOrderedPathSelection {
     }
     List<String> prefixStartModes(String id)throws Exception {
         requireCurrent();AndroidNodeStore.ChainSource source=catalog.source(id);List<String> result=new ArrayList<>();
-        for(String mode:AndroidNodeCandidateAppendSource.NEXT_MODES)
-            if(AndroidNodeCandidateAppendSource.permitsPrefixMember(source,mode,0,AndroidNodeCandidateAppendSource.proxyEntryMode(mode))&&hasMode(source,mode))result.add(mode);
+        if(source.imported){
+            String mode=AndroidExternalPolicy.protocol(source.external().protocol);
+            if(AndroidNodeCandidateAppendSource.permitsPrefixMember(source,mode,0))result.add(mode);
+        }else for(String mode:AndroidNodeCandidateAppendSource.NEXT_MODES)
+            if(AndroidNodeCandidateAppendSource.permitsPrefixMember(source,mode,0)&&hasMode(source,mode))result.add(mode);
         return result;
     }
     void beginPrefix(String id,String mode)throws Exception {
         requireCurrent();
-        if(!prefixStartModes(id).contains(mode))throw new IllegalStateException("Choose an original paired packet entry or literal Shadowsocks or Hysteria2 entry with Start Layer Off.");
+        if(!prefixStartModes(id).contains(mode))throw new IllegalStateException("Choose a saved entry with its original supported transport.");
         List<Member> previous=new ArrayList<>(members);boolean wasUnfinished=unfinished;String previousExecution=execution;
         members.clear();members.add(new Member(catalog.source(id),mode));unfinished=true;execution="local";
         try{requireBound();}catch(Exception failed){members.clear();members.addAll(previous);unfinished=wasUnfinished;execution=previousExecution;throw failed;}

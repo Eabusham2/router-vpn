@@ -33,11 +33,6 @@ func (n *NetworkOwner) changePhysicalTunnelFile(ctx context.Context, name string
 	if n == nil {
 		return errors.New("desktop physical tunnel has no captured native owner")
 	}
-	// Capture is immutable after construction. The ordinary native path does
-	// not acquire a physical-broker requirement merely by reaching this hook.
-	if !n.capture.PhysicalBroker {
-		return nil
-	}
 	if ctx == nil {
 		return errors.New("desktop physical tunnel lost its original caller")
 	}
@@ -45,6 +40,10 @@ func (n *NetworkOwner) changePhysicalTunnelFile(ctx context.Context, name string
 	defer cancel()
 	if err := desktopnetwork.LockContext(bounded, &n.mu); err != nil {
 		return err
+	}
+	if !n.capture.PhysicalBroker && n.appTCP == nil {
+		n.mu.Unlock()
+		return nil
 	}
 	source, capture := n.physicalSource, n.brokerCapture()
 	current := n.activated && n.ready && !n.retired && n.ctx != nil && n.ctx.Err() == nil

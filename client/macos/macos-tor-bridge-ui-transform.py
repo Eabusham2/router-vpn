@@ -92,11 +92,12 @@ func torBridgeImportBody(_ body: [String: Any], opened: [String: Any], update: B
         let words = $0.split(whereSeparator: { $0.isWhitespace }).map { $0.lowercased() }
         return (words.first == "bridge" ? words.dropFirst().first : words.first) == "obfs4"
     }
-    let direct = rows[0]["strict_kill_switch"] as? Bool == true && fixed && !throughEntry
+    let direct = !throughEntry && ((rows[0]["strict_kill_switch"] as? Bool == true && fixed) ||
+        (rows[0]["supported"] as? Bool == true && rows[0]["strict_dynamic_direct_kill_switch"] as? Bool == true))
     router = router && rows[0]["strict_router_entry_kill_switch"] as? Bool == true
     ordinary = ordinary && rows[0]["strict_external_entry_kill_switch"] as? Bool == true
     guard body["kill_switch_policy"] as? String == "off" || direct || router || ordinary else {
-        throw fail("Strict protection requires a saved eligible entry. Ordinary entries use Local execution; Snowflake also needs bounded native UDP. Server requires a paired Router. For a new Direct dynamic node, choose Kill switch Off, then configure its entry in Settings.")
+        throw fail("Strict Direct protection requires the verified native runtime. An eligible saved entry can also provide strict protection; Snowflake needs UDP support. Server requires a paired Router.")
     }
     return result
 }
@@ -208,13 +209,14 @@ private final class RouterVPNTorBridgeBuilder: NSWindowController {
         guard let row = capabilities[id] else { capabilityText.stringValue = "Support details unavailable for \(id)."; return }
         let supported = row["supported"] as? Bool ?? false
         let strict = row["strict_kill_switch"] as? Bool ?? false
+        let dynamicStrict = row["strict_dynamic_direct_kill_switch"] as? Bool ?? false
         let routerStrict = row["strict_router_entry_kill_switch"] as? Bool ?? false
         let ordinaryStrict = row["strict_external_entry_kill_switch"] as? Bool ?? false
         let description = row["description"] as? String ?? ""
         let reason = row["reason"] as? String ?? ""
-        let protection = strict ? "Direct with 1–8 literal obfs4 bridges" : (ordinaryStrict ? "with an eligible Local entry; Server requires a paired Router" : (routerStrict ? "with a saved Router entry using Local or Server execution" : "unavailable for this transport"))
+        let protection = dynamicStrict ? "Direct, including dynamic transports" : (strict ? "Direct with 1–8 literal obfs4 bridges" : (ordinaryStrict ? "with an eligible Local entry; Server requires a paired Router" : (routerStrict ? "with a saved Router entry using Local or Server execution" : "unavailable for this transport")))
         capabilityText.stringValue = "\(supported ? "Available" : "Unavailable") • Strict protection \(protection)\n\(description)\(reason.isEmpty ? "" : "\nReason: \(reason)")"
-        if !strict && killSwitchPopup.indexOfSelectedItem != 0 { status.stringValue = "Strict protection requires a saved eligible entry. Ordinary entries use Local; Server requires a paired Router. The complete captured path is checked when you save." }
+        if !strict && !dynamicStrict && killSwitchPopup.indexOfSelectedItem != 0 { status.stringValue = "Strict protection requires a saved eligible entry. Ordinary entries use Local; Server requires a paired Router. The complete captured path is checked when you save." }
         else { status.stringValue = "" }
     }
 

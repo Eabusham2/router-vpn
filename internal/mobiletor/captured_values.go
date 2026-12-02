@@ -5,7 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/netip"
+	"strconv"
 	"time"
+
+	"router-vpn/internal/mobilemultihop"
 )
 
 // SelectedDNS is the immutable resolver selected by the common Tor policy.
@@ -81,4 +85,42 @@ func selectedDNSMetadata(profile, selected map[string]any) (SelectedDNS, error) 
 		dns.ServerName = profileString(tls, "server_name")
 	}
 	return dns, nil
+}
+
+// Only application DNS uses the group. The first explicitly chosen member
+// remains the bootstrap transport, independently attached to the underlay.
+func torParallelDNS(profile map[string]any) ([]mobilemultihop.DNSUpstream, error) {
+	members, enabled, err := mobilemultihop.ParallelDNSUpstreams(profile)
+	if err != nil || !enabled {
+		return nil, err
+	}
+	first := members[0]
+	port, err := profileInteger(profile, "dns_port", 0)
+	if err != nil || profile["dns_mode"] != "custom" || profile["dns_host"] != first.Host ||
+		profile["dns_protocol"] != first.Protocol || port != first.Port || profileString(profile, "dns_server_name") != first.ServerName ||
+		profileString(profile, "dns_path") != first.Path || profile["dns_bootstrap"] != nil {
+		return nil, errors.New("Tor parallel DNS requires the exact first Custom resolver for bootstrap")
+	}
+	for _, member := range members {
+		ip, _ := netip.ParseAddr(member.Host)
+		if profile["ipv6_mode"] == "off" && ip.Is6() {
+			return nil, errors.New("Tor IPv6 resolver requires IPv6 enabled")
+		}
+		fields := map[string]any{"dns_mode": "custom", "dns_protocol": member.Protocol, "dns_host": member.Host,
+			"dns_port": json.Number(strconv.Itoa(member.Port)), "dns_server_name": member.ServerName, "dns_path": member.Path}
+		if _, _, err := torSelectedDNS(fields, nil, false); err != nil {
+			return nil, err
+		}
+	}
+	return members, nil
+}
+
+type torServerDNS struct {
+	SelectedDNS
+	Upstreams []mobilemultihop.DNSUpstream `json:"upstreams,omitempty"`
+}
+
+func captureTorServerDNS(profile map[string]any, primary SelectedDNS) (torServerDNS, error) {
+	members, err := torParallelDNS(profile)
+	return torServerDNS{primary, members}, err
 }

@@ -20,8 +20,22 @@ const DesktopPhysicalOutboundTag = "routervpn-tor-physical-egress"
 // accepting a tuple. Hostnames are resolved through captured DNS, and cannot
 // add private exceptions merely by returning a private address.
 func (p *DesktopBridgePolicy) PhysicalDestinations() ([]mobilemultihop.PhysicalEgress, error) {
-	if !p.PhysicalBroker() || p.metadata.TargetOS != "linux" || p.metadata.KillSwitchPolicy == "off" || p.predecessor != nil || p.server != nil {
-		return nil, errors.New("physical destinations require the captured Linux Direct socket owner")
+	if p != nil && p.metadata.AppTCP && !p.PhysicalBroker() && p.metadata.KillSwitchPolicy == "off" {
+		return nil, nil // The app-only guardian has no underlay destination authority.
+	}
+	if p != nil && p.metadata.AppTCP && p.PhysicalBroker() && p.predecessor != nil {
+		var plan Plan
+		if p.mode == "tor-bridge" {
+			var err error
+			plan, err = p.Plan()
+			if err != nil {
+				return nil, err
+			}
+		}
+		return p.predecessor.PhysicalEgress(plan)
+	}
+	if !p.PhysicalBroker() || (p.metadata.TargetOS != "linux" && p.metadata.TargetOS != "darwin" && p.metadata.TargetOS != "windows") || p.metadata.KillSwitchPolicy == "off" || p.predecessor != nil || p.server != nil {
+		return nil, errors.New("physical destinations require the captured native Direct socket owner")
 	}
 	var result []mobilemultihop.PhysicalEgress
 	seen := map[mobilemultihop.PhysicalEgress]bool{}

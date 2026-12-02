@@ -247,7 +247,7 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 	// This pre-derivation descriptor is not a self-referential graph hash. It
 	// binds the exact original source plus target/session before insertion into
 	// the new native objects. ConfigSHA256 separately binds their actual bytes.
-	apps, appErr := desktopAppProfile(original.capture.Profile, original.capture.Entry)
+	apps, appErr := DesktopAppProfile(original.capture.Profile, original.capture.Entry)
 	if appErr != nil {
 		return nil, appErr
 	}

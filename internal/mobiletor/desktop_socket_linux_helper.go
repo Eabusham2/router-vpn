@@ -724,6 +724,9 @@ func (g *desktopLinuxGuardian) bind(ctx context.Context, c DesktopSocketCreation
 func (g *desktopLinuxGuardian) grant(ctx context.Context, grant DesktopSocketGrant) (DesktopSocketReceipt, error) {
 	owned := g.sockets[grant.SocketID]
 	association, associated := g.socks[grant.SocketID]
+	if grant.Application && (g.options.AppGrantKey == "" || associated || !DesktopAppDestination(grant.Remote)) {
+		return DesktopSocketReceipt{}, errors.New("Linux application permit requires its captured public socket")
+	}
 	if owned == nil || !owned.bound || grant.Capture != g.capture || grant.Binding != owned.creation.Binding || grant.Network != owned.creation.Network || grant.Sequence == 0 || !associated && !g.options.permits(grant.Network, grant.Remote) {
 		return DesktopSocketReceipt{}, errors.New("Linux grant has no exact source owner")
 	}

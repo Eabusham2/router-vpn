@@ -56,7 +56,7 @@ func (p *DesktopDarwinSocketPolicy) renewLocked(ctx context.Context, requests []
 func desktopDarwinRenewalFrame(request desktopDarwinRequest) bool {
 	return request.Operation == "renew" && len(request.Renewals) > 0 && len(request.Renewals) <= desktopSocketRenewalLimit &&
 		request.Creation == (DesktopSocketCreation{}) && request.Grant == (DesktopSocketGrant{}) && request.SOCKS == nil &&
-		request.Tunnel == "" && request.Index == 0 && len(request.Options.Interfaces) == 0 &&
+		request.Tunnel == "" && request.Index == 0 && !request.Options.HostProtectionOff && !request.Options.ApplicationRouting && len(request.Options.Interfaces) == 0 &&
 		len(request.Options.PrivateDestinations) == 0 && len(request.Options.LANPrefixes) == 0
 }
 

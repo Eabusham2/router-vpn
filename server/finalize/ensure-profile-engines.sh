@@ -119,7 +119,10 @@ advanced_credentials_ready(){
     "$GENERATED/reality-xhttp/xray.json"; do
     private_ok "$f" || return 1
   done
-  verified_json_tags "$CONFIG/xray/server.json"
+  verified_json_tags "$CONFIG/xray/server.json" || return 1
+  for f in max-tls-wg max-tls-awg max-quic-wg max-quic-awg; do
+    private_text "$GENERATED/$f/chain.env" | grep -q '^CHAIN_LAYERS=.*>shadowsocks2022>v2ray-tls>' || return 1
+  done
 }
 
 advanced_runtime_ready(){
@@ -147,6 +150,8 @@ tls_ready(){
     "$GENERATED/naive-h3/sing-box.json"; do
     private_ok "$f" || return 1
   done
+  private_text "$CONFIG/tls/settings.env" | grep -Fxq "MAX_SS_TARGET_PORT='$SS_PORT'" || return 1
+  private_text "$CONFIG/tls/settings.env" | grep -Eq "^MAX_V2RAY_PORT='[0-9]+'$" || return 1
 }
 
 # Marker files are derived readiness attestations only. The real private state is
@@ -177,6 +182,22 @@ write_marker "$CORE_MARKER" 'core-transports-xray-v2'
 # generation untouched; do not delete that known-good state after a failed try.
 if ! python3 /src/server/scripts/generate-stack-profiles.py "$BASE"; then
   echo 'Warning: dual-transport profile refresh failed; preserving the prior transactional generation.' >&2
+fi
+
+export SS_V2RAY_PORT NAIVE_PORT SS_PORT
+if ! tls_ready; then
+  echo 'Generating/migrating automatic TLS alternate credentials...'
+  if ! bash /src/server/scripts/generate-tls-alternates.sh "$BASE" "$ENDPOINT" "$ADGUARD4"; then
+    echo 'Warning: automatic TLS alternate refresh failed; re-proving any prior transactional generation.' >&2
+  fi
+else
+  echo 'Keeping existing automatic TLS credentials and certificate identity.'
+fi
+if tls_ready; then
+  write_marker "$TLS_MARKER" 'tls-alternates-v1'
+else
+  clear_marker "$TLS_MARKER"
+  echo 'Warning: TLS alternate runtime is incomplete; it will retry next redeploy.' >&2
 fi
 
 # Generate advanced identity only when the actual credential set is not already
@@ -216,22 +237,6 @@ if advanced_credentials_ready; then
   fi
 else
   clear_marker "$ADV_MARKER"
-fi
-
-export SS_V2RAY_PORT NAIVE_PORT
-if ! tls_ready; then
-  echo 'Generating/migrating automatic TLS alternate credentials...'
-  if ! bash /src/server/scripts/generate-tls-alternates.sh "$BASE" "$ENDPOINT" "$ADGUARD4"; then
-    echo 'Warning: automatic TLS alternate refresh failed; re-proving any prior transactional generation.' >&2
-  fi
-else
-  echo 'Keeping existing automatic TLS credentials and certificate identity.'
-fi
-if tls_ready; then
-  write_marker "$TLS_MARKER" 'tls-alternates-v1'
-else
-  clear_marker "$TLS_MARKER"
-  echo 'Warning: TLS alternate runtime is incomplete; it will retry next redeploy.' >&2
 fi
 
 if (( CORE_REBUILT )); then

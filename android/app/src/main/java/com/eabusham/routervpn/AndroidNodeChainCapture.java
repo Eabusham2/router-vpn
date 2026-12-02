@@ -543,7 +543,6 @@ final class AndroidNodeChainCapture implements AutoCloseable {
             }
         }
         if (!imported) return 1;
-        if (members.get(0).imported) return legacySourceSchema(members,modes);
         if (!generic) {
             try {
                 int legacy = legacySourceSchema(members,modes);
@@ -750,6 +749,7 @@ final class AndroidNodeChainCapture implements AutoCloseable {
 
     static void requireCompleteShape(List<AndroidNodeStore.ChainSource> members,List<String> modes,String execution) throws Exception {
         if(!List.of("local","server","auto").contains(execution)) throw new IllegalStateException("Choose the ordered execution.");
+        if(!"local".equals(execution) && (members.isEmpty() || members.get(0).imported)) throw new IllegalStateException("Server and Compare require an authenticated paired first hop.");
         int schema=sourceSchema(members,modes);
         if(schema==1 || schema==9) return;
         requireLegacyShape(members,modes,execution,schema);

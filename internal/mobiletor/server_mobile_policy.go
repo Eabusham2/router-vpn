@@ -79,8 +79,12 @@ func NewMobileServerTorPolicy(options MobileServerTorOptions) (*MobileServerTorP
 	if err != nil {
 		return nil, err
 	}
+	frozenDNS, err := captureTorServerDNS(profile, dns)
+	if err != nil {
+		return nil, err
+	}
 	mode := profile["external"].(map[string]any)["protocol"]
-	source := map[string]any{"schema": 1, "id": profile["id"], "entry_node_id": entry.NodeID(), "mode": mode, "dns": dns}
+	source := map[string]any{"schema": 1, "id": profile["id"], "entry_node_id": entry.NodeID(), "mode": mode, "dns": frozenDNS}
 	padding, paddingSelected, err := capturedTorPaddingPolicy(profile)
 	if err != nil {
 		return nil, err

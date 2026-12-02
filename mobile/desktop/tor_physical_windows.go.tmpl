@@ -15,7 +15,24 @@ import (
 )
 
 func (n *NetworkOwner) PreparePhysicalPolicy(policy *mobiletor.DesktopBridgePolicy) error {
-	return n.preparePhysicalWindows(policy, func(ctx context.Context, capture mobiletor.DesktopSocketCapture, options mobiletor.DesktopWindowsSocketOptions) (desktopWindowsPhysicalPolicy, error) {
+	return n.preparePhysicalWindows(nil, policy)
+}
+
+func (n *NetworkOwner) PreparePhysicalPolicyContext(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
+	if ctx == nil {
+		return errors.New("physical policy registration has no caller")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("physical policy registration has no original deadline")
+	}
+	return n.preparePhysicalWindows(ctx, policy)
+}
+
+func (n *NetworkOwner) preparePhysicalWindows(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
+	return n.preparePhysicalWindowsWith(ctx, policy, func(ctx context.Context, capture mobiletor.DesktopSocketCapture, options mobiletor.DesktopWindowsSocketOptions) (desktopWindowsPhysicalPolicy, error) {
 		owned, err := mobiletor.NewDesktopWindowsSocketPolicy(ctx, capture, options)
 		if owned == nil {
 			return nil, err
@@ -34,12 +51,18 @@ type desktopWindowsPhysicalPolicy interface {
 // selected policy projection, partial-source retention and native activation
 // execute the same path in tests and production. No profile may supply a SID,
 // token, LUID, helper path or firewall identifier.
-func (n *NetworkOwner) preparePhysicalWindows(policy *mobiletor.DesktopBridgePolicy,
+func (n *NetworkOwner) preparePhysicalWindowsWith(ctx context.Context, policy *mobiletor.DesktopBridgePolicy,
 	create func(context.Context, mobiletor.DesktopSocketCapture, mobiletor.DesktopWindowsSocketOptions) (desktopWindowsPhysicalPolicy, error)) error {
-	if policy == nil || !policy.PhysicalBroker() || policy.Metadata().TargetOS != "windows" ||
-		policy.Predecessor() != nil || policy.ServerPolicy() != nil ||
-		!n.Matches(policy.Metadata().SessionID, policy.SourceSHA256()) || create == nil {
+	if policy == nil || (!policy.PhysicalBroker() && !policy.Metadata().AppTCP) || policy.Metadata().TargetOS != "windows" ||
+		create == nil {
 		return errors.New("Windows physical sockets require the exact captured Direct Tor policy")
+	}
+	if ctx != nil {
+		if err := n.MatchesContext(ctx, policy.Metadata().SessionID, policy.SourceSHA256()); err != nil {
+			return err
+		}
+	} else if !n.Matches(policy.Metadata().SessionID, policy.SourceSHA256()) {
+		return errors.New("Windows physical registration lost its original policy")
 	}
 	destinations, err := policy.PhysicalDestinations()
 	if err != nil {
@@ -47,8 +70,8 @@ func (n *NetworkOwner) preparePhysicalWindows(policy *mobiletor.DesktopBridgePol
 	}
 	meta := policy.Metadata()
 	options := mobiletor.DesktopWindowsSocketOptions{
-		KillSwitchPolicy: meta.KillSwitchPolicy,
-		IPv6Enabled:      meta.IPv6Mode != "off",
+		KillSwitchPolicy: meta.KillSwitchPolicy, ApplicationRouting: meta.AppTCP,
+		IPv6Enabled: meta.IPv6Mode != "off",
 	}
 	for _, destination := range destinations {
 		address, err := netip.ParseAddr(destination.Host)
@@ -62,23 +85,25 @@ func (n *NetworkOwner) preparePhysicalWindows(policy *mobiletor.DesktopBridgePol
 			})
 		}
 	}
-	return n.preparePhysicalWindowsOwner(meta, options, create)
+	return n.preparePhysicalWindowsOwner(ctx, meta, options, create)
 }
 
-// The concrete compiler adapter above is the only production caller. Keeping
-// native initialization separate lets the executable wiring tests exercise
-// real adapter/DHCP readback and partial-owner teardown while public Windows
-// strict-profile admission remains closed pending complete composition proof.
-func (n *NetworkOwner) preparePhysicalWindowsOwner(meta mobiletor.DesktopBridgeMetadata, options mobiletor.DesktopWindowsSocketOptions,
+// Only the compiled Direct policy registers this factory. Its connection
+// lifetime owns native adapter/DHCP readback and any partial WFP source.
+func (n *NetworkOwner) preparePhysicalWindowsOwner(ctx context.Context, meta mobiletor.DesktopBridgeMetadata, options mobiletor.DesktopWindowsSocketOptions,
 	create func(context.Context, mobiletor.DesktopSocketCapture, mobiletor.DesktopWindowsSocketOptions) (desktopWindowsPhysicalPolicy, error)) error {
-	if meta.TargetOS != "windows" || !meta.PhysicalBroker || !n.Matches(meta.SessionID, meta.SourceSHA256) || create == nil ||
-		(meta.KillSwitchPolicy != "on-connect" && meta.KillSwitchPolicy != "always") ||
+	if meta.TargetOS != "windows" || (!meta.PhysicalBroker && !meta.AppTCP) || create == nil ||
+		(meta.KillSwitchPolicy != "on-connect" && meta.KillSwitchPolicy != "always" && !(meta.KillSwitchPolicy == "off" && meta.AppTCP)) ||
 		options.KillSwitchPolicy != meta.KillSwitchPolicy || options.IPv6Enabled != (meta.IPv6Mode != "off") ||
-		len(options.Interfaces) != 0 || len(options.LANPrefixes) != 0 || len(options.DHCP4Servers) != 0 {
+		len(options.Interfaces) != 0 || len(options.LANPrefixes) != 0 || len(options.DHCP4Servers) != 0 || options.ApplicationRouting != meta.AppTCP {
 		return errors.New("Windows physical initialization lost its captured policy or acquired foreign interface authority")
 	}
 	options.PrivateDestinations = append([]mobiletor.DesktopWindowsSocketDestination(nil), options.PrivateDestinations...)
-	return n.PreparePhysicalBroker(func(ctx context.Context, capture mobiletor.DesktopSocketCapture, current func() bool) (*mobiletor.DesktopSocketBroker, mobiletor.DesktopSocketSource, error) {
+	register := n.PreparePhysicalBroker
+	if ctx != nil {
+		register = func(factory PhysicalBrokerFactory) error { return n.PreparePhysicalBrokerContext(ctx, factory) }
+	}
+	return register(func(ctx context.Context, capture mobiletor.DesktopSocketCapture, current func() bool) (*mobiletor.DesktopSocketBroker, mobiletor.DesktopSocketSource, error) {
 		manager := service.FromContext[adapter.NetworkManager](ctx)
 		if manager == nil || !manager.AutoDetectInterface() || manager.InterfaceMonitor() == nil {
 			return nil, nil, errors.New("Windows physical factory requires the initialized native network monitor")

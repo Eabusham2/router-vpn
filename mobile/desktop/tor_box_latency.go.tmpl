@@ -26,9 +26,17 @@ func (r *RouterVPNDesktopTor) LatencyMeasurement() (*hopmeasure.Service, error) 
 	}
 	if r.latency == nil {
 		meta := r.policy.Metadata()
-		measurement, err := hopmeasure.New(&routerVPNDesktopTorLatency{owner: r}, []hopmeasure.Hop{{
-			ID: meta.NodeID, Role: "exit", Kind: "public-path", Tag: "custom-exit", Label: "External exit → Cloudflare edge",
-		}})
+		hops := make([]hopmeasure.Hop, 0, 2)
+		if entry := r.policy.Predecessor(); entry != nil {
+			hop := hopmeasure.Hop{ID: entry.ID(), Role: "entry", Kind: "public-path", Tag: "external-entry"}
+			if entry.IsRouter() {
+				hop.Kind = "private-node"
+				hop.ID, hop.API, hop.Token, hop.Proof = entry.Proof().MeasurementIdentity()
+			}
+			hops = append(hops, hop)
+		}
+		hops = append(hops, hopmeasure.Hop{ID: meta.NodeID, Role: "exit", Kind: "public-path", Tag: "custom-exit"})
+		measurement, err := hopmeasure.New(&routerVPNDesktopTorLatency{owner: r}, hops)
 		if err != nil {
 			return nil, err
 		}
@@ -76,11 +84,32 @@ func (e *routerVPNDesktopTorLatency) VerifyMeasurement(ctx context.Context) erro
 }
 
 func (e *routerVPNDesktopTorLatency) Dial(ctx context.Context, tag, address string) (net.Conn, error) {
-	if ctx == nil || ctx.Err() != nil || e.Identity() == "" || tag != "custom-exit" || address != hopmeasure.PublicAddress {
+	if ctx == nil || ctx.Err() != nil || e.Identity() == "" || tag != "custom-exit" && tag != "external-entry" {
 		return nil, errors.New("desktop Tor latency attempted another route or endpoint")
 	}
 	meta := e.owner.policy.Metadata()
-	owner := e.owner.engine.routes[meta.FinalTag]
+	selected := meta.FinalTag
+	if tag == "external-entry" {
+		entry := e.owner.policy.Predecessor()
+		if entry == nil || entry.ID() != meta.EntryID || entry.Tag() != meta.EntryTag {
+			return nil, errors.New("desktop Tor latency lost its captured predecessor")
+		}
+		selected = meta.EntryTag
+		if address != hopmeasure.PublicAddress {
+			if !entry.IsRouter() {
+				return nil, errors.New("ordinary Tor predecessor has no private measurement endpoint")
+			}
+			_, api, _, _ := entry.Proof().MeasurementIdentity()
+			if api != "http://"+address || e.owner.engine.routes[selected] == nil {
+				return nil, errors.New("desktop Tor latency attempted another private predecessor")
+			}
+			return e.owner.engine.routes[selected].DialContext(ctx, "tcp", M.ParseSocksaddr(address))
+		}
+	}
+	if address != hopmeasure.PublicAddress {
+		return nil, errors.New("desktop Tor latency attempted another public endpoint")
+	}
+	owner := e.owner.engine.routes[selected]
 	if owner == nil {
 		return nil, errors.New("desktop Tor latency has no retained final outbound")
 	}

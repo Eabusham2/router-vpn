@@ -45,10 +45,14 @@ func (s *NodeChainCandidateAppendSource) devicePolicies() ([]nodeChainImportedDe
 	result[0] = device
 	for i, node := range s.nodes {
 		var policy nodeChainImportedDevicePolicy
-		if member := s.imports[i]; member != nil {
+		if s.graph != nil && s.graph.imports[i] != nil {
+			policy, err = appendProfileDevicePolicy(s.graph.imports[i].selected.Profile)
+		} else if member := s.imports[i]; member != nil {
 			policy, err = member.devicePolicy()
-		} else {
+		} else if node != nil {
 			policy, err = appendProfileDevicePolicy(node.profile)
+		} else {
+			return nil, nodeChainCandidateAppendError
 		}
 		if err != nil {
 			return nil, err

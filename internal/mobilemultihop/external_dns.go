@@ -206,7 +206,7 @@ func externalDNSSelection(selection externalPolicyCapture, ipv6 string, udp bool
 		return nil, result, err
 	}
 	if profile["dns_parallel"] == true {
-		upstreams, _, err := parallelDNSProfile(profile)
+		upstreams, _, err := ParallelDNSUpstreams(profile)
 		if err != nil {
 			return nil, result, err
 		}

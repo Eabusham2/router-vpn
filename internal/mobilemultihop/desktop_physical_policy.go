@@ -2,6 +2,20 @@ package mobilemultihop
 
 import "errors"
 
+// A SOCKS relay is negotiated by the original native client. The static graph
+// grants its captured TCP control only; the per-operation native owner retains
+// the authenticated UDP association and its retirement.
+func desktopNodeSOCKSRoot(root ExternalDesktopPhysicalRoot, value map[string]any) bool {
+	return root.Family == "outbounds" && root.Type == "socks" && root.DynamicSOCKSUDP &&
+		root.SOCKSVersion == "5" && root.SOCKSControl != nil && root.SOCKSControl.Network == "tcp" &&
+		len(root.Destinations) == 1 && root.Destinations[0] == *root.SOCKSControl &&
+		value["type"] == "socks" && value["version"] == "5" && value["tag"] == root.Tag &&
+		predecessorText(value, "server") == root.SOCKSControl.Host && value["server_port"] == float64(root.SOCKSControl.Port) &&
+		predecessorText(value, "network") == "" && value["udp_over_tcp"] == nil &&
+		(predecessorText(value, "username") == "") == (predecessorText(value, "password") == "") &&
+		len(predecessorText(value, "username")) <= 255 && len(predecessorText(value, "password")) <= 255
+}
+
 // DesktopPhysicalPolicy is the sealed native lower-transport boundary shared
 // by the independently compiled Router-node, imported-entry and ordered-chain
 // policy types. Its private method prevents caller-created metadata adapters.

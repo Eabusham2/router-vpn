@@ -30,53 +30,59 @@ commit. That run checks the published packages on both isolated Macs and
 verifies the operator’s original predeployment evidence. See
 [AUTO-UPDATES.md](AUTO-UPDATES.md) for the migration and approval contract.
 
-## Open completion work — before the final release
+## Source closeout and remaining release work
 
-Keep this list in the existing status document; remove an item only when the
-shipping implementation and appropriate evidence close it. Do not dispatch a
-new regular release while required source functionality remains open.
+Keep this list in the existing status document. A completed source item does not
+claim packaged or installed-device acceptance. Do not dispatch another regular
+release while required source functionality remains open.
 
-- [ ] Finish recursive next-hop selection/measurement through the captured
-  prefix (including unsaved drafts), compatible paired/imported and layered
-  paths, and Local/authorized Server/Compare. Close missing native graph
-  combinations without admitting incompatible carriers or weakening ownership.
-- [ ] Complete live cumulative per-hop latency, total path latency and real
-  routed throughput on legacy and ordered mobile/desktop routes; preserve
-  cancellation, exact winner restoration and independent node identity.
-- [ ] Complete raw iOS WireGuardKit Auto/Retest MTU with effective readback and
-  rollback; preserve device-wide Fixed, configuration-specific retest and
-  genuine Jumbo capability.
-- [ ] Finish compatible parallel DNS coverage, desktop split tunneling with
-  kill-switch protection, and managed Apple per-app VPN where supported.
-  Personal iOS cannot promise arbitrary per-app interception. Preserve DNS,
-  IPv6, LAN-Off and fail-closed enforcement throughout.
-- [ ] Restore the explicitly requested V2Ray TLS carrier alongside Shadowsocks
-  in MAX/ALL, including matching generators, server wiring and native graphs.
-- [ ] Close remaining strict desktop Tor bridge paths, OverTLS interoperability
-  and any legacy-to-native SMART transition defects; retain the agreed stacks,
-  WG-first fallback, quantum filter and bounded padding.
-- [ ] Review shipping map-first UI on every platform: reachable controls,
-  Fastest eligibility, control order/flanking toggles, presets and complete
-  profiles, actual coordinates, colored hops, packet animation and fresh
-  measurements. Fix remaining functionality rather than count disabled controls.
-- [ ] Review native/Setup Center functionality against
-  [all binding requirements](CURRENT-REQUIREMENTS.md), including onboarding,
-  third-party Methods, seven AI provider options, admin, updates/recovery,
-  forwarding, download retention and household safety. Fix genuine source
-  defects and record environmental acceptance separately.
-- [ ] Review final source diff and run focused existing checks; keep main only,
-  two workflows, approximately 20 small behavioral test files and no redundant
-  source/docs. Commit working changes. Only after all source requirements are
-  satisfied and same-SHA CI passes, dispatch the regular release workflow.
+- [x] Close the identified recursive draft and saved-route integration gaps:
+  registered paired/imported members, independently layered candidates,
+  public-first Local routes, authorized Server/Compare, exact DNS and MTU
+  ownership, and source-bound candidate adoption. Incompatible carriers still
+  fail with their actual reason.
+- [x] Connect legacy and ordered per-hop telemetry to the retained native
+  response/transfer owners. Public HTTPS and authenticated private responses
+  keep distinct labels, expiry, cancellation and exact session identity.
+- [x] Add raw WireGuardKit Auto/Retest MTU with effective readback, backend-lease
+  invalidation and joined rollback. Strict manual WireGuard uses the existing
+  Libbox owner so later strategy changes retain system VPN protection. Fixed
+  policy remains device-wide; Jumbo requires a compatible native graph.
+- [x] Complete the identified parallel-DNS, protected desktop per-app routing
+  and managed Apple per-app integrations. Tor races selected TCP/DoT/DoH
+  application resolvers inside its circuit. Personal iOS remains device-wide;
+  administrator-managed per-app VPN uses the actual assigned configuration.
+- [x] Integrate the V2Ray TLS/WebSocket carrier with Shadowsocks in complete
+  MAX TLS/QUIC, including server generation, native graph validation and packet
+  capacity. Check original, registered, layered, entry and middle forms.
+- [x] Integrate strict desktop Tor socket owners and app routing across Linux,
+  Windows and macOS; preserve the strongest captured entry/exit protection.
+  Protected Linux SMART candidates use the retained native owner. OverTLS UDP
+  response ownership has passed the documented IPv4/IPv6 loopback check.
+- [x] Correct the identified map, route-label, Fastest, forwarding-control and
+  whole-profile integrations. Review Setup Center onboarding, Methods, seven
+  AI provider options, authenticated administration, recovery and retention
+  against their existing source. Native rendering and private live services
+  still require the environment checks below.
+- [ ] Complete Linux standard-service same-boot recovery when its creator
+  crashes during an active session or an unfinished transition. The new
+  systemd descriptor checkpoint recovers only a proved idle/detached guard.
+  Other cases retain protection and refuse to manufacture lost cleanup
+  authority; they are not completed by that refusal. See the
+  [service contract](PLATFORM-INTEGRATION.md#section-linux-standard-owner-service).
+- [ ] Obtain successful CI for the committed final source, then build and
+  publish all ten packages and matching images/Compose from that same SHA
+  after the remaining source item is closed. The earlier failed iOS package
+  run and older successful packages cannot validate this source generation.
 
-The working copy also contains unfinished integration for the items above.
-Review, complete and commit those source edits; their presence is not acceptance.
-The preceding `d553ac6c8` push CI passed, but does not validate these pending edits.
+The release ordering remains explicit: finish source work, review and commit it,
+pass same-SHA CI, then dispatch the regular release. There are two workflows and
+20 conventional Go/Python test files; this closeout extends existing behavioral
+checks and introduces no test framework or generated audit inventory.
 
 Physical VPN, signing/provisioning, off-LAN interoperability, live AI providers,
 performance targets, production deployment and ASUS regression require real
-environment evidence. Keep those acceptance gates open until observed; do not
-manufacture evidence or weaken protection.
+environment evidence. Keep those acceptance gates open until observed.
 
 ## Current source repairs
 
@@ -107,7 +113,7 @@ manufacture evidence or weaken protection.
 - Linux DNS settings retain entered values and display the reason when a save
   is rejected.
 - Removed the generated qualification framework, repeated native test compilers
-  and CPU-profile machinery. Routine CI retains 19 small Go/Python test files;
+  and CPU-profile machinery. Routine CI retains 20 small Go/Python test files;
   the release retains real native artifact and protection checks.
 - Repaired complete-route private measurements: Go's HTTP transport detached the
   dial context from the request deadline, so every native hop rejected its first
@@ -182,21 +188,26 @@ mode selection.
 Parallel DNS supports two to four explicitly configured resolvers on a supported
 paired or ordinary imported node and at the final DNS owner of an ordered route.
 Queries follow that captured tunnel and the first valid reply wins. Transport
-restrictions still apply; Tor retains its separate circuit DNS policy.
+restrictions still apply. Tor races selected TCP, DoT or DoH application
+resolvers through its circuit; bootstrap retains the first selected resolver
+on the captured entry or underlay.
 
 Android can include or exclude installed apps with its system VPN service.
 Windows, macOS and Linux provide native application pickers for public TCP and
-UDP routing on supported paired, imported and ordered paths with kill switch Off.
+UDP routing on supported paired, imported and ordered paths with Off, On-connect
+or Always protection.
 A fresh native socket-owner check is required before bypass and remains attached
 to the socket. DNS and unidentified applications stay on the VPN; LAN traffic
 follows the saved LAN policy. Personal iOS installs use device-wide routing;
-Apple per-app routing requires an administrator-managed VPN configuration.
+Apple per-app routing uses the matching administrator-managed VPN configuration;
+an inactive personal configuration does not prevent its selection or status.
 
 Live ordered-route telemetry measures every retained prefix and expires with
 its exact route. These cumulative HTTP/HTTPS responses are not isolated
-router-to-router link RTTs. Legacy mobile pairs with a private final node now
-reuse the retained native entry and exit measurement lanes, including supported
-imported entries. Native compilation and device verification remain open.
+router-to-router link RTTs. Legacy mobile pairs reuse the retained native entry
+and exit measurement lanes, including supported imported entries and public
+finals. Private authenticated and public HTTPS proofs remain distinct.
+Native compilation and device verification remain open.
 Registered graph source includes paired and imported next-hop
 candidates, independent Start Layers and captured hostname resolution for Local,
 Server and Compare. Candidate adoption retains its original private-response or
@@ -205,15 +216,19 @@ protocol and device qualification.
 
 Protected Linux imported-entry source includes negotiated SOCKS UDP and the
 original connected OpenVPN remote; their live physical-path checks remain open.
-On iOS, adaptive MTU and Retest require a supported Libbox session. Raw
-WireGuardKit sessions have no adaptive MTU implementation.
+On iOS, applicable raw WireGuardKit and Libbox sessions own Auto/Retest MTU,
+effective interface readback and checked rollback. Raw WireGuard mutations retain
+the original backend lease and network-settings owner; a backend replacement
+invalidates that lease. Jumbo uses a compatible native graph with a validated
+packet envelope.
 [Multihop support by route](MULTIHOP-EXECUTION.md)
 
 ## Product behavior retained
 
 The original 20 raw profiles and 16 logical choices remain canonical. SMART AUTO,
 Base Auto, Home AdGuard, IPv6, MTU Auto, disabled optional filters and Start Layer
-Off remain the defaults. MAX/ALL and WG/AWG stack choices are unchanged.
+Off remain the defaults. MAX/ALL retains TLS-first selection with QUIC fallback;
+the complete branches now preserve their V2Ray TLS carrier alongside Shadowsocks.
 
 Native desktop, Android and iOS clients preserve saved node/profile operations,
 map-first selection, Local/Server/Compare, selected-node/public-exit proof,

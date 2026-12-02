@@ -8,9 +8,9 @@ import (
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 )
 
-// Native prefix construction is distinct from ordinary ordered readiness. The
-// Darwin public admission gate stays closed; a derived source alone cannot
-// grant PF/utun ownership or claim that platform's accepted native lifecycle.
+// Native prefix construction is distinct from ordinary ordered readiness. A
+// derived source alone cannot grant an interface or firewall owner; the
+// captured native policy still admits and retires the exact platform source.
 func routerVPNDesktopCandidatePrefixPhysicalTarget(policy *mobilemultihop.DesktopNodeCandidatePreparationPolicy, target string) bool {
 	if policy == nil || policy.Validate() != nil || target != "linux" && target != "windows" && target != "darwin" {
 		return false
@@ -25,7 +25,14 @@ func routerVPNDesktopCandidatePrefixPhysicalTarget(policy *mobilemultihop.Deskto
 	}
 	imports := original.ImportedPrefixProofs()
 	appendProofs := original.ProofInventory()
+	registered := original.RegisteredPrefixCount() == len(meta.Prefixes)
 	for position, prefix := range meta.Prefixes {
+		if registered {
+			if position >= len(appendProofs) || prefix != appendProofs[position] || prefix.Position != position {
+				return false
+			}
+			continue
+		}
 		if prefix.Position == position && prefix.Kind == "public-path" && prefix.NodeKind == "external" && prefix.Mode == "shadowsocks" && prefix.StartLayer == "off" {
 			found := false
 			for _, captured := range imports {

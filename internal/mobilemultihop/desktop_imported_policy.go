@@ -239,7 +239,7 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 	if exactJSON([]byte(original.imported.inputs.EntryCapture), &entry, 8<<20) != nil || exactJSON([]byte(original.imported.inputs.ExitProfile), &exit, 8<<20) != nil {
 		return nil, desktopImportedPolicyError
 	}
-	apps, appErr := desktopAppProfile(entry.Profile, exit)
+	apps, appErr := DesktopAppProfile(entry.Profile, exit)
 	if appErr != nil {
 		return nil, desktopImportedPolicyError
 	}
@@ -293,7 +293,7 @@ func deriveDesktopImportedPolicy(original *Controller, inputs desktopNodePolicyI
 	graph["services"] = append(services, map[string]any{
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag, "session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	if adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
+	if AdaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
 		return nil, desktopImportedPolicyError
 	}
 	raw, err := json.Marshal(graph)

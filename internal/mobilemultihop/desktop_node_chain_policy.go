@@ -136,7 +136,10 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 		OriginalTUNSHA256: desktopExternalObjectDigest(oldTUN), DerivedTUNSHA256: desktopExternalObjectDigest(tun),
 		KillSwitchPolicy: kill, IPv6Mode: capture.IPv6Mode, HomeLANAccess: lan, RestoredMTU: inputs.restoredMTU, DeviceRevision: inputs.deviceRevision, DeviceFixedMTU: inputs.deviceFixed,
 	}
-	if base.HasExternalFinal() {
+	if base.HasRegisteredPublicFinal() {
+		exit := base.registered.imports[len(base.proofs)-1]
+		meta.ExternalFinal = &NodeChainExternalFinalMetadata{ProfileID: exit.selected.ExitID, ExpectedPublicIP: exit.selected.ExpectedPublicIP, SourceSHA256: exit.sourceSHA}
+	} else if base.HasExternalFinal() {
 		exit := base.importedSSMemberAt(len(base.proofs) - 1)
 		meta.ExternalFinal = &NodeChainExternalFinalMetadata{ProfileID: exit.id(), ExpectedPublicIP: exit.selection.ExpectedPublicIP, SourceSHA256: exit.source}
 	}
@@ -150,7 +153,7 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 				continue
 			}
 			if found != nil || value["type"] != root.Type || predecessorText(value, "detour") != "" ||
-				desktopExternalObjectDigest(value) != root.ConfigSHA256 || root.DynamicSOCKSUDP {
+				desktopExternalObjectDigest(value) != root.ConfigSHA256 || root.DynamicSOCKSUDP && (base.registered == nil || !desktopNodeSOCKSRoot(root, value)) {
 				return bad()
 			}
 			found = value
@@ -161,7 +164,7 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 		physical = append(physical, found)
 		meta.Roots = append(meta.Roots, DesktopNodeRootMetadata{Family: root.Family, Tag: root.Tag, Type: root.Type, OriginalSHA256: root.ConfigSHA256})
 	}
-	apps, appErr := desktopAppProfile(base.desktopAppProfiles()...)
+	apps, appErr := DesktopAppProfile(base.desktopAppProfiles()...)
 	if appErr != nil {
 		return bad()
 	}
@@ -175,6 +178,10 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 	}
 	for index, root := range physical {
 		root["detour"] = DesktopNodePhysicalTag
+		if capture.PhysicalRoots[index].DynamicSOCKSUDP {
+			root["type"] = DesktopImportedSOCKSType
+			root["session_id"], root["source_sha256"] = inputs.sessionID, meta.SourceSHA256
+		}
 		meta.Roots[index].DerivedSHA256 = desktopExternalObjectDigest(root)
 	}
 	if adaptDesktopPhysicalDNS(graph, capture.SelectedDNS, capture.BootstrapDNS) != nil {
@@ -189,7 +196,7 @@ func deriveDesktopNodeChainPolicy(original *NodeChain, inputs desktopNodePolicyI
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
 		"session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	if adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
+	if AdaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
 		return bad()
 	}
 	raw, err := json.Marshal(graph)

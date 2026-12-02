@@ -26,6 +26,7 @@ type DesktopWindowsSocketDestination struct {
 	Address netip.AddrPort
 }
 type DesktopWindowsSocketOptions struct {
+	ApplicationRouting  bool
 	Interfaces          []DesktopWindowsSocketInterface
 	PrivateDestinations []DesktopWindowsSocketDestination
 	LANPrefixes         []netip.Prefix
@@ -622,6 +623,9 @@ func (p *DesktopWindowsSocketPolicy) Grant(ctx context.Context, q DesktopSocketG
 }
 
 func (p *DesktopWindowsSocketPolicy) grantSocket(ctx context.Context, q DesktopSocketGrant, control *DesktopSocketGrant) (DesktopSocketReceipt, error) {
+	if q.Application && (!p.options.ApplicationRouting || control != nil || !DesktopAppDestination(q.Remote)) {
+		return DesktopSocketReceipt{}, errors.New("Windows application permit requires its captured public socket")
+	}
 	if !p.Current(q.Capture, q.Binding.Owner) || q.Sequence == 0 || !desktopSocketHex(q.SocketID, 32) || q.Network != "tcp" && q.Network != "udp" || !q.Local.IsValid() || q.Local.Port() == 0 || q.Local.Addr() != q.Binding.LocalAddress || q.Local.Addr().Is4() != q.Remote.Addr().Is4() {
 		return DesktopSocketReceipt{}, net.ErrClosed
 	}

@@ -35,7 +35,8 @@ final class AndroidNodeCandidateAppendSource {
     static boolean supportsNext(String kind,String mode,boolean proxyEntry){return supportsNext(kind,mode);}
     static boolean permitsExecution(List<AndroidNodeStore.ChainSource> members,List<String> modes,String kind,String mode,String execution) {
         if(!List.of("local","server","auto").contains(execution)||!supportsNext(kind,mode)||members.isEmpty()
-                ||members.size()>=AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH||members.size()!=modes.size())return false;
+                ||members.size()>=AndroidNodeStore.PHYSICAL_TRAVERSAL_DEPTH||members.size()!=modes.size()
+                ||!"local".equals(execution)&&members.get(0).imported)return false;
         for(int i=0;i<members.size();i++)if(!permitsPrefixMember(members.get(i),modes.get(i),i,false))return false;
         return true;
     }
@@ -77,7 +78,7 @@ final class AndroidNodeCandidateAppendSource {
         boolean genericMode = !List.of("wg","awg2-fast","awg2-strong","shadowsocks","hysteria2").contains(original.appendMode)
                 || original.modes.stream().anyMatch(mode -> !List.of("wg","awg2-fast","awg2-strong","shadowsocks","hysteria2").contains(mode));
         int sourceSchema=proxyEntry && !genericMode ? 3 : 1;
-        boolean registered = "external".equals(original.appendKind);
+        boolean registered = "external".equals(original.appendKind)||original.hasLayeredAppendCandidate();
         for(int i=0;i<original.members.size();i++) {
             AndroidNodeStore.ChainSource member=original.members.get(i);String mode=original.modes.get(i);
             requirePrefixMember(member,mode,i,proxyEntry);
@@ -146,7 +147,6 @@ final class AndroidNodeCandidateAppendSource {
         try {
             if(member==null||position<0)return false;
             if (member.imported) {
-                if (position == 0) return false;
                 requireCandidate(member,"external",mode);
                 return true;
             }
@@ -163,7 +163,7 @@ final class AndroidNodeCandidateAppendSource {
         if(!permitsPrefixMember(member,mode,position,proxyEntry))throw invalid();
         // Imported sources use their original external capture and empty paired
         // identity companion; they never acquire a Router pairing identity.
-        AndroidNodeChainCapture.memberInput(member,mode,member.profile());
+        AndroidNodeChainCapture.memberInput(member,mode,member.profile(),member.imported);
     }
 
     void requireCurrent()throws Exception {

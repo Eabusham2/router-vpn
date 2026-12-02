@@ -68,7 +68,8 @@ RefuseManualStop=yes
 [Service]
 Type=notify
 NotifyAccess=main
-Restart=no
+Restart=on-failure
+FileDescriptorStoreMax=2
 TimeoutStartSec=infinity
 ExecStart=/opt/router-vpn-client/router-vpn-client --linux-standard-owner-service
 

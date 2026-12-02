@@ -76,6 +76,15 @@ func nodeMAXExit(exit *externalPredecessor, node *NodeProfile) (map[string]any, 
 	return exit.nodes[outer], nil
 }
 
+// Ordered compilation applies MTU to the original member closure. The
+// two-node owner has already relabeled that closure behind its private entry.
+func maxExitMTUOwners(exit *externalPredecessor) (multihoprelay.MAXTags, string) {
+	if exit.nodes[MAXOuterTag] != nil {
+		return generatedMAXTags(), ""
+	}
+	return maxTags("proxy", false), "entry-wg"
+}
+
 // MAX carries logical WG/AWG datagrams through an authenticated stream or a
 // fragmenting QUIC transport. Its inner interface is not a second raw packet
 // envelope placed directly on the entry interface. Keep its configured bound
@@ -87,10 +96,10 @@ func nodeMAXMTU(entry, exit *externalPredecessor, selection externalPolicyCaptur
 		return bad
 	}
 	layer := predecessorText(selection.Profile, "start_layer")
-	names := maxTags("proxy", false)
+	names, via := maxExitMTUOwners(exit)
 	outputs, ok := exit.graph["outbounds"].([]any)
 	if !ok || multihoprelay.ValidateMAXChain(exit.final, outputs, mode,
-		predecessorText(selection.Profile, "node_proof_id"), layer, names, "entry-wg") != nil {
+		predecessorText(selection.Profile, "node_proof_id"), layer, names, via) != nil {
 		return bad
 	}
 	tunMTU, err := mtuNumber(exit.tun["mtu"])
@@ -137,7 +146,8 @@ func nodeMAXExitPacketMTU(exit *externalPredecessor, mode, layer string, entryMT
 		return 0, err
 	}
 	if strings.HasPrefix(mode, "max-quic-") && entryMTU != 0 {
-		minimum, err := nodeMAXQUICMinimum(exit, maxTags("proxy", false), layer)
+		names, _ := maxExitMTUOwners(exit)
+		minimum, err := nodeMAXQUICMinimum(exit, names, layer)
 		if err != nil || entryMTU < minimum {
 			return 0, errors.New("entry interface cannot carry the captured MAX QUIC datagram and Start Layer")
 		}

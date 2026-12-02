@@ -120,6 +120,16 @@ if ! python3 /src/server/scripts/generate-stack-profiles.py "$BASE"; then
   echo 'Warning: dual-transport profiles were not generated.' >&2
   rm -rf "$BASE/client-bundle/generated/split" "$BASE/client-bundle/generated/max"
 fi
+export SS_V2RAY_PORT NAIVE_PORT SS_PORT
+if ! bash /src/server/scripts/generate-tls-alternates.sh "$BASE" "$CONFIG_ENDPOINT" "$ADGUARD4"; then
+  echo 'Warning: automatic TLS alternate profiles were not generated.' >&2
+  rm -rf \
+    "$BASE/config/tls" \
+    "$BASE/client-bundle/generated/ss-v2ray" \
+    "$BASE/client-bundle/generated/naive-h2" \
+    "$BASE/client-bundle/generated/naive-h3"
+fi
+
 if ! bash /src/server/scripts/generate-advanced-profiles.sh \
   "$BASE" "$CONFIG_ENDPOINT" "$ADGUARD4" "$WG_PORT" "$AWG_PORT" \
   "$SS_PORT" "$HY2_PORT" "$XHTTP_PORT" "$REALITY_TARGET"; then
@@ -144,16 +154,6 @@ else
     echo 'Warning: XHTTP outer profile is valid but its full-tunnel wrapper failed validation; disabling XHTTP mode only.' >&2
     rm -rf "$BASE/client-bundle/generated/reality-xhttp"
   fi
-fi
-
-export SS_V2RAY_PORT NAIVE_PORT
-if ! bash /src/server/scripts/generate-tls-alternates.sh "$BASE" "$CONFIG_ENDPOINT" "$ADGUARD4"; then
-  echo 'Warning: automatic TLS alternate profiles were not generated.' >&2
-  rm -rf \
-    "$BASE/config/tls" \
-    "$BASE/client-bundle/generated/ss-v2ray" \
-    "$BASE/client-bundle/generated/naive-h2" \
-    "$BASE/client-bundle/generated/naive-h3"
 fi
 
 # Auxiliary compatibility methods are kept outside the 20-mode AUTO catalog.

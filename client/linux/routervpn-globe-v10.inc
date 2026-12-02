@@ -52,6 +52,18 @@ static void linux_globe_load_route(LinuxGlobeV10 *g, JsonObject *status, JsonObj
         LinuxTelemetryV9 *t = g_object_get_data(G_OBJECT(g->app->window), "linux-telemetry-v9");
         if (t && linux_ec_bool(t->controller_status, "connected") &&
             !routervpn_phase_busy(linux_ec_string(t->controller_status, "phase"))) {
+            JsonArray *hops = linux_live_owned_hops(t);
+            if (hops && json_array_get_length(hops) > 1) {
+                for (guint i = 0; i < json_array_get_length(hops); i++) {
+                    JsonObject *row = json_array_get_object_element(hops, i);
+                    const char *id = linux_ec_string(row, "node_id");
+                    g_ptr_array_add(g->route_ids, g_strdup(id));
+                    if (!strcmp(linux_ec_string(row, "kind"), "public-path")) g_hash_table_add(g->external_ids, g_strdup(id));
+                }
+                g->route_owner = json_object_ref(t->live_receipt);
+                g->connected = TRUE; g->path_ms = t->live_ms; g->path_expires = t->live_deadline;
+                return;
+            }
             const char *id = linux_ec_string(t->controller_status, "router_id");
             if (*id) {
                 g_ptr_array_add(g->route_ids, g_strdup(id));
@@ -142,6 +154,7 @@ static gboolean linux_globe_frame_current_v10(LinuxGlobeV10 *g) {
     JsonNode *connected = t ? linux_ec_member(t->controller_status, "connected") : NULL;
     gboolean controller_off = connected && JSON_NODE_HOLDS_VALUE(connected) &&
         json_node_get_value_type(connected) == G_TYPE_BOOLEAN && !json_node_get_boolean(connected);
+    if (t && g->route_owner == t->live_receipt && linux_live_owned_hops(t) && !controller_off) return TRUE;
     if (t && g->route_owner && !controller_off && !atomic_load(&controller_exit_pending) &&
         !linux_async_stopping_v16(g->app) && !linux_async_connecting_v16(g->app) &&
         (g->route_ids->len == 1 ? (linux_ec_bool(t->controller_status, "connected") &&
@@ -270,8 +283,8 @@ static void linux_globe_paint_v10(App *app, cairo_t *cr, double width, double he
         if (live && position >= 0 && g->path_ms > 0 && g_get_monotonic_time() < g->path_expires)
             prefix_ms = g->hop_ms[position];
         g_autofree char *label = prefix_ms>0 ? g_strdup_printf("%s  %.1f ms via path",title,prefix_ms) :
+                                 https_ms>0 ? g_strdup_printf("%s  %.1f ms %s",title,https_ms,linux_live_map_metric(app,node->id)) :
                                  live && position>=0 && count>1 ? g_strdup(title) :
-                                 https_ms>0 ? g_strdup_printf("%s  %.1f ms HTTPS",title,https_ms) :
                                  node->latency>0 ? g_strdup_printf("%s  %.1f ms saved",title,node->latency) : g_strdup(title);
         cairo_set_source_rgb(cr,.92,.96,1); cairo_set_font_size(cr,10.5);
         cairo_move_to(cr,x+size+5,y-5); cairo_show_text(cr,label); plotted++;

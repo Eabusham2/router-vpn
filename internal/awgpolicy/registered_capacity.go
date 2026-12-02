@@ -3,6 +3,8 @@ package awgpolicy
 import (
 	"errors"
 	"net/netip"
+
+	"router-vpn/internal/nativesip003"
 )
 
 // CapturedPacketCapacity walks the original UDP lane. Packet predecessors impose their interface MTU, while a reliable stream carries a framed datagram and HY2 has a protocol message limit.
@@ -51,6 +53,18 @@ func CapturedPacketCapacity(packet map[string]any, all map[string]map[string]any
 			current = map[string]any{"detour": tag}
 			continue
 		}
+		outerTag, _ := v["detour"].(string)
+		outer := all[outerTag]
+		maxStream := (outer["type"] == "routervpn-xray" || outer["type"] == "hysteria2") &&
+			nativesip003.ValidateMAXDatagramStream(v) == nil
+		if v["type"] == "routervpn-xray" || maxStream {
+			// A framed reliable stream owns segmentation. Its carried
+			// datagram still has a finite protocol length.
+			if e.ControlMax > 65535 || requested+e.DataOverhead > 65535 {
+				return 0, bad
+			}
+			return requested, nil
+		}
 		switch v["type"] {
 		case "hysteria2":
 			return (HysteriaPacketEnvelope{dataOverhead: e.DataOverhead, controlMax: e.ControlMax, bound: true}).Capacity(requested, fixed)
@@ -62,12 +76,6 @@ func CapturedPacketCapacity(packet map[string]any, all map[string]map[string]any
 			e.DataOverhead += ipHeader
 			e.ControlMax += ipHeader
 			return e.Capacity(int(cap), requested, fixed)
-		case "routervpn-xray":
-			// Its pinned VLESS adapter carries UDP packets in a reliable stream. Physical path MTU governs that stream's segments.
-			if e.ControlMax > 65535 || requested+e.DataOverhead > 65535 {
-				return 0, bad
-			}
-			return requested, nil
 		case "socks":
 			if v["version"] != "5" || !packetCarrierUOTDisabled(v["udp_over_tcp"]) {
 				return 0, bad

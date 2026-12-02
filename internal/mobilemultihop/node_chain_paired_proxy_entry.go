@@ -265,6 +265,19 @@ func nodeChainPhysicalProxyRoot(members []nodeChainGraphMember, closures []*exte
 		}
 		return nodeChainCapturedSSClosure(closures[0])
 	}
+	if scope, ok := completeScope.(*registeredGraphScope); ok {
+		if scope == nil || scope.validate(members, closures, scope.physical) != nil || len(scope.roots[0]) != 1 ||
+			!scope.admitsProxy(0, closures[0], members[0].mode) || closures[0].final["type"] != members[0].mode {
+			return false
+		}
+		root := scope.roots[0][0]
+		outer := closures[0].final
+		if detour := predecessorText(outer, "detour"); detour != "" {
+			outer = closures[0].nodes[detour]
+		}
+		return outer != nil && outer["tag"] == root.Tag && outer["type"] == root.Type && outer["detour"] == nil &&
+			len(root.Destinations) > 0 && nodeChainSamePhysical(root.Destinations, scope.physical)
+	}
 	scope, ok := completeScope.(*nodeChainPairedProxyEntryGraphScope)
 	if !ok || scope == nil || scope.owner == nil || len(scope.owner.nodes) == 0 || scope.owner.nodes[0] == nil {
 		return false

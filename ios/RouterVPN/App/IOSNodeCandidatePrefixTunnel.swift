@@ -52,8 +52,7 @@ import Foundation
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
         }
         try require()
-        guard managers.count <= 1 else { throw CancellationError() }
-        let manager = managers.first ?? NETunnelProviderManager()
+        let manager = try IOSManagedAppRouting.personalManager(managers) ?? NETunnelProviderManager()
         guard manager.connection.status == .disconnected || manager.connection.status == .invalid,
               !manager.isOnDemandEnabled else { throw CancellationError() }
         let proto = NETunnelProviderProtocol()

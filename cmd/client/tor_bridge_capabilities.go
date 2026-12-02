@@ -45,12 +45,12 @@ func torBridgeTransportCapabilities() []torBridgeTransportCapability {
 	for i := range rows {
 		rows[i].Supported = true
 		rows[i].Helper = "Router VPN native transport owner"
-		if runtime.GOOS == "linux" {
+		if runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			rows[i].StrictDynamicDirectKillSwitch = true
 			text := rows[i].Description
-			text = strings.ReplaceAll(text, "Direct dynamic egress requires Kill Switch Off.", "Direct strict protection is available through the Linux native runtime, including selected bootstrap DNS.")
+			text = strings.ReplaceAll(text, "Direct dynamic egress requires Kill Switch Off.", "Direct strict protection is available through the native socket owner, including selected bootstrap DNS.")
 			text = strings.ReplaceAll(text, "Local supports Direct with Kill Switch Off or a proved Router/ordinary entry with strict protection.", "Local supports strict protection for Direct or a proved Router/ordinary entry.")
-			text = strings.ReplaceAll(text, "Direct strict protection requires every selected bridge to be literal obfs4, with one to eight lines. Dynamic families require an eligible captured entry;", "Direct strict protection supports all accepted bridge families through the Linux native runtime;")
+			text = strings.ReplaceAll(text, "Direct strict protection requires every selected bridge to be literal obfs4, with one to eight lines. Dynamic families require an eligible captured entry;", "Direct strict protection supports all accepted bridge families through the native socket owner;")
 			rows[i].Description = text
 		}
 	}
@@ -126,7 +126,7 @@ func (a *app) torBridgeCapabilities(w http.ResponseWriter, r *http.Request) {
 		"supported":                           available,
 		"reason":                              reason,
 		"direct_full_device":                  cap.Supported,
-		"direct_dynamic_strict_kill_switch":   cap.Supported && runtime.GOOS == "linux",
+		"direct_dynamic_strict_kill_switch":   cap.Supported,
 		"upstream_hop":                        available,
 		"router_vpn_entry_hop":                available,
 		"router_entry_strict_kill_switch":     available,

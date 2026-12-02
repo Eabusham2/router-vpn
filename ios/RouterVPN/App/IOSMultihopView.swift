@@ -349,14 +349,16 @@ struct IOSMultihopView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if model.selectedNodeProfile?.multihopEnabled == true {
+                let path = model.connected ? model.iosVisibleMapPath ?? [] : []
+                if path.count > 1 || model.selectedNodeProfile?.multihopEnabled == true {
                     Section("Complete route") {
                         LabeledContent("Live total response", value: totalResponse)
                             .monospacedDigit()
-                        if IOSExternalLiveTelemetry.supported(model), let path = model.iosVisibleMapPath, path.count > 1 {
+                        if path.count > 1, IOSExternalLiveTelemetry.supported(model) {
+                            let responses = externalLive.currentHopMilliseconds(model: model)
                             ForEach(path, id: \.id) { point in
-                                LabeledContent(point.name, value: IOSExternalLiveTelemetry.shared.currentHopMilliseconds(model: model)[point.id].map {
-                                    String(format: "%.1f ms", $0)
+                                LabeledContent(point.name, value: responses[point.id].map {
+                                    String(format: "%.1f ms %@", $0, point.kind == "external" ? "HTTPS" : "HTTP")
                                 } ?? "Awaiting response")
                                 .monospacedDigit()
                             }

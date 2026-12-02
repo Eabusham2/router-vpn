@@ -230,7 +230,6 @@ type DesktopSocketBroker struct {
 }
 
 type desktopSocket struct {
-	application        bool
 	applicationCurrent func() bool
 	retirement         desktopRetirementState
 	admission          desktopSocketAdmissionObservation
@@ -403,7 +402,7 @@ func desktopSocketDestination(network, address string) (string, netip.AddrPort, 
 	return base, remote, nil
 }
 
-func (b *DesktopSocketBroker) begin(ctx context.Context, network string, remote netip.AddrPort) (*desktopSocket, context.Context, func(), error) {
+func (b *DesktopSocketBroker) begin(ctx context.Context, network string, remote netip.AddrPort, appCurrent func() bool) (*desktopSocket, context.Context, func(), error) {
 	if ctx == nil || ctx.Err() != nil || !b.Current() {
 		return nil, nil, nil, net.ErrClosed
 	}
@@ -418,7 +417,7 @@ func (b *DesktopSocketBroker) begin(ctx context.Context, network string, remote 
 		return nil, nil, nil, err
 	}
 	socketCtx, socketCancel := context.WithCancel(b.ctx)
-	s := &desktopSocket{ctx: socketCtx, cancel: socketCancel, broker: b, id: hex.EncodeToString(nonce[:]), network: network, remote: remote, peers: make(map[netip.AddrPort]*desktopSocketPeer), operation: make(chan struct{}), done: make(chan struct{})}
+	s := &desktopSocket{applicationCurrent: appCurrent, ctx: socketCtx, cancel: socketCancel, broker: b, id: hex.EncodeToString(nonce[:]), network: network, remote: remote, peers: make(map[netip.AddrPort]*desktopSocketPeer), operation: make(chan struct{}), done: make(chan struct{})}
 	b.sockets[s] = struct{}{}
 	b.workers.Add(1)
 	b.mu.Unlock()
@@ -451,9 +450,19 @@ func (b *DesktopSocketBroker) DialContext(ctx context.Context, network, address 
 // DesktopAppDestination excludes private and shared carrier networks,
 // scoped addresses, and resolver ports from application bypass.
 func DesktopAppDestination(remote netip.AddrPort) bool {
-	ip := remote.Addr()
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.Is4In6() && ip.Zone() == "" &&
-		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && remote.Port() != 0 && remote.Port() != 53 && remote.Port() != 853
+	return desktopPublicSocketAddress(remote.Addr()) && remote.Port() != 0 && remote.Port() != 53 && remote.Port() != 853
+}
+
+func desktopPublicSocketAddress(a netip.Addr) bool {
+	if a.Is4In6() || a.Zone() != "" || !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() {
+		return false
+	}
+	for _, special := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32", "2001:2::/48"} {
+		if netip.MustParsePrefix(special).Contains(a) {
+			return false
+		}
+	}
+	return true
 }
 
 // An application bypass is restricted to the original public destination.
@@ -484,11 +493,10 @@ func (b *DesktopSocketBroker) dialContext(ctx context.Context, network, address 
 		}
 		return &desktopConnectedPacket{packet: packet, remote: net.UDPAddrFromAddrPort(remote)}, nil
 	}
-	s, operation, release, err := b.begin(ctx, base, remote)
+	s, operation, release, err := b.begin(ctx, base, remote, current)
 	if err != nil {
 		return nil, err
 	}
-	s.application, s.applicationCurrent = application, current
 	defer release()
 	defer b.workers.Done()
 	defer close(s.operation)
@@ -565,7 +573,7 @@ func (b *DesktopSocketBroker) openPacket(ctx context.Context, network string, re
 }
 
 func (b *DesktopSocketBroker) openPacketOwned(ctx context.Context, network string, remote netip.AddrPort, connected bool, parent *desktopSocket, current func() bool) (*desktopSocketPacket, error) {
-	s, operation, release, err := b.begin(ctx, "udp", remote)
+	s, operation, release, err := b.begin(ctx, "udp", remote, current)
 	if err != nil {
 		return nil, err
 	}
@@ -578,7 +586,6 @@ func (b *DesktopSocketBroker) openPacketOwned(ctx context.Context, network strin
 			s.stop()
 		}
 	}()
-	s.application, s.applicationCurrent = current != nil, current
 	if parent != nil {
 		if err := s.attachSOCKSParent(parent, remote); err != nil {
 			return nil, err
@@ -644,7 +651,7 @@ func (b *DesktopSocketBroker) openPacketOwned(ctx context.Context, network strin
 }
 
 func (s *desktopSocket) live() bool {
-	if !s.broker.Current() || s.parent != nil && !s.parent.allowed(s.parent.remote) {
+	if !s.broker.Current() || s.parent != nil && !s.parent.allowed(s.parent.remote) || s.applicationCurrent != nil && !s.applicationCurrent() {
 		return false
 	}
 	s.mu.Lock()
@@ -669,7 +676,7 @@ func (s *desktopSocket) permit(ctx context.Context, remote netip.AddrPort) (*des
 			s.mu.Unlock()
 			return nil, errors.New("desktop physical UDP peer bound or family rejected")
 		}
-		peer = &desktopSocketPeer{request: DesktopSocketGrant{Application: s.application, Capture: s.broker.capture, Binding: s.binding, SocketID: s.id, Network: s.network, Local: s.local, Remote: remote}}
+		peer = &desktopSocketPeer{request: DesktopSocketGrant{Application: s.applicationCurrent != nil, Capture: s.broker.capture, Binding: s.binding, SocketID: s.id, Network: s.network, Local: s.local, Remote: remote}}
 		s.peers[remote] = peer
 	}
 	s.mu.Unlock()

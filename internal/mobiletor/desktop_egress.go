@@ -64,30 +64,16 @@ func DesktopDirectPhysicalEgress(plan Plan) ([]mobilemultihop.PhysicalEgress, er
 // the shipping wrapper. An Off policy and existing Router pure-compiler callers
 // may omit it; every shipping fixed-bridge/predecessor wrapper requires it.
 // Reconstruction checks the complete graph instead of trusting host metadata.
-func validateDesktopPhysicalEgress(profile map[string]any, predecessor *DesktopPredecessor) error {
+func validateDesktopPhysicalEgress(profile map[string]any, predecessor *DesktopPredecessor, plan Plan, kill string, app bool) error {
 	var expected []mobilemultihop.PhysicalEgress
+	var err error
 	required := false
-	if predecessor == nil || predecessor.IsExternal() {
-		raw, err := json.Marshal(profile)
-		if err != nil {
-			return err
-		}
-		_, plan, _, err := desktopBridgeProfile(string(raw))
-		if err != nil {
-			return err
-		}
-		kill, err := desktopBridgeKillPolicy(profile, plan)
-		if err != nil {
-			return err
-		}
-		if predecessor == nil {
-			expected, err = DesktopDirectPhysicalEgress(plan)
-			// Existing single-bridge pure compiler callers may omit runtime
-			// metadata. New strict multi-bridge graphs must retain it; shipping
-			// launch validators require it for every fixed bridge selection.
-			required = kill != "off" && err == nil && len(plan.Bridges) > 1
-		} else {
-			required = kill != "off"
+	if predecessor == nil {
+		expected, err = DesktopDirectPhysicalEgress(plan)
+		required = kill != "off" && err == nil && len(plan.Bridges) > 1
+	} else {
+		required = kill != "off" && (predecessor.IsExternal() || app)
+		if predecessor.IsExternal() {
 			expected, err = predecessor.PhysicalEgress(plan)
 			if err != nil {
 				return err
@@ -116,7 +102,7 @@ func validateDesktopPhysicalEgress(profile map[string]any, predecessor *DesktopP
 		return bad
 	}
 	if predecessor != nil && predecessor.IsRouter() {
-		expected, err = mobilemultihop.NodePhysicalEgress(predecessor.mode, predecessor.profile, predecessor.config)
+		expected, err = predecessor.PhysicalEgress(plan)
 	}
 	if err != nil || !reflect.DeepEqual(actual, expected) {
 		return bad
@@ -135,12 +121,18 @@ func (p *DesktopPredecessor) PhysicalEgress(plan Plan) ([]mobilemultihop.Physica
 	if !p.IsExternal() {
 		return nil, errors.New("Tor physical projection has no typed predecessor owner")
 	}
+	return p.external.policy.DirectPhysicalEgress(p.physicalNetworks(plan))
+}
+
+func (p *DesktopPredecessor) physicalNetworks(plan Plan) []string {
+	if p.IsRouter() {
+		return []string{"tcp", "udp"}
+	}
 	networks := []string{"tcp"}
 	for _, bridge := range plan.Bridges {
 		if bridge.Transport == "snowflake" {
-			networks = append(networks, "udp")
-			break
+			return append(networks, "udp")
 		}
 	}
-	return p.external.policy.DirectPhysicalEgress(networks)
+	return networks
 }

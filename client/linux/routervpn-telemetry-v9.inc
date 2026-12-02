@@ -11,6 +11,7 @@ typedef struct {
     gint64 map_latency_expires;
     RVHttpJobV16 *live_job;
     JsonNode *live_capture;
+    JsonObject *live_receipt;
     gint64 live_started, live_deadline;
     guint live_poll, refresh_poll;
     guint64 live_generation;
@@ -78,12 +79,15 @@ static void linux_telemetry_apply_fastest_v9(LinuxTelemetryV9 *t, JsonObject *ob
     }
     gboolean external = eligible_external >= 2 && externals <= 128;
     if (external) gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(t->fastest),"external-comparison","External paths · 50 responses…");
-    if (eligible > 1) {
+    gboolean routers = eligible > 1 && !gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(t->base->multihop));
+    if (routers) {
         gtk_combo_box_text_prepend(GTK_COMBO_BOX_TEXT(t->fastest), "fastest", "⚡ Connect fastest Router");
-        if (active_id == NULL) active_id = "fastest";
     }
-    if (!active_id && external) active_id = "external-comparison";
-    t->comparable_nodes = eligible > 1 || external;
+    if (!active_id) {
+        gtk_combo_box_text_prepend(GTK_COMBO_BOX_TEXT(t->fastest), "", "Choose a node or comparison…");
+        active_id = "";
+    }
+    t->comparable_nodes = routers || external;
     gtk_widget_set_visible(t->fastest, t->comparable_nodes);
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(t->fastest),active_id); t->syncing=FALSE;
 }
@@ -298,10 +302,17 @@ static gboolean linux_live_paused(LinuxTelemetryV9*t){
     for(GList*i=windows;i!=NULL;i=i->next){GtkWidget*w=i->data;if(gtk_widget_get_visible(w)&&gtk_window_get_transient_for(GTK_WINDOW(w))==GTK_WINDOW(t->app->window)&&(g_object_get_data(G_OBJECT(w),"linux-performance-v17")!=NULL||g_object_get_data(G_OBJECT(w),"linux-speed-lab-v12")!=NULL||g_object_get_data(G_OBJECT(w),"external-comparison-state")!=NULL||g_object_get_data(G_OBJECT(w),"ordered-candidate-state")!=NULL||g_object_get_data(G_OBJECT(w),"ordered-latency-state")!=NULL))paused=TRUE;}
     g_list_free(windows);return paused;
 }
-static void linux_live_clear(LinuxTelemetryV9*t){t->live_ms=0;t->live_deadline=0;g_clear_pointer(&t->live_id,g_free);gtk_label_set_text(GTK_LABEL(t->live),"-- ms");if(t->app->map!=NULL)gtk_widget_queue_draw(t->app->map);}
+static void linux_live_clear(LinuxTelemetryV9*t){if(t->live_receipt&&t->hop)gtk_label_set_text(GTK_LABEL(t->hop),"");g_clear_pointer(&t->live_receipt,json_object_unref);t->live_ms=0;t->live_deadline=0;g_clear_pointer(&t->live_id,g_free);gtk_label_set_text(GTK_LABEL(t->live),"-- ms");if(t->app->map!=NULL)gtk_widget_queue_draw(t->app->map);}
+static double linux_live_distribution(JsonObject*r,const char*kind){
+    gboolean public_path=!strcmp(kind,"public-path");JsonObject*d=linux_ec_object(r,"distribution");
+    if((!public_path&&strcmp(kind,"private-node"))||!r||!d||json_object_get_size(r)!=5||json_object_get_size(d)!=7||linux_ec_number(r,"schema")!=1||linux_ec_number(r,"attempts")!=3||linux_ec_number(d,"samples")!=3||strcmp(linux_ec_string(r,"measurement"),public_path?"routed-https-response-after-tls":"routed-private-response-including-connection")||strcmp(linux_ec_string(r,"endpoint"),public_path?"https://speed.cloudflare.com/__down?bytes=1":""))return 0;
+    double min=linux_ec_number(d,"min_ms"),ms=linux_ec_number(d,"median_ms"),avg=linux_ec_number(d,"average_ms"),p90=linux_ec_number(d,"p90_ms"),max=linux_ec_number(d,"max_ms"),jitter=linux_ec_number(d,"jitter_ms");
+    double values[]={min,ms,avg,p90,max,jitter};for(guint i=0;i<G_N_ELEMENTS(values);i++)if(!isfinite(values[i]))return 0;
+    return min>0&&min<=ms&&ms<=p90&&p90<=max&&max<=10000&&avg>=min&&avg<=max&&jitter>=0&&jitter<=max-min?ms:0;
+}
 static gboolean linux_live_receipt(JsonObject*o,gint64 now_ms,gint64 uptime,gint64 started,double*median,gint64*deadline){
     JsonObject*r=linux_ec_object(o,"response"),*d=linux_ec_object(r,"distribution");
-    if(strcmp(linux_ec_string(o,"measurement"),"routed-https-response-after-tls")||!linux_ec_bool(o,"connected")||r==NULL||d==NULL||json_object_get_size(r)!=5||json_object_get_size(d)!=7||linux_ec_number(r,"schema")!=1||linux_ec_number(r,"attempts")!=3||linux_ec_number(d,"samples")!=3||strcmp(linux_ec_string(r,"measurement"),"routed-https-response-after-tls")||strcmp(linux_ec_string(r,"endpoint"),"https://speed.cloudflare.com/__down?bytes=1"))return FALSE;
+    if(strcmp(linux_ec_string(o,"measurement"),"routed-https-response-after-tls")||!linux_ec_bool(o,"connected")||linux_live_distribution(r,"public-path")<=0)return FALSE;
     const char*keys[]={"profile_id","profile_token","session_id","request_id","source_sha256","config_sha256","network_sha256"};
     for(guint i=0;i<G_N_ELEMENTS(keys);i++){const char*v=linux_ec_string(o,keys[i]);if(!v[0]||(i!=0&&!linux_ec_token(v,(i==2||i==3)?32:64)))return FALSE;}
     const char*forbidden[]={"median_ms","benchmark","idle","download","upload"};for(guint i=0;i<G_N_ELEMENTS(forbidden);i++)if(linux_ec_member(o,forbidden[i])!=NULL)return FALSE;
@@ -309,17 +320,36 @@ static gboolean linux_live_receipt(JsonObject*o,gint64 now_ms,gint64 uptime,gint
     double values[]={min,ms,avg,p90,max,jitter,at,left};for(guint i=0;i<G_N_ELEMENTS(values);i++)if(!isfinite(values[i]))return FALSE;
     if(min<=0||min>ms||ms>p90||p90>max||max>10000||avg<min||avg>max||jitter<0||jitter>max-min||left<=0||left>10000||now_ms<at||now_ms-at>=10000||uptime<started)return FALSE;
     double remaining=fmin(left*1000-(uptime-started),(10000-(now_ms-at))*1000);if(remaining<=0)return FALSE;
+    JsonNode*raw=linux_ec_member(o,"hops");
+    if(raw){
+        if(!JSON_NODE_HOLDS_ARRAY(raw))return FALSE;JsonArray*rows=json_node_get_array(raw);guint count=json_array_get_length(rows);if(count<1||count>2)return FALSE;
+        for(guint i=0;i<count;i++){
+            JsonNode*member=json_array_get_element(rows,i);if(!JSON_NODE_HOLDS_OBJECT(member))return FALSE;JsonObject*row=json_node_get_object(member);
+            const char*id=linux_ec_string(row,"node_id"),*kind=linux_ec_string(row,"kind");
+            if(!id[0]||strcmp(linux_ec_string(row,"role"),i+1==count?"exit":"entry")||!linux_ec_bool(row,"ready")||linux_ec_member(row,"failure")||linux_live_distribution(linux_ec_object(row,"response"),kind)<=0)return FALSE;
+            const char*fields[]={"idle","download","upload","benchmark"};for(guint j=0;j<G_N_ELEMENTS(fields);j++)if(linux_ec_member(row,fields[j]))return FALSE;
+            if(i&& !strcmp(id,linux_ec_string(json_array_get_object_element(rows,0),"node_id")))return FALSE;
+            if(i+1==count&&(strcmp(id,linux_ec_string(o,"profile_id"))||strcmp(kind,"public-path")||!json_node_equal(linux_ec_member(row,"response"),linux_ec_member(o,"response"))))return FALSE;
+        }
+    }
     *median=ms;*deadline=uptime+(gint64)remaining;return TRUE;
 }
 static gboolean linux_live_matches(JsonObject*a,JsonObject*b){
     const char*keys[]={"profile_id","profile_token","session_id","request_id","source_sha256","config_sha256","network_sha256"};for(guint i=0;i<G_N_ELEMENTS(keys);i++)if(strcmp(linux_ec_string(a,keys[i]),linux_ec_string(b,keys[i])))return FALSE;
-    JsonNode*x=linux_ec_member(a,"response"),*y=linux_ec_member(b,"response");return x!=NULL&&y!=NULL&&json_node_equal(x,y);
+    JsonNode*x=linux_ec_member(a,"response"),*y=linux_ec_member(b,"response"),*hx=linux_ec_member(a,"hops"),*hy=linux_ec_member(b,"hops");return x!=NULL&&y!=NULL&&json_node_equal(x,y)&&((!hx&&!hy)||(hx&&hy&&json_node_equal(hx,hy)));
+}
+static JsonArray*linux_live_owned_hops(LinuxTelemetryV9*t){
+    LinuxAsyncActionsV16*s=t?linux_async_state_v16(t->app):NULL;
+    if(!t||!t->live_receipt||!t->live_id||g_strcmp0(active_router_id(t->app),t->live_id)||!linux_ec_bool(t->controller_status,"connected")||strcmp(linux_ec_string(t->controller_status,"router_id"),t->live_id)||routervpn_phase_busy(linux_ec_string(t->controller_status,"phase"))||g_get_monotonic_time()>=t->live_deadline||linux_live_paused(t)||(s&&s->generation!=t->live_generation))return NULL;
+    JsonNode*rows=linux_ec_member(t->live_receipt,"hops");return rows&&JSON_NODE_HOLDS_ARRAY(rows)?json_node_get_array(rows):NULL;
 }
 static double linux_live_map_ms(App*app,const char*id){
     LinuxTelemetryV9*t=app!=NULL&&app->window!=NULL?g_object_get_data(G_OBJECT(app->window),"linux-telemetry-v9"):NULL;
     LinuxAsyncActionsV16*s=app!=NULL?linux_async_state_v16(app):NULL;
+    JsonArray*rows=linux_live_owned_hops(t);for(guint i=0;rows&&i<json_array_get_length(rows);i++){JsonObject*row=json_array_get_object_element(rows,i);if(!strcmp(id,linux_ec_string(row,"node_id")))return linux_live_distribution(linux_ec_object(row,"response"),linux_ec_string(row,"kind"));}
     return t!=NULL&&t->live_id!=NULL&&g_strcmp0(t->live_id,id)==0&&g_strcmp0(active_router_id(app),id)==0&&g_get_monotonic_time()<t->live_deadline&&!linux_live_paused(t)&&(s==NULL||s->generation==t->live_generation)?t->live_ms:0;
 }
+static const char*linux_live_map_metric(App*app,const char*id){LinuxTelemetryV9*t=app&&app->window?g_object_get_data(G_OBJECT(app->window),"linux-telemetry-v9"):NULL;JsonArray*rows=linux_live_owned_hops(t);for(guint i=0;rows&&i<json_array_get_length(rows);i++){JsonObject*row=json_array_get_object_element(rows,i);if(!strcmp(id,linux_ec_string(row,"node_id")))return !strcmp(linux_ec_string(row,"kind"),"private-node")?"HTTP":"HTTPS";}return "HTTPS";}
 static gboolean linux_live_private_receipt(LinuxTelemetryV9 *t, JsonObject *o) {
     double samples = linux_ec_number(o, "samples"), failed = linux_ec_number(o, "failed"), ms = linux_ec_number(o, "median_ms");
     return linux_ec_bool(o, "connected") && t->live_router_id && t->live_router_id[0] && t->live_mode && t->live_mode[0] &&
@@ -342,7 +372,9 @@ static gboolean linux_live_tick(gpointer data){
     if(valid&&t->live_capture==NULL){
         t->live_capture=json_node_copy(root);char*path=g_strdup_printf("/api/connection/live-latency?request_id=%s",linux_ec_string(o,"request_id"));t->live_job=rv_http_start_method_v17(path,"",3000,"Validate live HTTPS",1);g_free(path);
     }else if(valid&&linux_live_matches(json_node_get_object(t->live_capture),o)&&g_strcmp0(active_router_id(t->app),linux_ec_string(o,"profile_id"))==0){
+        g_clear_pointer(&t->live_receipt,json_object_unref);t->live_receipt=json_object_ref(o);
         t->live_ms=ms;t->live_deadline=deadline;g_free(t->live_id);t->live_id=g_strdup(linux_ec_string(o,"profile_id"));char*label=g_strdup_printf("%.1f ms HTTPS",ms);gtk_label_set_text(GTK_LABEL(t->live),label);g_free(label);gtk_widget_set_tooltip_text(t->live,"3 HTTPS responses through the current proved VPN path and selected DNS, timed after DNS/TCP/TLS preparation. Expires after 10 seconds; separate from ICMP, private-node RTT and saved50.");
+        JsonArray*rows=linux_live_owned_hops(t);if(rows&&json_array_get_length(rows)>1){const char*id=linux_ec_string(json_array_get_object_element(rows,0),"node_id");char*summary=g_strdup_printf("IN %.1f ms %s • PATH %.1f ms HTTPS",linux_live_map_ms(t->app,id),linux_live_map_metric(t->app,id),ms);gtk_label_set_text(GTK_LABEL(t->hop),summary);g_free(summary);}
     }else if(o!=NULL&&linux_ec_member(o,"measurement")==NULL&&linux_live_private_receipt(t,o)){linux_live_clear(t);t->live_id=g_strdup(t->live_selected);t->live_deadline=t->live_started+10*G_TIME_SPAN_SECOND;char*label=g_strdup_printf("%.1f ms",linux_ec_number(o,"median_ms"));gtk_label_set_text(GTK_LABEL(t->live),label);g_free(label);gtk_widget_set_tooltip_text(t->live,"HTTP RTT through the current private Router-node path.");}
     else linux_live_clear(t);
     if(root!=NULL)json_node_free(root);
@@ -373,6 +405,7 @@ static void linux_telemetry_free(gpointer data) {
     g_clear_pointer(&t->map_latency, json_object_unref);
     g_clear_pointer(&t->route_status, json_object_unref);
     g_clear_pointer(&t->controller_status, json_object_unref);
+    g_clear_pointer(&t->live_receipt, json_object_unref);
     if (t->live_capture) json_node_free(t->live_capture);
     g_free(t->live_id);
     g_free(t->live_selected);
@@ -594,7 +627,28 @@ static void linux_install_telemetry_v9(App *app){
         return;
     }
     LinuxUnifiedV8*base=g_object_get_data(G_OBJECT(app->window),"linux-unified-v8");if(base==NULL)return;LinuxTelemetryV9*t=g_new0(LinuxTelemetryV9,1);t->app=app;t->base=base;
-    GtkWidget*connect_row=gtk_widget_get_parent(base->connect);if(GTK_IS_BOX(connect_row)){t->fastest=gtk_combo_box_text_new();gtk_widget_set_no_show_all(t->fastest,TRUE);gtk_box_reorder_child(GTK_BOX(connect_row),base->kill_switch,0);gtk_widget_set_size_request(t->fastest,155,-1);gtk_widget_set_tooltip_text(t->fastest,"Select the fastest measured Router VPN node or a specific node. Use Connect separately.");gtk_box_pack_start(GTK_BOX(connect_row),t->fastest,FALSE,FALSE,0);gtk_box_reorder_child(GTK_BOX(connect_row),t->fastest,2);t->live=gtk_label_new("-- ms");gtk_box_pack_start(GTK_BOX(connect_row),t->live,FALSE,FALSE,0);gtk_box_reorder_child(GTK_BOX(connect_row),t->live,3);t->forward=linux_telemetry_button_v9("Forward ?",G_CALLBACK(linux_telemetry_forward_v9),t);gtk_widget_set_sensitive(t->forward,FALSE);gtk_widget_set_tooltip_text(t->forward,"Real server forwarding master on the active Router VPN home node.");gtk_box_pack_end(GTK_BOX(connect_row),t->forward,FALSE,FALSE,0);g_signal_connect(t->fastest,"changed",G_CALLBACK(linux_telemetry_fastest_changed_v9),t);}
+    GtkWidget *connect_row = gtk_widget_get_parent(base->connect);
+    if (GTK_IS_BOX(connect_row)) {
+        GtkBox *row = GTK_BOX(connect_row);
+        gtk_box_reorder_child(row, base->kill_switch, 0);
+        gtk_box_reorder_child(row, base->connect, 1);
+        t->forward = linux_telemetry_button_v9("Forward ?", G_CALLBACK(linux_telemetry_forward_v9), t);
+        gtk_widget_set_sensitive(t->forward, FALSE);
+        gtk_widget_set_tooltip_text(t->forward, "Forwarding master on the active Router VPN home node.");
+        gtk_box_pack_start(row, t->forward, FALSE, FALSE, 0);
+        gtk_box_reorder_child(row, t->forward, 2);
+        t->fastest = gtk_combo_box_text_new();
+        gtk_widget_set_no_show_all(t->fastest, TRUE);
+        gtk_widget_set_size_request(t->fastest, 155, -1);
+        gtk_widget_set_tooltip_text(t->fastest, "Connect to the fastest measured Router, or select a specific node.");
+        gtk_box_pack_start(row, t->fastest, FALSE, FALSE, 0);
+        gtk_box_reorder_child(row, t->fastest, 3);
+        t->live = gtk_label_new("-- ms");
+        gtk_box_pack_start(row, t->live, FALSE, FALSE, 0);
+        gtk_box_reorder_child(row, t->live, 4);
+        g_signal_connect(t->fastest, "changed", G_CALLBACK(linux_telemetry_fastest_changed_v9), t);
+        g_signal_connect_swapped(base->multihop, "toggled", G_CALLBACK(linux_telemetry_refresh_fastest_v9), t);
+    }
     GtkWidget*multi_row=gtk_widget_get_parent(base->multihop);t->hop=gtk_label_new("");if(GTK_IS_BOX(multi_row)){gtk_box_pack_start(GTK_BOX(multi_row),t->hop,FALSE,FALSE,0);}
     GtkWidget*settings=linux_telemetry_find_button_v9(base->stack,"Open settings");if(settings!=NULL&&GTK_IS_BOX(gtk_widget_get_parent(settings))){GtkWidget*performance=linux_telemetry_button_v9("Performance",G_CALLBACK(linux_telemetry_performance_v9),t);gtk_box_pack_start(GTK_BOX(gtk_widget_get_parent(settings)),performance,FALSE,FALSE,0);}
     linux_install_connection_profiles_v11(app);

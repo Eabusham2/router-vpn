@@ -39,5 +39,27 @@ STATUS="$(git -C "$WG" status --porcelain)"
 [ -z "$STATUS" ] || { echo "Pinned AmneziaWG WireGuardKit checkout is unexpectedly modified:" >&2; printf '%s\n' "$STATUS" >&2; exit 1; }
 python3 "$ROOT/../../deploy/prepare-apple-amnezia-timers.py" "$WG"
 python3 "$ROOT/../../deploy/prepare-apple-amnezia-timers.py" "$WG" --test
+# Compile the local MTU-only extension in the adapter's file scope. Keep the
+# original checkout pristine for the independent Go backend/timer verification.
+SWIFT_KIT="$DEPS/routervpn-wireguardkit"
+rm -rf "$SWIFT_KIT"
+mkdir -p "$SWIFT_KIT"
+git -C "$WG" archive --output="$DEPS/wireguardkit-source.tar" "$PIN" Package.swift Sources/WireGuardKit Sources/WireGuardKitC Sources/WireGuardKitGo Tests
+tar -xf "$DEPS/wireguardkit-source.tar" -C "$SWIFT_KIT"
+rm -f "$DEPS/wireguardkit-source.tar"
+python3 - "$SWIFT_KIT/Sources/WireGuardKit/WireGuardAdapter.swift" "$ROOT/WireGuardAdapterMTU.swift.inc" <<'PYTHON'
+from pathlib import Path
+import sys
+adapter, extension = map(Path, sys.argv[1:])
+text = adapter.read_text()
+state = '    private var state: State = .stopped'
+if text.count(state) != 1:
+    raise SystemExit('WireGuardAdapter state ownership changed')
+# A resumed backend can reuse both the utun and the previous numeric handle.
+adapter.write_text(text.replace(state, """    private var routerVPNLease: RouterVPNBackendLease?
+    private var state: State = .stopped {
+        didSet { routerVPNLease?.retire(); routerVPNLease = nil }
+    }""") + extension.read_text())
+PYTHON
 printf '%s\n' "$PIN" > "$DEPS/wireguard-apple.pin"
 echo "Prepared clean pinned Apple WireGuardKit/AmneziaWG engine $PIN with its verified timer correction."

@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"router-vpn/internal/common"
 	"strings"
+
+	"router-vpn/internal/common"
 )
 
 const ParallelDNSType = "routervpn-parallel"
@@ -17,7 +18,7 @@ func ValidateDNSUpstreams(upstreams []DNSUpstream, enabled bool) error {
 	return common.ValidateDNSUpstreams(upstreams, enabled)
 }
 
-func parallelDNSProfile(profile map[string]any) ([]DNSUpstream, bool, error) {
+func ParallelDNSUpstreams(profile map[string]any) ([]DNSUpstream, bool, error) {
 	enabled, exists := profile["dns_parallel"].(bool)
 	if _, present := profile["dns_parallel"]; present && !exists {
 		return nil, false, errors.New("parallel DNS must be a Boolean")
@@ -35,7 +36,7 @@ func parallelDNSProfile(profile map[string]any) ([]DNSUpstream, bool, error) {
 // ApplyParallelDNS preserves the final resolver tag and the original outbound.
 // It is called while constructing the graph, before any native owner seals it.
 func ApplyParallelDNS(dnsConfig, profile map[string]any, udp bool) error {
-	upstreams, enabled, err := parallelDNSProfile(profile)
+	upstreams, enabled, err := ParallelDNSUpstreams(profile)
 	if err != nil || !enabled {
 		return err
 	}
@@ -174,7 +175,7 @@ func ApplyDNSPolicy(configJSON, profileJSON string) (string, error) {
 	if exactJSON([]byte(configJSON), &graph, 8<<20) != nil || exactJSON([]byte(profileJSON), &profile, 4<<20) != nil {
 		return "", errors.New("DNS policy requires the original graph and profile")
 	}
-	_, enabled, err := parallelDNSProfile(profile)
+	_, enabled, err := ParallelDNSUpstreams(profile)
 	if err != nil {
 		return "", err
 	}

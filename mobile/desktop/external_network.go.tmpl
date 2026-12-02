@@ -22,10 +22,10 @@ import (
 )
 
 type ExternalCaptureOptions struct {
-	SessionID    string `json:"session_id"`
-	SourceSHA256 string `json:"source_sha256"`
+	SessionID      string `json:"session_id"`
+	SourceSHA256   string `json:"source_sha256"`
 	DeviceRevision string `json:"device_mtu_revision,omitempty"`
-	DeviceFixedMTU int `json:"device_fixed_mtu,omitempty"`
+	DeviceFixedMTU int    `json:"device_fixed_mtu,omitempty"`
 }
 
 func RegisterExternalNetworkOwner(registry *boxService.Registry) {
@@ -37,25 +37,25 @@ func RegisterExternalNetworkOwner(registry *boxService.Registry) {
 // The native Box must independently compare its complete derived options and
 // supply the exact constructed policy before any startup stage opens a socket.
 type ExternalNetworkOwner struct {
-	mu        sync.Mutex
-	ctx       context.Context
-	cancel    context.CancelFunc
-	capture   ExternalCaptureOptions
-	networkID string
-	policy    *mobilemultihop.DesktopExternalPolicy
-	factory   ExternalPhysicalBrokerFactory
-	preparing chan struct{}
-	broker    *mobiletor.DesktopSocketBroker
-	source    mobiletor.DesktopSocketSource
-	physical  *ExternalPhysicalOutbound
-	appTCP    *nodeAppTCP
-	nextStage adapter.StartStage
-	sockets   bool
-	ready     bool
-	active    bool
-	retired   bool
+	mu          sync.Mutex
+	ctx         context.Context
+	cancel      context.CancelFunc
+	capture     ExternalCaptureOptions
+	networkID   string
+	policy      *mobilemultihop.DesktopExternalPolicy
+	factory     ExternalPhysicalBrokerFactory
+	preparing   chan struct{}
+	broker      *mobiletor.DesktopSocketBroker
+	source      mobiletor.DesktopSocketSource
+	physical    *ExternalPhysicalOutbound
+	appTCP      *nodeAppTCP
+	nextStage   adapter.StartStage
+	sockets     bool
+	ready       bool
+	active      bool
+	retired     bool
 	dataRetired atomic.Bool
-	closed    bool
+	closed      bool
 }
 
 // The factory is an in-memory native capability, never an imported graph field.
@@ -124,7 +124,7 @@ func (n *ExternalNetworkOwner) PrepareExternalPhysicalBroker(policy *mobilemulti
 	if !exists || !ok || physical == nil || physical.options != n.capture {
 		return errors.New("ordinary desktop physical preparation found another native lower object")
 	}
-	appTCP, err := captureDesktopAppOutbound(manager, meta.AppTCP, NodeCaptureOptions{SessionID: n.capture.SessionID, SourceSHA256: n.capture.SourceSHA256}, capture.TUNTag, mobilemultihop.DesktopExternalPhysicalTag, meta.KillSwitchPolicy)
+	appTCP, err := captureDesktopAppOutbound(nil, manager, meta.AppTCP, NodeCaptureOptions{SessionID: n.capture.SessionID, SourceSHA256: n.capture.SourceSHA256}, capture.TUNTag, mobilemultihop.DesktopExternalPhysicalTag, meta.KillSwitchPolicy)
 	if err != nil {
 		return err
 	}
@@ -274,8 +274,12 @@ func (n *ExternalNetworkOwner) CurrentContext(ctx context.Context) error {
 	if !current || broker == nil {
 		return net.ErrClosed
 	}
-	if err := broker.MatchesContext(ctx, capture); err != nil { return err }
-	if n.dataRetired.Load() { return net.ErrClosed }
+	if err := broker.MatchesContext(ctx, capture); err != nil {
+		return err
+	}
+	if n.dataRetired.Load() {
+		return net.ErrClosed
+	}
 	return nil
 }
 
@@ -521,74 +525,126 @@ func (n *ExternalNetworkOwner) changePhysicalTunnel(ctx context.Context, name st
 // never an address-taking dial or a replacement native source.
 type ExternalLeaseControl struct {
 	network *ExternalNetworkOwner
-	source mobiletor.DesktopSocketSource
-	broker *mobiletor.DesktopSocketBroker
+	source  mobiletor.DesktopSocketSource
+	broker  *mobiletor.DesktopSocketBroker
 	capture mobiletor.DesktopSocketCapture
 }
-func (n *ExternalNetworkOwner) CaptureLeaseControl(ctx context.Context) (*ExternalLeaseControl,error) {
-	if runtime.GOOS != "windows" || n == nil { return nil,errors.New("native lease control is unavailable") }
-	if err := n.CurrentContext(ctx); err != nil { return nil,err }
-	if err := desktopnetwork.LockContext(ctx,&n.mu); err != nil { return nil,err }
-	if n.dataRetired.Load() { n.mu.Unlock(); return nil,net.ErrClosed }
-	control := &ExternalLeaseControl{network:n,source:n.source,broker:n.broker,capture:n.brokerCapture()}
-	n.mu.Unlock()
-	if _,ok := control.source.(mobiletor.DesktopSocketLeaseCleanupPolicy); !ok {
-		return nil,errors.New("native source has no sealed terminal lease barrier")
+
+func (n *ExternalNetworkOwner) CaptureLeaseControl(ctx context.Context) (*ExternalLeaseControl, error) {
+	if runtime.GOOS != "windows" || n == nil {
+		return nil, errors.New("native lease control is unavailable")
 	}
-	if err := control.Current(ctx); err != nil { return nil,err }
-	if n.dataRetired.Load() { return nil,net.ErrClosed }
-	return control,nil
+	if err := n.CurrentContext(ctx); err != nil {
+		return nil, err
+	}
+	if err := desktopnetwork.LockContext(ctx, &n.mu); err != nil {
+		return nil, err
+	}
+	if n.dataRetired.Load() {
+		n.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	control := &ExternalLeaseControl{network: n, source: n.source, broker: n.broker, capture: n.brokerCapture()}
+	n.mu.Unlock()
+	if _, ok := control.source.(mobiletor.DesktopSocketLeaseCleanupPolicy); !ok {
+		return nil, errors.New("native source has no sealed terminal lease barrier")
+	}
+	if err := control.Current(ctx); err != nil {
+		return nil, err
+	}
+	if n.dataRetired.Load() {
+		return nil, net.ErrClosed
+	}
+	return control, nil
 }
 func (c *ExternalLeaseControl) Current(ctx context.Context) error {
-	if c == nil || c.network == nil || c.broker == nil || c.source == nil { return net.ErrClosed }
+	if c == nil || c.network == nil || c.broker == nil || c.source == nil {
+		return net.ErrClosed
+	}
 	n := c.network
-	if err := desktopnetwork.LockContext(ctx,&n.mu); err != nil { return err }
+	if err := desktopnetwork.LockContext(ctx, &n.mu); err != nil {
+		return err
+	}
 	current := n.active && n.ready && !n.retired && n.ctx != nil && n.ctx.Err() == nil &&
 		n.source == c.source && n.broker == c.broker && n.brokerCapture() == c.capture
 	n.mu.Unlock()
-	if !current { return errors.New("lease control changed its original physical source") }
-	if err := c.broker.MatchesContext(ctx,c.capture); err != nil { return err }
-	if err := desktopnetwork.LockContext(ctx,&n.mu); err != nil { return err }
+	if !current {
+		return errors.New("lease control changed its original physical source")
+	}
+	if err := c.broker.MatchesContext(ctx, c.capture); err != nil {
+		return err
+	}
+	if err := desktopnetwork.LockContext(ctx, &n.mu); err != nil {
+		return err
+	}
 	current = n.active && n.ready && !n.retired && n.ctx != nil && n.ctx.Err() == nil &&
 		n.source == c.source && n.broker == c.broker && n.brokerCapture() == c.capture
 	n.mu.Unlock()
-	if !current { return errors.New("lease control changed its original physical source") }
+	if !current {
+		return errors.New("lease control changed its original physical source")
+	}
 	return ctx.Err()
 }
 func (c *ExternalLeaseControl) RevokeData() {
 	// This affects only the already captured native network object. It cannot
 	// activate a source, reopen sockets, or change a replacement Box.
-	if c != nil && c.network != nil { c.network.dataRetired.Store(true) }
+	if c != nil && c.network != nil {
+		c.network.dataRetired.Store(true)
+	}
 }
-func (c *ExternalLeaseControl) SealLeaseCleanup(ctx context.Context) (mobiletor.DesktopSocketLeaseCleanup,error) {
-	if err := c.Current(ctx); err != nil { return nil,err }
-	if c.network.dataRetired.Load() { return nil,net.ErrClosed }
-	policy,ok := c.source.(mobiletor.DesktopSocketLeaseCleanupPolicy)
-	if !ok { return nil,errors.New("lease control has no native terminal policy") }
-	control,err := policy.SealLeaseCleanup(ctx,c.capture)
-	if err != nil { return nil,err }
-	if control == nil { return nil,errors.New("native source omitted its terminal lease barrier") }
-	owned := &externalNetworkLeaseCleanup{owner:c,control:control}
+func (c *ExternalLeaseControl) SealLeaseCleanup(ctx context.Context) (mobiletor.DesktopSocketLeaseCleanup, error) {
+	if err := c.Current(ctx); err != nil {
+		return nil, err
+	}
+	if c.network.dataRetired.Load() {
+		return nil, net.ErrClosed
+	}
+	policy, ok := c.source.(mobiletor.DesktopSocketLeaseCleanupPolicy)
+	if !ok {
+		return nil, errors.New("lease control has no native terminal policy")
+	}
+	control, err := policy.SealLeaseCleanup(ctx, c.capture)
+	if err != nil {
+		return nil, err
+	}
+	if control == nil {
+		return nil, errors.New("native source omitted its terminal lease barrier")
+	}
+	owned := &externalNetworkLeaseCleanup{owner: c, control: control}
 	if err := c.Current(ctx); err != nil || c.network.dataRetired.Load() {
 		control.Discard()
-		return nil,errors.Join(err,net.ErrClosed)
+		return nil, errors.Join(err, net.ErrClosed)
 	}
-	return owned,nil
+	return owned, nil
 }
+
 type externalNetworkLeaseCleanup struct {
-	owner *ExternalLeaseControl
+	owner   *ExternalLeaseControl
 	control mobiletor.DesktopSocketLeaseCleanup
 }
-func (c *externalNetworkLeaseCleanup) Quiesce(ctx context.Context,name string,index uint32) error {
-	if err := c.owner.Current(ctx); err != nil { return err }
-	if !c.owner.network.dataRetired.Load() { return errors.New("terminal lease barrier preceded data revocation") }
-	if err := c.control.Quiesce(ctx,name,index); err != nil { return err }
+
+func (c *externalNetworkLeaseCleanup) Quiesce(ctx context.Context, name string, index uint32) error {
+	if err := c.owner.Current(ctx); err != nil {
+		return err
+	}
+	if !c.owner.network.dataRetired.Load() {
+		return errors.New("terminal lease barrier preceded data revocation")
+	}
+	if err := c.control.Quiesce(ctx, name, index); err != nil {
+		return err
+	}
 	return c.owner.Current(ctx)
 }
 func (c *externalNetworkLeaseCleanup) Current(ctx context.Context) error {
-	if err := c.owner.Current(ctx); err != nil { return err }
-	if !c.owner.network.dataRetired.Load() { return errors.New("terminal lease barrier has active data admission") }
-	if err := c.control.Current(ctx); err != nil { return err }
+	if err := c.owner.Current(ctx); err != nil {
+		return err
+	}
+	if !c.owner.network.dataRetired.Load() {
+		return errors.New("terminal lease barrier has active data admission")
+	}
+	if err := c.control.Current(ctx); err != nil {
+		return err
+	}
 	return c.owner.Current(ctx)
 }
 func (c *externalNetworkLeaseCleanup) Discard() { c.control.Discard() }

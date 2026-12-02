@@ -274,15 +274,20 @@ func packetCarrierPort(raw any) (int, error) {
 }
 
 func capturedSSDatagramOverhead(layer map[string]any, ipv6 bool) (int, error) {
-	bad := errors.New("invalid captured SS2022 datagram layer")
+	bad := errors.New("invalid captured Shadowsocks datagram layer")
 	method, _ := layer["method"].(string)
 	keySize, nonce := 32, 0
+	ordinary := false
 	switch method {
 	case "2022-blake3-aes-128-gcm":
 		keySize = 16
 	case "2022-blake3-aes-256-gcm":
 	case "2022-blake3-chacha20-poly1305":
 		nonce = 24
+	case "aes-128-gcm":
+		keySize, ordinary = 16, true
+	case "aes-256-gcm", "chacha20-ietf-poly1305":
+		ordinary = true
 	default:
 		return 0, bad
 	}
@@ -293,6 +298,15 @@ func capturedSSDatagramOverhead(layer map[string]any, ipv6 bool) (int, error) {
 	password, ok := layer["password"].(string)
 	if !ok || password == "" || len(password) > 4096 {
 		return 0, bad
+	}
+	addressBytes := 7
+	if ipv6 {
+		addressBytes = 19
+	}
+	if ordinary {
+		// Original AEAD datagrams carry one salt, the encrypted SOCKS
+		// destination and a 16-byte tag. Their password is not an SS2022 key.
+		return keySize + addressBytes + 16, nil
 	}
 	keys := strings.Split(password, ":")
 	if len(keys) > 64 || nonce != 0 && len(keys) != 1 {
@@ -305,10 +319,6 @@ func capturedSSDatagramOverhead(layer map[string]any, ipv6 bool) (int, error) {
 		if !valid {
 			return 0, bad
 		}
-	}
-	addressBytes := 7
-	if ipv6 {
-		addressBytes = 19
 	}
 	overhead := nonce + max(43+addressBytes+16*(len(keys)-1), 51+addressBytes)
 	return overhead, nil

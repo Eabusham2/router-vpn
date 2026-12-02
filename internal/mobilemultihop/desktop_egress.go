@@ -9,6 +9,7 @@ import (
 
 	"router-vpn/internal/applexray"
 	"router-vpn/internal/hopmeasure"
+	"router-vpn/internal/multihoprelay"
 	"router-vpn/internal/nativecomposite"
 	"router-vpn/internal/nativeopenvpn"
 )
@@ -134,7 +135,30 @@ func parseCapturedEgressGraph(configJSON string, connect nodeChainCapturedTransp
 	return &capturedEgressGraph{graph: graph, connect: connect}, nil
 }
 
+func (g *capturedEgressGraph) orderedPhysical(proof NodeChainProof, registered bool, desktop *externalDesktopRecorder) ([]PhysicalEgress, error) {
+	networks := []string{"tcp", "udp"}
+	if !registered {
+		return g.physical(networks, desktop, proof.Tag, false)
+	}
+	if proof.Mode == "http-connect" || proof.Mode == "https-connect" {
+		networks = []string{"tcp"}
+	}
+	if desktop == nil {
+		// The registered source already owns every original root. Preserve a
+		// SOCKS root's TCP control inventory without inventing its UDP relay.
+		desktop = &externalDesktopRecorder{families: map[string]string{}, roots: map[string]*ExternalDesktopPhysicalRoot{}, bootstrap: map[string]ExternalDesktopDNS{}}
+	}
+	// Traverse this prefix's actual transport before comparing the union of
+	// every prefix with the first node's sealed physical destinations.
+	return g.physicalTo(proof.Tag, networks, desktop, "", false)
+}
+
 func (g *capturedEgressGraph) physical(networks []string, desktop *externalDesktopRecorder, proofTag string, dormantNaiveDNS bool) ([]PhysicalEgress, error) {
+	final := predecessorText(g.graph["route"].(map[string]any), "final")
+	return g.physicalTo(final, networks, desktop, proofTag, dormantNaiveDNS)
+}
+
+func (g *capturedEgressGraph) physicalTo(final string, networks []string, desktop *externalDesktopRecorder, proofTag string, dormantNaiveDNS bool) ([]PhysicalEgress, error) {
 	graph, connect := g.graph, g.connect
 	p := nodeEgressProjection{
 		nodes: map[string]map[string]any{}, resolvers: map[string]map[string]any{},
@@ -156,7 +180,6 @@ func (g *capturedEgressGraph) physical(networks []string, desktop *externalDeskt
 		server := raw.(map[string]any)
 		p.resolvers[predecessorText(server, "tag")] = server
 	}
-	final := predecessorText(graph["route"].(map[string]any), "final")
 	for _, network := range networks {
 		if err := p.node(final, network); err != nil {
 			return nil, err
@@ -386,7 +409,10 @@ func (p *nodeEgressProjection) node(tag, payload string) error {
 			}
 		case "shadowsocks":
 			if value["plugin"] != nil {
-				if payload != "tcp" || value["network"] != "tcp" {
+				if value["detour"] != nil && multihoprelay.ValidateMAXMiddle(value) == nil {
+					// Complete MAX was verified before this projection; its UoT
+					// maps datagrams onto the original remote TLS stream.
+				} else if payload != "tcp" || value["network"] != "tcp" {
 					return nodePhysicalEgressError
 				}
 				network = "tcp"

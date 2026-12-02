@@ -56,7 +56,7 @@ func DesktopLinuxAppGrantKey(ctx context.Context) string {
 var desktopLinuxInterfaceName = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,15}$`)
 
 func (o DesktopLinuxSocketOptions) validate() error {
-	if o.AppGrantKey != "" && (!o.HostProtectionOff || !desktopSocketHex(o.AppGrantKey, 64)) || len(o.Interfaces) < 1 || len(o.Interfaces) > 2 || len(o.PrivateDestinations) > 64 || len(o.LANPrefixes) > 32 {
+	if o.AppGrantKey != "" && !desktopSocketHex(o.AppGrantKey, 64) || len(o.Interfaces) < 1 || len(o.Interfaces) > 2 || len(o.PrivateDestinations) > 64 || len(o.LANPrefixes) > 32 {
 		return errors.New("Linux physical policy has an invalid captured bound")
 	}
 	families := make(map[bool]bool)
@@ -121,16 +121,7 @@ func (o DesktopLinuxSocketOptions) permits(network string, remote netip.AddrPort
 			return true
 		}
 	}
-	a := remote.Addr()
-	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() {
-		return false
-	}
-	for _, special := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32", "2001:2::/48"} {
-		if netip.MustParsePrefix(special).Contains(a) {
-			return false
-		}
-	}
-	return true
+	return desktopPublicSocketAddress(remote.Addr())
 }
 
 func (o DesktopLinuxSocketOptions) binding(owner DesktopSocketKernelOwner, remote netip.AddrPort) (DesktopSocketBinding, error) {

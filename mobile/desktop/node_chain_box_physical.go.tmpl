@@ -48,6 +48,18 @@ func routerVPNDesktopNodeChainPhysicalTarget(policy *mobilemultihop.DesktopNodeC
 	if len(captured) != len(meta.Prefixes) {
 		return false
 	}
+	if count := chain.RegisteredGraphNodeCount(); count != 0 {
+		if count != len(captured) || original.RegisteredGraphNodeCount() != count {
+			return false
+		}
+		before := original.ProofInventory()
+		for position, proof := range captured {
+			if before[position] != proof || meta.Prefixes[position] != proof || proof.Position != position {
+				return false
+			}
+		}
+		return true
+	}
 	if pairedHysteriaCount != 0 || pairedProxyEntryCount != 0 {
 		originalProofs := original.ProofInventory()
 		if len(originalProofs) != len(captured) || externalFinal || middle.Tag != "" || len(publicCaptures) != 0 {

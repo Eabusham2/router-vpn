@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"unsafe"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
@@ -67,7 +68,7 @@ func (n *NodeNetworkOwner) prepareNodePhysicalWindows(policy mobilemultihop.Desk
 	if _, err := nodePhysicalAdmissionFor(n.ctx, policy); err != nil {
 		return err
 	}
-	options := mobiletor.DesktopWindowsSocketOptions{KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Enabled: meta.IPv6Mode != "off", RetainBaselineForHandoff: true}
+	options := mobiletor.DesktopWindowsSocketOptions{ApplicationRouting: meta.AppTCP, KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Enabled: meta.IPv6Mode != "off", RetainBaselineForHandoff: true}
 	for _, destination := range captured.PrivateDestinations {
 		address, err := netip.ParseAddr(destination.Host)
 		if err != nil || address.String() != destination.Host || !(address.IsPrivate() || address.IsLinkLocalUnicast()) ||
@@ -154,108 +155,162 @@ func (n *NodeNetworkOwner) prepareNodePhysicalWindows(policy mobilemultihop.Desk
 
 // The standard Windows process matcher uses only the local address and port.
 // Before a bypass, require the owner of both ends of this active TCP connection.
-func init() { desktopAppPath = windowsAppPath }
+func init() { desktopAppOwner = windowsAppOwner }
 
-func windowsAppPath(ctx context.Context, network string, source, destination netip.AddrPort) string {
-	lookup := func() uint32 {
+type windowsAppBinding struct {
+	pid     uint32
+	created uint64
+}
+
+func windowsAppOwner(ctx context.Context, network string, source, destination netip.AddrPort) desktopAppSocket {
+	lookup := func() windowsAppBinding {
 		if network == "udp" {
 			return windowsUDPOwner(source)
 		}
 		return windowsTCPOwner(source, destination)
 	}
-	pid := lookup()
+	original := lookup()
 	var session uint32
-	if pid == 0 || windows.ProcessIdToSessionId(pid, &session) != nil || session == 0 || ctx.Err() != nil {
-		return ""
+	if original.pid == 0 || original.created == 0 || windows.ProcessIdToSessionId(original.pid, &session) != nil || session == 0 || ctx.Err() != nil {
+		return desktopAppSocket{}
 	}
-	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	p, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, original.pid)
 	if err != nil {
-		return ""
+		return desktopAppSocket{}
 	}
 	defer windows.CloseHandle(p)
 	size := uint32(32768)
 	image := make([]uint16, size)
-	if windows.QueryFullProcessImageName(p, 0, &image[0], &size) != nil || ctx.Err() != nil || lookup() != pid {
-		return ""
+	if windows.QueryFullProcessImageName(p, 0, &image[0], &size) != nil || lookup() != original || ctx.Err() != nil {
+		return desktopAppSocket{}
 	}
-	return windows.UTF16ToString(image[:size])
+	return desktopAppSocket{windows.UTF16ToString(image[:size]), original.pid, original.created}
 }
 
-func windowsTCPOwner(source, destination netip.AddrPort) uint32 {
-	var pid uint32
-	// SYN-SENT and ESTABLISHED identify the live outbound socket. A TIME-WAIT
-	// or listening entry cannot grant a reused tuple to its previous process.
-	match := func(local, remote netip.AddrPort, state, owner uint32) bool {
+// MIB_*ROW_OWNER_MODULE extends the corresponding OWNER_PID row with the
+// original bind's FILETIME. The UDP rows have an additional DWORD flags field.
+type windowsTCPModule[R any] struct {
+	row     R
+	created uint64
+	module  [16]uint64
+}
+
+type windowsUDPModule[R any] struct {
+	row     R
+	created uint64
+	flags   uint32
+	module  [16]uint64
+}
+
+var appIPHelper = windows.NewLazySystemDLL("iphlpapi.dll")
+var appTCPTable = appIPHelper.NewProc("GetExtendedTcpTable")
+var appUDPTable = appIPHelper.NewProc("GetExtendedUdpTable")
+
+func windowsModuleRows[R any](proc *windows.LazyProc, family int, class uint32) ([]R, bool) {
+	var size uint32
+	query := func(buf *byte) uintptr {
+		status, _, _ := proc.Call(uintptr(unsafe.Pointer(buf)), uintptr(unsafe.Pointer(&size)), 0, uintptr(family), uintptr(class), 0)
+		return status
+	}
+	if query(nil) != uintptr(windows.ERROR_INSUFFICIENT_BUFFER) || size < 4 || size > 16<<20 {
+		return nil, false
+	}
+	buf := make([]byte, size)
+	if query(&buf[0]) != 0 || size < 4 || uint64(size) > uint64(len(buf)) {
+		return nil, false
+	}
+	count := *(*uint32)(unsafe.Pointer(&buf[0]))
+	if count == 0 {
+		return nil, true
+	}
+	var table struct {
+		count uint32
+		row   R
+	}
+	offset, stride := unsafe.Offsetof(table.row), unsafe.Sizeof(table.row)
+	if offset+uintptr(count)*stride > uintptr(size) {
+		return nil, false
+	}
+	return unsafe.Slice((*R)(unsafe.Pointer(&buf[offset])), int(count)), true
+}
+
+func windowsTCPOwner(source, destination netip.AddrPort) windowsAppBinding {
+	var binding windowsAppBinding
+	// SYN-SENT and ESTABLISHED identify the live outbound socket.
+	match := func(local, remote netip.AddrPort, state, owner uint32, created uint64) bool {
 		if source == local && destination == remote && (state == 3 || state == 5) {
-			if owner == 0 || pid != 0 && pid != owner {
+			if owner == 0 || created == 0 || binding.pid != 0 {
 				return false
 			}
-			pid = owner
+			binding = windowsAppBinding{owner, created}
 		}
 		return true
 	}
 	if source.Addr().Is4() {
-		rows, err := winiphlpapi.GetExtendedTcpTable()
-		if err != nil {
-			return 0
+		rows, ok := windowsModuleRows[windowsTCPModule[winiphlpapi.MibTcpRowOwnerPid]](appTCPTable, windows.AF_INET, winiphlpapi.TcpTableOwnerModuleConnections)
+		if !ok {
+			return windowsAppBinding{}
 		}
-		for _, r := range rows {
+		for _, item := range rows {
+			r := item.row
 			local := netip.AddrPortFrom(winiphlpapi.DwordToAddr(r.DwLocalAddr), winiphlpapi.DwordToPort(r.DwLocalPort))
 			remote := netip.AddrPortFrom(winiphlpapi.DwordToAddr(r.DwRemoteAddr), winiphlpapi.DwordToPort(r.DwRemotePort))
-			if !match(local, remote, r.DwState, r.DwOwningPid) {
-				return 0
+			if !match(local, remote, r.DwState, r.DwOwningPid, item.created) {
+				return windowsAppBinding{}
 			}
 		}
 	} else {
-		rows, err := winiphlpapi.GetExtendedTcp6Table()
-		if err != nil {
-			return 0
+		rows, ok := windowsModuleRows[windowsTCPModule[winiphlpapi.MibTcp6RowOwnerPid]](appTCPTable, windows.AF_INET6, winiphlpapi.TcpTableOwnerModuleConnections)
+		if !ok {
+			return windowsAppBinding{}
 		}
-		for _, r := range rows {
+		for _, item := range rows {
+			r := item.row
 			local := netip.AddrPortFrom(netip.AddrFrom16(r.UcLocalAddr), winiphlpapi.DwordToPort(r.DwLocalPort))
 			remote := netip.AddrPortFrom(netip.AddrFrom16(r.UcRemoteAddr), winiphlpapi.DwordToPort(r.DwRemotePort))
-			if !match(local, remote, r.DwState, r.DwOwningPid) {
-				return 0
+			if !match(local, remote, r.DwState, r.DwOwningPid, item.created) {
+				return windowsAppBinding{}
 			}
 		}
 	}
-	return pid
+	return binding
 }
 
-// UDP ownership tables have no remote endpoint. Overlapping binds from
-// different processes cannot establish which application sent this flow.
-func windowsUDPOwner(source netip.AddrPort) uint32 {
-	var pid uint32
-	match := func(addr netip.Addr, port, owner uint32) bool {
+// An overlapping IPv4, IPv6 or dual-stack UDP bind makes the sender ambiguous.
+func windowsUDPOwner(source netip.AddrPort) windowsAppBinding {
+	var binding windowsAppBinding
+	match := func(addr netip.Addr, port, owner uint32, created uint64) bool {
 		addr = addr.Unmap()
 		if winiphlpapi.DwordToPort(port) != source.Port() || addr != source.Addr() && !addr.IsUnspecified() {
 			return true
 		}
-		if owner == 0 || pid != 0 && owner != pid {
+		if owner == 0 || created == 0 || binding.pid != 0 {
 			return false
 		}
-		pid = owner
+		binding = windowsAppBinding{owner, created}
 		return true
 	}
 	if source.Addr().Is4() {
-		rows, err := winiphlpapi.GetExtendedUdpTable()
-		if err != nil {
-			return 0
+		rows, ok := windowsModuleRows[windowsUDPModule[winiphlpapi.MibUdpRowOwnerPid]](appUDPTable, windows.AF_INET, winiphlpapi.UdpTableOwnerModule)
+		if !ok {
+			return windowsAppBinding{}
 		}
-		for _, row := range rows {
-			if !match(winiphlpapi.DwordToAddr(row.DwLocalAddr), row.DwLocalPort, row.DwOwningPid) {
-				return 0
+		for _, item := range rows {
+			r := item.row
+			if !match(winiphlpapi.DwordToAddr(r.DwLocalAddr), r.DwLocalPort, r.DwOwningPid, item.created) {
+				return windowsAppBinding{}
 			}
 		}
 	}
-	rows, err := winiphlpapi.GetExtendedUdp6Table()
-	if err != nil {
-		return 0
+	rows, ok := windowsModuleRows[windowsUDPModule[winiphlpapi.MibUdp6RowOwnerPid]](appUDPTable, windows.AF_INET6, winiphlpapi.UdpTableOwnerModule)
+	if !ok {
+		return windowsAppBinding{}
 	}
-	for _, row := range rows {
-		if !match(netip.AddrFrom16(row.UcLocalAddr), row.DwLocalPort, row.DwOwningPid) {
-			return 0
+	for _, item := range rows {
+		r := item.row
+		if !match(netip.AddrFrom16(r.UcLocalAddr), r.DwLocalPort, r.DwOwningPid, item.created) {
+			return windowsAppBinding{}
 		}
 	}
-	return pid
+	return binding
 }

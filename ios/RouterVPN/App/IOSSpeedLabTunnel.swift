@@ -83,6 +83,13 @@ import Foundation
         return try IOSSpeedLabTunnel(identity: nil, proto: nil, manager: nil)
     }
 
+    func requireRawStrategyRestart(requestedLockdown: Bool) throws {
+        guard identity?.engine == "wireguard", let proto = savedProtocol,
+              !requestedLockdown, !proto.includeAllNetworks, !proto.enforceRoutes, !savedOnDemand else {
+            throw Self.issue("This WireGuard session uses system route protection. Disconnect it explicitly before starting a different strategy.")
+        }
+    }
+
     func stopOriginal(model: RouterVPNModel, owner: UUID) async throws {
         guard let identity else { return }
         try model.iosSpeedLabOwnership.require(owner)
@@ -91,7 +98,8 @@ import Foundation
               let expected = savedProtocol else { throw CancellationError() }
         try model.iosSpeedLabOwnership.require(owner)
         guard manager.connection.status == .connected,
-              manager.connection.connectedDate == identity.connectedAt,
+              manager.connection.connectedDate == identity.connectedAt, manager.isOnDemandEnabled == savedOnDemand,
+              Self.sameRules(manager.onDemandRules ?? [], savedRules),
               Self.sameProtocol(manager.protocolConfiguration, expected) else { throw CancellationError() }
         try await orderedExecution?.verify()
         if let multihopExecution {
@@ -552,8 +560,7 @@ import Foundation
         let managers = try await NETunnelProviderManager.loadAllFromPreferences().filter {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == provider
         }
-        guard managers.count <= 1 else { throw issue("Multiple Router VPN managers make Speed Lab ownership ambiguous.") }
-        return managers.first
+        return try IOSManagedAppRouting.personalManager(managers)
     }
 
     private static func idle(_ manager: NETunnelProviderManager) -> Bool {

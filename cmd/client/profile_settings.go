@@ -293,7 +293,7 @@ func applyProfileSettings(profile common.RouterProfile, q profileSettingsRequest
 	}
 	if updated.SplitTunnelMode != "off" {
 		if !desktopAppPolicySupported(updated) {
-			return profile, errors.New("per-app routing requires a supported desktop profile with the kill switch off")
+			return profile, errors.New("per-app routing requires a supported native desktop profile and protection policy")
 		}
 		if err := mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, updated.SplitTunnelMode, updated.SplitTunnelApps); err != nil {
 			return profile, err
@@ -311,8 +311,8 @@ func writeProfileSettings(w http.ResponseWriter, p common.RouterProfile) {
 		startLayer = common.StartLayerOff
 	}
 	splitReason := "Desktop app selection is unavailable on this platform."
-	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux" {
-		splitReason = "App selection applies to public TCP and UDP flows whose original process the desktop can identify. DNS and unidentified flows use the VPN. LAN destinations follow the saved LAN policy."
+	if desktopAppPolicySupported(p) {
+		splitReason = "App selection applies to identified public TCP and UDP flows while connected, including with the kill switch active. DNS and unidentified flows use the VPN. LAN destinations follow the saved LAN policy."
 	}
 	response := profileSettingsResponse{
 		AutoRequirePQ: p.AutoRequirePQ, DNSParallel: p.DNSParallel,

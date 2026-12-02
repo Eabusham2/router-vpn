@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"reflect"
 	"router-vpn/internal/applexray"
 
@@ -183,6 +184,19 @@ func captureDesktopCandidateAppendSelection(ctx context.Context, root string, co
 	sourceSchema := 1
 	if q.NextKind == "external" {
 		sourceSchema = 4
+	} else {
+		for _, candidate := range profiles {
+			if candidate.External != nil || candidate.StartLayer == "" || candidate.StartLayer == "off" {
+				continue
+			}
+			dir, err := nativeGeneratedDir(root, candidate.ID, q.NextMode)
+			if err == nil {
+				if files, err := os.Lstat(dir); err == nil && files.IsDir() {
+					sourceSchema = 4
+					break
+				}
+			}
+		}
 	}
 	for i, node := range q.Nodes {
 		profile, found := byID[node.ID]
@@ -190,7 +204,7 @@ func captureDesktopCandidateAppendSelection(ctx context.Context, root string, co
 			return empty, errors.New("append prefix lost an original saved member")
 		}
 		if profile.NodeKind == "external" || profile.External != nil {
-			if i == 0 || !desktopRegisteredImportedMember(profile, node.Mode) {
+			if !desktopRegisteredImportedMember(profile, node.Mode) || i == 0 && q.RequestedExecution != "" {
 				return empty, errors.New("append prefix lost its original imported transport")
 			}
 			sourceSchema = 4
@@ -224,6 +238,7 @@ func captureDesktopCandidateAppendSelection(ctx context.Context, root string, co
 			}
 		}
 	}
+	capture.registeredImports = sourceSchema == 4
 	total := 0
 	device, _, _, err := capture.compileMember(ctx, desktopNodeChainMember{Profile: control, Mode: "wg"}, &total, nil)
 	if err != nil {

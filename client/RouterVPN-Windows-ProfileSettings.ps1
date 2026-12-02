@@ -857,6 +857,7 @@ function global:New-RouterVPNOrderedConnectPayload {
     $profiles=@(Get-RouterVPNOrderedValue $Store 'profiles' @())
     # Each lookup uses the same captured catalog. Duplicate IDs stay ambiguous.
     $profileIndex=Get-RouterVPNOrderedProfileIndex $profiles
+    if($execution-cne'local'-and-not(Test-RouterVPNOrderedPairedLayer $profileIndex[$nodes[0].id] -AllowAuthenticated)){throw 'Server and Compare require an authenticated paired first hop.'}
     $externalFinal=$nodes[0].id -ceq $control
     $legacyEntry= -not $externalFinal -and $execution -ceq 'local' -and (Test-RouterVPNOrderedCustomEntryShape $nodes) -and (Test-RouterVPNOrderedLocalImportedPath $nodes $profiles -ProfileIndex $profileIndex)
     if(-not $legacyEntry -and -not(Test-RouterVPNOrderedAppendNodes $nodes $profiles)){throw 'An original member or transport changed.'}
@@ -1597,7 +1598,7 @@ function Get-RouterVPNOrderedAppendModes($Profile,[int]$Position,[bool]$PairedPr
  if($Position -lt 0){return @()}
  if(Test-RouterVPNOrderedPairedLayer $Profile -AllowAuthenticated){return @(Get-RouterVPNOrderedPairedModes)}
  $mode=Get-RouterVPNRegisteredImport $Profile
- if($Position -gt 0 -and $mode){return @($mode)}
+ if($mode){return @($mode)}
  return @()
 }
 function Test-RouterVPNOrderedAppendNodes($Nodes,$Profiles,[int]$Maximum=96){
@@ -1630,7 +1631,10 @@ function Get-RouterVPNOrderedAppendChoiceMode([string]$Choice){
  return ($Choice -creplace '^(server-|auto-)?(external-)?','')
 }
 function Test-RouterVPNOrderedAppendExecutionNodes($Nodes,$Profiles,[string]$NextMode='shadowsocks'){
- return ((Test-RouterVPNOrderedFinalMode $NextMode) -or $NextMode -cin @(Get-RouterVPNOrderedExternalModes)) -and (Test-RouterVPNOrderedAppendNodes $Nodes $Profiles 95)
+ if(-not(Test-RouterVPNOrderedAppendNodes $Nodes $Profiles 95)){return $false}
+ $index=Get-RouterVPNOrderedProfileIndex $Profiles
+ $first=@($Nodes)[0]
+ return (Test-RouterVPNOrderedPairedLayer $index[[string]$first.id] -AllowAuthenticated) -and ((Test-RouterVPNOrderedFinalMode $NextMode) -or $NextMode -cin @(Get-RouterVPNOrderedExternalModes))
 }
 function New-RouterVPNOrderedAppendPayload($Draft,$Store){
  $id=[string]$Draft.control_id;$nodes=@($Draft.nodes)

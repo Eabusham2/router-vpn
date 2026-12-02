@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"runtime"
+	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
@@ -27,14 +28,8 @@ func nodePhysicalDestinations(policy mobilemultihop.DesktopPhysicalPolicy, captu
 		if !root.DynamicSOCKSUDP {
 			continue
 		}
-		imported, ok := policy.(*mobilemultihop.DesktopImportedPolicy)
-		if !ok || imported == nil {
-			return nil, errors.New("Router node cannot borrow an imported SOCKS relay")
-		}
-		meta := imported.Metadata()
-		if !meta.SOCKSUDPAssociationRequired || meta.EntryMode != "socks5" || root.Tag != meta.EntryTag || root.Type != "socks" ||
-			root.SOCKSVersion != "5" || root.SOCKSControl == nil || root.SOCKSControl.Network != "tcp" ||
-			len(root.Destinations) != 1 || root.Destinations[0] != *root.SOCKSControl {
+		_, _, captured, original, err := nodeImportedSOCKSCapture(policy)
+		if err != nil || original == nil || !reflect.DeepEqual(captured, capture) || !reflect.DeepEqual(root, *original) {
 			return nil, errors.New("imported SOCKS relay lost its original TCP control")
 		}
 		roots[index].DynamicSOCKSUDP = false
@@ -42,28 +37,57 @@ func nodePhysicalDestinations(policy mobilemultihop.DesktopPhysicalPolicy, captu
 	return desktopPhysicalDestinations(capture.IPv6Mode, roots, capture.SelectedDNS, capture.BootstrapDNS)
 }
 
-func prepareNodeImportedSOCKS(policy mobilemultihop.DesktopPhysicalPolicy, owner *NodeNetworkOwner, lower *NodePhysicalOutbound) error {
-	imported, ok := policy.(*mobilemultihop.DesktopImportedPolicy)
-	if !ok {
-		return nil
+// Only the existing imported pair or an actual registered graph constructor
+// can supply this root. A metadata wrapper cannot acquire socket authority.
+func nodeImportedSOCKSCapture(policy mobilemultihop.DesktopPhysicalPolicy) (string, mobilemultihop.DesktopPhysicalMetadata, mobilemultihop.DesktopPhysicalCapture, *mobilemultihop.ExternalDesktopPhysicalRoot, error) {
+	config, meta, capture, err := mobilemultihop.ReadDesktopPhysicalPolicy(policy)
+	if err != nil {
+		return "", meta, capture, nil, err
 	}
-	if imported == nil || imported.Validate() != nil || owner == nil || lower == nil {
+	var selected *mobilemultihop.ExternalDesktopPhysicalRoot
+	for index := range capture.PhysicalRoots {
+		root := &capture.PhysicalRoots[index]
+		if !root.DynamicSOCKSUDP {
+			continue
+		}
+		admitted := false
+		switch original := policy.(type) {
+		case *mobilemultihop.DesktopImportedPolicy:
+			paired := original.Metadata()
+			admitted = paired.SOCKSUDPAssociationRequired && paired.EntryMode == "socks5" && paired.EntryTag == root.Tag
+		case *mobilemultihop.DesktopNodeChainPolicy:
+			admitted = original.OriginalChain().RegisteredGraphNodeCount() >= 2
+		case *mobilemultihop.DesktopNodeCandidatePreparationPolicy:
+			admitted = original.Preparation().RegisteredPrefixCount() > 0
+		}
+		if !admitted || selected != nil || root.Family != "outbounds" || root.Type != "socks" ||
+			root.SOCKSVersion != "5" || root.SOCKSControl == nil || root.SOCKSControl.Network != "tcp" ||
+			len(root.Destinations) != 1 || root.Destinations[0] != *root.SOCKSControl {
+			return "", meta, capture, nil, errors.New("native SOCKS relay has no unique original graph control")
+		}
+		selected = root
+	}
+	return config, meta, capture, selected, nil
+}
+
+func prepareNodeImportedSOCKS(policy mobilemultihop.DesktopPhysicalPolicy, owner *NodeNetworkOwner, lower *NodePhysicalOutbound) error {
+	_, _, _, captured, err := nodeImportedSOCKSCapture(policy)
+	if err != nil || owner == nil || lower == nil {
 		return errors.New("imported SOCKS preparation has no original native owner")
 	}
-	meta := imported.Metadata()
-	if !meta.SOCKSUDPAssociationRequired {
+	if captured == nil {
 		return nil
 	}
 	manager := service.FromContext[adapter.OutboundManager](owner.ctx)
 	if manager == nil {
 		return errors.New("imported SOCKS preparation has no original outbound manager")
 	}
-	raw, found := manager.Outbound(meta.EntryTag)
+	raw, found := manager.Outbound(captured.Tag)
 	root, ok := raw.(*ExternalSOCKSOutbound)
 	if !found || !ok || root == nil || root.Type() != mobilemultihop.DesktopImportedSOCKSType {
 		return errors.New("imported SOCKS preparation found another native entry")
 	}
-	return root.prepareImported(imported, owner, lower)
+	return root.prepareImported(policy, owner, lower)
 }
 
 // The explicit imported type is distinct from the ordinary external final.
@@ -71,7 +95,8 @@ func prepareNodeImportedSOCKS(policy mobilemultihop.DesktopPhysicalPolicy, owner
 // original sealed paired graph and its prepared physical owner.
 func NewImportedSOCKSOutbound(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options ExternalSOCKSOptions) (adapter.Outbound, error) {
 	address, err := netip.ParseAddr(options.Server)
-	if (runtime.GOOS != "windows" && runtime.GOOS != "linux") || ctx == nil || ctx.Err() != nil || tag != "entry-wg" ||
+	if (runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin") || ctx == nil || ctx.Err() != nil ||
+		(tag != "entry-wg" && !strings.HasPrefix(tag, "routervpn-chain-0-")) ||
 		!networkSessionID.MatchString(options.SessionID) || !networkSourceID.MatchString(options.SourceSHA256) ||
 		err != nil || address.String() != options.Server || address.Is4In6() || address.Zone() != "" || address.IsUnspecified() || address.IsMulticast() || options.ServerPort == 0 ||
 		options.Version != "5" || options.Network != "" || options.UDPOverTCP != nil ||
@@ -85,12 +110,12 @@ func NewImportedSOCKSOutbound(ctx context.Context, _ adapter.Router, _ log.Conte
 	}, nil
 }
 
-func (o *ExternalSOCKSOutbound) prepareImported(policy *mobilemultihop.DesktopImportedPolicy, owner *NodeNetworkOwner, lower *NodePhysicalOutbound) error {
-	if o == nil || policy == nil || owner == nil || lower == nil || (runtime.GOOS != "windows" && runtime.GOOS != "linux") {
+func (o *ExternalSOCKSOutbound) prepareImported(policy mobilemultihop.DesktopPhysicalPolicy, owner *NodeNetworkOwner, lower *NodePhysicalOutbound) error {
+	if o == nil || policy == nil || owner == nil || lower == nil || (runtime.GOOS != "windows" && runtime.GOOS != "linux" && runtime.GOOS != "darwin") {
 		return errors.New("imported SOCKS preparation lost its original native graph")
 	}
-	config, meta, capture, err := policy.ReadValidated()
-	if err != nil || meta.TargetOS != runtime.GOOS || meta.EntryMode != "socks5" || meta.EntryTag != o.Tag() || !meta.SOCKSUDPAssociationRequired ||
+	config, meta, capture, captured, err := nodeImportedSOCKSCapture(policy)
+	if err != nil || captured == nil || meta.TargetOS != runtime.GOOS || captured.Tag != o.Tag() ||
 		o.Type() != mobilemultihop.DesktopImportedSOCKSType || o.options.Detour != mobilemultihop.DesktopNodePhysicalTag ||
 		owner.capture.SessionID != o.options.SessionID || owner.capture.SourceSHA256 != o.options.SourceSHA256 || lower.options != owner.capture ||
 		meta.SessionID != o.options.SessionID || meta.SourceSHA256 != o.options.SourceSHA256 {
@@ -144,7 +169,7 @@ func (o *ExternalSOCKSOutbound) prepareImported(policy *mobilemultihop.DesktopIm
 	return nil
 }
 
-func (o *ExternalSOCKSOutbound) currentImported(ctx context.Context, policy *mobilemultihop.DesktopImportedPolicy) (*mobiletor.DesktopSocketBroker, error) {
+func (o *ExternalSOCKSOutbound) currentImported(ctx context.Context, policy mobilemultihop.DesktopPhysicalPolicy) (*mobiletor.DesktopSocketBroker, error) {
 	if o == nil || ctx == nil {
 		return nil, net.ErrClosed
 	}
@@ -181,7 +206,11 @@ func (o *ExternalSOCKSOutbound) capturedIPv6Mode() string {
 	imported, ordinary := o.importedPolicy, o.policy
 	o.mu.Unlock()
 	if imported != nil {
-		return imported.Metadata().IPv6Mode
+		_, meta, _, err := mobilemultihop.ReadDesktopPhysicalPolicy(imported)
+		if err == nil {
+			return meta.IPv6Mode
+		}
+		return "off"
 	}
 	if ordinary != nil {
 		return ordinary.Metadata().IPv6Mode

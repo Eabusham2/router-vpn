@@ -29,7 +29,19 @@ func graphImportedMode(mode string) bool {
 	return false
 }
 
+// ValidGraph validates a remotely registered prefix. Its first member must be
+// paired, and a provider OpenVPN member must carry its independent pairing.
 func (m NodeChainPrefixMember) ValidGraph(position int) bool {
+	return m.validGraph(position, false)
+}
+
+// ValidLocalGraph validates source-only Local members without granting any
+// authority to use a Server registration.
+func (m NodeChainPrefixMember) ValidLocalGraph(position int) bool {
+	return m.validGraph(position, true)
+}
+
+func (m NodeChainPrefixMember) validGraph(position int, local bool) bool {
 	if position < 0 || position > NodeChainPrefixMaximumMembers || m.Position != position || !prefixProfileID(m.ProfileID) ||
 		!graphStartLayer(m.StartLayer) || !proofID.MatchString(m.SourceSHA256) || !proofID.MatchString(m.TransportSHA256) {
 		return false
@@ -43,10 +55,10 @@ func (m NodeChainPrefixMember) ValidGraph(position int) bool {
 		return false
 	}
 	if m.ExpectedPublicIP != "" {
-		return position > 0 && m.NodeID == "" && graphImportedMode(m.Mode) && externalPublicIP(m.ExpectedPublicIP) &&
+		return (position > 0 || local) && m.NodeID == "" && graphImportedMode(m.Mode) && externalPublicIP(m.ExpectedPublicIP) &&
 			m.CompanionSHA256 == "" && m.CompanionClientPublicKey == "" && m.CompanionServerPublicKey == "" &&
 			packet == (m.Mode == "wireguard" || m.Mode == "amneziawg") &&
-			(m.Mode == "openvpn" && proofID.MatchString(m.OpenVPNPairSHA256) || m.Mode != "openvpn" && m.OpenVPNPairSHA256 == "")
+			(m.Mode == "openvpn" && (proofID.MatchString(m.OpenVPNPairSHA256) || local && m.OpenVPNPairSHA256 == "") || m.Mode != "openvpn" && m.OpenVPNPairSHA256 == "")
 	}
 	return proofID.MatchString(m.NodeID) && graphPairedMode(m.Mode) && m.OpenVPNPairSHA256 == "" &&
 		proofID.MatchString(m.CompanionSHA256) && nodeChainPacketPublic(m.CompanionClientPublicKey) &&

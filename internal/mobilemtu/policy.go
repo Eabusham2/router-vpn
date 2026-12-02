@@ -1,6 +1,7 @@
 package mobilemtu
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -100,11 +101,49 @@ func ReadProfile(raw string) (Profile, error) {
 }
 
 type Plan struct {
-	Original int
-	Ceiling  int
-	TunTag   string
-	source   string
-	captured [32]byte
+	Original  int
+	Ceiling   int
+	TunTag    string
+	source    string
+	captured  [32]byte
+	wireGuard wireGuardPlanner
+}
+
+// Raw WireGuardKit changes its single existing utun, without a Libbox graph.
+// The digest covers the exact private native configuration; only the selected
+// interface size can change between measurements of that configuration.
+type wireGuardPlanner string
+
+func (w wireGuardPlanner) source(mtu int) string {
+	return "wireguardkit/" + string(w) + "/" + strconv.Itoa(mtu)
+}
+
+func (w wireGuardPlanner) PlanForMTU(config string, actual int) (*Plan, error) {
+	if config != w.source(actual) || actual < MinMTU || actual > 1500 {
+		return nil, errors.New("raw WireGuard MTU changed outside its captured adapter")
+	}
+	return capturePlan(&Plan{Original: actual, Ceiling: 1500, TunTag: "wireguardkit", source: config, wireGuard: w}), nil
+}
+
+func NewWireGuardContext(ctx context.Context, owner Owner, digest, profile string, cache Cache) (*Controller, error) {
+	if !proofPattern.MatchString(digest) {
+		return nil, errors.New("raw WireGuard MTU configuration identity is invalid")
+	}
+	state, err := captureContext(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := ReadProfile(profile)
+	if err != nil {
+		return nil, err
+	}
+	planner := wireGuardPlanner(digest)
+	controller, err := newControllerStateCaptured(owner, planner.source(state.MTU), policy, cache, state, planner)
+	if err != nil || ctx.Err() != nil {
+		return nil, errors.Join(err, ctx.Err())
+	}
+	controller.bounded = true
+	return controller, nil
 }
 
 // NewPlan constrains TUN-only changes to the already validated encrypted packet
@@ -364,6 +403,9 @@ func (p *Plan) Config(mtu int) (string, error) {
 	}
 	if mtu == p.Original {
 		return p.source, nil
+	}
+	if p.wireGuard != "" {
+		return p.wireGuard.source(mtu), nil
 	}
 	var object map[string]any
 	if strictJSON(p.source, &object, 4*1024*1024) != nil {

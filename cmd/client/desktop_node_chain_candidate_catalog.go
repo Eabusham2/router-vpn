@@ -223,7 +223,7 @@ func captureDesktopCandidateSourceInventory(ctx context.Context, a *app, launch 
 		seen[profile.ID] = true
 	}
 	result := &desktopNodeChainCandidateCatalog{app: a, launch: launch, revision: revision, candidateMode: mode, profiles: map[string]string{}}
-	capture := &desktopNodeChainCapture{root: launch.root}
+	capture := &desktopNodeChainCapture{root: launch.root, registeredImports: publicAppend}
 	// Pin each original asset directory before and after compilation, including
 	// inodes and modification times. Replacing then restoring a source cannot
 	// revive a previously measured catalog through an unchanged content hash.

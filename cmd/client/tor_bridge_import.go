@@ -276,6 +276,9 @@ func normalizeTorBridgeImportPolicy(profile common.RouterProfile) (common.Router
 }
 
 func normalizeTorBridgeImportPolicyForOS(profile common.RouterProfile, targetOS string) (common.RouterProfile, error) {
+	if targetOS != "linux" && targetOS != "darwin" && targetOS != "windows" {
+		return common.RouterProfile{}, errors.New("Tor bridge import requires a supported native desktop")
+	}
 	requestedKill := profile.KillSwitchPolicy
 	profile.KillSwitchPolicy, profile.KillSwitch = "off", false
 	if err := common.NormalizeRouterProfile(&profile); err != nil {
@@ -289,9 +292,6 @@ func normalizeTorBridgeImportPolicyForOS(profile common.RouterProfile, targetOS 
 		if strictLiteralObfs4 {
 			requestedKill = "on-connect"
 		}
-	}
-	if requestedKill != "off" && !strictLiteralObfs4 && !profile.MultihopEnabled && targetOS != "linux" {
-		return common.RouterProfile{}, errors.New("strict dynamic Direct Tor requires the Linux native socket owner or an eligible captured predecessor")
 	}
 	profile.KillSwitchPolicy, profile.KillSwitch = requestedKill, requestedKill != "off"
 	policy, err := externalRuntimePolicy(profile)

@@ -181,6 +181,7 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 		if profile.JumboTUN {
 			note = "Save while disconnected. Tor Jumbo configures a 9000-byte virtual interface; it does not force 9000-byte packets onto the underlying network. Auto and Retest do not change that interface while Jumbo is selected. Fixed MTU must also be 9000. The saved Auto or Default preference is retained for when Jumbo is turned off. DNS, credentials and graph selection are preserved."
 		}
+		note += " Parallel DNS accepts two to four TCP, DoT or DoH resolvers through the Tor exit. Direct Tor uses the first listed resolver for its separate transport bootstrap."
 	}
 	coverSupported := profileDeviceTorCoverSupported(profile, entry)
 	coverNote := "Outgoing Tor cover traffic requires a captured Local path or a private Router Server path. Saved cover preferences are preserved while unavailable."
@@ -198,7 +199,7 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 	_ = json.NewEncoder(w).Encode(profileDeviceSettings{
 		ProfileID: profile.ID, ProfileToken: profileDeviceSettingsToken(profile, entry),
 		NodeKind: profile.NodeKind, Protocol: protocol,
-		DNSParallelSupported: supported && desktopExternalNativeProtocol(protocol),
+		DNSParallelSupported: supported && (desktopExternalNativeProtocol(protocol) || desktopTorProtocol(protocol)),
 		DNSParallel:          profile.DNSParallel, DNSUpstreams: append([]common.DNSUpstream{}, profile.DNSUpstreams...),
 		DevicePolicySupported: supported, DevicePolicyReason: reason,
 		HomeLANAccess: profile.HomeLANAccess, KillSwitchPolicy: kill,
@@ -219,7 +220,8 @@ func applyProfileDeviceSettings(profile common.RouterProfile, request profileDev
 	}
 	updated := cloneRouterProfile(profile)
 	if request.DNSParallel != nil || request.DNSUpstreams != nil {
-		if request.DNSParallel == nil || request.DNSUpstreams == nil || profile.External == nil || !desktopExternalNativeProtocol(profile.External.Protocol) {
+		if request.DNSParallel == nil || request.DNSUpstreams == nil || profile.External == nil ||
+			!desktopExternalNativeProtocol(profile.External.Protocol) && !desktopTorProtocol(profile.External.Protocol) {
 			return profile, errors.New("parallel DNS requires an explicit resolver list and a native external transport")
 		}
 		updated.DNSParallel = *request.DNSParallel
@@ -330,6 +332,7 @@ func validateExternalDeviceSettings(profile common.RouterProfile) error {
 			MTUPolicy: profile.MTUPolicy, ManualMTU: profile.ManualMTU, JumboTUN: profile.JumboTUN,
 			DNSMode: profile.DNSMode, DNSProtocol: profile.DNSProtocol, DNSHost: profile.DNSHost,
 			DNSPort: profile.DNSPort, DNSServerName: profile.DNSServerName, DNSPath: profile.DNSPath,
+			DNSParallel: profile.DNSParallel, DNSUpstreams: append([]common.DNSUpstream(nil), profile.DNSUpstreams...),
 			MultihopEnabled: profile.MultihopEnabled, MultihopEntryID: profile.MultihopEntryID,
 			MultihopExitID: profile.MultihopExitID, MultihopEntryMode: profile.MultihopEntryMode,
 			MultihopExecution: profile.MultihopExecution,

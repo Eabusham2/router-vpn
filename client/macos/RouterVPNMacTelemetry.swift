@@ -43,14 +43,20 @@ private struct RouterVPNLiveHTTPSReceipt {
     let median: Double
     let deadline: TimeInterval
     let response: NSDictionary
+    let hops: [[String: Any]]
+    let labels: [String: String]
     static func number(_ object: [String: Any], _ key: String) -> Double? {
         guard let n = object[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite else { return nil }; return n.doubleValue
     }
-    static func decode(_ value: [String: Any], now: TimeInterval = Date().timeIntervalSince1970 * 1000, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, started: TimeInterval) -> Self? {
+    static func decode(_ value: [String: Any], now: TimeInterval = Date().timeIntervalSince1970 * 1000, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime, started: TimeInterval, kind: String = "public-path") -> Self? {
+        let publicPath = kind == "public-path"
+        guard publicPath || kind == "private-node" else { return nil }
         guard value["measurement"] as? String == "routed-https-response-after-tls",
               let connected = value["connected"] as? NSNumber, CFGetTypeID(connected) == CFBooleanGetTypeID(), connected.boolValue,
               let r = value["response"] as? [String: Any], Set(r.keys) == Set(["schema","measurement","endpoint","attempts","distribution"]),
-              number(r,"schema") == 1, number(r,"attempts") == 3, r["measurement"] as? String == "routed-https-response-after-tls", r["endpoint"] as? String == "https://speed.cloudflare.com/__down?bytes=1",
+              number(r,"schema") == 1, number(r,"attempts") == 3,
+              r["measurement"] as? String == (publicPath ? "routed-https-response-after-tls" : "routed-private-response-including-connection"),
+              r["endpoint"] as? String == (publicPath ? "https://speed.cloudflare.com/__down?bytes=1" : ""),
               let d = r["distribution"] as? [String: Any], Set(d.keys) == Set(["samples","min_ms","median_ms","average_ms","p90_ms","max_ms","jitter_ms"]), number(d,"samples") == 3,
               let min = number(d,"min_ms"), let median = number(d,"median_ms"), let avg = number(d,"average_ms"), let p90 = number(d,"p90_ms"), let max = number(d,"max_ms"), let jitter = number(d,"jitter_ms"),
               min > 0, min <= median, median <= p90, p90 <= max, max <= 10000, avg >= min, avg <= max, jitter >= 0, jitter <= max-min,
@@ -64,9 +70,26 @@ private struct RouterVPNLiveHTTPSReceipt {
         }
         let lifetime = Swift.min(remaining/1000 - (uptime-started), (10000-(now-measured))/1000)
         guard lifetime > 0 else { return nil }
-        return Self(binding:binding,median:median,deadline:uptime+lifetime,response:r as NSDictionary)
+        var hops: [[String: Any]] = [], labels: [String: String] = [:]
+        if let raw = value["hops"] {
+            guard let rows = raw as? [[String: Any]], (1...2).contains(rows.count) else { return nil }
+            for (index, row) in rows.enumerated() {
+                guard let id = row["node_id"] as? String, !id.isEmpty, labels[id] == nil,
+                      row["role"] as? String == (index == rows.count - 1 ? "exit" : "entry"),
+                      let rowKind = row["kind"] as? String, index != rows.count - 1 || rowKind == "public-path",
+                      let ready = row["ready"] as? NSNumber, CFGetTypeID(ready) == CFBooleanGetTypeID(), ready.boolValue,
+                      row["failure"] == nil, !["idle","download","upload","benchmark"].contains(where: { row[$0] != nil }),
+                      let response = row["response"] as? [String: Any] else { return nil }
+                var sample = value; sample.removeValue(forKey: "hops"); sample["response"] = response
+                guard let measured = decode(sample, now: now, uptime: uptime, started: started, kind: rowKind) else { return nil }
+                labels[id] = String(format: "%.1f ms %@", measured.median, rowKind == "public-path" ? "HTTPS" : "HTTP")
+                if index == rows.count - 1 && (id != binding["profile_id"] || !NSDictionary(dictionary: response).isEqual(r)) { return nil }
+            }
+            hops = rows
+        }
+        return Self(binding:binding,median:median,deadline:uptime+lifetime,response:r as NSDictionary,hops:hops,labels:labels)
     }
-    func matches(_ other: Self) -> Bool { binding == other.binding && response.isEqual(other.response) }
+    func matches(_ other: Self) -> Bool { binding == other.binding && response.isEqual(other.response) && NSArray(array: hops).isEqual(NSArray(array: other.hops)) }
     func current(_ uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool { uptime < deadline }
 }
 
@@ -145,9 +168,27 @@ extension ProductWindowController {
     }
     var unifiedLiveProbe: NSLock { liveTelemetryDelivery.probe }
 
+    func currentExternalMapRoute(profileID: String) -> (ids: [String], receipt: RouterVPNMacLiveRouteReceipt)? {
+        guard let value = liveTelemetryDelivery.receipt, value.current(), !liveHTTPSPaused(),
+              value.binding["profile_id"] == profileID, value.hops.count == 2,
+              let session = value.binding["session_id"], let source = value.binding["source_sha256"] else { return nil }
+        let ids = value.hops.compactMap { $0["node_id"] as? String }
+        var hops: [String: Double] = [:]
+        for row in value.hops {
+            guard let id = row["node_id"] as? String, let response = row["response"] as? [String: Any],
+                  let stats = response["distribution"] as? [String: Any], let median = RouterVPNLiveHTTPSReceipt.number(stats, "median_ms") else { return nil }
+            hops[id] = median
+        }
+        return (ids, RouterVPNMacLiveRouteReceipt(externalFinal: true, token: "public:" + session + ":" + source,
+            entry: ids.first.flatMap { hops[$0] }, exit: value.median, hops: hops, deadline: value.deadline))
+    }
+
     private func clearLiveHTTPS() {
         let owner = liveTelemetryDelivery
-        if let id = owner.receipt?.binding["profile_id"] {for node in map.annotations.compactMap({$0 as? RouterAnnotation}) where node.routerID == id {node.subtitle = node.storedSubtitle}}
+        if let receipt = owner.receipt {
+            for node in map.annotations.compactMap({$0 as? RouterAnnotation}) where node.routerID == receipt.binding["profile_id"] || receipt.labels[node.routerID] != nil {node.subtitle = node.storedSubtitle}
+            if receipt.hops.count > 1 { telemetryHopLabel?.stringValue = "" }
+        }
         owner.receipt = nil;telemetryLiveLabel?.stringValue = "-- ms"
     }
     func liveHTTPSPaused() -> Bool {
@@ -177,11 +218,15 @@ extension ProductWindowController {
         guard owner.generation == generation, window?.isVisible == true, !liveHTTPSPaused(), connectionProfileSelectionGeneration == selection, receipt.current(),
               (telemetryFind("unified-connect") as? NSButton)?.title == "Disconnect",
               routerPopup.indexOfSelectedItem >= 0, routerPopup.indexOfSelectedItem < routerIDs.count, routerIDs[routerPopup.indexOfSelectedItem] == receipt.binding["profile_id"] else {clearLiveHTTPS();return}
-        owner.receipt = receipt
+        clearLiveHTTPS(); owner.receipt = receipt
         let label = String(format:"%.1f ms HTTPS",receipt.median)
         telemetryLiveLabel?.stringValue = label;telemetryLiveLabel?.textColor = .labelColor
         telemetryLiveLabel?.toolTip = "3 responses through the current proved VPN path and selected DNS, timed after DNS/TCP/TLS preparation. Expires after 10 seconds; separate from ICMP, private-node RTT and saved50."
         for node in map.annotations.compactMap({$0 as? RouterAnnotation}) where node.routerID == receipt.binding["profile_id"] {node.subtitle = label}
+        for node in map.annotations.compactMap({$0 as? RouterAnnotation}) {if let label = receipt.labels[node.routerID] {node.subtitle = label}}
+        if receipt.hops.count > 1, let id = receipt.hops.first?["node_id"] as? String, let entry = receipt.labels[id] {
+            telemetryHopLabel?.stringValue = "IN \(entry) • PATH \(label)"
+        }
         DispatchQueue.main.asyncAfter(deadline:.now()+Swift.max(0,receipt.deadline-ProcessInfo.processInfo.systemUptime)) { [weak self,weak owner] in
             guard let self, let owner, owner.generation == generation, owner.receipt?.binding == receipt.binding else {return};self.clearLiveHTTPS()
         }
@@ -250,7 +295,7 @@ extension ProductWindowController {
         forwarding.allowsMixedState = true
         forwarding.toolTip = "Real server forwarding master on the active Router VPN home node."
         telemetryForwardButton = forwarding
-        connectRow.insertArrangedSubview(forwarding, at: min(3, connectRow.arrangedSubviews.count))
+        connectRow.insertArrangedSubview(forwarding, at: min(2, connectRow.arrangedSubviews.count))
 
         if let multi = telemetryFind("unified-multihop-toggle") as? NSButton, let row = multi.superview as? NSStackView {
             let hop = NSTextField(labelWithString: "")
@@ -302,8 +347,9 @@ extension ProductWindowController {
             DispatchQueue.main.async {
                 guard self.telemetryFastestController?.isRunning != true else { return }
                 popup.removeAllItems()
-                popup.isHidden = routers.count < 2 && !externalEligible
-                if routers.count > 1 {
+                let compareRouters = routers.count > 1 && (self.telemetryFind("unified-multihop-toggle") as? NSButton)?.state == .off
+                popup.isHidden = !compareRouters && !externalEligible
+                if compareRouters {
                     popup.addItem(withTitle: "⚡ Connect fastest Router")
                     popup.lastItem?.representedObject = "fastest"
                 }
@@ -311,7 +357,7 @@ extension ProductWindowController {
                     popup.addItem(withTitle: "Compare external paths · 50 responses…")
                     popup.lastItem?.representedObject = "external-comparison"
                 }
-                var selectedIndex = 0
+                var selectedIndex: Int?
                 for p in routers {
                     let id = p["id"] as? String ?? ""; guard !id.isEmpty else { continue }
                     let name = p["name"] as? String ?? id
@@ -321,14 +367,20 @@ extension ProductWindowController {
                     popup.lastItem?.representedObject = id
                     if id == selected { selectedIndex = popup.numberOfItems - 1 }
                 }
-                popup.selectItem(at: selectedIndex)
+                if let selectedIndex {
+                    popup.selectItem(at: selectedIndex)
+                } else {
+                    popup.insertItem(withTitle: "Choose a node or comparison…", at: 0)
+                    popup.item(at: 0)?.isEnabled = false
+                    popup.selectItem(at: 0)
+                }
             }
         }
     }
 
     @objc private func unifiedFastConnectChanged(_ sender: NSPopUpButton) {
         if let owned = telemetryFastestController, owned.isRunning { owned.showWindow(nil); owned.window?.makeKeyAndOrderFront(nil); return }
-        let id = sender.selectedItem?.representedObject as? String ?? "fastest"
+        guard let id = sender.selectedItem?.representedObject as? String else { return }
         if id == "external-comparison" { openExternalComparison(); refreshUnifiedFastNodeMenu(); return }
         sender.isEnabled = false
         if id == "fastest" {
@@ -503,7 +555,7 @@ extension ProductWindowController {
                 else {self.clearLiveHTTPS();self.telemetryLiveLabel?.textColor = .secondaryLabelColor}
             }
 
-            guard outsideMultihop, let (entry, exit) = hopIDs,
+            guard outsideMultihop, value?["connected"] as? Bool == false, let (entry, exit) = hopIDs,
                   let data = try? self.api.request("/api/multihop/live-latency", method: "POST", body: ["entry_id": entry, "exit_id": exit, "samples": 2], timeout: 8),
                   let draft = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   draft["entry_id"] as? String == entry, draft["exit_id"] as? String == exit,

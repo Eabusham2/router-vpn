@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"net/netip"
 	"regexp"
 	"sync"
 	"time"
@@ -54,6 +55,10 @@ type NetworkOwner struct {
 	networkID         string
 	broker            *mobiletor.DesktopSocketBroker
 	physical          *PhysicalOutbound
+	entrySockets      map[externalPhysicalDestination]bool
+	appTCP            *nodeAppTCP
+	appCurrent        func(context.Context) error
+	closeAppBaseline  func(context.Context) error
 	physicalFactory   PhysicalBrokerFactory
 	physicalSource    mobiletor.DesktopSocketSource
 	physicalPreparing chan struct{}
@@ -107,6 +112,60 @@ func (n *NetworkOwner) Start(stage adapter.StartStage) error {
 	return nil
 }
 
+func (n *NetworkOwner) PrepareAppPolicy(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
+	meta := policy.Metadata()
+	manager := service.FromContext[adapter.OutboundManager](n.ctx)
+	if manager == nil || meta.PhysicalBroker != n.capture.PhysicalBroker {
+		return errors.New("Tor application policy lost its network owner")
+	}
+	app, err := captureDesktopAppOutbound(ctx, manager, meta.AppTCP, NodeCaptureOptions{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256}, meta.TUNTag, PhysicalOutboundTag, meta.KillSwitchPolicy)
+	if err != nil {
+		return err
+	}
+	if app == nil {
+		return nil
+	}
+	var allowed map[externalPhysicalDestination]bool
+	if meta.PhysicalBroker && policy.Predecessor() != nil {
+		destinations, err := policy.PhysicalDestinations()
+		if err != nil || len(destinations) == 0 {
+			return errors.New("Tor app routing lost its exact physical predecessor sockets")
+		}
+		allowed = make(map[externalPhysicalDestination]bool, len(destinations))
+		for _, row := range destinations {
+			ip, err := netip.ParseAddr(row.Host)
+			if err != nil || row.Port < 1 || row.Port > 65535 {
+				return errors.New("Tor predecessor socket is not a numeric tuple")
+			}
+			allowed[externalPhysicalDestination{row.Network, netip.AddrPortFrom(ip, uint16(row.Port))}] = true
+		}
+	}
+	if ctx == nil {
+		n.mu.Lock()
+	} else if err := desktopnetwork.LockContext(ctx, &n.mu); err != nil {
+		return err
+	}
+	defer n.mu.Unlock()
+	if n.appTCP != nil || n.ready || n.retired || n.ctx.Err() != nil || app.options.Final != meta.FinalTag || n.capture.SessionID != meta.SessionID || n.capture.SourceSHA256 != meta.SourceSHA256 {
+		return errors.New("Tor application policy has a different captured lifetime")
+	}
+	n.appTCP, n.entrySockets = app, allowed
+	return nil
+}
+
+func (n *NetworkOwner) BindAppProof(current func(context.Context) error) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.appTCP == nil {
+		return nil
+	}
+	if !n.activated || n.retired || n.appCurrent != nil || current == nil {
+		return errors.New("Tor application proof owner changed")
+	}
+	n.appCurrent = current
+	return nil
+}
+
 func (n *NetworkOwner) PreparePhysicalBroker(factory PhysicalBrokerFactory) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -133,7 +192,7 @@ func (n *NetworkOwner) PreparePhysicalBrokerContext(ctx context.Context, factory
 }
 
 func (n *NetworkOwner) preparePhysicalBrokerLocked(ctx context.Context, factory PhysicalBrokerFactory) error {
-	if factory == nil || !n.capture.PhysicalBroker || n.retired || n.activated || n.ready ||
+	if factory == nil || (!n.capture.PhysicalBroker && n.appTCP == nil) || n.retired || n.activated || n.ready ||
 		n.physicalFactory != nil || n.broker != nil || n.physicalPreparing != nil || n.ctx.Err() != nil {
 		return errors.New("desktop Tor physical factory is missing, replaced or late")
 	}
@@ -148,7 +207,7 @@ func (n *NetworkOwner) preparePhysicalBrokerLocked(ctx context.Context, factory 
 
 func (n *NetworkOwner) startPhysicalBroker() (failure error) {
 	n.mu.Lock()
-	if !n.capture.PhysicalBroker || n.broker != nil && n.physicalPreparing == nil {
+	if (!n.capture.PhysicalBroker && n.appTCP == nil) || n.broker != nil && n.physicalPreparing == nil {
 		n.mu.Unlock()
 		return nil
 	}
@@ -207,7 +266,7 @@ func (n *NetworkOwner) Matches(sessionID, sourceSHA256 string) bool {
 // Physical capture must begin only after receiving this exact child context.
 func (n *NetworkOwner) Activate(sessionID, sourceSHA256 string) (context.Context, error) {
 	n.mu.Lock()
-	required, broker, physical, capture := n.capture.PhysicalBroker, n.broker, n.physical, n.brokerCapture()
+	required, broker, physical, capture := n.capture.PhysicalBroker || n.appTCP != nil, n.broker, n.physical, n.brokerCapture()
 	n.mu.Unlock()
 	if required && (broker == nil || physical == nil || !broker.Matches(capture)) {
 		return nil, errors.New("desktop Tor required physical broker is not bound to this native generation")
@@ -218,7 +277,7 @@ func (n *NetworkOwner) Activate(sessionID, sourceSHA256 string) (context.Context
 		n.capture.SessionID != sessionID || n.capture.SourceSHA256 != sourceSHA256 {
 		return nil, errors.New("desktop Tor network capture is not ready, does not match, or was already activated")
 	}
-	if n.capture.PhysicalBroker && (n.broker != broker || n.physical != physical) {
+	if required && (n.broker != broker || n.physical != physical) {
 		return nil, errors.New("desktop Tor required physical broker is not bound to this native generation")
 	}
 	n.activated = true
@@ -234,7 +293,7 @@ func (n *NetworkOwner) brokerCapture() mobiletor.DesktopSocketCapture {
 func (n *NetworkOwner) PhysicalCapture() (mobiletor.DesktopSocketCapture, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.capture.PhysicalBroker || n.retired || n.activated || n.ctx.Err() != nil {
+	if (!n.capture.PhysicalBroker && n.appTCP == nil) || n.retired || n.activated || n.ctx.Err() != nil {
 		return mobiletor.DesktopSocketCapture{}, errors.New("desktop Tor physical capture is unavailable")
 	}
 	return n.brokerCapture(), nil
@@ -261,7 +320,7 @@ func (n *NetworkOwner) BindPhysicalBroker(broker *mobiletor.DesktopSocketBroker)
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.capture.PhysicalBroker || n.retired || n.activated || n.broker != nil || n.ctx.Err() != nil {
+	if (!n.capture.PhysicalBroker && n.appTCP == nil) || n.retired || n.activated || n.broker != nil || n.ctx.Err() != nil {
 		return errors.New("desktop Tor physical broker belongs to another or retired capture")
 	}
 	if err := physical.bind(n, broker); err != nil {
@@ -347,13 +406,19 @@ func (n *NetworkOwner) Close() error {
 		}
 	}
 	n.mu.Lock()
-	broker, source := n.broker, n.physicalSource
+	broker, source, release := n.broker, n.physicalSource, n.closeAppBaseline
 	n.mu.Unlock()
 	if broker != nil {
-		return broker.Close(ctx)
+		if err := broker.Close(ctx); err != nil {
+			return err
+		}
+	} else if source != nil {
+		if err := source.Close(ctx); err != nil {
+			return err
+		}
 	}
-	if source != nil {
-		return source.Close(ctx)
+	if release != nil {
+		return release(ctx)
 	}
 	return nil
 }

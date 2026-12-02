@@ -236,7 +236,15 @@ func registeredPairedMember(n *NodeProfile, identity string, position int) (mult
 	return m, nil
 }
 
+func (m *registeredImportedCapture) localMember(position int) (multihoprelay.NodeChainPrefixMember, error) {
+	return m.captureMember(position, true)
+}
+
 func (m *registeredImportedCapture) member(position int) (multihoprelay.NodeChainPrefixMember, error) {
+	return m.captureMember(position, false)
+}
+
+func (m *registeredImportedCapture) captureMember(position int, localOnly bool) (multihoprelay.NodeChainPrefixMember, error) {
 	p := multihoprelay.NodeChainPrefixMember{Position: position}
 	c, e := m.closure()
 	if e != nil {
@@ -247,17 +255,22 @@ func (m *registeredImportedCapture) member(position int) (multihoprelay.NodeChai
 	if p.StartLayer == "" {
 		p.StartLayer = "off"
 	}
-	if m.mode == "openvpn" {
-		other, _ := m.selected.Profile["external"].(map[string]any)
+	external, _ := m.selected.Profile["external"].(map[string]any)
+	_, paired := external["openvpn_pairing"]
+	if m.mode == "openvpn" && localOnly && m.serverPair == nil && !paired {
+		// The validated original provider source commits every Local transport
+		// option. It supplies neither a Server peer nor a certificate pairing.
+		p.TransportSHA256 = m.sourceSHA
+	} else if m.mode == "openvpn" {
 		var profile nativeopenvpn.Profile
-		raw, _ := json.Marshal(other["openvpn"])
+		raw, _ := json.Marshal(external["openvpn"])
 		if json.Unmarshal(raw, &profile) != nil {
 			return p, errRegisteredImport
 		}
 		var local, server nativeopenvpn.PublicDescriptor
 		if m.serverPair == nil {
 			var pair nativeopenvpn.Pairing
-			raw, _ = json.Marshal(other["openvpn_pairing"])
+			raw, _ = json.Marshal(external["openvpn_pairing"])
 			if json.Unmarshal(raw, &pair) != nil {
 				return p, errRegisteredImport
 			}
@@ -267,7 +280,7 @@ func (m *registeredImportedCapture) member(position int) (multihoprelay.NodeChai
 			}
 			server = pair.Server
 		} else {
-			if _, has := other["openvpn_pairing"]; has {
+			if _, has := external["openvpn_pairing"]; has {
 				return p, errRegisteredImport
 			}
 			server, e = nativeopenvpn.DescribePeer(profile, m.serverPair.PrivateKey)
@@ -293,7 +306,7 @@ func (m *registeredImportedCapture) member(position int) (multihoprelay.NodeChai
 			return p, e
 		}
 	}
-	if !p.ValidGraph(position) {
+	if !p.ValidLocalGraph(position) || !localOnly && !p.ValidGraph(position) {
 		return p, errRegisteredImport
 	}
 	return p, nil

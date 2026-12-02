@@ -46,29 +46,27 @@ private final class IOSMTUReply: @unchecked Sendable {
             catch { reply.finish(nil) }
         }
     }
-    static func capture(_ model: RouterVPNModel, allowFixedWireGuard: Bool = false) async throws -> Binding {
+    static func capture(_ model: RouterVPNModel) async throws -> Binding {
         guard model.connected, let identity = model.activeSessionIdentity else { throw CancellationError() }
-        let readOnly = allowFixedWireGuard && identity.engine == "wireguard" && model.activeEngine == "wireguard" && identity.deviceMTU.value != 0
-        guard readOnly || model.activeEngine.contains("libbox") else {
-            throw failure("Live Auto-MTU requires this session's native Libbox TUN. A saved MTU is not a measurement.")
+        let raw = identity.engine == "wireguard" && model.activeEngine == identity.engine
+        guard raw || model.activeEngine.contains("libbox") else {
+            throw failure("This session has no live system-interface MTU owner.")
         }
         let managers = try await NETunnelProviderManager.loadAllFromPreferences()
         let owned = managers.filter { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel" }
-        guard owned.count == 1, let connection = owned[0].connection as? NETunnelProviderSession,
-              connection.status == .connected, let date = connection.connectedDate,
+        guard let manager = try IOSManagedAppRouting.activeManager(owned), let connection = manager.connection as? NETunnelProviderSession,
+              connection.status == .connected, let date = connection.connectedDate, date == identity.connectedAt,
+              let configuration = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
+              configuration["bundle"] as? Data == identity.bundleData,
               model.connected, model.activeSessionIdentity == identity else { throw CancellationError() }
-        if readOnly {
-            guard date == identity.connectedAt, let configuration = (owned[0].protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
-                  configuration["bundle"] as? Data == identity.bundleData else { throw CancellationError() }
-            try identity.deviceMTU.require(configuration)
-        }
+        try identity.deviceMTU.require(configuration)
         let request = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let data = try await send(connection, operation: "mtu-status", request: request, session: "")
         guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let session = body["session_id"] as? String, UUID(uuidString: session) != nil,
               body["ack_id"] as? String == request, connection.status == .connected,
               connection.connectedDate == date, model.connected, model.activeSessionIdentity == identity else { throw CancellationError() }
-        if readOnly {
+        if raw && identity.deviceMTU.value != 0 {
             guard body["source"] as? String == "device-fixed", body["request_id"] as? String == identity.deviceMTU.revision,
                   body["effective_mtu"] as? Int == identity.deviceMTU.value, body["optimization_allowed"] as? Bool == false,
                   body["interface_readback_valid"] as? Bool == true, body["measured"] as? Bool == false else { throw CancellationError() }
@@ -93,9 +91,7 @@ private final class IOSMTUReply: @unchecked Sendable {
         if let startup = IOSSpeedLabContext.startupAdmission {
             guard startup() else { throw CancellationError() }
         }
-        // WireGuardKit has no adaptive MTU owner in this integration. There is
-        // no native mutation to drain; never invent an MTU measurement for it.
-        guard model.connected, model.activeEngine.contains("libbox") else { return }
+        guard model.connected else { return }
         let binding = try await capture(model)
         var operation = idleOnly ? "mtu-hold-idle" : "mtu-hold"
         let deadline = ProcessInfo.processInfo.systemUptime + 12
@@ -114,7 +110,7 @@ private final class IOSMTUReply: @unchecked Sendable {
     }
     static func releaseCurrent(_ model: RouterVPNModel, request: String) async throws {
         await model.refreshTunnelStatus()
-        guard model.connected, model.activeEngine.contains("libbox") else { return }
+        guard model.connected else { return }
         let binding = try await capture(model)
         let data = try await message(binding, model: model, operation: "mtu-release", request: request)
         guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],

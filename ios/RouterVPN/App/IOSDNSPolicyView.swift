@@ -69,7 +69,7 @@ struct IOSDNSPolicyView: View {
     private var nativeExternal: Bool { ordinaryExternal || torExternal }
     private var canUseParallel: Bool {
         guard let p = selectedProfile() else { return false }
-        return p.normalizedNodeKind == "router-vpn" || ordinaryExternal
+        return p.normalizedNodeKind == "router-vpn" || nativeExternal
     }
     private var externalDNSFields: [String] { [mode, protocolName, host, port, serverName, path] }
     private var encryptedDNS: Bool {
@@ -124,7 +124,9 @@ struct IOSDNSPolicyView: View {
                         }
                         Button("Add resolver from fields above") { appendUpstream() }
                             .disabled(upstreams.count >= 4 || !["custom", "dot", "doh", "doh3"].contains(mode))
-                        if parallel { Text("Each query goes to every listed resolver through the VPN. The first valid answer wins.").font(.caption) }
+                        if parallel {
+                            Text(torExternal ? "Application queries race the selected TCP, DoT or DoH resolvers through Tor. Bridge bootstrap uses the first resolver through the selected entry or underlay." : "Each query goes to every listed resolver through the VPN. The first valid answer wins.").font(.caption)
+                        }
                     }
                     if !canUseParallel {
                         Text("This path uses one selected resolver.").font(.caption)

@@ -89,7 +89,12 @@ func desktopNodeChainMetadataMatchesSelection(meta mobilemultihop.DesktopNodeCha
 		return false
 	}
 	entry, final := meta.Prefixes[0], meta.Prefixes[len(meta.Prefixes)-1]
-	return entry.ProfileID == selection.Control.ID && entry.NodeID == selection.Control.NodeProofID && entry.NodeKind == "" && entry.Mode == selection.Nodes[0].Mode &&
+	entryKind, proofKind := "", ""
+	if selection.Entry.External != nil {
+		entryKind, proofKind = "external", "public-path"
+	}
+	return entry.ProfileID == selection.Control.ID && entry.NodeID == selection.Control.NodeProofID && entry.NodeKind == entryKind &&
+		(proofKind == "" || entry.Kind == proofKind) && entry.Mode == selection.Nodes[0].Mode &&
 		final.ProfileID == selection.Exit.ID && final.NodeID == "" && final.NodeKind == "external" && final.Kind == "public-path" &&
 		final.Mode == selection.ExitMode && final.Tag == meta.FinalTag && meta.ExternalFinal.SourceSHA256 == final.SourceSHA256
 }

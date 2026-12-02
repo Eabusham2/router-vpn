@@ -444,6 +444,7 @@ func (c *NodeChain) validateFinalCandidateIdentities(record NodeChainCandidateIn
 // The caller supplies proofs from its already validated original source.
 func candidatePrefixClosure(config string, proofs []NodeChainProof) (map[string]any, error) {
 	var graph struct {
+		Services  []map[string]any `json:"services"`
 		Outbounds []map[string]any `json:"outbounds"`
 		Endpoints []map[string]any `json:"endpoints"`
 		DNS       struct {
@@ -464,6 +465,7 @@ func candidatePrefixClosure(config string, proofs []NodeChainProof) (map[string]
 		}{
 			{"outbounds", "node", graph.Outbounds},
 			{"endpoints", "node", graph.Endpoints},
+			{"services", "service", graph.Services},
 			{"dns", "dns", graph.DNS.Servers},
 		} {
 			// Every row name comes from compileNodeChainGraph and the same
@@ -1113,6 +1115,9 @@ func (p *NodeChainCandidatePreparation) ExtendedCandidateDepth() int {
 		return 0
 	}
 	proof := p.proofs[p.position]
+	if p.appendSource != nil && p.appendSource.graph != nil {
+		return len(p.proofs) + 1
+	}
 	if p.candidates.measurement == hopmeasure.CandidatePublicResponseMeasurement {
 		if p.appendSource != nil {
 			return p.candidates.AppendPublicResponseCandidateDepth(p.position, proof.ProfileID, proof.Tag)
@@ -1123,6 +1128,15 @@ func (p *NodeChainCandidatePreparation) ExtendedCandidateDepth() int {
 		return p.candidates.ResponseCandidateDepth(p.position, proof.ProfileID, proof.Tag)
 	}
 	return p.candidates.PacketCandidateDepth(p.position, proof.ProfileID, proof.Tag)
+}
+
+// A generic native prefix is admitted only through its retained registered
+// constructor, never from mode names supplied by a host or a UI row.
+func (p *NodeChainCandidatePreparation) RegisteredPrefixCount() int {
+	if p == nil || p.validate() != nil || p.appendSource == nil || p.appendSource.graph == nil {
+		return 0
+	}
+	return len(p.proofs)
 }
 
 func (p *NodeChainCandidatePreparation) ExtendedPacketDepth() int {

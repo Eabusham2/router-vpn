@@ -230,10 +230,14 @@ func desktopPredecessorGraph(profile map[string]any, sessionID string, predecess
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	primary := profileDNS
+	if profile["dns_parallel"] == true {
+		primary += "-upstream-0"
+	}
 	var selected map[string]any
 	for _, row := range graph["dns"].(map[string]any)["servers"].([]any) {
 		server := row.(map[string]any)
-		if server["tag"] == profileDNS {
+		if server["tag"] == primary {
 			if selected != nil {
 				return nil, nil, nil, errors.New("desktop Tor selected resolver is ambiguous")
 			}

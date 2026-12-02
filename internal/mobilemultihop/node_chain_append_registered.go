@@ -2,7 +2,6 @@ package mobilemultihop
 
 import (
 	"encoding/json"
-	"reflect"
 	"slices"
 
 	"router-vpn/internal/hopmeasure"
@@ -34,14 +33,14 @@ func (s *NodeChainCandidateAppendSource) captureRegisteredMembers() error {
 			}
 			s.graph.descriptors[i], e = registeredPairedMember(s.nodes[i], identity, i)
 		} else {
-			if i == 0 || s.record.Schema != 4 {
+			if s.record.Schema != 4 {
 				return nodeChainCandidateAppendError
 			}
 			s.graph.imports[i], e = parseRegisteredImport(raw)
 			if e != nil {
 				return e
 			}
-			s.graph.descriptors[i], e = s.graph.imports[i].member(i)
+			s.graph.descriptors[i], e = s.graph.imports[i].localMember(i)
 		}
 		if e != nil {
 			return e
@@ -62,7 +61,7 @@ func (m *registeredAppendMembers) identities() (map[string]bool, error) {
 	return used, nil
 }
 func claimGraphIdentities(used map[string]bool, d multihoprelay.NodeChainPrefixMember) bool {
-	keys := []string{d.NodeID, d.ProfileID, d.SourceSHA256, d.ClientPublicKey, d.ServerPublicKey, d.CompanionClientPublicKey, d.CompanionServerPublicKey, d.PQClientIdentity}
+	keys := []string{d.NodeID, d.ProfileID, d.SourceSHA256, d.TransportSHA256, d.CompanionSHA256, d.ClientPublicKey, d.ServerPublicKey, d.CompanionClientPublicKey, d.CompanionServerPublicKey, d.PQClientIdentity}
 	for _, k := range keys {
 		if k != "" && used[k] {
 			return false
@@ -136,7 +135,7 @@ func (s *NodeChainCandidateAppendSource) registeredCandidate(input, identity str
 		if e != nil {
 			return c, d, e
 		}
-		d, e = m.member(i)
+		d, e = m.localMember(i)
 		if e != nil {
 			return c, d, e
 		}
@@ -171,16 +170,12 @@ func (s *NodeChainCandidateAppendSource) registeredCandidate(input, identity str
 	nodes := append(slices.Clone(s.nodes), n)
 	imports := append(slices.Clone(s.graph.imports), m)
 	cfg, proofs, _, physical, e := compileRegisteredClosures(nodes, imports, "")
-	if e != nil || !nodeChainSamePhysical(physical, s.physical) || !slices.Equal(proofs[:i], s.proofs) {
-		return c, d, nodeChainCandidateAppendError
-	}
-	current, e := candidatePrefixClosure(s.config, s.proofs)
 	if e != nil {
 		return c, d, e
 	}
-	next, e := candidatePrefixClosure(cfg, proofs[:i])
-	if e != nil || !reflect.DeepEqual(current, next) {
-		return c, d, nodeChainCandidateAppendError
+	cfg, e = s.checkExtension(cfg, proofs, physical)
+	if e != nil {
+		return c, d, e
 	}
 	var g map[string]any
 	if exactJSON([]byte(cfg), &g, 4<<20) != nil {

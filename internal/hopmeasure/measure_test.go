@@ -1,7 +1,9 @@
 package hopmeasure
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -252,6 +254,58 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 	}
 	if values, err := OrderedResponseLatencies(wait(t, pair), id, PathResponseSamples, pair.hops, false); err != nil || len(values) != 2 {
 		t.Fatal("legacy pair lost its original entry or exit response", values, err)
+	}
+	public := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != PublicHost || r.URL.Path != "/__down" || r.URL.Query().Get("bytes") != "1" {
+			t.Error("public prefix changed the captured HTTPS endpoint")
+		}
+		w.Header().Set("Content-Length", "1")
+		_, _ = w.Write([]byte("1"))
+	}))
+	defer public.Close()
+	for i, imported := range []bool{false, true} {
+		entry := pairHops[0]
+		if imported {
+			entry = Hop{ID: "ordinary", Role: "entry", Tag: "external-entry", Kind: "public-path"}
+			engine.servers[entry.Tag], engine.destinations[entry.Tag] = public, PublicAddress
+			if engine.lanes != nil {
+				engine.lanes[entry.Tag] = public.Listener.Addr().String()
+			}
+		}
+		engine.servers["custom-exit"], engine.destinations["custom-exit"] = public, PublicAddress
+		if engine.lanes != nil {
+			engine.lanes["custom-exit"] = public.Listener.Addr().String()
+		}
+		live, err := NewContext(t.Context(), engine, []Hop{entry, {ID: "public", Role: "exit", Tag: "custom-exit", Kind: "public-path"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only this fixture uses its pinned local certificate; production always
+		// verifies the fixed public hostname against the system trust store.
+		live.publicTLS = &tls.Config{InsecureSkipVerify: true, VerifyConnection: func(c tls.ConnectionState) error {
+			if len(c.PeerCertificates) != 1 || !bytes.Equal(c.PeerCertificates[0].Raw, public.Certificate().Raw) {
+				return errors.New("fixture certificate changed")
+			}
+			return nil
+		}}
+		if live.StartPublicPathResponse(strings.Repeat("5", 32), "other") == nil {
+			t.Fatal("public response accepted another exit")
+		}
+		if err := live.StartPublicPathResponse(strings.Repeat(fmt.Sprint(5+i), 32), "public"); err != nil {
+			t.Fatal(err)
+		}
+		rows := wait(t, live)
+		if len(rows.Results) != 2 || rows.Failure != "" || !rows.Drained {
+			t.Fatal("public pair did not drain both original lanes", rows)
+		}
+		for position, row := range rows.Results {
+			if !row.Ready || row.ID != live.hops[position].ID || row.Response == nil || row.Response.Distribution.Samples != PathResponseSamples {
+				t.Fatal("public pair lost an original prefix", row)
+			}
+		}
+		if err := live.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	engine.mu.Lock()
 	engine.generation = "different-original-owner"

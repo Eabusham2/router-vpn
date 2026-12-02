@@ -147,7 +147,8 @@ func NewDesktopNodeCandidatePreparationPolicy(original *NodeChainCandidatePrepar
 				continue
 			}
 			if found != nil || value["type"] != root.Type || predecessorText(value, "detour") != "" ||
-				desktopExternalObjectDigest(value) != root.ConfigSHA256 || root.DynamicSOCKSUDP {
+				desktopExternalObjectDigest(value) != root.ConfigSHA256 || root.DynamicSOCKSUDP &&
+				(derived.appendSource == nil || derived.appendSource.graph == nil || !desktopNodeSOCKSRoot(root, value)) {
 				return bad()
 			}
 			found = value
@@ -156,6 +157,10 @@ func NewDesktopNodeCandidatePreparationPolicy(original *NodeChainCandidatePrepar
 			return bad()
 		}
 		found["detour"] = DesktopNodePhysicalTag
+		if root.DynamicSOCKSUDP {
+			found["type"] = DesktopImportedSOCKSType
+			found["session_id"], found["source_sha256"] = sessionID, meta.SourceSHA256
+		}
 		meta.Roots = append(meta.Roots, DesktopNodeRootMetadata{Family: root.Family, Tag: root.Tag, Type: root.Type,
 			OriginalSHA256: root.ConfigSHA256, DerivedSHA256: desktopExternalObjectDigest(found)})
 	}
@@ -164,8 +169,9 @@ func NewDesktopNodeCandidatePreparationPolicy(original *NodeChainCandidatePrepar
 	}
 	graph["outbounds"] = append(graph["outbounds"].([]any), map[string]any{"type": DesktopNodePhysicalType,
 		"tag": DesktopNodePhysicalTag, "session_id": sessionID, "source_sha256": meta.SourceSHA256})
-	graph["services"] = []any{map[string]any{"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
-		"session_id": sessionID, "source_sha256": meta.SourceSHA256}}
+	services, _ := graph["services"].([]any)
+	graph["services"] = append(services, map[string]any{"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
+		"session_id": sessionID, "source_sha256": meta.SourceSHA256})
 	raw, err := json.Marshal(graph)
 	if err != nil || len(raw) > 4<<20 {
 		return bad()
@@ -249,12 +255,41 @@ func captureDesktopCandidatePrefix(p *NodeChainCandidatePreparation, graph map[s
 		lan = lan && capture.HomeLANAccess
 	}
 	resolverPosition := p.position
-	if p.candidates.measurement != "" && (p.appendSource == nil || p.appendSource.record.Schema == 2 || p.appendSource.record.Schema == 3) {
+	registered := p.appendSource != nil && p.appendSource.graph != nil
+	if !registered && p.candidates.measurement != "" && (p.appendSource == nil || p.appendSource.record.Schema == 2 || p.appendSource.record.Schema == 3) {
 		resolverPosition = 0
 	}
-	selectedCapture, err := p.prefixNode(resolverPosition).DesktopCapture()
-	if err != nil {
-		return bad()
+	detour := p.proofs[resolverPosition].Tag
+	var mode string
+	var port int
+	if registered && p.appendSource.graph.imports[resolverPosition] != nil {
+		m := p.appendSource.graph.imports[resolverPosition]
+		selection := m.selected
+		mode = predecessorText(selection.Profile, "dns_mode")
+		home := mode == "" || mode == "home"
+		if home {
+			entry := p.prefixNode(0)
+			if entry == nil {
+				return bad()
+			}
+			selection.Entry, selection.EntryTag = entry.profile, externalEntryTag
+			detour = p.proofs[0].Tag
+		}
+		policy, _, err := externalDevicePolicy(selection.Profile)
+		if err != nil {
+			return bad()
+		}
+		_, resolver, err := externalSelectedDNS(selection, policy, externalUDP(m.mode) || home)
+		if err != nil {
+			return bad()
+		}
+		mode, port = resolver.mode, resolver.port
+	} else {
+		selectedCapture, err := p.prefixNode(resolverPosition).DesktopCapture()
+		if err != nil {
+			return bad()
+		}
+		mode, port = selectedCapture.SelectedDNS.Mode, selectedCapture.SelectedDNS.Port
 	}
 	projection := predecessorCopy(graph)
 	projection["route"].(map[string]any)["final"] = p.proofs[p.position].Tag
@@ -264,23 +299,31 @@ func captureDesktopCandidatePrefix(p *NodeChainCandidatePreparation, graph map[s
 	}
 	// The validated proxy append owner retains its complete first root even
 	// when a later HY2 proof traverses only the UDP half of an SS transport.
-	aggregateProxy := p.appendSource != nil && p.appendSource.record.Schema == 3 && len(p.proofs) > 1
+	aggregateProxy := !registered && p.appendSource != nil && p.appendSource.record.Schema == 3 && len(p.proofs) > 1
 	if aggregateProxy && (p.appendSource.validate() != nil || !slices.Equal(p.proofs, p.appendSource.proofs) ||
 		!nodeChainSamePhysical(p.physical, p.appendSource.physical)) {
 		return bad()
 	}
 	var projections [][]PhysicalEgress
 	collector := &externalDesktopRecorder{families: map[string]string{}, roots: map[string]*ExternalDesktopPhysicalRoot{}, bootstrap: map[string]ExternalDesktopDNS{}}
+	traversal, err := parseCapturedEgressGraph(string(raw), nil)
+	if err != nil {
+		return bad()
+	}
 	for _, proof := range p.proofs {
-		tuples, err := compiledPhysicalEgressWithDesktopProof(string(raw), []string{"tcp", "udp"}, collector, proof.Tag)
-		if err != nil || !aggregateProxy && !nodeChainSamePhysical(tuples, p.physical) {
+		tuples, err := traversal.orderedPhysical(proof, registered, collector)
+		if err != nil || !registered && !aggregateProxy && !nodeChainSamePhysical(tuples, p.physical) {
 			return bad()
 		}
-		if aggregateProxy {
+		if registered || aggregateProxy {
 			projections = append(projections, tuples)
 		}
 	}
-	if aggregateProxy {
+	if registered {
+		if _, err := registeredPhysicalUnion(projections, p.physical); err != nil {
+			return bad()
+		}
+	} else if aggregateProxy {
 		if _, err = nodeChainPairedProxyPhysical(projections, p.physical, len(p.proofs)); err != nil {
 			return bad()
 		}
@@ -294,12 +337,12 @@ func captureDesktopCandidatePrefix(p *NodeChainCandidatePreparation, graph map[s
 		if server["tag"] != selected {
 			continue
 		}
-		primary := selectedDNSPrimary(servers, server, p.proofs[resolverPosition].Tag)
-		if found || primary == nil || collector.dns(ExternalDNSTag, primary, false, false, selectedCapture.SelectedDNS.Port) != nil {
+		primary := selectedDNSPrimary(servers, server, detour)
+		if found || primary == nil || collector.dns(ExternalDNSTag, primary, false, false, port) != nil {
 			return bad()
 		}
 		collector.selected.ConfigSHA256 = desktopExternalObjectDigest(server)
-		collector.selected.Tag, collector.selected.Mode, found = selected, selectedCapture.SelectedDNS.Mode, true
+		collector.selected.Tag, collector.selected.Mode, found = selected, mode, true
 	}
 	if !found || len(collector.roots) == 0 || len(collector.roots) > 32 {
 		return bad()

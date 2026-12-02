@@ -36,7 +36,9 @@ import Foundation
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
         }
         try requireCurrent(model)
-        guard managers.count == 1, let connection = managers[0].connection as? NETunnelProviderSession,
+        guard let manager = try IOSManagedAppRouting.activeManager(managers),
+              let connection = manager.connection as? NETunnelProviderSession,
+              (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["bundle"] as? Data == source.identity.bundleData,
               connection.status == .connected, connection.connectedDate == source.identity.connectedAt else { throw CancellationError() }
         return connection
     }

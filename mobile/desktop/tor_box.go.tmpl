@@ -118,6 +118,9 @@ func (s *Box) RouterVPNDesktopTorCreate(policy *mobiletor.DesktopBridgePolicy) (
 		}
 	}()
 	owner = &RouterVPNDesktopTor{ctx: ctx, cancel: cancel, policy: policy, engine: engine, network: observer, joined: make(chan struct{}), createdAt: time.Now()}
+	if err := observer.BindAppProof(owner.HealthyContext); err != nil {
+		return nil, err
+	}
 	tun, ok := engine.tun.(routerVPNDesktopTorTUN)
 	if !ok {
 		return nil, errors.New("desktop Tor TUN has no native interface readback")
@@ -704,6 +707,9 @@ func (r *RouterVPNDesktopTor) DNSMeasurement() (*dnsmeasure.Service, error) {
 		route, routeLabel = meta.EntryTag, "Selected DNS via captured Router entry"
 	}
 	selected := dnsmeasure.Endpoint{ID: "selected", Name: "Selected DNS", Kind: "selected", Address: meta.DNS.Address, Port: meta.DNS.Port, Transport: meta.DNS.Transport, ServerName: meta.DNS.ServerName, Path: meta.DNS.Path, Route: route, RouteLabel: routeLabel}
+	if meta.DNSParallel {
+		selected.Name = "Selected parallel DNS (primary shown)"
+	}
 	engine := &routerVPNDesktopTorDNS{owner: r, ipv6: meta.IPv6Mode != "off"}
 	measurement, err := dnsmeasure.New(engine, dnsmeasure.Description{NodeID: meta.NodeID, SessionID: meta.SessionID, RouteLabel: "Current Tor connection", Selected: selected, IPv6Enabled: engine.ipv6})
 	if err != nil {

@@ -425,9 +425,11 @@ of completed history. Partial construction must remain owned without inventing
 a Ready receipt. Repeated Retests cannot append unbounded history to the
 unchanged 48KiB cleanup message or discard unacknowledged owners.
 
-Active service MTU integration, protected transfers between adapters, active
-Always upgrades, and same-boot service-crash continuation remain requirements
-in [the standard service contract](PLATFORM-INTEGRATION.md#section-linux-standard-owner-service).
+Active service MTU integration, protected transfers between adapters and active
+Always upgrades are implemented in the standard service. Same-boot crash
+continuation now covers proved idle/detached protection through original
+systemd-held descriptors. Active-session and unfinished-transition creator loss
+remain open in [the service contract](PLATFORM-INTEGRATION.md#section-linux-standard-owner-service).
 
 ## Verification boundaries
 
@@ -957,8 +959,11 @@ unit's refusals:
   exact readiness/join proof; eleven installed scenarios are mandatory. See
   [the image protocol](PLATFORM-INTEGRATION.md#section-linux-service-image-generations). Local fixture and
   compilation results do not establish its actual nft/systemd/host acceptance.
-- Same-boot service crash continuation for orphaned protection. A replacement
-  service cannot recover the lost original creator from metadata.
+- Same-boot service crash continuation after active-session or unfinished-
+  transition creator loss. Proved idle/detached guards can now transfer their
+  original netlink, namespace, state-file and listener descriptors through
+  systemd. A replacement cannot recover an active creator from disk metadata,
+  so these other cases remain closed to new traffic and require recovery.
 - Native acceptance of active MTU/interface transitions. The fixed child,
   service and controller now retain real candidate/rollback transactions and
   both original observers, with public Auto/Retest/Cancel, selected-DNS probes,

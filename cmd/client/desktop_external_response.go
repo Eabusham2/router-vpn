@@ -58,6 +58,7 @@ type desktopResponseView struct {
 	ExpiresInMS   int64                    `json:"expires_in_ms"`
 	Measurement   string                   `json:"measurement"`
 	Response      *hopmeasure.PathResponse `json:"response,omitempty"`
+	Hops          []hopmeasure.Result      `json:"hops,omitempty"`
 	Proof         string                   `json:"proof"`
 }
 
@@ -69,6 +70,9 @@ func desktopExternalResponseSelected(a *app) bool {
 }
 
 func desktopResponseNativePhase(stage string) bool {
+	if stage == "entry: live private-node response" || stage == "entry: live public-path response" || stage == "exit: live public-path response" {
+		return true
+	}
 	const prefix = "exit: live HTTPS response "
 	if !strings.HasPrefix(stage, prefix) || !strings.HasSuffix(stage, "/3") {
 		return false
@@ -78,31 +82,71 @@ func desktopResponseNativePhase(stage string) bool {
 	return err == nil && n >= 1 && n <= hopmeasure.PathResponseSamples && strconv.Itoa(n) == text
 }
 
-func validateDesktopResponseResults(launch *desktopNodeLaunch, status hopmeasure.Status) error {
-	bad := errors.New("no complete drained three-response HTTPS result for the captured exit")
+func desktopResponseEndpoints(launch *desktopNodeLaunch) ([]hopmeasure.Hop, error) {
 	owner, err := capturedDesktopLatencyRuntime(launch)
-	if err != nil || !status.Complete || !status.Drained || status.Stage != "complete" || status.Failure != "" || len(status.Results) != 1 {
-		return bad
+	if err != nil {
+		return nil, err
 	}
-	row := status.Results[0]
-	r := row.Response
-	if !row.Ready || row.Failure != "" || row.ID != owner.node || row.Role != "exit" || row.Kind != "public-path" || row.Label != "External exit → Cloudflare edge" || row.Benchmark != nil || row.Idle != nil || row.Download != nil || row.Upload != nil || r == nil {
-		return bad
-	}
-	if r.Schema != 1 || r.Measurement != "routed-https-response-after-tls" || r.Endpoint != "https://"+hopmeasure.PublicHost+"/__down?bytes=1" || r.Attempts != hopmeasure.PathResponseSamples || r.Distribution == nil {
-		return bad
-	}
-	d := r.Distribution
-	if d.Samples != hopmeasure.PathResponseSamples {
-		return bad
-	}
-	for _, value := range []float64{d.Min, d.Median, d.Average, d.P90, d.Max} {
-		if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 || value > 10000 || value < d.Min || value > d.Max {
-			return bad
+	entry, imported := "", false
+	if launch.external != nil {
+		entry = launch.external.expected.EntryID
+		imported = launch.external.entry.External != nil
+		if entry != launch.external.entry.ID || launch.external.direct != (entry == "") {
+			return nil, errors.New("live response lost its captured external predecessor")
+		}
+	} else if launch.tor != nil {
+		entry = launch.tor.expected.EntryID
+		if entry != "" {
+			captured := launch.tor.predecessor
+			if captured == nil || captured.native == nil || captured.entry.ID != entry || captured.native.ID() != entry {
+				return nil, errors.New("live response lost its captured Tor predecessor")
+			}
+			imported = captured.native.IsExternal()
 		}
 	}
-	if d.Min > d.Median || d.Median > d.P90 || d.P90 > d.Max || math.IsNaN(d.Jitter) || math.IsInf(d.Jitter, 0) || d.Jitter < 0 || d.Jitter > d.Max-d.Min {
+	hops := make([]hopmeasure.Hop, 0, 2)
+	if entry != "" {
+		kind, label := "private-node", "Router VPN entry private API"
+		if imported {
+			kind, label = "public-path", "External entry → Cloudflare edge"
+		}
+		hops = append(hops, hopmeasure.Hop{ID: entry, Role: "entry", Kind: kind, Label: label})
+	}
+	hops = append(hops, hopmeasure.Hop{ID: owner.node, Role: "exit", Kind: "public-path", Label: "External exit → Cloudflare edge"})
+	return hops, nil
+}
+
+func validateDesktopResponseResults(launch *desktopNodeLaunch, status hopmeasure.Status) error {
+	bad := errors.New("no complete drained three-response HTTPS result for the captured exit")
+	hops, err := desktopResponseEndpoints(launch)
+	if err != nil || !status.Complete || !status.Drained || status.Stage != "complete" || status.Failure != "" || len(status.Results) != len(hops) {
 		return bad
+	}
+	for i, row := range status.Results {
+		expected := hops[i]
+		r := row.Response
+		if !row.Ready || row.Failure != "" || row.ID != expected.ID || row.Role != expected.Role || row.Kind != expected.Kind || row.Label != expected.Label || row.Benchmark != nil || row.Idle != nil || row.Download != nil || row.Upload != nil || r == nil {
+			return bad
+		}
+		method, target := "routed-https-response-after-tls", "https://"+hopmeasure.PublicHost+"/__down?bytes=1"
+		if expected.Kind == "private-node" {
+			method, target = "routed-private-response-including-connection", ""
+		}
+		if r.Schema != 1 || r.Measurement != method || r.Endpoint != target || r.Attempts != hopmeasure.PathResponseSamples || r.Distribution == nil {
+			return bad
+		}
+		d := r.Distribution
+		if d.Samples != hopmeasure.PathResponseSamples {
+			return bad
+		}
+		for _, value := range []float64{d.Min, d.Median, d.Average, d.P90, d.Max} {
+			if math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 || value > 10000 || value < d.Min || value > d.Max {
+				return bad
+			}
+		}
+		if d.Min > d.Median || d.Median > d.P90 || d.P90 > d.Max || math.IsNaN(d.Jitter) || math.IsInf(d.Jitter, 0) || d.Jitter < 0 || d.Jitter > d.Max-d.Min {
+			return bad
+		}
 	}
 	return nil
 }
@@ -201,7 +245,8 @@ func (o *desktopLatencyOperation) responseView(a *app) desktopResponseView {
 	if age < 0 || age >= desktopResponseLifetime {
 		return view
 	}
-	view.MeasuredAt, view.ExpiresInMS, view.Response = completed.UnixMilli(), (desktopResponseLifetime - age).Milliseconds(), status.Results[0].Response
+	view.MeasuredAt, view.ExpiresInMS, view.Response = completed.UnixMilli(), (desktopResponseLifetime - age).Milliseconds(), status.Results[len(status.Results)-1].Response
+	view.Hops = status.Results
 	return view
 }
 

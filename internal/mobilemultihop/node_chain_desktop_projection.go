@@ -73,6 +73,14 @@ func nodeChainProjectionBaseConfig(config string, projection nodeChainProjection
 				continue
 			}
 			if value["detour"] == DesktopNodePhysicalTag {
+				if value["type"] == DesktopImportedSOCKSType {
+					if family != "outbounds" || value["session_id"] != projection.SessionID || value["source_sha256"] != projection.PhysicalSourceSHA256 {
+						return "", nodeChainError
+					}
+					value["type"] = "socks"
+					delete(value, "session_id")
+					delete(value, "source_sha256")
+				}
 				delete(value, "detour")
 				roots++
 			}

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"router-vpn/internal/applexray"
+	"router-vpn/internal/nativesip003"
 )
 
 // MAXTags names one complete, independently owned encryption chain. Entry and
@@ -74,6 +75,21 @@ func maxAES(value map[string]any) bool {
 		}
 	}
 	return true
+}
+
+// ValidateMAXMiddle retains the authenticated SIP003 TLS stream and versioned
+// datagram framing together. A plugin without UoT would bypass V2Ray for UDP.
+// This is used only inside an independently validated complete MAX graph.
+func ValidateMAXMiddle(value map[string]any) error {
+	bad := errors.New("MAX requires Shadowsocks with V2Ray TLS and UoT version 2")
+	if !maxFields(value, "type", "tag", "server", "server_port", "method", "password", "plugin", "plugin_opts", "udp_over_tcp", "detour") || !maxAES(value) {
+		return bad
+	}
+	tag, ok := value["tag"].(string)
+	if !ok || !ident.MatchString(tag) {
+		return bad
+	}
+	return nativesip003.ValidateMAXDatagramStream(value)
 }
 
 // ValidateMAXChain checks all mandatory layers, not just the bottom PQ label.
@@ -151,7 +167,7 @@ func ValidateMAXChain(base map[string]any, outputs []any, mode, node, layer stri
 		values[tag] = value
 	}
 	middle, outer := values[tags.Middle], values[tags.Outer]
-	if middle == nil || outer == nil || middle["type"] != "shadowsocks" || middle["server"] != host || middle["detour"] != tags.Outer || !maxAES(middle) || !maxFields(middle, "type", "tag", "server", "server_port", "method", "password", "detour") {
+	if middle == nil || outer == nil || middle["server"] != "127.0.0.1" || middle["detour"] != tags.Outer || ValidateMAXMiddle(middle) != nil {
 		return bad
 	}
 	outerVia := via
@@ -208,7 +224,9 @@ func ValidateMAXChain(base map[string]any, outputs []any, mode, node, layer stri
 		return bad
 	}
 	if layer == "aes-256-gcm" {
-		if start["type"] != "shadowsocks" || start["server_port"] != middle["server_port"] {
+		// The outer Start Layer uses the captured raw SS service. The middle
+		// layer uses that service through its separate loopback V2Ray listener.
+		if start["type"] != "shadowsocks" {
 			return bad
 		}
 	} else if start["type"] != "routervpn-aes-xor" || start["server_port"] != float64(8389) {

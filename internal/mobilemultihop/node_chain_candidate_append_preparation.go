@@ -397,20 +397,20 @@ func (p *NodeChainCandidatePreparation) prefixNode(position int) *NodeProfile {
 	}
 	return p.original.nodes[position]
 }
-func (p *NodeChainCandidatePreparation) importedPrefix(position int) *nodeChainImportedMember {
+func (p *NodeChainCandidatePreparation) prefixPublicIP(position int) (string, bool) {
 	if p == nil || position < 0 || position >= len(p.proofs) {
-		return nil
+		return "", false
 	}
-	if p.appendSource != nil {
-		if position >= len(p.appendSource.imports) {
-			return nil
+	if s := p.appendSource; s != nil {
+		if s.graph != nil && s.graph.imports[position] != nil {
+			return s.graph.imports[position].selected.ExpectedPublicIP, true
 		}
-		return p.appendSource.imports[position]
+		if m := s.imports[position]; m != nil {
+			return m.selection.ExpectedPublicIP, true
+		}
+		return "", false
 	}
-	if p.original == nil {
-		return nil
-	}
-	return p.original.importedSSMemberAt(position)
+	return p.original.importedPublicIPAt(position)
 }
 func (p *NodeChainCandidatePreparation) candidateMTU(graph map[string]any) (NodeChainMTUPlan, error) {
 	if p.appendSource == nil {

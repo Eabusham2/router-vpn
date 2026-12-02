@@ -77,7 +77,7 @@ func capturedMAXPolicyForSelection(raw string, allowHostname bool) (maxPolicy, s
 }
 
 // CompileMAXProfile composes the complete saved MAX chain inside the existing
-// native core: mandatory PQ-keyed WG/AWG -> SS2022 -> PQ XHTTP/REALITY/FinalMask
+// native core: mandatory PQ-keyed WG/AWG -> SS2022/V2Ray TLS -> PQ XHTTP/REALITY/FinalMask
 // or Hysteria2. Desktop loopback relays are compiled away, never opened on the
 // phone. The independent PQ exchange uses the same authenticated outer chain
 // before the base peer starts, avoiding a circular or weaker bootstrap tunnel.
@@ -198,11 +198,10 @@ func compileMAXProfile(mode, encodedFiles, metadata string, allowHostname bool) 
 	if outer == nil || ss == nil || ss["type"] != "shadowsocks" || ss["server"] != "127.0.0.1" || ss["detour"] != "outer" || ss["method"] != NativeStartLayerMethod {
 		return "", bad
 	}
-	// Only the generated same-node remote loopback is replaced. Every key, cipher
-	// and port stays byte-identical; arbitrary routing and plugin options fail.
-	delete(ss, "detour")
-	ss["server"] = service
-	if err = validateProxyEntry(ss, "shadowsocks"); err != nil {
+	// This loopback belongs to the authenticated remote outer, never the
+	// client's physical network. UoT carries every base/PQ datagram through
+	// the same TLS/WebSocket stream instead of silently omitting V2Ray.
+	if err = multihoprelay.ValidateMAXMiddle(ss); err != nil {
 		return "", err
 	}
 	if err = validateMAXAESKey(ss); err != nil {
@@ -281,7 +280,7 @@ func compileMAXProfile(mode, encodedFiles, metadata string, allowHostname bool) 
 		// The generated middle and outer Start Layer share this paired node's
 		// SS2022 service; no plaintext local helper or second VPN is introduced.
 		aes := map[string]any{"type": "shadowsocks", "tag": "proxy", "server": policy.Endpoint,
-			"server_port": ss["server_port"], "method": ss["method"], "password": ss["password"]}
+			"server_port": mustMAXStartPort(env), "method": ss["method"], "password": ss["password"]}
 		outerMode := "hysteria2"
 		if tls {
 			outerMode = "reality-xhttp"
@@ -332,23 +331,31 @@ func parseMAXEnvironment(text string, tls bool) (map[string]string, error) {
 			return nil, bad
 		}
 		switch key {
-		case "CHAIN_READY", "PQ_BASE", "OUTER_ENGINE", "CHAIN_LAYERS", "LOCAL_RELAY_PORT":
+		case "CHAIN_READY", "PQ_BASE", "OUTER_ENGINE", "CHAIN_LAYERS", "LOCAL_RELAY_PORT", "START_LAYER_PORT":
 		default:
 			return nil, bad
 		}
 		result[key] = value
 	}
-	layers, engine := "rosenpass-pq>base>shadowsocks2022>hysteria2-quic", "sing-box"
+	layers, engine := "rosenpass-pq>base>shadowsocks2022>v2ray-tls>hysteria2-quic", "sing-box"
 	if tls {
-		layers, engine = "rosenpass-pq>base>shadowsocks2022>xray-vless-pq-reality-xhttp-finalmask", "xray"
+		layers, engine = "rosenpass-pq>base>shadowsocks2022>v2ray-tls>xray-vless-pq-reality-xhttp-finalmask", "xray"
 	}
-	if len(result) != 5 || result["CHAIN_READY"] != "1" || result["PQ_BASE"] != "1" || result["OUTER_ENGINE"] != engine || result["CHAIN_LAYERS"] != layers {
+	if len(result) != 6 || result["CHAIN_READY"] != "1" || result["PQ_BASE"] != "1" || result["OUTER_ENGINE"] != engine || result["CHAIN_LAYERS"] != layers {
 		return nil, bad
 	}
 	if _, err := wireGuardNumber(result["LOCAL_RELAY_PORT"], 1, 65535); err != nil {
 		return nil, bad
 	}
+	if _, err := wireGuardNumber(result["START_LAYER_PORT"], 1, 65535); err != nil {
+		return nil, bad
+	}
 	return result, nil
+}
+
+func mustMAXStartPort(env map[string]string) float64 {
+	port, _ := strconv.Atoi(env["START_LAYER_PORT"]) // parseMAXEnvironment checked it.
+	return float64(port)
 }
 func maxFields(value map[string]any, fields ...string) bool {
 	if value == nil {

@@ -906,6 +906,26 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         static final class ResponseNode {
             final String id,profileId; final boolean imported;
             ResponseNode(String id,String profileId,boolean imported){this.id=id;this.profileId=profileId;this.imported=imported;}
+            String key(){return (imported?"external:":"router-vpn:")+id;}
+            double median(JSONObject row,String role)throws Exception{
+                JSONObject response=row.getJSONObject("response"),stats=response.getJSONObject("distribution");
+                if(!profileId.equals(row.get("node_id"))||!role.equals(row.get("role"))
+                        ||!(imported?"public-path":"private-node").equals(row.get("kind"))||!Boolean.TRUE.equals(row.get("ready"))
+                        ||!row.optString("failure").isEmpty()||row.has("idle")||row.has("download")||row.has("upload")||row.has("benchmark")
+                        ||number(response,"schema")!=1||number(response,"attempts")!=3||number(stats,"samples")!=3
+                        ||!(imported?AndroidExternalNodeStatistics.MEASUREMENT:"routed-private-response-including-connection").equals(response.get("measurement"))
+                        ||!(imported?AndroidExternalNodeStatistics.ENDPOINT:"").equals(response.get("endpoint")))
+                    throw new IllegalStateException("The response lost an original measured prefix.");
+                exactKeys(response,"schema","measurement","endpoint","attempts","distribution");
+                exactKeys(stats,"samples","min_ms","median_ms","average_ms","p90_ms","max_ms","jitter_ms");
+                double min=number(stats,"min_ms"),median=number(stats,"median_ms"),average=number(stats,"average_ms"),
+                        p90=number(stats,"p90_ms"),max=number(stats,"max_ms"),jitter=number(stats,"jitter_ms");
+                if(min<=0||max>10000||min>median||median>p90||p90>max||average<min||average>max||jitter<0||jitter>max-min)
+                    throw new IllegalStateException("The response has incomplete or inconsistent measurements.");
+                return median;
+            }
+            private static double number(JSONObject value,String key)throws Exception{Object item=value.get(key);if(!(item instanceof Number))throw new IllegalArgumentException("Invalid live response number.");double result=((Number)item).doubleValue();if(!Double.isFinite(result))throw new IllegalArgumentException("Non-finite live response number.");return result;}
+            private static void exactKeys(JSONObject value,String...names){java.util.Set<String> expected=new java.util.HashSet<>(java.util.Arrays.asList(names));if(value.length()!=expected.size())throw new IllegalArgumentException("Unexpected live response fields.");java.util.Iterator<String> keys=value.keys();while(keys.hasNext())if(!expected.contains(keys.next()))throw new IllegalArgumentException("Unexpected live response field.");}
         }
         private CapturedMultihop legacyResponse;
         java.util.List<ResponseNode> orderedResponseNodes(){

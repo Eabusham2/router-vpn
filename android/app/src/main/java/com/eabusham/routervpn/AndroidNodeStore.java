@@ -194,6 +194,7 @@ final class AndroidNodeStore {
             this.members=Collections.unmodifiableList(new ArrayList<>(members));this.modes=Collections.unmodifiableList(new ArrayList<>(modes));
             this.draftCatalog=draftCatalog;this.draftPrefix=draftPrefix;this.draftCurrent=draftCurrent;this.draftReferences=draftReferences;
         }
+        boolean hasLayeredAppendCandidate(){return draftCatalog!=null&&draftCatalog.layeredModes.contains(appendMode);}
         int executionLastLimit() {
             int count=members.size();
             if(count<=8 || count>PHYSICAL_TRAVERSAL_DEPTH || members.get(0).imported) return 16*1024;
@@ -305,7 +306,9 @@ final class AndroidNodeStore {
         private final SelectionSnapshot selected;
         private final Map<String, String> fingerprints;
         private final long importedGeneration;
-        private ChainCatalog(AndroidNodeStore owner, List<Node> nodes, Map<String, String> fingerprints, SelectionSnapshot selected) {
+        private final Set<String> layeredModes;
+        private ChainCatalog(AndroidNodeStore owner, List<Node> nodes, Map<String, String> fingerprints, SelectionSnapshot selected,Set<String> layeredModes) {
+            this.layeredModes = Collections.unmodifiableSet(new HashSet<>(layeredModes));
             this.owner = owner; this.selected = selected; this.selectedId = selected.id; this.importedGeneration=AndroidStandardExitStore.publicationGeneration();
             this.nodes = Collections.unmodifiableList(new ArrayList<>(nodes));
             this.fingerprints = Collections.unmodifiableMap(new LinkedHashMap<>(fingerprints));
@@ -565,13 +568,20 @@ final class AndroidNodeStore {
         SelectionSnapshot selected = snapshotSelection();
         List<Node> nodes = chainNodes();
         Map<String, String> fingerprints = new LinkedHashMap<>();
-        Set<String> profiles = new HashSet<>();
+        Set<String> profiles = new HashSet<>(), layeredModes = new HashSet<>();
         for (Node node : nodes) {
             ChainSource source = chainSource(node.id);
+            if(!source.imported&&!List.of("","off").contains(source.profile().optString("start_layer","off"))){
+                JSONObject assets=source.bundle().getJSONObject("profiles");
+                for(String mode:AndroidNodeCandidateAppendSource.NEXT_MODES){
+                    JSONObject files=assets.optJSONObject(mode);
+                    if(files!=null&&files.length()>0)layeredModes.add(mode);
+                }
+            }
             if (!profiles.add(source.profileId)) throw new IllegalStateException("The ordered catalog has duplicate selected profile identities.");
             fingerprints.put(node.id, hex(MessageDigest.getInstance("SHA-256").digest(source.original)));
         }
-        ChainCatalog captured = new ChainCatalog(this, nodes, fingerprints, selected);
+        ChainCatalog captured = new ChainCatalog(this, nodes, fingerprints, selected, layeredModes);
         requireChainCatalog(captured);
         return captured;
     } }

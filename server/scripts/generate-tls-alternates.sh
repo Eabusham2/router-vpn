@@ -6,9 +6,15 @@ ADGUARD4=${3:?AdGuard IPv4}
 SS_V2RAY_PORT=${SS_V2RAY_PORT:-12443}
 NAIVE_PORT=${NAIVE_PORT:-13443}
 SS_V2RAY_PATH=${SS_V2RAY_PATH:-/cdn/assets}
+SS_PORT=${SS_PORT:-8388}
+MAX_V2RAY_PORT=${MAX_V2RAY_PORT:-13838}
 SING_BOX_IMAGE=${SING_BOX_IMAGE:-ghcr.io/sagernet/sing-box:v1.13.12}
 PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 umask 077
+for port in "$SS_PORT" "$MAX_V2RAY_PORT"; do
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || { echo "Invalid MAX transport port" >&2; exit 1; }
+done
+[[ $MAX_V2RAY_PORT != "$SS_PORT" && $MAX_V2RAY_PORT != "$SS_V2RAY_PORT" && $MAX_V2RAY_PORT != "$NAIVE_PORT" ]] || { echo "MAX transport ports overlap" >&2; exit 1; }
 
 sb(){
   if command -v sing-box >/dev/null 2>&1; then sing-box "$@"; else docker run --rm -v "$BASE:$BASE" "$SING_BOX_IMAGE" "$@"; fi
@@ -66,6 +72,8 @@ SS_V2RAY_PORT='$SS_V2RAY_PORT'
 SS_V2RAY_METHOD='2022-blake3-aes-256-gcm'
 SS_V2RAY_PASSWORD='$SS_V2RAY_PASSWORD'
 SS_V2RAY_PATH='$SS_V2RAY_PATH'
+MAX_V2RAY_PORT='$MAX_V2RAY_PORT'
+MAX_SS_TARGET_PORT='$SS_PORT'
 NAIVE_PORT='$NAIVE_PORT'
 NAIVE_USER='$NAIVE_USER'
 NAIVE_PASSWORD='$NAIVE_PASSWORD'

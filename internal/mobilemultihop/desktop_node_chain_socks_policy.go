@@ -150,7 +150,7 @@ func deriveDesktopNodeChainSOCKSPolicy(original *NodeChainSOCKSSource, inputs de
 		physical = append(physical, found)
 		meta.Roots = append(meta.Roots, DesktopNodeRootMetadata{Family: root.Family, Tag: root.Tag, Type: root.Type, OriginalSHA256: root.ConfigSHA256})
 	}
-	apps, appErr := desktopAppProfile(append(original.pair.desktopAppProfiles(), original.middle.selection.Profile)...)
+	apps, appErr := DesktopAppProfile(append(original.pair.desktopAppProfiles(), original.middle.selection.Profile)...)
 	if appErr != nil {
 		return bad()
 	}
@@ -178,7 +178,7 @@ func deriveDesktopNodeChainSOCKSPolicy(original *NodeChainSOCKSSource, inputs de
 		"type": DesktopNodeNetworkType, "tag": DesktopNodeNetworkTag,
 		"session_id": inputs.sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	if adaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
+	if AdaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy) != nil {
 		return bad()
 	}
 	raw, err := json.Marshal(graph)

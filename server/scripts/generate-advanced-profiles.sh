@@ -22,6 +22,8 @@ umask 077
 for required in \
   "$BASE/config/xray/server.json" \
   "$BASE/config/xray/generated-secrets.json" \
+  "$BASE/config/tls/settings.env" \
+  "$BASE/client-bundle/generated/ss-v2ray/sslocal.json" \
   "$BASE/client-bundle/generated/wg/wg.conf" \
   "$BASE/client-bundle/generated/wg/wg-socks.conf" \
   "$BASE/client-bundle/generated/awg2-strong/awg.conf" \
@@ -124,16 +126,33 @@ outer_xray={
 ss_doc=read_json_regular(root/'shadowsocks'/'sing-box.json')
 hy_doc=read_json_regular(root/'hysteria2'/'sing-box.json')
 ss=copy.deepcopy(next(x for x in ss_doc['outbounds'] if x.get('tag')=='proxy'))
+plugin=read_json_regular(root/'ss-v2ray'/'sslocal.json')
+settings_path=base/'config'/'tls'/'settings.env'
+info=settings_path.lstat()
+if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+    raise RuntimeError('MAX requires the original TLS settings')
+settings=settings_path.read_text(encoding='utf-8')
+def setting_port(name):
+    values=re.findall(rf"(?m)^{name}='([0-9]+)'$",settings)
+    if len(values)!=1 or not 1<=int(values[0])<=65535: raise RuntimeError('Invalid MAX TLS port')
+    return int(values[0])
+max_port=setting_port('MAX_V2RAY_PORT')
+if setting_port('MAX_SS_TARGET_PORT')!=ssp or ss['server_port']!=ssp or plugin.get('plugin')!='v2ray-plugin':
+    raise RuntimeError('MAX TLS listener does not match its original SS service')
+ss['server_port']=max_port
+ss['plugin']='v2ray-plugin'
+ss['plugin_opts']=plugin['plugin_opts']+';mux=0'
+ss['udp_over_tcp']={'enabled':True,'version':2}
 hy=copy.deepcopy(next(x for x in hy_doc['outbounds'] if x.get('tag')=='proxy'))
 
 def middle_tls(remote_port):
     outer={'type':'socks','tag':'outer','server':'127.0.0.1','server_port':1090,'version':'5'}
-    hop=copy.deepcopy(ss); hop['tag']='ss-hop'; hop['server']='127.0.0.1'; hop['server_port']=ssp; hop['detour']='outer'
+    hop=copy.deepcopy(ss); hop['tag']='ss-hop'; hop['server']='127.0.0.1'; hop['server_port']=max_port; hop['detour']='outer'
     return {'log':{'level':'warn'},'inbounds':[{'type':'direct','tag':'base-relay','listen':'127.0.0.1','listen_port':relay,'network':'udp','override_address':'127.0.0.1','override_port':remote_port}],'outbounds':[outer,hop],'route':{'final':'ss-hop'}}
 
 def middle_quic(remote_port):
     outer=copy.deepcopy(hy); outer['tag']='outer'; outer['server']=endpoint; outer['server_port']=hp
-    hop=copy.deepcopy(ss); hop['tag']='ss-hop'; hop['server']='127.0.0.1'; hop['server_port']=ssp; hop['detour']='outer'
+    hop=copy.deepcopy(ss); hop['tag']='ss-hop'; hop['server']='127.0.0.1'; hop['server_port']=max_port; hop['detour']='outer'
     return {'log':{'level':'warn'},'inbounds':[{'type':'direct','tag':'base-relay','listen':'127.0.0.1','listen_port':relay,'network':'udp','override_address':'127.0.0.1','override_port':remote_port}],'outbounds':[outer,hop],'route':{'final':'ss-hop'}}
 
 def localize_endpoint(src: Path,dst: Path):
@@ -157,15 +176,15 @@ def write_branch(name,base_kind,transport):
     if transport=='tls':
         (d/'outer-xray.json').write_text(json.dumps(outer_xray,indent=2)+'\n',encoding='utf-8')
         middle=middle_tls(remote); outer_engine='xray'
-        layers='base>shadowsocks2022>xray-vless-pq-reality-xhttp-finalmask'
+        layers='base>shadowsocks2022>v2ray-tls>xray-vless-pq-reality-xhttp-finalmask'
     else:
         middle=middle_quic(remote); outer_engine='sing-box'
         cert=root/'hysteria2'/'cert.pem'; info=cert.lstat()
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode): raise RuntimeError('unsafe Hysteria2 certificate')
         shutil.copy2(cert,d/'cert.pem')
-        layers='base>shadowsocks2022>hysteria2-quic'
+        layers='base>shadowsocks2022>v2ray-tls>hysteria2-quic'
     (d/'middle-sing-box.json').write_text(json.dumps(middle,indent=2)+'\n',encoding='utf-8')
-    (d/'chain.env').write_text(f'CHAIN_READY=0\nOUTER_ENGINE={outer_engine}\nCHAIN_LAYERS={layers}\nLOCAL_RELAY_PORT={relay}\n',encoding='utf-8')
+    (d/'chain.env').write_text(f'CHAIN_READY=0\nOUTER_ENGINE={outer_engine}\nCHAIN_LAYERS={layers}\nLOCAL_RELAY_PORT={relay}\nSTART_LAYER_PORT={ssp}\n',encoding='utf-8')
 
 for args in [('max-tls-wg','wg','tls'),('max-tls-awg','awg','tls'),('max-quic-wg','wg','quic'),('max-quic-awg','awg','quic')]: write_branch(*args)
 xdir=outroot/'reality-xhttp'; xdir.mkdir()

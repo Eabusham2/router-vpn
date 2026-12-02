@@ -2298,7 +2298,7 @@ final class RouterVPNLibboxEngine {
             guard let exitID = hopMeasurementExitID,
                   !platform.mtu.hasOwner || platform.mtu.measurementReady else { return nil }
             return Self.retiredMeasurements.start(probe, request: request, session: session, latencyExitID: exitID,
-                liveResponse: operation == "hop-measure-response-start")
+                liveResponse: operation == "hop-measure-response-start", requiresLiveOwner: operation == "hop-measure-response-start")
         }
         return Self.retiredMeasurements.reply(operation: operation, request: request, session: session,
             liveProbe: probe)

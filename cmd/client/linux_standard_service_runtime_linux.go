@@ -39,6 +39,7 @@ type linuxStandardServiceSession struct {
 // created, started and waited by this process, never reconstructed from a
 // client's PID or represented by a controller-side exec.Cmd.Process.
 type linuxStandardService struct {
+	restart              *linuxStandardRestart
 	bootstrap            *linuxStandardServiceBootBootstrap
 	bootstrapHistory     map[string]linuxStandardBootBootstrapHistory
 	imageAuthority       *linuxStandardImageAuthority
@@ -522,6 +523,12 @@ func (s *linuxStandardService) handleWithStartup(ctx context.Context, peer *linu
 }
 
 func (s *linuxStandardService) connection(connection *net.UnixConn) {
+	if err := s.restart.begin(); err != nil {
+		connection.Close()
+		s.workers.Done()
+		return
+	}
+	defer s.restart.end()
 	if s.imageConnection(connection) {
 		return
 	}
@@ -721,6 +728,17 @@ func (s *linuxStandardService) watch(ctx context.Context) {
 			s.gate <- struct{}{}
 			continue
 		}
+		if !s.bootstrapPending() && s.bootFailure == nil && (s.session == nil || s.session.joined && !s.session.cleanupPending) {
+			attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_ = s.checkpointRestart(attempt)
+			cancel()
+			s.gate <- struct{}{}
+			continue
+		}
+		if err := s.restart.begin(); err != nil {
+			s.gate <- struct{}{}
+			continue
+		}
 		s.retireBootBootstrap(ctx)
 		s.retryBoot(ctx)
 		if s.session != nil && (!s.session.joined || s.session.cleanupPending) {
@@ -764,6 +782,7 @@ func (s *linuxStandardService) watch(ctx context.Context) {
 				cancel()
 			}
 		}
+		s.restart.end()
 		s.gate <- struct{}{}
 	}
 }

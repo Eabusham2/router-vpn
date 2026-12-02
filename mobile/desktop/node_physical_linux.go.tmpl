@@ -5,18 +5,19 @@ package routervpndesktoppt
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
-	"github.com/sagernet/sing-box/common/process"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
-	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
 	"github.com/sagernet/sing/service"
 )
@@ -125,57 +126,119 @@ func (n *NodeNetworkOwner) prepareNodePhysicalLinux(policy mobilemultihop.Deskto
 	})
 }
 
-func init() {
-	desktopAppPath = func(ctx context.Context, network string, source, destination netip.AddrPort) string {
-		searcher, err := process.NewSearcher(process.Config{Logger: log.NewNOPFactory().Logger()})
-		if err != nil {
-			return ""
-		}
-		defer searcher.Close()
-		var inode string
-		if network == "udp" {
-			inode = linuxUDPPortInode(ctx, source.Port())
-			if inode == "" {
-				return ""
-			}
-		}
-		owner, err := searcher.FindProcessInfo(ctx, network, source, destination)
-		if err != nil || owner == nil || owner.UserId < 1000 || ctx.Err() != nil || network == "udp" && linuxUDPPortInode(ctx, source.Port()) != inode {
-			return ""
-		}
-		return owner.ProcessPath
-	}
-}
+func init() { desktopAppOwner = linuxAppOwner }
 
-// A port shared by multiple possible sockets cannot authorize an application
-// bypass. Include IPv6 for dual-stack sockets carrying IPv4 datagrams.
-func linuxUDPPortInode(ctx context.Context, port uint16) string {
-	suffix := fmt.Sprintf(":%04X", port)
-	var inode string
-	for _, file := range []string{"/proc/net/udp", "/proc/net/udp6"} {
-		f, err := os.Open(file)
-		if os.IsNotExist(err) && file == "/proc/net/udp6" {
+// Bracket the unique owning process and its retained descriptor with fresh
+// kernel tuple/inode reads. A shared descriptor cannot identify the sender.
+func linuxAppOwner(ctx context.Context, network string, source, destination netip.AddrPort) desktopAppSocket {
+	inode := linuxAppInode(ctx, network, source, destination)
+	if inode == 0 {
+		return desktopAppSocket{}
+	}
+	processes, err := os.ReadDir("/proc")
+	if err != nil {
+		return desktopAppSocket{}
+	}
+	target := "socket:[" + strconv.FormatUint(inode, 10) + "]"
+	var owner uint32
+	var descriptor, executable string
+	for _, process := range processes {
+		pid, err := strconv.ParseUint(process.Name(), 10, 32)
+		if err != nil || pid == 0 || !process.IsDir() {
+			continue
+		}
+		if ctx.Err() != nil {
+			return desktopAppSocket{}
+		}
+		root := filepath.Join("/proc", process.Name())
+		fdDir := filepath.Join(root, "fd")
+		fds, err := os.ReadDir(fdDir)
+		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return ""
+			return desktopAppSocket{}
 		}
-		scan := bufio.NewScanner(f)
-		for scan.Scan() {
-			fields := strings.Fields(scan.Text())
-			if len(fields) < 10 || !strings.HasSuffix(fields[1], suffix) {
+		for _, fd := range fds {
+			name := filepath.Join(fdDir, fd.Name())
+			link, err := os.Readlink(name)
+			if err != nil && !os.IsNotExist(err) {
+				return desktopAppSocket{}
+			}
+			if link != target {
 				continue
 			}
-			if inode != "" || fields[9] == "0" || ctx.Err() != nil {
-				f.Close()
-				return ""
+			if owner != 0 && owner != uint32(pid) {
+				return desktopAppSocket{}
 			}
-			inode = fields[9]
+			owner, descriptor, executable = uint32(pid), name, filepath.Join(root, "exe")
+			break
+		}
+	}
+	if owner == 0 {
+		return desktopAppSocket{}
+	}
+	path, pathErr := os.Readlink(executable)
+	link, linkErr := os.Readlink(descriptor)
+	if pathErr != nil || !filepath.IsAbs(path) || strings.HasSuffix(path, " (deleted)") || linkErr != nil || link != target || linuxAppInode(ctx, network, source, destination) != inode {
+		return desktopAppSocket{}
+	}
+	return desktopAppSocket{path, owner, inode}
+}
+
+// Linux prints addresses as native-endian 32-bit words in these proc tables.
+func linuxAppEndpoint(endpoint netip.AddrPort, v6 bool) string {
+	ip := endpoint.Addr().As16()
+	if !v6 {
+		return fmt.Sprintf("%08X:%04X", binary.NativeEndian.Uint32(ip[12:]), endpoint.Port())
+	}
+	return fmt.Sprintf("%08X%08X%08X%08X:%04X", binary.NativeEndian.Uint32(ip[:4]), binary.NativeEndian.Uint32(ip[4:8]),
+		binary.NativeEndian.Uint32(ip[8:12]), binary.NativeEndian.Uint32(ip[12:]), endpoint.Port())
+}
+
+func linuxAppInode(ctx context.Context, network string, source, destination netip.AddrPort) uint64 {
+	if network != "tcp" && network != "udp" || ctx.Err() != nil || !source.IsValid() || !destination.IsValid() {
+		return 0
+	}
+	var inode uint64
+	for _, v6 := range []bool{false, true} {
+		if !v6 && source.Addr().Is6() {
+			continue
+		}
+		file := "/proc/net/" + network
+		wildcard := "00000000"
+		if v6 {
+			file += "6"
+			wildcard = strings.Repeat("0", 32)
+		}
+		f, err := os.Open(file)
+		if v6 && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return 0
+		}
+		local, remote := linuxAppEndpoint(source, v6), linuxAppEndpoint(destination, v6)
+		anyLocal := fmt.Sprintf("%s:%04X", wildcard, source.Port())
+		scan := bufio.NewScanner(f)
+		for scan.Scan() {
+			row := strings.Fields(scan.Text())
+			if len(row) < 10 || (row[1] != local && !(network == "udp" && row[1] == anyLocal)) ||
+				(row[2] != remote && !(network == "udp" && row[2] == wildcard+":0000")) || network == "tcp" && row[3] != "01" && row[3] != "02" {
+				continue
+			}
+			uid, uidErr := strconv.ParseUint(row[7], 10, 32)
+			id, idErr := strconv.ParseUint(row[9], 10, 64)
+			if uidErr != nil || uid < 1000 || idErr != nil || id == 0 || inode != 0 {
+				f.Close()
+				return 0
+			}
+			inode = id
 		}
 		err = scan.Err()
 		f.Close()
 		if err != nil || ctx.Err() != nil {
-			return ""
+			return 0
 		}
 	}
 	return inode

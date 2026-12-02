@@ -48,8 +48,8 @@ check_rosenpass(){ local dir=${1:?Rosenpass dir}; need_bin rosenpass; need_file 
 check_max(){
   local mode=${1:-} base=${2:-}
   [[ -n $mode && -n $base ]] || { echo 'MAX checker requires mode and base'; exit 2; }
-  local dir
-  dir=$(profile_dir "$mode")
+  local dir=${3:-}
+  if [[ -z $dir ]]; then dir=$(profile_dir "$mode"); fi
   need_file "$dir/chain.env"
   local chain_ready outer_engine pq_base
   chain_ready=$(env_value "$dir/chain.env" CHAIN_READY)
@@ -57,6 +57,10 @@ check_max(){
   pq_base=$(env_value "$dir/chain.env" PQ_BASE)
   [[ $chain_ready == 1 ]] || { echo 'profile generation did not validate this MAX chain'; exit 1; }
   [[ $pq_base == 1 ]] || { echo 'MAX chain is missing its Rosenpass-PQ base marker'; exit 1; }
+  local tail=hysteria2-quic expected_engine=sing-box
+  if [[ $mode == max-tls-* ]]; then tail=xray-vless-pq-reality-xhttp-finalmask; expected_engine=xray; fi
+  [[ $outer_engine == "$expected_engine" && $(env_value "$dir/chain.env" CHAIN_LAYERS) == "rosenpass-pq>base>shadowsocks2022>v2ray-tls>$tail" ]] || { echo 'MAX requires its complete V2Ray TLS carrier; refresh the node bundle'; exit 1; }
+  python3 "$SCRIPT_DIR/prepare-runtime-profile.py" check-max "$dir" "$mode"
   check_sing "$dir" middle-sing-box.json
   case "$outer_engine" in xray) check_xray "$dir/outer-xray.json" ;; sing-box|none) ;; *) echo "invalid OUTER_ENGINE in $dir/chain.env"; exit 1 ;; esac
   case "$base" in
@@ -76,8 +80,8 @@ case "$MODE" in
   ss-v2ray) need_bin sslocal; need_bin v2ray-plugin; need_file "$CONF/sslocal.json"; check_sing "$CONF" sing-box.json ;;
   reality-vision|reality-pq-vision) check_xray "$CONF/xray.json"; check_sing "$CONF" sing-box.json ;;
   reality-xhttp) check_xray "$CONF/xray.json"; check_sing "$CONF" sing-box.json ;;
-  max-tls-wg|max-quic-wg) check_max "$MODE" wg ;;
-  max-tls-awg|max-quic-awg) check_max "$MODE" awg ;;
+  max-tls-wg|max-quic-wg) check_max "$MODE" wg "${2:-}" ;;
+  max-tls-awg|max-quic-awg) check_max "$MODE" awg "${2:-}" ;;
   all)
     for candidate in max-tls-wg max-tls-awg max-quic-wg max-quic-awg; do
       if HOMEVPN_PROFILE_ID="$PROFILE_ID" "$0" "$candidate" >/dev/null 2>&1; then printf 'ready'; exit 0; fi

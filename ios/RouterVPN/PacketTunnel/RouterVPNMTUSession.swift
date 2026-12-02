@@ -4,7 +4,7 @@ import Libbox
 /// The only mutable native MTU owner for one PacketTunnel lifetime. Native
 /// callbacks may arrive on Go threads; every Swift state transition is locked.
 /// No method creates a socket or falls back to an ambient/default interface.
-final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unchecked Sendable {
+final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, LibboxRouterWireGuardMTUMutationProtocol, @unchecked Sendable {
     private let stateLock = NSRecursiveLock()
     private let commandLock = NSLock()
     private let retirementLock = NSLock()
@@ -27,6 +27,10 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
     private var optimizationAllowed = false
     private var torAuthority = false
     private var heldBy = ""
+    private var wireGuardCurrent: (() -> Bool)?
+    private var setWireGuardMTU: ((UInt16, DispatchTime) throws -> Void)?
+    private var configuredWireGuard = false
+    private var provingWireGuard = false
     private var core: LibboxRouterMTU?
     private var constructing = false
     private var retired: [LibboxRouterMTU] = []
@@ -171,7 +175,7 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
         if let captured = core { retainForClose(captured); core = nil }
         stateLock.unlock()
         try drainRetired()
-        stateLock.lock(); let pending = constructing || !retired.isEmpty; stateLock.unlock()
+        stateLock.lock(); let pending = constructing || provingWireGuard || !retired.isEmpty; stateLock.unlock()
         if pending { throw failure("Native MTU ownership is still draining before Tor cleanup") }
     }
     /// Return all original optimizer owners before the ordered remote lease is
@@ -187,7 +191,7 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
         if let captured = core { retainForClose(captured); core = nil }
         stateLock.unlock()
         try drainRetired()
-        stateLock.lock(); let pending = constructing || !retired.isEmpty; stateLock.unlock()
+        stateLock.lock(); let pending = constructing || provingWireGuard || !retired.isEmpty; stateLock.unlock()
         if pending { throw failure("Native MTU ownership is still draining") }
     }
     // Called only while stateLock is held. Identity comparison prevents two
@@ -213,6 +217,61 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
         _ = activateOwned(profile: profile, onAbort: onAbort) { createError in
             LibboxNewRouterMTU(server, self, config, profile, &createError)
         }
+    }
+
+    func activateWireGuard(interface: String, physical: (name: String, signature: String), original: Int32,
+                           digest: String, profile: String, adaptive: Bool, proofURL: URL, proofID: String, dns: String, publicIP: String,
+                           current: @escaping () -> Bool, setMTU: @escaping (UInt16, DispatchTime) throws -> Void,
+                           onAbort: @escaping @Sendable (String) -> Void) throws {
+        _ = observePhysicalPath(name: physical.name, signature: physical.signature)
+        let opening = try beforeOpen(mtu: original)
+        registerInterface(interface)
+        try didOpen(opening, mtu: original)
+        stateLock.lock()
+        wireGuardCurrent = current; setWireGuardMTU = setMTU
+        let fixed = deviceMTU
+        configuredWireGuard = fixed.value != 0 || !adaptive
+        let configured = configuredWireGuard
+        stateLock.unlock()
+        guard captureMTU() != nil else { throw failure("WireGuard could not confirm its original interface MTU.") }
+        stateLock.lock()
+        guard !stopped, !invalid else { stateLock.unlock(); throw CancellationError() }
+        provingWireGuard = true; stateLock.unlock()
+        defer { stateLock.lock(); provingWireGuard = false; stateLock.unlock() }
+        var proofError: NSError?
+        guard LibboxRouterVerifyWireGuardSession(self, self, proofURL.absoluteString, proofID, dns, publicIP, &proofError),
+              proofError == nil, captureMTU() != nil else { throw proofError ?? failure("WireGuard startup proof expired.") }
+        if configured {
+            guard fixed.value == 0 || fixed.value == Int(original) else { throw failure("WireGuard fixed MTU readback differs from the requested size.") }
+            try requireDeviceFixed(fixed)
+            stateLock.lock(); defer { stateLock.unlock() }
+            guard !stopped, !invalid, current() else { throw CancellationError() }
+            activated = true; abortHandler = onAbort
+            return
+        }
+        guard activateOwned(profile: profile, onAbort: onAbort, create: { error in
+            LibboxNewRouterWireGuardMTU(self, self, digest, profile, &error)
+        }) else { throw failure("Raw WireGuard could not bind the paired MTU probes to its proved interface.") }
+    }
+
+    func applyWireGuardMTU(_ expected: LibboxRouterMTUState?, mtu: Int32, timeoutMillis: Int32) throws {
+        stateLock.lock()
+        guard changing, same(captureMTU(), expected), let apply = setWireGuardMTU,
+              (1280...1500).contains(mtu), timeoutMillis > 0 else { stateLock.unlock(); throw failure("Stale raw WireGuard MTU candidate.") }
+        stateLock.unlock()
+        do {
+            try apply(UInt16(mtu), .now() + .milliseconds(Int(timeoutMillis)))
+        } catch {
+            // A timed-out NE transaction can still arrive later. Revoke this
+            // tunnel rather than letting another candidate race that completion.
+            if (error as NSError).domain == NSURLErrorDomain && (error as NSError).code == NSURLErrorTimedOut {
+                abortMTU(nil)
+            }
+            throw error
+        }
+        stateLock.lock(); defer { stateLock.unlock() }
+        guard !stopped, !invalid, wireGuardCurrent?() == true else { throw failure("WireGuard was replaced during MTU application.") }
+        expectedMTU = mtu
     }
 
     func activateImported(server: LibboxCommandServer, plan: LibboxRouterMultihop,
@@ -339,7 +398,7 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
 
     func captureMTU() -> LibboxRouterMTUState? {
         stateLock.lock(); defer { stateLock.unlock() }
-        guard !stopped, !invalid, opening == nil, !readerID.isEmpty, !interfaceName.isEmpty,
+        guard !stopped, !invalid, wireGuardCurrent?() != false, opening == nil, !readerID.isEmpty, !interfaceName.isEmpty,
               !physicalName.isEmpty, !nativePhysicalHash.isEmpty else { return nil }
         var physicalError: NSError?
         guard LibboxRouterMTUPhysicalPath(physicalName, &physicalError) == nativePhysicalHash,
@@ -478,6 +537,7 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
     }
     private func statusData(ack: String, commandFailure: String? = nil) -> Data? {
         stateLock.lock(); let captured = core, lease = heldBy, dead = stopped || invalid, message = unavailable, automatic = optimizationAllowed, tor = torAuthority
+        let configured = configuredWireGuard, fixed = deviceMTU
         stateLock.unlock()
         var status: [String: Any] = ["phase": "unavailable", "running": false, "complete": true,
                                    "measured": false, "source": "unmeasured", "failure": message, "candidates": []]
@@ -486,6 +546,12 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, @unc
         status["session_id"] = sessionID; status["ack_id"] = ack
         status["measurement_hold"] = !lease.isEmpty; status["measurement_lease"] = lease
         let actual = captureMTU()
+        if configured, let actual {
+            status = ["session_id": sessionID, "ack_id": ack, "measurement_hold": !lease.isEmpty, "measurement_lease": lease,
+                      "phase": "complete", "running": false, "complete": true, "measured": false, "restored": false,
+                      "source": fixed.value == 0 ? "configured-unmeasured" : "device-fixed", "request_id": fixed.revision,
+                      "effective_mtu": Int(actual.mtu), "candidates": []]
+        }
         let active = captured?.running() ?? false
         let readbackMatches = captured == nil || (status["effective_mtu"] as? Int) == actual.map { Int($0.mtu) }
         status["interface_readback_valid"] = !dead && actual != nil && readbackMatches

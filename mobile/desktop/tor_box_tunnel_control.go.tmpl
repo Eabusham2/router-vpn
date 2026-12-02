@@ -8,7 +8,7 @@ import (
 )
 
 func (r *RouterVPNDesktopTor) bindPhysicalTunnel(ctx context.Context, reader routerVPNDesktopTorTUN, name string, index uint32) error {
-	if runtime.GOOS != "darwin" || !r.policy.PhysicalBroker() {
+	if runtime.GOOS != "darwin" || (!r.policy.PhysicalBroker() && !r.policy.Metadata().AppTCP) {
 		return r.network.BindPhysicalTunnel(ctx, name, index)
 	}
 	control, ok := reader.(interface {

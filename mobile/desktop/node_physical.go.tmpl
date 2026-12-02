@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -140,12 +141,14 @@ func (o *NodePhysicalOutbound) ListenPacket(ctx context.Context, destination M.S
 type nodePhysicalPacket struct {
 	net.PacketConn
 	ctx   context.Context
-	owner *NodePhysicalOutbound
+	owner interface {
+		current(context.Context, string, M.Socksaddr) (*mobiletor.DesktopSocketBroker, error)
+	}
 }
 
 func (c *nodePhysicalPacket) WriteTo(p []byte, address net.Addr) (int, error) {
 	if address == nil {
-		return 0, errors.New("Router node packet destination is missing")
+		return 0, errors.New("desktop physical packet destination is missing")
 	}
 	if _, err := c.owner.current(c.ctx, "udp", M.ParseSocksaddr(address.String())); err != nil {
 		return 0, err
@@ -192,10 +195,16 @@ type nodeAppTCP struct {
 }
 
 // Each host resolves the original process from its own socket table.
-var desktopAppPath func(context.Context, string, netip.AddrPort, netip.AddrPort) string
+type desktopAppSocket struct {
+	path   string
+	owner  uint32
+	socket uint64
+}
+
+var desktopAppOwner func(context.Context, string, netip.AddrPort, netip.AddrPort) desktopAppSocket
 
 func newNodeAppTCP(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options nodeAppTCPOptions) (adapter.Outbound, error) {
-	if desktopAppPath == nil || (options.Physical != mobilemultihop.DesktopNodePhysicalTag && options.Physical != mobilemultihop.DesktopExternalPhysicalTag) || options.Final == "" || tag != mobilemultihop.DesktopAppTCPTag || options.TUN == "" ||
+	if desktopAppOwner == nil || (options.Physical != mobilemultihop.DesktopNodePhysicalTag && options.Physical != mobilemultihop.DesktopExternalPhysicalTag && options.Physical != mobiletor.DesktopPhysicalOutboundTag) || options.Final == "" || tag != mobilemultihop.DesktopAppTCPTag || options.TUN == "" ||
 		!networkSessionID.MatchString(options.SessionID) || !networkSourceID.MatchString(options.SourceSHA256) ||
 		(options.Mode != "include" && options.Mode != "exclude") || mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, options.Mode, options.Apps) != nil {
 		return nil, errors.New("invalid desktop application policy")
@@ -204,13 +213,23 @@ func newNodeAppTCP(ctx context.Context, _ adapter.Router, _ log.ContextLogger, t
 }
 
 // Acquisition is allowed only while preparing the original, sealed Box.
-func captureDesktopAppOutbound(manager adapter.OutboundManager, enabled bool, source NodeCaptureOptions, tun, physical, kill string) (*nodeAppTCP, error) {
-	selected, found := manager.Outbound(mobilemultihop.DesktopAppTCPTag)
+func captureDesktopAppOutbound(ctx context.Context, manager adapter.OutboundManager, enabled bool, source NodeCaptureOptions, tun, physical, kill string) (*nodeAppTCP, error) {
+	var selected adapter.Outbound
+	var found bool
+	if ctx == nil {
+		selected, found = manager.Outbound(mobilemultihop.DesktopAppTCPTag)
+	} else {
+		var err error
+		selected, found, err = adapter.RouterVPNOutboundContext(ctx, manager, mobilemultihop.DesktopAppTCPTag)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !enabled && !found {
 		return nil, nil
 	}
 	app, ok := selected.(*nodeAppTCP)
-	if !enabled || !found || !ok || app == nil || kill != "off" || app.options.Physical != physical || app.options.TUN != tun || app.options.NodeCaptureOptions != source {
+	if !enabled || !found || !ok || app == nil || !mobilemultihop.DesktopAppProtectionSupported(kill) || app.options.Physical != physical || app.options.TUN != tun || app.options.NodeCaptureOptions != source {
 		return nil, errors.New("desktop application outbound changed its original physical policy")
 	}
 	return app, nil
@@ -225,18 +244,38 @@ func (o *nodeAppTCP) route(ctx context.Context, network string, destination M.So
 	if err != nil || !ok {
 		return nil, nil, nil, errors.Join(err, net.ErrClosed)
 	}
+	var fallbackErr error
+	if !slices.Contains(fallback.Network(), network) {
+		fallbackErr = net.UnknownNetworkError(network)
+	}
 	in := adapter.ContextFrom(ctx)
 	if in == nil || in.Inbound != o.options.TUN || in.InboundType != "tun" || in.Source.Port == 0 ||
 		!in.Source.Addr.IsValid() || in.Destination != destination || !mobiletor.DesktopAppDestination(destination.AddrPort()) || in.ProcessInfo == nil {
-		return fallback, nil, nil, nil
+		return fallback, nil, nil, fallbackErr
 	}
-	app := desktopAppPath(ctx, network, in.Source.AddrPort(), destination.AddrPort())
+	// A directly attached LAN may have globally routable addresses. Keep it
+	// under the saved LAN policy even when a selected app matches.
+	networks := service.FromContext[adapter.NetworkManager](o.ctx)
+	if networks == nil {
+		return fallback, nil, nil, fallbackErr
+	}
+	iface, err := adapter.RouterVPNDefaultNetworkInterfaceContext(ctx, networks)
+	if err != nil || iface == nil || len(iface.Addresses) == 0 {
+		return fallback, nil, nil, fallbackErr
+	}
+	for _, prefix := range iface.Addresses {
+		if prefix.Contains(destination.Addr) {
+			return fallback, nil, nil, fallbackErr
+		}
+	}
+	original := desktopAppOwner(ctx, network, in.Source.AddrPort(), destination.AddrPort())
+	app := original.path
 	same := in.ProcessInfo.ProcessPath == app
 	if runtime.GOOS == "windows" {
 		same = strings.EqualFold(in.ProcessInfo.ProcessPath, app)
 	}
-	if app == "" || !same || !o.bypasses(app) {
-		return fallback, nil, nil, nil
+	if app == "" || original.owner == 0 || original.socket == 0 || !same || !o.bypasses(app) {
+		return fallback, nil, nil, fallbackErr
 	}
 	self, registered, err := adapter.RouterVPNOutboundContext(ctx, manager, mobilemultihop.DesktopAppTCPTag)
 	if err != nil || !registered || self != o {
@@ -247,7 +286,26 @@ func (o *nodeAppTCP) route(ctx context.Context, network string, destination M.So
 		return nil, nil, nil, net.ErrClosed
 	}
 	var broker *mobiletor.DesktopSocketBroker
+	var proofCurrent func(context.Context) error
 	switch physical := item.(type) {
+	case *PhysicalOutbound:
+		if physical.options.SessionID != o.options.SessionID || physical.options.SourceSHA256 != o.options.SourceSHA256 || adapter.RouterVPNLockContext(ctx, &physical.mu) != nil {
+			return nil, nil, nil, net.ErrClosed
+		}
+		owner := physical.network
+		physical.mu.Unlock()
+		if owner == nil || owner.CurrentContext(ctx) != nil || adapter.RouterVPNLockContext(ctx, &owner.mu) != nil {
+			return nil, nil, nil, net.ErrClosed
+		}
+		proved := owner.appCurrent
+		if owner.appTCP == o && owner.physical == physical && proved != nil {
+			broker = owner.broker
+		}
+		owner.mu.Unlock()
+		if broker == nil || proved(ctx) != nil {
+			return nil, nil, nil, net.ErrClosed
+		}
+		proofCurrent = proved
 	case *NodePhysicalOutbound:
 		if physical.options != o.options.NodeCaptureOptions || adapter.RouterVPNLockContext(ctx, &physical.mu) != nil {
 			return nil, nil, nil, net.ErrClosed
@@ -282,7 +340,7 @@ func (o *nodeAppTCP) route(ctx context.Context, network string, destination M.So
 	current := func() bool {
 		read, cancel := context.WithTimeout(o.ctx, time.Second)
 		defer cancel()
-		return read.Err() == nil && desktopAppPath(read, network, source, remote) == app
+		return read.Err() == nil && (proofCurrent == nil || proofCurrent(read) == nil) && desktopAppOwner(read, network, source, remote) == original
 	}
 	return nil, broker, current, nil
 }

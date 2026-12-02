@@ -215,13 +215,14 @@ func (s *Box) RouterVPNTorDNSMeasurement(proof *RouterVPNTorProofRequest, exitID
 		DNS struct {
 			Final   string `json:"final"`
 			Servers []struct {
-				Tag    string `json:"tag"`
-				Type   string `json:"type"`
-				Server string `json:"server"`
-				Port   int    `json:"server_port"`
-				Path   string `json:"path"`
-				Detour string `json:"detour"`
-				TLS    struct {
+				Tag     string   `json:"tag"`
+				Members []string `json:"servers"`
+				Type    string   `json:"type"`
+				Server  string   `json:"server"`
+				Port    int      `json:"server_port"`
+				Path    string   `json:"path"`
+				Detour  string   `json:"detour"`
+				TLS     struct {
 					ServerName string `json:"server_name"`
 				} `json:"tls"`
 			} `json:"servers"`
@@ -231,9 +232,19 @@ func (s *Box) RouterVPNTorDNSMeasurement(proof *RouterVPNTorProofRequest, exitID
 		return nil, errors.New("Tor selected DNS configuration is unavailable")
 	}
 	selected := dnsmeasure.Endpoint{ID: "selected", Name: "Selected DNS", Kind: "selected"}
+	primary := config.DNS.Final
+	for _, server := range config.DNS.Servers {
+		if server.Tag == config.DNS.Final && server.Type == "routervpn-parallel" {
+			if len(server.Members) < 2 || len(server.Members) > 4 || server.Members[0] != config.DNS.Final+"-upstream-0" {
+				return nil, errors.New("Tor lost its captured parallel DNS group")
+			}
+			primary = server.Members[0]
+			selected.Name = "Selected parallel DNS (primary shown)"
+		}
+	}
 	matched := false
 	for _, server := range config.DNS.Servers {
-		if server.Tag != config.DNS.Final {
+		if server.Tag != primary {
 			continue
 		}
 		if matched {

@@ -2,38 +2,51 @@
 
 package process
 
-import "net/netip"
+import (
+	"context"
+	"encoding/binary"
+	"net/netip"
 
-// Match the fresh kernel PCB inventory using its original process identity.
-// An unconnected UDP socket can bind a wildcard, including a dual-stack bind.
-func RouterVPNUDPAppPath(source, destination netip.AddrPort) string {
-	read := func() (uint32, bool) {
-		rows, err := buildDarwinSnapshot("udp")
+	"golang.org/x/sys/unix"
+)
+
+// Read the original PCB generation from XNU's four-byte-packed xinpcb_n.
+// A new socket can reuse the same port, process and executable.
+func RouterVPNAppSocket(ctx context.Context, network string, source, destination netip.AddrPort) (string, uint32, uint64) {
+	read := func() (uint32, uint64) {
+		key, size, err := darwinSnapshotSettings(network)
+		if err != nil || ctx.Err() != nil {
+			return 0, 0
+		}
+		raw, err := unix.SysctlRaw(key)
 		if err != nil {
-			return 0, false
+			return 0, 0
 		}
 		var pid uint32
-		for _, row := range rows.entries {
-			if row.localPort != source.Port() || row.localAddr.Unmap() != source.Addr() && !row.localAddr.IsUnspecified() {
+		var generation uint64
+		for i := darwinXinpgenSize; i+size <= len(raw); i += size {
+			inp := raw[i : i+darwinXsocketOffset]
+			row, ok := parseDarwinConnectionEntry(inp, raw[i+darwinXsocketOffset:i+structSize])
+			if !ok || row.localPort != source.Port() || row.localAddr.Unmap() != source.Addr() && !(network == "udp" && row.localAddr.IsUnspecified()) {
 				continue
 			}
-			if row.remotePort != 0 && (row.remotePort != destination.Port() || row.remoteAddr.Unmap() != destination.Addr()) {
+			if (network == "tcp" || row.remotePort != 0) && (row.remotePort != destination.Port() || row.remoteAddr.Unmap() != destination.Addr()) {
 				continue
 			}
-			if row.pid == 0 || row.uid <= 0 || pid != 0 && pid != row.pid {
-				return 0, false
+			if pid != 0 || row.pid == 0 || row.uid <= 0 {
+				return 0, 0
 			}
-			pid = row.pid
+			pid, generation = row.pid, binary.NativeEndian.Uint64(inp[28:36])
 		}
-		return pid, pid != 0
+		return pid, generation
 	}
-	pid, ok := read()
-	if !ok {
-		return ""
+	pid, generation := read()
+	if pid == 0 || generation == 0 {
+		return "", 0, 0
 	}
 	path, err := getExecPathFromPID(pid)
-	if current, ok := read(); err != nil || !ok || current != pid {
-		return ""
+	if current, gen := read(); err != nil || current != pid || gen != generation || ctx.Err() != nil {
+		return "", 0, 0
 	}
-	return path
+	return path, pid, generation
 }

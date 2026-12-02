@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/mobilemultihop"
 )
 
 const ProfileOutboundTag = "routervpn-tor-exit"
@@ -82,8 +83,11 @@ func capturedTorProfileValues(profileJSON string) (map[string]any, []string, err
 	if err != nil || profile["node_kind"] != "external" || !profileIdentifier.MatchString(profileString(profile, "id")) {
 		return nil, nil, errors.New("Tor requires one frozen external node profile")
 	}
-	if profile["auto_require_pq"] == true || profile["dns_parallel"] == true {
-		return nil, nil, errors.New("Tor does not provide a quantum-resistant transport or a parallel DNS owner")
+	if profile["auto_require_pq"] == true {
+		return nil, nil, errors.New("Tor does not provide a quantum-resistant transport")
+	}
+	if _, err := torParallelDNS(profile); err != nil {
+		return nil, nil, err
 	}
 	if _, _, err := capturedTorPaddingPolicy(profile); err != nil {
 		return nil, nil, err
@@ -271,6 +275,9 @@ func compileProfileWithEntryProofPolicy(profileJSON, sessionID, predecessorJSON,
 	}
 	dns["servers"] = append(servers, selected, bootstrap)
 	dns["final"] = profileDNS
+	if err := mobilemultihop.ApplyParallelDNS(dns, profile, false); err != nil {
+		return "", err
+	}
 	// Existing DNS rules belong to the entry runtime; applying them to the Tor
 	// exit would send application queries over a different path. Bootstrap and
 	// predecessor dialers select their own explicit transport by tag.

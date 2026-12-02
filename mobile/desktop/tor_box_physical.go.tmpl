@@ -21,16 +21,16 @@ func (s *Box) RouterVPNDesktopTorPreparePhysical(policy *mobiletor.DesktopBridge
 	if s == nil || policy == nil || s.ctx == nil || s.ctx.Err() != nil || s.service == nil {
 		return errors.New("desktop Tor physical preparation requires its native Box")
 	}
-	if !policy.PhysicalBroker() {
+	if !policy.PhysicalBroker() && !policy.Metadata().AppTCP {
 		return nil
 	}
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		return errors.New("this native operating system has no installed physical socket factory")
 	}
 	meta := policy.Metadata()
 	compiled, err := json.UnmarshalExtendedContext[option.Options](s.ctx, []byte(policy.Config()))
 	if err != nil || meta.TargetOS != runtime.GOOS ||
-		routerVPNCapturedOptions(s.ctx, compiled) != s.routerVPNTorOptions || policy.Predecessor() != nil || policy.ServerPolicy() != nil {
+		routerVPNCapturedOptions(s.ctx, compiled) != s.routerVPNTorOptions {
 		return errors.New("desktop Tor physical factory does not match its complete native source")
 	}
 	raw, found := s.service.Get(routervpndesktoppt.NetworkOwnerTag)
@@ -38,10 +38,13 @@ func (s *Box) RouterVPNDesktopTorPreparePhysical(policy *mobiletor.DesktopBridge
 	if !found || !ok || observer == nil || !observer.Matches(meta.SessionID, meta.SourceSHA256) {
 		return errors.New("desktop Tor physical factory has another captured network owner")
 	}
+	if err := observer.PrepareAppPolicy(nil, policy); err != nil {
+		return err
+	}
 	return observer.PreparePhysicalPolicy(policy)
 }
 
-// RouterVPNDesktopTorPreparePhysicalContext registers only the original Linux
+// RouterVPNDesktopTorPreparePhysicalContext registers only the original native
 // source's factory under its accepted startup budget. It does not start it or
 // replace the network owner's separately retained connection lifetime.
 func (s *Box) RouterVPNDesktopTorPreparePhysicalContext(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
@@ -57,15 +60,15 @@ func (s *Box) RouterVPNDesktopTorPreparePhysicalContext(ctx context.Context, pol
 	if s == nil || policy == nil || s.ctx == nil || s.ctx.Err() != nil || s.service == nil {
 		return errors.New("desktop Tor physical preparation requires its native Box")
 	}
-	if !policy.PhysicalBroker() {
+	if !policy.PhysicalBroker() && !policy.Metadata().AppTCP {
 		return ctx.Err()
 	}
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		return errors.New("this native operating system has no installed physical socket factory")
 	}
 	meta := policy.Metadata()
 	compiled, err := json.UnmarshalExtendedContext[option.Options](s.ctx, []byte(policy.Config()))
-	if err != nil || meta.TargetOS != runtime.GOOS || routerVPNCapturedOptions(s.ctx, compiled) != s.routerVPNTorOptions || policy.Predecessor() != nil || policy.ServerPolicy() != nil {
+	if err != nil || meta.TargetOS != runtime.GOOS || routerVPNCapturedOptions(s.ctx, compiled) != s.routerVPNTorOptions {
 		return errors.New("desktop Tor physical factory does not match its complete native source")
 	}
 	raw, found, err := adapter.RouterVPNServiceContext(ctx, s.service, routervpndesktoppt.NetworkOwnerTag)
@@ -77,6 +80,9 @@ func (s *Box) RouterVPNDesktopTorPreparePhysicalContext(ctx context.Context, pol
 		return errors.New("desktop Tor physical factory has another captured network owner")
 	}
 	if err := observer.MatchesContext(ctx, meta.SessionID, meta.SourceSHA256); err != nil {
+		return err
+	}
+	if err := observer.PrepareAppPolicy(ctx, policy); err != nil {
 		return err
 	}
 	registration, ok := any(observer).(interface {

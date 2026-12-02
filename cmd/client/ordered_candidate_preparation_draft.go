@@ -399,7 +399,7 @@ func (q *orderedCandidateAppendRequest) validate() error {
 	seen := map[string]bool{}
 	for i, node := range q.Nodes {
 		if !validProfileID(node.ID) || seen[node.ID] ||
-			!mobilemultihop.NodeMultihopEntryMode(node.Mode) && (i == 0 || !desktopRegisteredImportMode(node.Mode)) {
+			!mobilemultihop.NodeMultihopEntryMode(node.Mode) && (!desktopRegisteredImportMode(node.Mode) || i == 0 && q.RequestedExecution != "") {
 			return bad
 		}
 		seen[node.ID] = true
@@ -481,9 +481,6 @@ func decodeOrderedCandidateAppendRequest(body io.Reader) (*orderedCandidateAppen
 		if raw, present := fields["requested_execution"]; !present || json.Unmarshal(raw, &requested) != nil || (requested != "server" && requested != "auto") {
 			return nil, errors.New("append execution must explicitly select Server or Compare")
 		}
-		if _, present := fields["next_kind"]; present {
-			return nil, errors.New("append execution requires paired candidates")
-		}
 		expectedFields++
 	} else if _, present := fields["requested_execution"]; present {
 		return nil, errors.New("Local append cannot carry a separate execution choice")
@@ -491,7 +488,7 @@ func decodeOrderedCandidateAppendRequest(body io.Reader) (*orderedCandidateAppen
 	if kind, present := fields["next_kind"]; present {
 		var value string
 		if json.Unmarshal(kind, &value) != nil || value != "external" {
-			return nil, errors.New("append candidate kind must explicitly select an imported Shadowsocks node")
+			return nil, errors.New("append candidate kind must explicitly select an imported node")
 		}
 		expectedFields++
 	}

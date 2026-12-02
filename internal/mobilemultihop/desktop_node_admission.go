@@ -16,14 +16,15 @@ func DesktopLinuxNodePhysicalGraphSupported(mode, startLayer string) bool {
 	return startLayer == "" || startLayer == "off" || startLayer == "aes-256-gcm" || startLayer == "aes-256-gcm+xor-whitening"
 }
 
-// DesktopLinuxRetainedNodeGraphSupported also admits protected WG-PQ and Naive
-// H3 when the installed Linux controller owns the original connection. Their
-// SMART successors can then use the same journal, restore path and guardian.
+// Every already-supported protected native graph uses the installed Linux
+// controller's retained owner. SMART can then move from PQ, H3 or composite
+// winners to their simpler successors under the same journal and guardian.
+// The graph compiler still validates every layer and physical destination.
 func DesktopLinuxRetainedNodeGraphSupported(mode, layer, protection string) bool {
 	if DesktopLinuxNodePhysicalGraphSupported(mode, layer) {
 		return true
 	}
-	return (mode == "wg-pq" || mode == "naive-h3") && (protection == "on-connect" || protection == "always") &&
+	return (protection == "on-connect" || protection == "always") &&
 		DesktopNodePhysicalGraphSupported(mode, layer)
 }
 

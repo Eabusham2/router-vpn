@@ -39,7 +39,7 @@ enum RouterVPNOrderedNodes {
         guard (2...8).contains(rows.count), rows.last?["mode"] == "hysteria2",
               rows.dropLast().allSatisfy({ prefixModes.contains($0["mode"] ?? "") }),
               Set(rows.compactMap { $0["id"] }).count == rows.count else { return false }
-        for (position, row) in rows.enumerated() {
+        for row in rows {
             let matches = profiles.filter { $0["id"] as? String == row["id"] }
             guard matches.count == 1,
                   finalProfile(matches[0], mode: position == rows.count - 1 ? "hysteria2" : "shadowsocks") else { return false }
@@ -164,10 +164,10 @@ enum RouterVPNOrderedNodes {
     }
     static func registeredPath(_ rows: [[String:String]], profiles: [[String:Any]]) -> Bool {
         guard (1...physicalTraversalDepth).contains(rows.count), Set(rows.compactMap {$0["id"]}).count == rows.count else { return false }
-        for (i,row) in rows.enumerated() {
+        for row in rows {
             let originals = profiles.filter { $0["id"] as? String == row["id"] }
             guard originals.count == 1, let mode = row["mode"],
-                  finalProfile(originals[0],mode:mode) || i > 0 && registeredImport(originals[0]) == mode else { return false }
+                  finalProfile(originals[0],mode:mode) || registeredImport(originals[0]) == mode else { return false }
         }
         return true
     }
@@ -434,7 +434,7 @@ enum RouterVPNOrderedNodes {
     static func appendPrefixModes(_ profile: [String: Any], position: Int, pairedProxyEntry: Bool = false) -> [String] {
         guard position >= 0 else { return [] }
         if externalFinalEntry(profile) { return finalModes }
-        if position > 0, let mode = registeredImport(profile) { return [mode] }
+        if let mode = registeredImport(profile) { return [mode] }
         return []
     }
     static func externalFinalPath(_ rows: [[String: String]], control: String, profiles: [[String: Any]]) -> Bool {
@@ -458,8 +458,8 @@ enum RouterVPNOrderedNodes {
                   id.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil,
                   seen.insert(id).inserted,
                   let mode = row["mode"],
-                  editorModes.contains(mode) && (position != 0 || finalModes.contains(mode)) else {
-                throw issue("Use paired packet prefixes, supported imported middle hops, or two distinct custom Shadowsocks hops before a paired Shadowsocks exit in Local. Keep SOCKS5, CONNECT and OpenVPN immediately before a Shadowsocks exit.")
+                  editorModes.contains(mode) else {
+                throw issue("Choose a distinct original paired or imported transport for every hop.")
             }
         }
         guard !control.isEmpty, rows.last?["id"] == control || rows.first?["id"] == control && externalModes.contains(rows.last?["mode"] ?? "") else {
@@ -477,6 +477,9 @@ enum RouterVPNOrderedNodes {
         }
         let externalFinal = rows.first?["id"] == selection.selectedNodeID
         let registered = registeredPath(rows, profiles: profiles)
+        guard selection.execution == "local" || profiles.contains(where: { $0["id"] as? String == rows[0]["id"] && externalFinalEntry($0) }) else {
+            throw issue("Server and Compare require an authenticated paired first hop.")
+        }
         let legacyEntry = !externalFinal && selection.execution == "local" && customEntryShape(rows) && localImportedPath(rows, profiles: profiles)
         guard registered || legacyEntry else { throw issue("An original member or selected transport changed.") }
         for row in rows {
@@ -588,7 +591,7 @@ struct RouterVPNOrderedNodeDraft {
         }
     }
     mutating func beginPrefixOnly() throws {
-        guard execution == "local", externalExit == nil, prefixes.isEmpty || validAppendPrefix(prefixNodes,maximum:95) else { throw RouterVPNOrderedNodes.issue("Start with a paired transport. A Shadowsocks or Hysteria2 entry requires every prefix member paired with Start Layer Off.") }
+        guard execution == "local", externalExit == nil, prefixes.isEmpty || validAppendPrefix(prefixNodes,maximum:95) else { throw RouterVPNOrderedNodes.issue("Choose a captured paired or imported transport for the Local prefix.") }
         prefixOnly=true
     }
     mutating func finishPrefixOnly(current: [String:Any]) throws {
@@ -597,7 +600,9 @@ struct RouterVPNOrderedNodeDraft {
         self=updated
     }
     var executionAppendEligible: Bool {
-        validAppendPrefix(prefixNodes, maximum: 95)
+        validAppendPrefix(prefixNodes, maximum: 95) && capturedCatalog.contains {
+            $0["id"] as? String == prefixNodes.first?["id"] && RouterVPNOrderedNodes.externalFinalEntry($0)
+        }
     }
     func acceptsExecutionAppend(mode: String) -> Bool {
         executionAppendEligible && RouterVPNOrderedNodes.editorModes.contains(mode)
@@ -906,7 +911,7 @@ struct RouterVPNOrderedNodeDraft {
     }
     mutating func add(_ id: String) throws {
         if prefixOnly {
-            guard let mode=appendModes(for:id,at:prefixes.count).first else { throw RouterVPNOrderedNodes.issue("Choose a supported paired entry; a Shadowsocks or Hysteria2 entry requires paired unlayered members throughout.") }
+            guard let mode=appendModes(for:id,at:prefixes.count).first else { throw RouterVPNOrderedNodes.issue("Choose a supported original paired or imported entry.") }
             let proposed=prefixNodes+[["id":id,"mode":mode]]
             guard validAppendPrefix(proposed,maximum:95) else { throw RouterVPNOrderedNodes.issue("Choose a different supported prefix node.") }
             prefixes.append(id);modes.append(mode);return

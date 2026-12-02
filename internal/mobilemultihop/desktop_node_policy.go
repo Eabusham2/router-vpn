@@ -245,7 +245,7 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 		"type": DesktopNodePhysicalType, "tag": DesktopNodePhysicalTag,
 		"session_id": sessionID, "source_sha256": meta.SourceSHA256,
 	})
-	if err := adaptDesktopAppRouting(graph, original.profile, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy); err != nil {
+	if err := AdaptDesktopAppRouting(graph, original.profile, meta.TargetOS, meta.SessionID, meta.SourceSHA256, meta.TUNTag, DesktopNodePhysicalTag, meta.KillSwitchPolicy); err != nil {
 		return nil, err
 	}
 	services, _ := graph["services"].([]any)
@@ -301,10 +301,13 @@ func ValidateDesktopAppChoices(target, mode string, apps []string) error {
 
 // All nonempty application settings describe the one device TUN. Combining
 // conflicting saved selections would silently change a member's policy.
-func desktopAppProfile(profiles ...map[string]any) (map[string]any, error) {
+func DesktopAppProfile(profiles ...map[string]any) (map[string]any, error) {
 	var selected map[string]any
 	for _, profile := range profiles {
-		mode := predecessorText(profile, "split_tunnel_mode")
+		mode, ok := profile["split_tunnel_mode"].(string)
+		if !ok && profile["split_tunnel_mode"] != nil {
+			return nil, errors.New("desktop application mode requires a string")
+		}
 		if mode == "" || mode == "off" {
 			continue
 		}
@@ -333,19 +336,39 @@ func (c *NodeChain) desktopAppProfiles() []map[string]any {
 	return profiles
 }
 
-func adaptDesktopAppRouting(graph, profile map[string]any, target, session, source, tun, physical, kill string) error {
-	mode := predecessorText(profile, "split_tunnel_mode")
+// The native socket broker enforces the same per-flow authority over each
+// supported whole-device protection baseline.
+func DesktopAppProtectionSupported(kill string) bool {
+	return kill == "off" || kill == "on-connect" || kill == "always"
+}
+
+func DesktopAppChoices(profile map[string]any, target string) (string, []string, error) {
+	mode, ok := profile["split_tunnel_mode"].(string)
+	if !ok && profile["split_tunnel_mode"] != nil {
+		return "", nil, desktopNodePolicyError
+	}
 	if mode == "" || mode == "off" {
-		return nil
+		return mode, nil, nil
 	}
 	rawApps, _ := profile["split_tunnel_apps"].([]any)
-	var apps, patterns []string
+	apps := make([]string, 0, len(rawApps))
 	for _, value := range rawApps {
 		app, ok := value.(string)
 		if !ok {
-			return desktopNodePolicyError
+			return "", nil, desktopNodePolicyError
 		}
 		apps = append(apps, app)
+	}
+	return mode, apps, ValidateDesktopAppChoices(target, mode, apps)
+}
+
+func AdaptDesktopAppRouting(graph, profile map[string]any, target, session, source, tun, physical, kill string) error {
+	mode, apps, err := DesktopAppChoices(profile, target)
+	if err != nil || len(apps) == 0 {
+		return err
+	}
+	var patterns []string
+	for _, app := range apps {
 		pattern := "^" + regexp.QuoteMeta(app) + "/Contents/"
 		if target == "linux" {
 			pattern = "^" + regexp.QuoteMeta(app) + "$"
@@ -355,7 +378,7 @@ func adaptDesktopAppRouting(graph, profile map[string]any, target, session, sour
 		}
 		patterns = append(patterns, pattern)
 	}
-	if kill != "off" || ValidateDesktopAppChoices(target, mode, apps) != nil {
+	if !DesktopAppProtectionSupported(kill) {
 		return desktopNodePolicyError
 	}
 	route, _ := graph["route"].(map[string]any)

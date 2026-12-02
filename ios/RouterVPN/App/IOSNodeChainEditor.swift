@@ -18,7 +18,7 @@ struct IOSNodeChainDraft {
 
     mutating func beginPrefix(id: String, mode: String) throws {
         guard id.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil,
-              IOSNodeCandidateAppendSource.supportsNextMode(mode) else { throw IOSNodeCandidateAppendSource.issue() }
+              IOSNodeCandidateAppendSource.supportsNextMode(mode) || RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode) else { throw IOSNodeCandidateAppendSource.issue() }
         unfinished = true
         nodes = [.init(id: id, mode: mode)]
     }

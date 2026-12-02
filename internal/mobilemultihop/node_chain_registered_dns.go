@@ -105,7 +105,11 @@ func (c *NodeChain) RegisteredDNSPolicySHA256() (string, error) {
 		return "", nodeChainError
 	}
 	last := len(c.nodes) - 1
-	addresses, err := registeredEntryHomeAddresses(c.nodes[0].profile)
+	var entry map[string]any
+	if c.nodes[0] != nil {
+		entry = c.nodes[0].profile
+	}
+	addresses, err := registeredEntryHomeAddresses(entry)
 	if err != nil {
 		return "", err
 	}

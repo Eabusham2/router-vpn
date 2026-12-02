@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/mobilemultihop"
 )
 
 // DesktopBridgePolicy describes one captured plain Tor or Tor bridge connection.
@@ -34,12 +35,14 @@ type DesktopBridgeMetadata struct {
 	SourceSHA256          string               `json:"source_sha256"`
 	ConfigSHA256          string               `json:"config_sha256"`
 	TargetOS              string               `json:"target_os"`
+	AppTCP                bool                 `json:"app_tcp,omitempty"`
 	PhysicalBroker        bool                 `json:"physical_broker,omitempty"`
 	FinalTag              string               `json:"final_tag"`
 	TUNTag                string               `json:"tun_tag"`
 	InterfaceName         string               `json:"interface_name,omitempty"`
 	SocksPort             int                  `json:"socks_port"`
 	DNS                   DesktopBridgeDNS     `json:"dns"`
+	DNSParallel           bool                 `json:"dns_parallel,omitempty"`
 	BootstrapDNSTag       string               `json:"bootstrap_dns_tag"`
 	IPv6Mode              string               `json:"ipv6_mode"`
 	HomeLANAccess         bool                 `json:"home_lan_access"`
@@ -140,10 +143,13 @@ func ValidateDesktopBridgeProfileForOS(source, targetOS string) error {
 	if err != nil {
 		return err
 	}
-	kill, _ := desktopBridgeKillPolicy(profile, plan)
+	if _, _, err := mobilemultihop.DesktopAppChoices(profile, targetOS); err != nil {
+		return err
+	}
+	kill, _ := desktopBridgeKillPolicy(profile)
 	if kill != "off" && !desktopBridgeDirectProtection(plan) && !desktopBridgeSavedRouterSelection(profile) &&
-		(targetOS != "linux" || profile["multihop_enabled"] == true) {
-		return errors.New("strict dynamic Direct Tor requires the Linux native socket owner or an eligible captured predecessor")
+		profile["multihop_enabled"] == true {
+		return errors.New("strict multihop Tor requires an eligible captured predecessor")
 	}
 	if _, _, err := torSelectedDNS(profile, nil, true); err != nil {
 		return err
@@ -211,16 +217,30 @@ func newDesktopBridgePolicy(source, sessionID, isolationSecret, targetOS string,
 	// projection checked below; a public-address proof never grants private
 	// Router, Home DNS or Server execution authority. The native PT owner
 	// proves either typed entry before opening any transport listener.
-	kill, _ := desktopBridgeKillPolicy(profile, plan)
 	// Every protected Direct path on an admitted native OS uses the same
 	// retained socket owner, including fixed obfs4 bridges. A fixed address is
 	// still one destination of an owned socket, not a global endpoint permit.
-	physicalBroker := predecessor == nil && targetOS == "linux" && kill != "off"
+	var entryProfile map[string]any
+	if predecessor != nil {
+		entryProfile, err = profileObject(predecessor.Profile(), 4<<20)
+		if err != nil {
+			return nil, err
+		}
+	}
+	appProfile, err := mobilemultihop.DesktopAppProfile(profile, entryProfile)
+	if err != nil {
+		return nil, err
+	}
+	kill, err := desktopBridgeKillPolicy(profile, entryProfile)
+	if err != nil {
+		return nil, err
+	}
+	physicalBroker := kill != "off" && (predecessor == nil || appProfile != nil)
 	if kill != "off" && !physicalBroker && (predecessor != nil || !desktopBridgeDirectProtection(plan)) &&
 		!predecessor.IsRouter() && !predecessor.IsExternal() {
 		return nil, errors.New("strict desktop Tor protection has no captured typed predecessor")
 	}
-	if err := validateDesktopPhysicalEgress(profile, predecessor); err != nil {
+	if err := validateDesktopPhysicalEgress(profile, predecessor, plan, kill, appProfile != nil); err != nil {
 		return nil, err
 	}
 	var root, tun, selected map[string]any
@@ -240,7 +260,11 @@ func newDesktopBridgePolicy(source, sessionID, isolationSecret, targetOS string,
 		if physicalBroker {
 			bootstrap["detour"] = DesktopPhysicalOutboundTag
 		}
-		root["dns"] = map[string]any{"servers": []any{selected, bootstrap}, "final": profileDNS, "independent_cache": true}
+		dns := map[string]any{"servers": []any{selected, bootstrap}, "final": profileDNS, "independent_cache": true}
+		if err := mobilemultihop.ApplyParallelDNS(dns, profile, false); err != nil {
+			return nil, err
+		}
+		root["dns"] = dns
 	} else {
 		root, tun, selected, err = desktopPredecessorGraph(profile, sessionID, predecessor)
 		if err != nil {
@@ -320,20 +344,58 @@ func newDesktopBridgePolicy(source, sessionID, isolationSecret, targetOS string,
 	if fixed != nil {
 		sourceSHA = fixed.sourceDigest(sourceSHA)
 	}
-	if physicalBroker {
+	if physicalBroker || appProfile != nil {
 		root["outbounds"] = append(root["outbounds"].([]any), map[string]any{
 			"type": DesktopPhysicalOutboundType, "tag": DesktopPhysicalOutboundTag,
 			"session_id": sessionID, "source_sha256": sourceSHA,
 		})
+	}
+	if physicalBroker && predecessor != nil {
+		egress, err := predecessor.PhysicalEgress(plan)
+		if err != nil {
+			return nil, err
+		}
+		if err := mobilemultihop.BindDesktopPredecessorSockets(root, predecessor.Config(), predecessor.physicalNetworks(plan), egress, DesktopPhysicalOutboundTag); err != nil {
+			return nil, err
+		}
+	}
+	if appProfile != nil {
+		if !padding.Enabled {
+			socks["network"] = "tcp"
+		}
+		if err := mobilemultihop.AdaptDesktopAppRouting(root, appProfile, targetOS, sessionID, sourceSHA, profileString(tun, "tag"), DesktopPhysicalOutboundTag, kill); err != nil {
+			return nil, err
+		}
+		// Preserve DNS, LAN and IPv6 decisions before process matching. Tor's
+		// catch-all UDP rejection still applies to every unassigned flow.
+		rules := route["rules"].([]any)
+		if profileString(appProfile, "split_tunnel_mode") == "include" {
+			// Selected apps may reach the Tor final only over TCP. For UDP the
+			// native app owner checks the original socket before denying fallback.
+			rules[len(rules)-2].(map[string]any)["network"] = "tcp"
+		}
+		for i, raw := range rules {
+			rule := raw.(map[string]any)
+			if len(rule) == 2 && rule["network"] == "udp" && rule["action"] == "reject" {
+				copy(rules[i:], rules[i+1:])
+				rules[len(rules)-1] = rule
+				break
+			}
+		}
 	}
 	if padding.Enabled {
 		// Application sockets and selected-DNS exchanges must observe the
 		// actual native lease. The proof owner alone receives a short-lived
 		// private bypass, whose sockets drain before application admission.
 		socks["type"], socks["source_sha256"], socks["rate_kbps"] = DesktopTorPaddingOutboundType, sourceSHA, padding.RateKbps
-		selected["tag"] = DesktopTorPaddingDNSUpstreamTag
 		dns := root["dns"].(map[string]any)
 		servers := dns["servers"].([]any)
+		for _, raw := range servers {
+			server := raw.(map[string]any)
+			if server["tag"] == profileDNS {
+				server["tag"] = DesktopTorPaddingDNSUpstreamTag
+			}
+		}
 		dns["servers"] = append(servers, map[string]any{"type": DesktopTorPaddingDNSType, "tag": profileDNS,
 			"upstream_tag": DesktopTorPaddingDNSUpstreamTag, "outbound_tag": ProfileOutboundTag, "session_id": sessionID, "source_sha256": sourceSHA})
 	}
@@ -379,8 +441,8 @@ func newDesktopBridgePolicy(source, sessionID, isolationSecret, targetOS string,
 	metadata := DesktopBridgeMetadata{
 		Schema: 1, NodeID: profileString(profile, "id"), SessionID: sessionID, SourceSHA256: sourceSHA, ConfigSHA256: desktopDigest(encoded),
 		TargetOS: targetOS, FinalTag: ProfileOutboundTag, TUNTag: profileString(tun, "tag"), InterfaceName: profileString(tun, "interface_name"), SocksPort: socksPort,
-		PhysicalBroker: physicalBroker,
-		DNS:            dns, BootstrapDNSTag: bootstrapDNS, IPv6Mode: ipv6, HomeLANAccess: lan, KillSwitchPolicy: kill, MTUPolicy: mtuPolicy, ConfiguredMTU: mtu, JumboTUN: profile["jumbo_tun"] == true, Padding: padding,
+		PhysicalBroker: physicalBroker, AppTCP: appProfile != nil,
+		DNS: dns, DNSParallel: profile["dns_parallel"] == true, BootstrapDNSTag: bootstrapDNS, IPv6Mode: ipv6, HomeLANAccess: lan, KillSwitchPolicy: kill, MTUPolicy: mtuPolicy, ConfiguredMTU: mtu, JumboTUN: profile["jumbo_tun"] == true, Padding: padding,
 	}
 	if fixed != nil {
 		metadata.DeviceFixedMTU, metadata.DeviceMTURevision = fixed.MTU, fixed.Revision
@@ -469,31 +531,36 @@ func desktopBridgeProfile(source string) (map[string]any, Plan, int, error) {
 			return nil, Plan{}, 0, err
 		}
 	}
-	if _, err := desktopBridgeKillPolicy(profile, plan); err != nil {
+	if _, err := desktopBridgeKillPolicy(profile); err != nil {
 		return nil, Plan{}, 0, err
 	}
 	return profile, plan, port, nil
 }
 
-func desktopBridgeKillPolicy(profile map[string]any, plan Plan) (string, error) {
-	policy, exists := profile["kill_switch_policy"]
-	value, ok := policy.(string)
-	if exists && !ok {
-		return "", errors.New("desktop Tor kill switch policy requires a string")
-	}
-	if value == "" {
-		value = "off"
-		if profile["kill_switch"] == true {
+func desktopBridgeKillPolicy(profiles ...map[string]any) (string, error) {
+	strongest := "off"
+	for _, profile := range profiles {
+		policy, exists := profile["kill_switch_policy"]
+		value, ok := policy.(string)
+		if exists && !ok {
+			return "", errors.New("desktop Tor kill switch policy requires a string")
+		}
+		if value == "" && profile["kill_switch"] == true {
 			value = "on-connect"
 		}
+		switch value {
+		case "always":
+			strongest = value
+		case "on-connect":
+			if strongest == "off" {
+				strongest = value
+			}
+		case "", "off":
+		default:
+			return "", errors.New("invalid desktop Tor kill switch policy")
+		}
 	}
-	if value != "off" && value != "on-connect" && value != "always" {
-		return "", errors.New("invalid desktop Tor kill switch policy")
-	}
-	// This parser retains saved intent. The target-aware compiler admits strict
-	// Direct dynamic traffic only through Linux's mandatory native socket broker;
-	// all other platforms still require fixed obfs4 or a proved predecessor.
-	return value, nil
+	return strongest, nil
 }
 
 func desktopBridgeDirectProtection(plan Plan) bool {

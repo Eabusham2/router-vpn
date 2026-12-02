@@ -3,7 +3,7 @@ options:
   bundleIdPrefix: com.eabusham.routervpn
 packages:
   WireGuardKit:
-    path: .deps/wireguard-apple
+    path: .deps/routervpn-wireguardkit
 settings:
   base:
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"

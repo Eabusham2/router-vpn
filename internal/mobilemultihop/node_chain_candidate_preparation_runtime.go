@@ -99,15 +99,17 @@ func (p *NodeChainCandidatePreparation) AllowsDial(tag, address string) bool {
 		return false
 	}
 	for position, proof := range p.proofs {
-		if p.importedPrefix(position) != nil {
-			if proof.Tag == tag && address == "1.1.1.1:443" {
-				return true
+		if proof.Tag == tag {
+			if _, public := p.prefixPublicIP(position); public {
+				if address == "1.1.1.1:443" {
+					return true
+				}
+			} else if node := p.prefixNode(position); node != nil {
+				api, err := privateAPI(predecessorText(node.profile, "router_api"))
+				if err == nil && api.Host == address {
+					return true
+				}
 			}
-			continue
-		}
-		api, err := privateAPI(predecessorText(p.prefixNode(position).profile, "router_api"))
-		if err == nil && proof.Tag == tag && api.Host == address {
-			return true
 		}
 	}
 	if p.candidates.responseMode != "" && !p.candidates.isAppendStreamResponse() || tag != p.proofs[p.position].Tag {
@@ -150,9 +152,10 @@ func (r *NodeChainCandidatePreparationRuntime) provePrefixes(parent context.Cont
 			cancel()
 			return err
 		}
-		if member := r.preparation.importedPrefix(position); member != nil {
-			err = proveExternalPublicIP(ctx, r.dialProof, proof.Tag, member.selection.ExpectedPublicIP, r.testTLS)
-		} else {
+		expected, public := r.preparation.prefixPublicIP(position)
+		if public {
+			err = proveExternalPublicIP(ctx, r.dialProof, proof.Tag, expected, r.testTLS)
+		} else if node != nil {
 			var data []byte
 			data, err = externalProofHTTP(ctx, r.dialProof, proof.Tag, healthURL(predecessorText(node.profile, "router_api")), predecessorText(node.profile, "api_token"), nil)
 			if err == nil {
@@ -165,6 +168,8 @@ func (r *NodeChainCandidatePreparationRuntime) provePrefixes(parent context.Cont
 					err = errors.New("candidate preparation returned another private prefix identity")
 				}
 			}
+		} else {
+			err = nodeChainCandidatePreparationError
 		}
 		if err == nil {
 			err = r.nativeCurrent(ctx)
@@ -186,7 +191,7 @@ func (r *NodeChainCandidatePreparationRuntime) provePrefixes(parent context.Cont
 				return nodeChainCandidatePreparationError
 			}
 			progress := NodeChainPrefixProgress{Position: position, ProfileID: proof.ProfileID, ResponseMS: elapsed, Proven: true}
-			if r.preparation.importedPrefix(position) != nil && proof.Kind == "public-path" {
+			if public && proof.Kind == "public-path" {
 				progress.Kind = "public-path"
 				progress.Label = "Cumulative prefix path through custom node to public HTTPS edge"
 			}

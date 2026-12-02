@@ -10,22 +10,30 @@ import SwiftUI
     private var task: Task<Void, Never>?
     private var binding: IOSMTUControl.Binding?
     private var ownedRequest = ""
+    private var observedBinding: IOSMTUControl.Binding?
+    @Published private(set) var observedRequest = ""
 
     func refresh(model: RouterVPNModel) async {
         guard !running else { return }
         let round = generation
         do {
-            let captured = try await IOSMTUControl.capture(model, allowFixedWireGuard: true)
+            let captured = try await IOSMTUControl.capture(model)
             let request = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
             let data = try await IOSMTUControl.message(captured, model: model, operation: "mtu-status", request: request)
             let status = try JSONDecoder().decode(IOSMTUStatus.self, from: data)
             guard generation == round, !running else { return }
+            observedRequest = ""
+            observedBinding = nil
+            if status.running == true, status.session_id == captured.session, let request = status.request_id,
+               request.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
+                observedRequest = request; observedBinding = captured
+            }
             optimizationAllowed = status.optimization_allowed == true && status.interface_readback_valid == true
             text = status.summary
-        } catch { if generation == round, !running { optimizationAllowed = false; text = error.localizedDescription } }
+        } catch { if generation == round, !running { observedRequest = ""; observedBinding = nil; optimizationAllowed = false; text = error.localizedDescription } }
     }
     func start(model: RouterVPNModel) {
-        guard !running, optimizationAllowed, !IOSMTUMeasurementGate.held else { return }
+        guard !running, observedRequest.isEmpty, optimizationAllowed, !IOSMTUMeasurementGate.held else { return }
         let round = UUID(); generation = round
         let request = round.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         running = true; text = "Capturing the current native TUN and proved exit…"
@@ -58,15 +66,17 @@ import SwiftUI
             }
         }
     }
-    private func cancelRequest() {
-        guard let binding, !ownedRequest.isEmpty, binding.connection.status == .connected,
+    private func cancelRequest(observed: Bool = false) {
+        let request = observed ? observedRequest : ownedRequest
+        guard let binding = observed ? observedBinding : binding, !request.isEmpty, binding.connection.status == .connected,
               binding.connection.connectedDate == binding.connectedDate,
               let data = try? JSONSerialization.data(withJSONObject:
-                ["operation": "mtu-cancel", "request_id": ownedRequest, "session_id": binding.session]) else { return }
+                ["operation": "mtu-cancel", "request_id": request, "session_id": binding.session]) else { return }
         try? binding.connection.sendProviderMessage(data) { _ in }
     }
-    func cancel() {
-        cancelRequest(); generation = UUID(); task?.cancel(); task = nil
+    func cancel(includeObserved: Bool = false) {
+        cancelRequest(observed: includeObserved && ownedRequest.isEmpty)
+        observedBinding = nil; observedRequest = ""; generation = UUID(); task?.cancel(); task = nil
         ownedRequest = ""; binding = nil; running = false; optimizationAllowed = false
         text = "No new measurement adopted; refreshing current native status."
     }
@@ -79,9 +89,10 @@ struct IOSMTUCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Live MTU / Retest").font(.headline)
             Text(probe.text).font(.caption.monospacedDigit()).textSelection(.enabled)
-            Button(probe.running ? "Cancel MTU Retest" : "Retest current native MTU") {
-                if probe.running { probe.cancel() } else { probe.start(model: model) }
-            }.disabled(!model.connected || (!probe.running && (!probe.optimizationAllowed || IOSMTUMeasurementGate.held || !model.activeEngine.contains("libbox"))))
+            let canCancel = probe.running || !probe.observedRequest.isEmpty
+            Button(canCancel ? "Cancel MTU test" : "Retest current native MTU") {
+                if canCancel { probe.cancel(includeObserved: true) } else { probe.start(model: model) }
+            }.disabled(!model.connected || (!canCancel && (!probe.optimizationAllowed || IOSMTUMeasurementGate.held)))
             Text("Router VPN nodes use authenticated packets and transfers. External and Tor exits use HTTPS response and transfer tests through the actual system VPN interface, with native DNS and exit verification. Tor tests can take up to four minutes; Cancel stops the owned test. Saved values and restored settings are not fresh measurements. Manual and Jumbo policies do not enter Auto-MTU.")
                 .font(.caption).foregroundStyle(.secondary)
         }

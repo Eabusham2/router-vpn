@@ -71,7 +71,7 @@ final class IOSForwardingMaster: ObservableObject {
             try Task.checkCancellation()
             guard requestID == id, epoch == generation else { return }
             let managers = try await NETunnelProviderManager.loadAllFromPreferences().filter {
-                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel" && $0.connection.status == .connected
+                ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
             }
             // Loading preferences suspends. Recheck the captured node and ticket
             // BEFORE sending a mutation, including when a view has disappeared.
@@ -79,8 +79,8 @@ final class IOSForwardingMaster: ObservableObject {
             guard requestID == id, epoch == generation,
                   model.connected, !model.tunnelTransitioning,
                   model.unifiedSelectedProfile?.id == nodeID else { return }
-            guard managers.count == 1, let manager = managers.first,
-                  let session = manager.connection as? NETunnelProviderSession,
+            guard let manager = try IOSManagedAppRouting.activeManager(managers),
+                  let session = manager.connection as? NETunnelProviderSession, session.status == .connected,
                   let connectedAt = session.connectedDate,
                   let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
                   let data = proto.providerConfiguration?["bundle"] as? Data,

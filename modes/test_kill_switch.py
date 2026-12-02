@@ -321,6 +321,33 @@ with tempfile.TemporaryDirectory(prefix='router-vpn-tor-socket-guard-') as td:
             assert len(written) == count
         write_private_json(state_path, restored)
         assert mod.release() == 0 and state_path.exists(), 'Always guard was removed by ordinary disconnect'
+        # No previous session exists. Direct and paired (entry-only Always)
+        # can restore a closed baseline without trusting the display endpoint.
+        entry = {'id': 'entry', 'endpoint': '203.0.113.50', 'kill_switch_policy': 'always'}
+        paired = {**selected, 'kill_switch_policy': 'off', 'kill_switch': False, 'multihop_enabled': True,
+                  'multihop_entry_id': 'entry', 'multihop_exit_id': selected['id'],
+                  'split_tunnel_mode': 'include', 'split_tunnel_apps': ['/usr/bin/firefox']}
+        for control in (selected, paired):
+            state_path.unlink()
+            write_private_json(root / 'routers.json', {'selected_id': control['id'], 'profiles': [control, entry]})
+            assert mod.reassert() == 0
+            state = json.loads(state_path.read_text())
+            assert state['policy'] == 'always' and state['native_socket_broker'] is True
+            assert state['endpoint_ips'] == [] and state['endpoint'] == '' and 'native_egress' not in state
+            assert all('routervpn-owned-baseline:inactive' in rules and ' daddr ' not in rules for rules in written[-2:])
+            state_path.unlink()
+            dry_pf = dict(os.environ, HOMEVPN_KILLSWITCH_DARWIN_TEST='1', HOMEVPN_KILLSWITCH_DRY_RUN='1',
+                          HOMEVPN_KILLSWITCH_DARWIN_PHYSICAL_INTERFACES='en0', HOMEVPN_KILLSWITCH_DARWIN_UTUNS='')
+            pf = subprocess.run([sys.executable, str(SCRIPT.with_name('kill-switch-platform.py')), 'reassert'],
+                                env=dry_pf, capture_output=True, text=True)
+            assert pf.returncode == 0, pf.stderr
+            state = json.loads(state_path.read_text())
+            assert state['platform'] == 'darwin' and state['policy'] == 'always'
+            assert state['native_socket_broker'] is True and state['endpoint_ips'] == [] and 'native_egress' not in state
+        state_path.unlink()
+        off = {'id': 'ordinary', 'kill_switch_policy': 'off', 'multihop_enabled': True, 'multihop_entry_id': 'removed'}
+        write_private_json(root / 'routers.json', {'selected_id': 'ordinary', 'profiles': [off]})
+        assert mod.reassert() == 0 and not state_path.exists()
         resolver.assert_not_called()
 
 for endpoints, tuples, capture, protected in (

@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 @preconcurrency import Network
 import NetworkExtension
-import WireGuardKit
+@preconcurrency import WireGuardKit
 
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let maxBundleBytes = 32 * 1024 * 1024
@@ -17,7 +17,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private final class NetworkProofGuard: @unchecked Sendable {
         private let lock = NSLock()
         private var sawInitialPath = false
-        private var fingerprint: String?
+        private var physical: (name: String, signature: String)?
         private var invalidated = false
         weak var owner: PacketTunnelProvider?
 
@@ -25,19 +25,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         var hasCurrentPhysicalPath: Bool {
             lock.lock(); defer { lock.unlock() }
-            return sawInitialPath && fingerprint != nil && !invalidated
+            return sawInitialPath && physical != nil && !invalidated
+        }
+
+        var physicalSnapshot: (name: String, signature: String)? {
+            lock.lock(); defer { lock.unlock() }
+            return invalidated ? nil : physical
         }
 
         func handle(_ path: NWPath) {
-            let current = RouterVPNPhysicalPath.snapshot(path)?.signature
+            let current = RouterVPNPhysicalPath.snapshot(path)
             lock.lock()
             if !sawInitialPath {
                 sawInitialPath = true
-                fingerprint = current
+                physical = current
                 lock.unlock()
                 return
             }
-            if let current, current == fingerprint { lock.unlock(); return }
+            if let current, current.signature == physical?.signature { lock.unlock(); return }
             if invalidated {
                 lock.unlock()
                 return
@@ -50,13 +55,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private var initialMTUHold = ""
     private var initialDeviceMTU: IOSDeviceMTUPreference = .initial
-    private struct WireGuardDeviceMTU {
-        weak var adapter: WireGuardAdapter?
-        weak var path: NetworkProofGuard?
-        let preference: IOSDeviceMTUPreference, generation: UUID, session: String
-    }
-    private var wireGuardDeviceMTU: WireGuardDeviceMTU?
+    private var wireGuardStopCallbacks: [() -> Void]?
+    private var wireGuardMTU: RouterVPNMTUSession?
 
+    private func currentWireGuardMTU() -> RouterVPNMTUSession? {
+        maxStartOwnerLock.lock(); defer { maxStartOwnerLock.unlock() }
+        return wireGuardMTU
+    }
 
     func capturedDeviceMTU() -> IOSDeviceMTUPreference {
         maxStartOwnerLock.lock(); defer { maxStartOwnerLock.unlock() }
@@ -211,7 +216,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if let engine = libboxEngine {
                 completionHandler(engine.mtuRequest(operation: operation, request: id, session: session))
             } else {
-                completionHandler(operation == "mtu-status" ? wireGuardDeviceStatus(request: id, session: session) : nil)
+                completionHandler(currentWireGuardMTU()?.request(operation: operation, request: id, session: session))
             }
             return
         }
@@ -567,7 +572,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             torCompareOwnerLock.unlock()
             guard comparisonAvailable else { throw tunnelError(71, "The previous Tor comparison still owns native cleanup.") }
             maxStartOwnerLock.lock()
-            guard maxStartOwner == nil, nodeChainStop == nil, libboxEngine?.ownsNodeChain != true, !maxStartDraining else { maxStartOwnerLock.unlock(); throw RouterVPNMAXPreparation.issue() }
+            guard maxStartOwner == nil, nodeChainStop == nil, wireGuardMTU == nil, libboxEngine?.ownsNodeChain != true, !maxStartDraining else { maxStartOwnerLock.unlock(); throw RouterVPNMAXPreparation.issue() }
             let generation = UUID(); maxStartGeneration = generation
             maxStartOwnerLock.unlock()
             initialMTUHold = options?["routervpn_mtu_hold"] as? String ?? ""
@@ -603,9 +608,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             if selectedProfile["dns_parallel"] as? Bool == true {
                 let engine = provider["engine"] as? String ?? ""
-                let protocolName = (selectedProfile["external"] as? [String: Any])?["protocol"] as? String ?? ""
-                guard ["libbox", "multihop-libbox", "external-libbox"].contains(engine),
-                      !["tor", "tor-bridge"].contains(protocolName) else {
+                guard ["libbox", "multihop-libbox", "external-libbox"].contains(engine) else {
                     throw tunnelError(58, "The selected runtime cannot capture the complete parallel DNS policy.")
                 }
             }
@@ -781,7 +784,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let nativeModes: Set<String> = ["wg", "awg2-fast", "awg2-strong"]
         guard nativeModes.contains(requestedMode) else { throw tunnelError(7, "Native WireGuard-family engine received unsupported mode \(requestedMode).") }
         try IOSStartLayer.validateWireGuard(profile: selectedProfile)
-        guard try !RouterVPNMTUPolicy.requiresAdaptiveOwner(profile: selectedProfile) else { throw tunnelError(60, "Auto-MTU requires the Libbox TUN owner. Reconnect from Router VPN to refresh this saved native selection.") }
+        guard selectedProfile["jumbo_tun"] as? Bool != true else { throw tunnelError(60, "Jumbo requires the validated packet envelope of a compatible native graph.") }
+        let adaptive = try RouterVPNMTUPolicy.requiresAdaptiveOwner(profile: selectedProfile)
         maxStartOwnerLock.lock(); let generation = maxStartGeneration, deviceMTU = initialDeviceMTU; maxStartOwnerLock.unlock()
         let profileText = try RouterVPNMTUPolicy.wireGuard(wireGuardLikeProfile(root, rawProfileID: requestedMode), profile: selectedProfile, deviceFixed: deviceMTU.value)
         let tunnelConfiguration = try RouterVPNWireGuardConfig.parse(profileText, name: requestedMode == "wg" ? "Router VPN" : "Router VPN AmneziaWG", amnezia: requestedMode != "wg")
@@ -802,71 +806,66 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard expectedNodeID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw tunnelError(10, "Router VPN node proof id is invalid.") }
         let proofURL = try selectedProofURL(selectedProfile)
         let forwardingProfileData = try JSONSerialization.data(withJSONObject: selectedProfile)
+        var mtuProfile = selectedProfile
+        mtuProfile["node_proof_id"] = expectedNodeID
+        let policy = String(decoding: try JSONSerialization.data(withJSONObject: mtuProfile), as: UTF8.self)
+        let digest = SHA256.hash(data: Data((requestedMode + "\u{0}" + profileText).utf8)).map { String(format: "%02x", $0) }.joined()
+        let mtu = RouterVPNMTUSession()
+        try mtu.captureDeviceMTU(deviceMTU)
+        try mtu.initialMeasurementHold(initialMTUHold)
         let adapter = WireGuardAdapter(with: self) { level, message in if level == .error { NSLog("RouterVPN WireGuard/AWG: %@", message) } }
-        wireGuardAdapter = adapter
+        maxStartOwnerLock.lock()
+        guard maxStartGeneration == generation, !maxStartDraining, wireGuardMTU == nil else {
+            maxStartOwnerLock.unlock(); throw CancellationError()
+        }
+        wireGuardMTU = mtu; wireGuardAdapter = adapter
+        maxStartOwnerLock.unlock()
         adapter.start(tunnelConfiguration: tunnelConfiguration) { [weak self] adapterError in
             guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 11, userInfo: [NSLocalizedDescriptionKey: "Router VPN PacketTunnel was released during startup."])); return }
-            guard self.wireGuardAdapter === adapter else { adapter.stop { _ in completionHandler(self.tunnelError(40, "A newer iOS WireGuard runtime replaced this startup attempt.")) }; return }
-            if let adapterError { self.wireGuardAdapter = nil; completionHandler(self.tunnelError(12, "WireGuard-family engine failed to start: \(adapterError.localizedDescription)")); return }
-            let rawPathGuard = self.armNetworkProofGuard()
-            self.proveSelectedNode(url: proofURL, expectedNodeID: expectedNodeID, proxyPort: nil) { proofError in
-                guard self.wireGuardAdapter === adapter else { adapter.stop { _ in completionHandler(self.tunnelError(41, "A newer iOS WireGuard runtime replaced this proof attempt.")) }; return }
-                if let proofError {
-                    self.releasePathProofGuard(rawPathGuard)
-                    adapter.stop { _ in if self.wireGuardAdapter === adapter { self.wireGuardAdapter = nil }; completionHandler(proofError) }
-                    return
-                }
-                guard self.currentPathProofGuard() === rawPathGuard else {
-                    adapter.stop { _ in if self.wireGuardAdapter === adapter { self.wireGuardAdapter = nil }; completionHandler(self.tunnelError(57, "WireGuard path changed during node proof.")) }
-                    return
-                }
-                if deviceMTU.value != 0 {
-                    var actual: Int32 = 0, failure: NSError?
-                    guard let name = adapter.interfaceName, name.hasPrefix("utun"),
-                          LibboxRouterReadMTUInterface(name, &actual, &failure), failure == nil,
-                          actual == Int32(deviceMTU.value) else {
-                        self.releasePathProofGuard(rawPathGuard)
-                        adapter.stop { _ in if self.wireGuardAdapter === adapter { self.wireGuardAdapter = nil }; completionHandler(self.tunnelError(60, "WireGuard could not confirm the fixed device MTU.")) }
-                        return
-                    }
-                }
-                self.enableForwarding(profileData: forwardingProfileData, proofID: expectedNodeID, captured: rawPathGuard)
-                guard self.currentPathProofGuard() === rawPathGuard else {
-                    adapter.stop { _ in if self.wireGuardAdapter === adapter { self.wireGuardAdapter = nil }; completionHandler(self.tunnelError(57, "WireGuard path changed during forwarding activation.")) }
-                    return
-                }
-                self.bindWireGuardDeviceMTU(deviceMTU, generation: generation, adapter: adapter, path: rawPathGuard)
-                completionHandler(nil)
+            guard self.currentWireGuardMTU() === mtu, self.currentMAXGeneration(generation), adapterError == nil else {
+                let error = self.tunnelError(12, adapterError?.localizedDescription ?? "The captured WireGuard startup was cancelled.")
+                if !self.beginWireGuardStop(mtu, completion: { completionHandler(error) }) { completionHandler(error) }
+                return
             }
+            let rawPathGuard = self.armNetworkProofGuard()
+            DispatchQueue.global(qos: .userInitiated).async(execute: DispatchWorkItem {
+                let deadline = DispatchTime.now() + .seconds(2)
+                while rawPathGuard.physicalSnapshot == nil && self.currentPathProofGuard() === rawPathGuard &&
+                        self.currentMAXGeneration(generation) && DispatchTime.now() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+                do {
+                    guard let name = adapter.interfaceName, name.hasPrefix("utun"), let physical = rawPathGuard.physicalSnapshot,
+                          let dns = tunnelConfiguration.interface.dns.first?.stringRepresentation else {
+                        throw self.tunnelError(60, "WireGuard could not identify its physical path and active interface.")
+                    }
+                    let abort: @Sendable (String) -> Void = { [weak self, weak rawPathGuard] message in
+                        guard let self, let rawPathGuard, self.currentMAXGeneration(generation), self.currentPathProofGuard() === rawPathGuard else { return }
+                        self.cancelTunnelWithError(self.tunnelError(60, message))
+                    }
+                    let lease = try adapter.routerVPNCaptureBackend(configuration: tunnelConfiguration, interface: name) {
+                        abort("WireGuard replaced its proved native backend.")
+                    }
+                    let current = { [weak self, weak mtu, weak adapter, weak rawPathGuard] in
+                        guard let self, let mtu, let adapter, let rawPathGuard else { return false }
+                        return (try? deviceMTU.requireCurrent()) != nil && self.currentMAXGeneration(generation) && lease.isCurrent && self.currentWireGuardMTU() === mtu && adapter.interfaceName == name &&
+                            self.currentPathProofGuard() === rawPathGuard && rawPathGuard.hasCurrentPhysicalPath
+                    }
+                    try mtu.activateWireGuard(interface: name, physical: physical, original: Int32(tunnelConfiguration.interface.mtu ?? 1280),
+                        digest: digest, profile: policy, adaptive: adaptive, proofURL: proofURL, proofID: expectedNodeID,
+                        dns: dns, publicIP: selectedProfile["public_ip"] as? String ?? "", current: current,
+                        setMTU: { [weak adapter] value, deadline in
+                            guard let adapter else { throw CancellationError() }
+                            try adapter.routerVPNSetMTU(configuration: tunnelConfiguration, interface: name, lease: lease, mtu: value, deadline: deadline, current: current)
+                        }, onAbort: abort)
+                    guard current() else { throw CancellationError() }
+                    self.enableForwarding(profileData: forwardingProfileData, proofID: expectedNodeID, captured: rawPathGuard)
+                    guard current() else { throw CancellationError() }
+                } catch {
+                    if !self.beginWireGuardStop(mtu, completion: { completionHandler(error) }) { completionHandler(error) }
+                    return
+                }
+                completionHandler(nil)
+            })
         }
-    }
-
-    private func bindWireGuardDeviceMTU(_ preference: IOSDeviceMTUPreference, generation: UUID,
-                                        adapter: WireGuardAdapter, path: NetworkProofGuard) {
-        guard preference.value != 0 else { return }
-        maxStartOwnerLock.lock(); defer { maxStartOwnerLock.unlock() }
-        guard maxStartGeneration == generation, !maxStartDraining, initialDeviceMTU == preference else { return }
-        wireGuardDeviceMTU = WireGuardDeviceMTU(adapter: adapter, path: path, preference: preference,
-            generation: generation, session: UUID().uuidString)
-    }
-
-    private func wireGuardDeviceStatus(request: String, session: String) -> Data? {
-        maxStartOwnerLock.lock(); let receipt = wireGuardDeviceMTU; maxStartOwnerLock.unlock()
-        guard let receipt, session.isEmpty || receipt.session == session,
-              let adapter = receipt.adapter, let path = receipt.path else { return nil }
-        func current() -> Bool {
-            currentMAXGeneration(receipt.generation) && wireGuardAdapter === adapter && currentPathProofGuard() === path && path.hasCurrentPhysicalPath
-        }
-        var actual: Int32 = 0, failure: NSError?
-        guard current(), (try? receipt.preference.requireCurrent()) != nil,
-              let name = adapter.interfaceName, name.hasPrefix("utun"),
-              LibboxRouterReadMTUInterface(name, &actual, &failure), failure == nil,
-              actual == Int32(receipt.preference.value), current() else { return nil }
-        return try? JSONSerialization.data(withJSONObject: ["session_id": receipt.session, "ack_id": request,
-            "request_id": receipt.preference.revision, "phase": "complete", "complete": true, "running": false,
-            "source": "device-fixed", "measured": false, "restored": false, "effective_mtu": Int(actual),
-            "interface_readback_valid": true, "optimization_allowed": false, "measurement_ready": false,
-            "measurement_hold": false, "candidates": []] as [String: Any])
     }
 
     private func multihopMAX(root: [String: Any], mode: String, profile: [String: Any], nodeID: String, layer: String) throws -> IOSNativeMAXMultihop.Capture? {
@@ -2016,6 +2015,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         pathProofGuard = nil
         pathProofOwnerLock.unlock()
         monitor?.cancel()
+        currentWireGuardMTU()?.invalidate()
         currentTorComparison()?.cancel()
         libboxEngine?.invalidateMultihop()
         forwardingChannel?.invalidate()
@@ -2060,6 +2060,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         maxStartOwnerLock.lock()
+        if let mtu = wireGuardMTU {
+            maxStartOwnerLock.unlock()
+            if !beginWireGuardStop(mtu, completion: completionHandler) { completionHandler() }
+            return
+        }
         if let pending = nodeChainStop {
             maxStartOwnerLock.unlock(); pending.start(completion: completionHandler); return
         }
@@ -2138,13 +2143,43 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if let engine = libboxEngine, beginNodeChainStop(engine, completion: completion) { return }
         if let engine = libboxEngine { libboxEngine = nil; engine.stop() }
         strategyOwnerLock.lock(); providerStrategy = nil; strategyDriver = nil; strategyOwnerLock.unlock()
-        let finished = { [self] in
-            maxStartOwnerLock.lock(); maxStartOwner = nil; maxStartDraining = false; maxStartOwnerLock.unlock()
-            completion()
+        if beginWireGuardStop(completion: completion) { return }
+        maxStartOwnerLock.lock(); maxStartOwner = nil; maxStartDraining = false; maxStartOwnerLock.unlock()
+        completion()
+    }
+
+    private func beginWireGuardStop(_ expected: RouterVPNMTUSession? = nil, completion: @escaping () -> Void) -> Bool {
+        maxStartOwnerLock.lock()
+        guard let mtu = wireGuardMTU, let adapter = wireGuardAdapter, expected == nil || expected === mtu else {
+            maxStartOwnerLock.unlock(); return false
         }
-        guard let adapter = wireGuardAdapter else { finished(); return }
-        wireGuardAdapter = nil
-        adapter.stop { _ in finished() }
+        if wireGuardStopCallbacks != nil {
+            wireGuardStopCallbacks?.append(completion); maxStartOwnerLock.unlock(); return true
+        }
+        let generation = UUID()
+        maxStartGeneration = generation; maxStartDraining = true; wireGuardStopCallbacks = [completion]
+        maxStartOwnerLock.unlock()
+        clearPathProofGuard(); cancelActiveProof()
+        func drain() {
+            do { try mtu.stopChecked() } catch {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(100),
+                    execute: DispatchWorkItem { drain() })
+                return
+            }
+            adapter.stop { [self] _ in
+                maxStartOwnerLock.lock()
+                guard maxStartGeneration == generation, wireGuardMTU === mtu, wireGuardAdapter === adapter else {
+                    maxStartOwnerLock.unlock(); return
+                }
+                let callbacks = wireGuardStopCallbacks ?? []
+                wireGuardStopCallbacks = nil; wireGuardMTU = nil; wireGuardAdapter = nil
+                maxStartDraining = false
+                maxStartOwnerLock.unlock()
+                callbacks.forEach { $0() }
+            }
+        }
+        DispatchQueue.global(qos: .utility).async(execute: DispatchWorkItem { drain() })
+        return true
     }
 
     private func beginNodeChainStop(_ engine: RouterVPNLibboxEngine, completion: @escaping () -> Void) -> Bool {

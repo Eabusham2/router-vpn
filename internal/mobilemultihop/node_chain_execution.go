@@ -153,7 +153,7 @@ func newNodeChainExecutionPolicyFamilyExternalFinal(sourceJSON string, connect *
 		return nil, nodeChainExecutionError
 	}
 	entry := local.nodes[0]
-	if entry.mode != source.Server.EntryMode || predecessorText(entry.profile, "id") != source.Server.EntryID ||
+	if entry == nil || entry.mode != source.Server.EntryMode || predecessorText(entry.profile, "id") != source.Server.EntryID ||
 		predecessorText(entry.profile, "node_proof_id") != source.Server.EntryNodeID {
 		return nil, nodeChainExecutionError
 	}

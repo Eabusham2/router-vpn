@@ -88,37 +88,23 @@ enum IOSNodeChainPresentation {
               (try? IOSMultihopNodeSelection.validate(nodes, execution: selected.multihopExecution,
                 entryID: selected.multihopEntryID, entryMode: selected.multihopEntryMode,
                 exitID: selected.multihopExitID, exitMode: selected.multihopExitMode, controlID: selected.id)) != nil else { return nil }
-        let publicExit = IOSMultihopNodeSelection.externalExitReferences(nodes, controlID: selected.id, execution: selected.multihopExecution)
-        let pairedHysteria = IOSMultihopNodeSelection.pairedHysteriaLocalSource(nodes, execution: selected.multihopExecution, profiles: catalog)
-        let pairedProxy = IOSMultihopNodeSelection.pairedProxyEntryLocalSource(nodes, execution: selected.multihopExecution, profiles: catalog)
-        let independentImports = !publicExit && !pairedHysteria && !pairedProxy && IOSMultihopNodeSelection.usesIndependentImports(nodes, execution: selected.multihopExecution)
-        let importedEntry = IOSMultihopNodeSelection.usesLocalImportedEntry(nodes)
-        let streams = IOSMultihopNodeSelection.localStreamLayout(nodes, execution: selected.multihopExecution, profiles: catalog)
-        let pairedStreams = streams?.paired ?? []
-        let packetRoute = IOSMultihopNodeSelection.supportsLocalPacketRoute(nodes, execution: selected.multihopExecution)
-        let xrayRoute = selected.multihopExecution == "local" && IOSMultihopNodeSelection.xrayFinal(nodes.map(\.mode)) &&
-            [nil, "", "off"].contains(selected.startLayer) && IOSImportedShadowsocksSource.literal(selected.endpoint)
+        // Presentation retains the requested path. The shared native compiler
+        // separately validates carriers, credentials and execution authority.
         var points: [IOSNodePathPoint] = []
-        for (position, node) in nodes.enumerated() {
+        for node in nodes {
             let matches = catalog.filter { $0.id == node.id }
             guard matches.count == 1, let profile = matches.first,
-                  (profile.normalizedNodeKind == "router-vpn" && profile.external == nil && (!publicExit || position == 0) &&
-                   (!packetRoute || [nil, "", "off"].contains(profile.startLayer)) &&
-                   (pairedHysteria || pairedProxy || (position == nodes.count - 1 ? packetRoute || xrayRoute || node.mode == "shadowsocks" || node.mode == "hysteria2" &&
-                    ["", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(profile.startLayer ?? "") &&
-                    points.allSatisfy({ $0.kind == "router-vpn" && IOSMultihopNodeSelection.supportsNativePrefix($0.mode ?? "") }) : IOSMultihopNodeSelection.supportsNativePrefix(node.mode) || pairedStreams.contains(position))) ||
-                   (publicExit ? position > 0 && IOSImportedShadowsocksSource.eligibleLiteral(profile) : independentImports ? IOSMultihopNodeSelection.supportsLocalImportedNode(node.mode, position: position, count: nodes.count, importedEntry: importedEntry) && IOSImportedShadowsocksSource.eligibleIndependent(profile, position: position, hostnamePosition: streams?.hostname) : IOSMultihopNodeSelection.supportsImportedMiddle(node.mode, position: position, count: nodes.count)) && (node.mode == "shadowsocks" && IOSImportedShadowsocksSource.eligible(profile) || node.mode == "socks5" && IOSImportedSOCKSSource.eligible(profile) || node.mode == profile.external?.protocolName && (IOSImportedCONNECTSource.eligible(profile) || IOSImportedOpenVPNSource.eligible(profile)))) else { return nil }
-            if publicExit && position == 0 {
-                guard IOSMultihopNodeSelection.supportsExternalExitEntry(profile) else { return nil }
-            } else if nodes.count > IOSMultihopNodeSelection.maximumNodes {
-                if pairedHysteria || pairedProxy || IOSMultihopNodeSelection.supportsNativePrefix(node.mode) || position == nodes.count - 1 && !publicExit || pairedStreams.contains(position) {
-                    guard profile.normalizedNodeKind == "router-vpn", [nil, "", "off"].contains(profile.startLayer) else { return nil }
-                } else {
-                    guard IOSImportedShadowsocksSource.eligibleIndependent(profile, position: position, hostnamePosition: streams?.hostname) else { return nil }
-                }
+                  [nil, "", "off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(profile.startLayer) else { return nil }
+            if profile.normalizedNodeKind == "external" {
+                guard profile.external?.protocolName == node.mode,
+                      RouterVPNExternalExitBuilder.ordinaryProtocols.contains(node.mode) else { return nil }
+            } else {
+                guard profile.normalizedNodeKind == "router-vpn", profile.external == nil,
+                      IOSMultihopNodeSelection.pairedModes.contains(node.mode) else { return nil }
             }
             points.append(IOSNodePathPoint(profile, mode: node.mode))
         }
+        guard selected.multihopExecution == "local" || points.first?.kind == "router-vpn" else { return nil }
         return points
     }
 
@@ -132,19 +118,22 @@ enum IOSNodeChainPresentation {
                   let requested = preparation["execution"] as? String, ["server", "auto"].contains(requested),
                   let source = preparation["local_source"] as? String else { return nil }
             let path: [IOSNodePathPoint]?
-            if kind == "routervpn-node-chain-external-final-execution-preparation-input", preparation["schema"] as? Int == 8 {
-                guard Set(preparation.keys) == Set(["schema", "execution", "local_source", "external_final_local_launch"]),
-                      let original = preparation["external_final_local_launch"] as? String else { return nil }
-                path = captured(source: Data(original.utf8), bundleData: identity.bundleData, externalFinalExecution: requested)
-            } else if kind == "routervpn-node-chain-multiple-imported-execution-preparation-input", preparation["schema"] as? Int == 6 {
-                guard Set(preparation.keys) == Set(["schema", "execution", "local_source", "multiple_imported_local_launch"]),
-                      let rawLocal = preparation["multiple_imported_local_launch"] as? String,
+            if kind == "routervpn-node-chain-external-final-execution-preparation-input" || kind == "routervpn-node-chain-multiple-imported-execution-preparation-input" {
+                let final = kind == "routervpn-node-chain-external-final-execution-preparation-input"
+                let schema = final ? 8 : 6
+                let key = final ? "external_final_local_launch" : "multiple_imported_local_launch"
+                guard preparation["schema"] as? Int == schema, Set(preparation.keys) == Set(["schema", "execution", "local_source", key]),
+                      let rawLocal = preparation[key] as? String,
                       let sealed = try? JSONSerialization.jsonObject(with: Data(rawLocal.utf8)) as? [String: Any],
                       let original = try? JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any],
-                      sealed["kind"] as? String == "routervpn-node-chain-launch-input", sealed["schema"] as? Int == 6,
-                      sealed["execution"] as? String == "local", sealed["nodes"] as? [String] == original["nodes"] as? [String],
-                      sealed["identity_sources"] as? [String] == original["identity_sources"] as? [String] else { return nil }
-                path = capturedGenericExecution(source: Data(source.utf8), bundleData: identity.bundleData, selectionExecution: requested, multipleImported: true)
+                      Set(original.keys) == Set(["schema", "execution", "nodes", "identity_sources"]),
+                      original["schema"] as? Int == schema, original["execution"] as? String == "local",
+                      sealed["kind"] as? String == "routervpn-node-chain-launch-input", sealed["schema"] as? Int == schema,
+                      sealed["execution"] as? String == "local", let nodes = original["nodes"] as? [String],
+                      let identities = original["identity_sources"] as? [String], nodes.count == identities.count,
+                      sealed["nodes"] as? [String] == nodes, sealed["identity_sources"] as? [String] == identities else { return nil }
+                path = final ? captured(source: Data(rawLocal.utf8), bundleData: identity.bundleData, externalFinalExecution: requested) :
+                    capturedGenericExecution(source: Data(source.utf8), bundleData: identity.bundleData, selectionExecution: requested, multipleImported: true)
             } else if kind == "routervpn-node-chain-connect-execution-preparation-input", preparation["schema"] as? Int == 4 {
                 path = capturedCONNECT(source: Data(source.utf8), bundleData: identity.bundleData, selectionExecution: requested)
             } else if kind == "routervpn-node-chain-socks-execution-preparation-input", preparation["schema"] as? Int == 3 {
@@ -165,6 +154,14 @@ enum IOSNodeChainPresentation {
 
     static func captured(source: Data, bundleData: Data, externalFinalExecution: String? = nil) -> [IOSNodePathPoint]? {
         guard !source.isEmpty, source.count <= 40 * 1024 * 1024 else { return nil }
+        if let launch = try? JSONDecoder().decode(Launch.self, from: source), [1, 9].contains(launch.schema) {
+            guard externalFinalExecution == nil, launch.kind == "routervpn-node-chain-launch-input", launch.execution == "local",
+                  launch.target_os == nil, launch.projection_kind == nil, launch.session_id == nil, launch.restored_mtu == nil,
+                  launch.source_sha256.range(of: "\\A[0-9a-f]{64}\\z", options: .regularExpression) != nil,
+                  launch.config_sha256.range(of: "\\A[0-9a-f]{64}\\z", options: .regularExpression) != nil,
+                  launch.original_config_sha256 == launch.config_sha256, let identities = launch.identity_sources else { return nil }
+            return capturedRegisteredMembers(launch.nodes, identities: identities, schema: launch.schema, bundleData: bundleData, execution: "local")
+        }
         if let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any], root["schema"] as? Int == 4 {
             return capturedCONNECT(source: source, bundleData: bundleData)
         }
@@ -268,7 +265,41 @@ enum IOSNodeChainPresentation {
         return planned(selected: control, catalog: profiles)
     }
 
+    private static func capturedRegisteredMembers(_ inputs: [String], identities: [String], schema: Int,
+                                                  bundleData: Data, execution: String) -> [IOSNodePathPoint]? {
+        guard (2...IOSMultihopNodeSelection.physicalTraversalDepth).contains(inputs.count), identities.count == inputs.count,
+              !bundleData.isEmpty, bundleData.count <= 32 * 1024 * 1024,
+              let bundle = try? JSONDecoder().decode(ClientBundle.self, from: bundleData),
+              bundle.routerProfiles.filter({ $0.id == bundle.selectedRouterID }).count == 1,
+              let control = bundle.routerProfiles.first(where: { $0.id == bundle.selectedRouterID }),
+              control.multihopExecution == execution else { return nil }
+        var profiles: [RouterProfile] = [], nodes: [IOSMultihopNodeSelection] = []
+        for (position, input) in inputs.enumerated() {
+            guard let raw = try? JSONSerialization.jsonObject(with: Data(input.utf8)) as? [String: Any],
+                  let kind = raw["kind"] as? String,
+                  let member = try? IOSNodeCandidateAppendSource.member(input),
+                  let profile = try? JSONDecoder().decode(RouterProfile.self, from: Data(member.profileJSON.utf8)) else { return nil }
+            let imported = profile.normalizedNodeKind == "external"
+            guard imported == identities[position].isEmpty,
+                  imported ? schema == 9 && kind == "routervpn-node-chain-registered-external-v1" : kind == "routervpn-node-launch-input" else { return nil }
+            profiles.append(profile); nodes.append(.init(id: profile.id, mode: member.mode))
+        }
+        guard (schema == 9) == profiles.contains(where: { $0.normalizedNodeKind == "external" }), control.multihopNodes == nodes else { return nil }
+        let capturedControl = profiles.last?.normalizedNodeKind == "external" ? profiles.first : profiles.last
+        var expected = control
+        if execution != "local" { expected.startupMode = nil; expected.autoConnect = nil }
+        guard capturedControl == expected else { return nil }
+        return planned(selected: control, catalog: profiles)
+    }
+
     private static func capturedGenericExecution(source: Data, bundleData: Data, selectionExecution: String, multipleImported: Bool = false) -> [IOSNodePathPoint]? {
+        if !multipleImported, source.count <= 40 * 1024 * 1024,
+           let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
+           let schema = root["schema"] as? Int, [1, 9].contains(schema) {
+            guard Set(root.keys) == Set(["schema", "execution", "nodes", "identity_sources"]), root["execution"] as? String == "local",
+                  let inputs = root["nodes"] as? [String], let identities = root["identity_sources"] as? [String] else { return nil }
+            return capturedRegisteredMembers(inputs, identities: identities, schema: schema, bundleData: bundleData, execution: selectionExecution)
+        }
         guard !source.isEmpty, source.count <= 40 * 1024 * 1024, !bundleData.isEmpty, bundleData.count <= 32 * 1024 * 1024,
               let root = try? JSONSerialization.jsonObject(with: source) as? [String: Any],
               Set(root.keys) == Set(["schema", "execution", "nodes", "identity_sources"]),

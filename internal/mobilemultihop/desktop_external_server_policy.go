@@ -70,7 +70,7 @@ func newDesktopExternalRouterServerPolicy(original *ExternalPolicy, capture Exte
 		meta.StartupEndpointTag, meta.StartupEndpointType = externalEntryTag, "wireguard"
 		meta.StartupEndpointSHA256 = desktopExternalObjectDigest(inner)
 	}
-	apps, appErr := desktopAppProfile(original.capture.Profile, original.capture.Entry)
+	apps, appErr := DesktopAppProfile(original.capture.Profile, original.capture.Entry)
 	if appErr != nil {
 		return nil, appErr
 	}

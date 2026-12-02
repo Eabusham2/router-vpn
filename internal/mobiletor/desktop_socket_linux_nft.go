@@ -263,7 +263,7 @@ func desktopLinuxValidateNFTBaseline(ctx context.Context, c DesktopSocketCapture
 	n := desktopLinuxNFTForCapture(c, node)
 	n.HostProtectionOff = options.HostProtectionOff
 	if n.HostProtectionOff && !node {
-		return errors.New("nonblocking baseline requires a Node owner")
+		return errors.New("nonblocking policy requires a session-specific baseline")
 	}
 	return n.captureChain(ctx, options)
 }
@@ -276,7 +276,7 @@ func desktopLinuxNewNFT(c DesktopSocketCapture, uid uint32, options DesktopLinux
 	n := desktopLinuxNFTForCapture(c, node)
 	n.HostProtectionOff, n.appGrantKey = options.HostProtectionOff, options.AppGrantKey
 	if n.HostProtectionOff && !node {
-		return nil, errors.New("nonblocking baseline requires a Node owner")
+		return nil, errors.New("nonblocking policy requires a session-specific baseline")
 	}
 	n.UID, n.Prefix, n.Rules, n.Sets = uid, "rvpn_"+hex.EncodeToString(nonce[:]), make(map[string]uint64), make(map[string]uint64)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -539,7 +539,7 @@ func (n *desktopLinuxNFT) elementOwned(element map[string]any, g DesktopSocketGr
 	}
 	comment, _ := element["comment"].(string)
 	parts := strings.Split(comment, ":")
-	if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" && g.Network != "udp" || parent != "" || len(parts) != 5 || parts[0] != g.SocketID || parts[2] != "app" {
+	if n.appGrantKey == "" || g.Network != "tcp" && g.Network != "udp" || parent != "" || len(parts) != 5 || parts[0] != g.SocketID || parts[2] != "app" {
 		return false
 	}
 	seq, ok := desktopLinuxRunningSequence(parts[1])
@@ -567,7 +567,7 @@ func (n *desktopLinuxNFT) grant(ctx context.Context, g, previous DesktopSocketGr
 	started := time.Now()
 	comment := g.SocketID + ":" + strconv.FormatUint(g.Sequence, 10)
 	if g.Application {
-		if !n.HostProtectionOff || n.appGrantKey == "" || g.Network != "tcp" && g.Network != "udp" || !DesktopAppDestination(g.Remote) {
+		if n.appGrantKey == "" || g.Network != "tcp" && g.Network != "udp" || !DesktopAppDestination(g.Remote) {
 			return DesktopSocketReceipt{}, errors.New("Linux application permit has no scoped public socket authority")
 		}
 		issued := strconv.FormatInt(started.Unix(), 10)

@@ -93,7 +93,8 @@ struct IOSNodeChainCapture {
                   let profile = profiles.first(where: { $0["id"] as? String == id }) else { throw issue("A member lost its original saved bundle.") }
             return (profile,assets)
         }
-        guard let first = originals.first?.0, let final = originals.last?.0, first["node_kind"] as? String == "router-vpn" else { throw issue("The registered route requires its original paired entry.") }
+        guard let first = originals.first?.0, let final = originals.last?.0,
+              execution == "local" || first["node_kind"] as? String == "router-vpn" else { throw issue("Server execution requires an authenticated paired entry.") }
         let control = final["node_kind"] as? String == "external" ? first : final
         guard let refs = control["multihop_nodes"] as? [[String: Any]], refs.count == originals.count,
               control["multihop_execution"] as? String == execution else { throw issue("The saved ordered references or execution changed.") }
@@ -332,7 +333,7 @@ struct IOSNodeChainCapture {
             let publicExit = node["kind"] as? String == "routervpn-node-chain-external-final"
             if schema == 9 && identitySources[position].isEmpty {
                 let member = try IOSNodeCandidateAppendSource.member(input)
-                guard position > 0, member.profile["node_kind"] as? String == "external", RouterVPNExternalExitBuilder.ordinaryProtocols.contains(member.mode) else { throw Self.issue("An imported node lost its original role.") }
+                guard position > 0 || selectionExecution == "local", member.profile["node_kind"] as? String == "external", RouterVPNExternalExitBuilder.ordinaryProtocols.contains(member.mode) else { throw Self.issue("An imported node lost its original role.") }
                 profile=member.profile;mode=member.mode;profileJSON=member.profileJSON;filesJSON=member.filesJSON
             } else if publicExit || node["kind"] as? String == "routervpn-node-chain-imported-member" || node["kind"] as? String == "routervpn-node-chain-openvpn-member" {
                 let openVPN = node["kind"] as? String == "routervpn-node-chain-openvpn-member"

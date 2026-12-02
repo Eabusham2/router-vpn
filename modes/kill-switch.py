@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -282,40 +283,74 @@ def retained_native_policy(state: dict[str, Any], endpoint: str):
     return addresses, validate_native_egress(state["native_egress"], addresses)
 
 
-def native_socket_broker_policy(profile: dict[str, Any], runtime_id: str, control_id: str,
-                               retained_state: dict[str, Any] | None) -> bool:
-    """Select a closed baseline, never grant authority from a helper's output.
+def _tor_profile(profile):
+    external = profile.get("external")
+    return type(external) is dict and external.get("protocol") in {"tor", "tor-bridge"}
 
-    The native Unix guardian independently verifies its deny baseline and owns
-    every short-lived UID/full-socket-tuple exception. A retained Always policy
-    restores only this empty baseline; it cannot resurrect a former guardian.
-    """
+
+def native_tor_protection_policy(profile: dict[str, Any], runtime_profile: dict[str, Any],
+                                 *, verify_launch: bool = False) -> str:
+    policy = policy_value(profile)
+    if _tor_profile(profile):
+        policies = ("off", "on-connect", "always")
+        captured = [policy_value(member) if member.get("kill_switch_policy") or member.get("kill_switch") is not True
+                    else "on-connect" for member in (profile, runtime_profile)]
+        policy = max(captured, key=policies.index)
+    directory = os.environ.get("HOMEVPN_TOR_RUNTIME_DIR", "") if verify_launch else ""
+    if directory:
+        # Direct and paired requests can deliberately override saved topology.
+        # Only the previously hashed, privately opened graph describes this launch.
+        witness = runpy.run_path(str(Path(__file__).with_name("tor-prelaunch-witness.py")))
+        try:
+            source, capture = witness["validate_launch"](directory)
+            entry = capture.get("predecessor", {}).get("profile", source)
+            saved_apps = witness["app_selection"](profile, runtime_profile)
+            if (source["external"]["protocol"] != profile.get("external", {}).get("protocol")
+                    or profile.get("node_kind") != "external" or policy != source["kill_switch_policy"]
+                    or source.get("home_lan_access") is not profile.get("home_lan_access", False)
+                    or saved_apps != witness["app_selection"](source, entry)):
+                raise ValueError("changed policy")
+        except (KeyError, AttributeError, TypeError, OSError, RuntimeError, ValueError) as exc:
+            raise RuntimeError("Tor protection changed from its captured launch") from exc
+    return policy
+
+
+def native_socket_broker_policy(profile: dict[str, Any], runtime_id: str, control_id: str,
+                               retained_state: dict[str, Any] | None,
+                               runtime_profile: dict[str, Any]) -> bool:
+    """Only a witnessed live session may acquire new socket grants."""
     marker = os.environ.get("HOMEVPN_TOR_PHYSICAL_BROKER", "")
     retained = retained_state is not None and "native_socket_broker" in retained_state
-    if not marker and not retained:
+    boot = retained_state is not None and _tor_profile(profile)
+    if not marker and not retained and not boot:
         return False
-    failure = RuntimeError("native socket protection requires its captured direct Unix Tor policy")
-    if not sys.platform.startswith("linux") and sys.platform != "darwin":
-        raise failure
-    external = profile.get("external")
-    if (runtime_id != control_id or profile.get("node_kind") != "external"
-            or type(external) is not dict or external.get("protocol") not in {"tor", "tor-bridge"}
-            or profile.get("multihop_enabled", False) is not False
-            or policy_value(profile) not in {"on-connect", "always"}):
+    failure = RuntimeError("native socket protection requires its captured Unix Tor policy")
+    if (sys.platform not in {"linux", "darwin"} or profile.get("node_kind") != "external"
+            or not _tor_profile(profile)
+            or native_tor_protection_policy(profile, runtime_profile) not in {"on-connect", "always"}):
         raise failure
     if retained:
         if (retained_state.get("native_socket_broker") is not True
                 or retained_state.get("endpoint") != ""
                 or retained_state.get("endpoint_ips") != [] or "native_egress" in retained_state):
             raise failure
+    elif boot:
+        # Without a former session's exact fixed tuples, a saved selection
+        # installs only an inactive DROP baseline. It grants no physical socket.
+        apps = any(member.get("split_tunnel_mode") not in {None, "", "off"} for member in (profile, runtime_profile))
+        if runtime_id != control_id and not apps and "native_egress" in retained_state:
+            return False
     else:
         if (marker != "1" or os.environ.get("HOMEVPN_STANDARD_ENGINE") != "native"
                 or not re.fullmatch(r"[0-9a-f]{32}", os.environ.get("HOMEVPN_TOR_SESSION", ""))
                 or not re.fullmatch(r"[0-9a-f]{64}", os.environ.get("HOMEVPN_TOR_SOURCE_SHA256", ""))):
             raise failure
+        if not os.environ.get("HOMEVPN_TOR_RUNTIME_DIR") and (
+                runtime_id != control_id or profile.get("multihop_enabled", False) is not False):
+            raise failure
     if (os.environ.get("HOMEVPN_NATIVE_ENDPOINTS_JSON") or os.environ.get("HOMEVPN_NATIVE_EGRESS_JSON")
             or os.environ.get("HOMEVPN_EXTERNAL_SESSION")
-            or not retained and os.environ.get("HOMEVPN_ENDPOINT", "")):
+            or not boot and os.environ.get("HOMEVPN_ENDPOINT", "")):
         raise failure
     return True
 
@@ -1007,7 +1042,9 @@ def apply(*, retained_state: dict[str, Any] | None = None) -> int:
     control_id = policy_profile_id(runtime_id)
     runtime_profile = required_profile(store, runtime_id, "runtime/entry")
     control_profile = required_profile(store, control_id, "policy/control")
-    policy = policy_value(control_profile)
+    policy = native_tor_protection_policy(control_profile, runtime_profile, verify_launch=retained_state is None)
+    if os.environ.get("HOMEVPN_TOR_PHYSICAL_BROKER") and policy == "off":
+        raise RuntimeError("captured Tor protection changed before baseline installation")
     # Rollback of a bundled Linux wrapper can only observe Off. A guard
     # installed since the controller's preflight belongs to its own creator.
     restore_session = os.environ.get("HOMEVPN_SMART_RESTORE_OFF", "")
@@ -1028,7 +1065,7 @@ def apply(*, retained_state: dict[str, Any] | None = None) -> int:
         return 0
     if not sys.platform.startswith("linux"):
         raise RuntimeError(f"strict kill switch is not implemented for {sys.platform}; refusing protected connect")
-    socket_broker = native_socket_broker_policy(control_profile, runtime_id, control_id, retained_state)
+    socket_broker = native_socket_broker_policy(control_profile, runtime_id, control_id, retained_state, runtime_profile)
     endpoint = "" if socket_broker else os.environ.get("HOMEVPN_ENDPOINT") or str(runtime_profile.get("endpoint") or "")
     retained = retained_native_policy(retained_state, endpoint) if retained_state is not None and not socket_broker else None
     if socket_broker:
@@ -1113,6 +1150,16 @@ def release(force: bool = False) -> int:
     print("strict kill switch released", file=sys.stderr)
     return 0
 
+def reassert_runtime(store, control, state):
+    entry = control.get("multihop_entry_id") if control.get("multihop_enabled") else None
+    runtime_id = validate_profile_id(state.get("profile_id") or entry or control["id"],
+                                     "persistent kill-switch runtime profile id")
+    runtime_profile = profile_from_store(store, runtime_id)
+    if runtime_profile is None:
+        raise RuntimeError(f"persistent always kill-switch runtime/entry profile {runtime_id!r} no longer exists; use force-off recovery locally")
+    return runtime_id, runtime_profile
+
+
 @_serialized_mutation
 def reassert() -> int:
     root = root_dir()
@@ -1139,20 +1186,14 @@ def reassert() -> int:
             raise RuntimeError(f"persistent always kill-switch policy profile {control_id!r} no longer exists; use force-off recovery locally")
         return 0
     current_policy = policy_value(control_profile)
+    if current_policy == "always" or _tor_profile(control_profile):
+        runtime_id, runtime_profile = reassert_runtime(store, control_profile, state)
+        current_policy = native_tor_protection_policy(control_profile, runtime_profile)
     if current_policy != "always":
         remove_table()
         remove_state(root)
         print("persistent always state cleared because the current profile policy is no longer always", file=sys.stderr)
         return 0
-
-    runtime_id = str(state.get("profile_id") or "").strip()
-    if not runtime_id:
-        candidate = str(control_profile.get("multihop_entry_id") or "").strip() if bool(control_profile.get("multihop_enabled")) else ""
-        runtime_id = candidate or control_id
-    runtime_id = validate_profile_id(runtime_id, "persistent kill-switch runtime profile id")
-    runtime_profile = profile_from_store(store, runtime_id)
-    if runtime_profile is None:
-        raise RuntimeError(f"persistent always kill-switch runtime/entry profile {runtime_id!r} no longer exists; use force-off recovery locally")
 
     os.environ["HOMEVPN_PROFILE_ID"] = runtime_id
     os.environ["HOMEVPN_POLICY_PROFILE_ID"] = control_id

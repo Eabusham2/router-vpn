@@ -24,6 +24,7 @@ type desktopNodeChainMember struct {
 // It owns no process, TUN, protection rule, session, or independent registry.
 type desktopNodeChainCapture struct {
 	root, endpoint, controlToken, seal string
+	registeredImports                  bool
 	control                            common.RouterProfile
 	members                            []desktopNodeChainMember
 	tokens                             []string
@@ -75,8 +76,9 @@ func resolveDesktopNodeChainMembers(control common.RouterProfile, profiles []com
 	if err := common.ValidateMultihopNodes(nodes); err != nil {
 		return nil, err
 	}
-	if execution != "local" || control.NodeKind != "" && control.NodeKind != "router-vpn" || control.External != nil {
-		return nil, errors.New("ordered selection requires an unambiguous Local Router control profile")
+	if execution != "local" || control.NodeKind != "" && control.NodeKind != "router-vpn" && control.NodeKind != "external" ||
+		(control.External != nil) != (control.NodeKind == "external") {
+		return nil, errors.New("ordered selection requires its original linked Local control profile")
 	}
 	// Explicit ordered references describe this operation, including an edited
 	// draft. Saved pair/order preferences remain in the original control token;
@@ -165,6 +167,7 @@ func captureDesktopNodeChain(ctx context.Context, root string, control common.Ro
 	if err != nil {
 		return nil, err
 	}
+	capture.registeredImports = schema == 9
 	source := mobilemultihop.NodeChainSource{Schema: schema, Execution: "local"}
 	total := 0
 	for i, member := range members {
@@ -233,14 +236,14 @@ func (capture *desktopNodeChainCapture) compileMember(ctx context.Context, membe
 		}
 		var input string
 		endpoint := profile.Endpoint
-		if member.Mode == "shadowsocks" && applexray.ValidNodeHostname(endpoint) && (profile.StartLayer == "" || profile.StartLayer == "off") {
+		if !capture.registeredImports && member.Mode == "shadowsocks" && applexray.ValidNodeHostname(endpoint) && (profile.StartLayer == "" || profile.StartLayer == "off") {
 			input, err = desktopNodeChainImportedHostnameInput(profile)
 		} else {
 			var config, policy string
 			config, policy, endpoint, err = desktopImportedEntrySource(ctx, profile, lookup)
 			if err == nil {
 				switch {
-				case profile.StartLayer != "" && profile.StartLayer != "off":
+				case capture.registeredImports || profile.StartLayer != "" && profile.StartLayer != "off":
 					input, err = mobilemultihop.NodeChainRegisteredExternalMemberInput(config, policy)
 				case member.Mode == "shadowsocks":
 					input, err = mobilemultihop.NodeChainImportedMemberInput(config, policy)

@@ -38,7 +38,15 @@ func decodeDesktopLatencyRecord(launch *desktopNodeLaunch, raw []byte) (desktopL
 		return record, bad
 	}
 	status := record.Status
-	if record.Schema != 1 || record.Session != owner.session || record.SourceSHA256 != owner.source || record.ConfigSHA256 != owner.config || record.NodeID != owner.node || len(status.Results) > 1 || len(status.Failure) > 256 {
+	rows := 1
+	if record.ResponseOnly {
+		endpoints, err := desktopResponseEndpoints(launch)
+		if err != nil {
+			return record, bad
+		}
+		rows = len(endpoints)
+	}
+	if record.Schema != 1 || record.Session != owner.session || record.SourceSHA256 != owner.source || record.ConfigSHA256 != owner.config || record.NodeID != owner.node || len(status.Results) > rows || len(status.Failure) > 256 {
 		return record, bad
 	}
 	if record.Generation == 0 {
@@ -61,7 +69,7 @@ func decodeDesktopLatencyRecord(launch *desktopNodeLaunch, raw []byte) (desktopL
 	} else {
 		switch status.Stage {
 		case "complete":
-			if !status.Complete || status.Failure != "" || len(status.Results) != 1 {
+			if !status.Complete || status.Failure != "" || len(status.Results) != rows {
 				return record, bad
 			}
 		case "cancelled", "invalidated", "failed":

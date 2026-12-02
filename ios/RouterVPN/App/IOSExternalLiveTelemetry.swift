@@ -89,8 +89,15 @@ import Foundation
         let local = capture.identity.localPublicResponseSource
         let legacyPath = Self.legacyPairPath(model)
         let orderedPath = IOSNodeChainPresentation.active(capture.identity) ?? legacyPath
+        let responsePath = orderedPath ?? model.iosVisibleMapPath
+        let pairSource: IOSMultihopExecution.Source?
+        if legacyPath != nil, let entry = capture.identity.entryBundleData {
+            pairSource = try IOSMultihopExecution.Source(configuration: ["engine": capture.identity.engine,
+                "bundle": capture.identity.bundleData, "entryBundle": entry, "mode": capture.identity.rawProfile],
+                digest: RouterVPNModel.iosStrategyDigest)
+        } else { pairSource = nil }
         let privateSource = capture.identity.privateResponseSource
-        let requested = try privateSource?.requested ?? ordered?.requested ?? (orderedPath != nil ? "local" : IOSExternalNodeStatistics.requestedExecution(node: capture.nodeID, bundle: capture.identity.bundleData))
+        let requested = try pairSource?.requested ?? privateSource?.requested ?? ordered?.requested ?? (orderedPath != nil ? "local" : IOSExternalNodeStatistics.requestedExecution(node: capture.nodeID, bundle: capture.identity.bundleData))
         running = true; progress = "Measuring three live responses through each proved prefix…"
         defer { running = false; transaction = nil; worker = nil }
         let task = Task { @MainActor [self] in
@@ -119,8 +126,17 @@ import Foundation
                     let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
                     let data = try await IOSMTUControl.send(binding.connection, operation: "hop-measure-info", request: id, session: "")
                     let initial = try IOSHopMeasurementBinding.decode(data, request: id, mtuSession: binding.session)
+                    func pairExecution() async throws -> IOSMultihopExecution.Capture? {
+                        guard let pairSource else { return nil }
+                        let data = try await IOSMTUControl.send(binding.connection, operation: "speed-lab-execution", request: id, session: "")
+                        let receipt = try IOSMultihopExecution.Capture.decode(data, source: pairSource, request: id)
+                        guard receipt.sessionID == initial.session_id else { throw CancellationError() }
+                        return receipt
+                    }
+                    let originalPair = try await pairExecution()
                     let path: IOSExternalNodeStatistics.PathReceipt?
                     if legacy != nil {
+                        guard originalPair != nil else { throw CancellationError() }
                         try legacy?.requireCurrent(model)
                         guard initial.node_id == nil, initial.execution == nil, initial.ordered_execution == nil,
                               initial.private_response == nil, initial.local_public_final == nil else { throw CancellationError() }
@@ -154,7 +170,7 @@ import Foundation
                         guard initial.node_id == captured.nodeID else { throw CancellationError() }
                         path = try IOSExternalNodeStatistics.PathReceipt(binding: initial, requested: requested, network: network)
                     }
-                    let rowLimit = max(8, orderedPath?.count ?? 1)
+                    let rowLimit = max(8, responsePath?.count ?? 1)
                     let owned = try IOSHopMeasurementTransaction(id: id, session: initial.session_id,
                         startOperation: "hop-measure-response-start", maximumRows: rowLimit, send: { operation in
                             try await IOSHopMeasurements.send(binding.connection, operation: operation, id: id, session: initial.session_id, maximumBytes: max(16384, 512 + 1536 * rowLimit))
@@ -171,6 +187,7 @@ import Foundation
                     }, update: { completed = $0; self.progress = $0.stage })
                     let finalData = try await IOSMTUControl.send(binding.connection, operation: "hop-measure-info", request: id, session: "")
                     let final = try IOSHopMeasurementBinding.decode(finalData, request: id, mtuSession: binding.session)
+                    guard try await pairExecution() == originalPair else { throw CancellationError() }
                     try Task.checkCancellation(); try captured.requireCurrent(model: model); try legacy?.requireCurrent(model)
                     try model.iosSpeedLabOwnership.require(owner)
                     guard generation == round, IOSMTUControl.current(binding, model: model),
@@ -178,25 +195,28 @@ import Foundation
                           final.session_id == initial.session_id,
                           let status = completed, status.complete, status.drained, status.stage == "complete", status.failure == nil,
                           let result = status.results.last,
-                          result.role == "exit", result.kind == (orderedPath?.last?.kind == "router-vpn" ? "private-node" : "public-path"), result.ready,
+                          result.role == "exit", result.kind == (responsePath?.last?.kind == "router-vpn" ? "private-node" : "public-path"), result.ready,
                           result.failure == nil, result.idle == nil, result.download == nil, result.upload == nil, result.benchmark == nil,
                           let response = result.response, response.valid(kind: result.kind) else { throw CancellationError() }
                     var measuredHops: [String: Double] = [:]
-                    if let orderedPath {
+                    if let path {
+                        guard final.node_id == captured.nodeID, result.node_id == captured.nodeID,
+                              try IOSExternalNodeStatistics.PathReceipt(binding: final, requested: requested, network: network) == path else { throw CancellationError() }
+                    }
+                    if let responsePath {
                         guard final.ordered_execution == initial.ordered_execution, final.private_response == initial.private_response,
                               final.local_public_final == initial.local_public_final,
-                              final.node_id == nil, final.execution == nil, status.results.count == orderedPath.count else { throw CancellationError() }
+                              final.node_id == initial.node_id, final.execution == initial.execution, status.results.count == responsePath.count else { throw CancellationError() }
                         for (position, row) in status.results.enumerated() {
-                            let point = orderedPath[position]
+                            let point = responsePath[position]
                             guard row.node_id == point.id, row.kind == (point.kind == "external" ? "public-path" : "private-node"),
-                                  row.role == (position == 0 ? "entry" : position == orderedPath.count - 1 ? "exit" : "intermediate"),
+                                  row.role == (position == 0 ? "entry" : position == responsePath.count - 1 ? "exit" : "intermediate"),
                                   row.ready, row.failure == nil, row.idle == nil, row.download == nil, row.upload == nil, row.benchmark == nil,
                                   let response = row.response, response.valid(kind: row.kind) else { throw CancellationError() }
                             measuredHops[point.id] = response.distribution.median_ms
                         }
                     } else {
-                        guard status.results.count == 1, result.node_id == captured.nodeID, final.node_id == captured.nodeID,
-                              try IOSExternalNodeStatistics.PathReceipt(binding: final, requested: requested, network: network) == path else { throw CancellationError() }
+                        guard status.results.count == 1, path != nil else { throw CancellationError() }
                     }
                     return (response.distribution.median_ms, measuredHops)
                 }

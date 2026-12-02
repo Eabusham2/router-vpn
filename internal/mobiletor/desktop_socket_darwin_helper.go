@@ -476,6 +476,9 @@ func (g *desktopDarwinGuardian) grantOwner(ctx context.Context, grant DesktopSoc
 	}
 	owned := g.sockets[grant.SocketID]
 	association, associated := g.socks[grant.SocketID]
+	if grant.Application && (!g.options.ApplicationRouting || associated || !DesktopAppDestination(grant.Remote)) {
+		return nil, DesktopSocketGrant{}, errors.New("Darwin application permit requires its captured public socket")
+	}
 	if owned == nil || !owned.bound || grant.Capture != g.capture || grant.Binding != owned.creation.Binding || grant.Network != owned.creation.Network || grant.Sequence == 0 || !associated && !g.options.permits(grant.Network, grant.Remote) {
 		return nil, DesktopSocketGrant{}, errors.New("Darwin grant has no exact source owner")
 	}

@@ -607,9 +607,14 @@ struct IOSUnifiedProductView: View {
                                     }.disabled(model.profileMutationBlocked || externalComparison.running || externalBenchmark.running)
                                 }
                             }
-                            if canStartRouterComparison {
-                                Menu { choices } label: { bolt } primaryAction: { Task { await selectFastest(connect: true) } }
-                                    .buttonStyle(.bordered).accessibilityLabel("Connect to fastest Router")
+                            let useExternal = canRankExternal && !externalComparisonUnavailable &&
+                                (selectedProfile?.normalizedNodeKind == "external" || !canStartRouterComparison)
+                            if useExternal || canStartRouterComparison {
+                                Menu { choices } label: { bolt } primaryAction: {
+                                    if useExternal { startExternalComparison(connectFastest: true) }
+                                    else { Task { await selectFastest(connect: true) } }
+                                }
+                                    .buttonStyle(.bordered).accessibilityLabel(useExternal ? "Connect to fastest external path" : "Connect to fastest Router")
                                     .accessibilityHint("Touch and hold for measurement and node choices.")
                             } else {
                                 Menu { choices } label: { bolt }

@@ -55,7 +55,7 @@ func modeMeetsAutoRequirementsWithStartLayer(mode common.Mode, profile common.Ro
 func desktopRequiredTransport(profile common.RouterProfile, mode string) error {
 	if desktopHasAppRouting(profile) {
 		if !desktopAppPolicySupported(profile) {
-			return fmt.Errorf("profile %q requires desktop application routing with the kill switch off", profile.ID)
+			return fmt.Errorf("profile %q requires a supported native desktop application routing policy", profile.ID)
 		}
 		if mode != "external" && profile.External == nil && !mobilemultihop.NodeProfileMode(mode) {
 			return fmt.Errorf("mode %q has no captured application routing owner", mode)
@@ -75,8 +75,8 @@ func desktopHasAppRouting(p common.RouterProfile) bool {
 }
 
 func desktopAppPolicySupported(p common.RouterProfile) bool {
-	return (runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux") && (p.KillSwitchPolicy == "off" || p.KillSwitchPolicy == "" && !p.KillSwitch) &&
-		(p.External == nil || mobilemultihop.NodeChainExternalCandidateMode(p.External.Protocol))
+	return (runtime.GOOS == "darwin" || runtime.GOOS == "windows" || runtime.GOOS == "linux") && (p.KillSwitchPolicy == "" || mobilemultihop.DesktopAppProtectionSupported(p.KillSwitchPolicy)) &&
+		(p.External == nil || desktopTorProtocol(p.External.Protocol) || mobilemultihop.NodeChainExternalCandidateMode(p.External.Protocol))
 }
 
 func validateDesktopMultihopTransport(s multihopSelection, err error) (multihopSelection, error) {

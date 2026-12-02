@@ -40,7 +40,7 @@ func newOrderedExternalFinal(ctx context.Context, engine Engine, hops []Hop, ser
 // graph. Every private API or public HTTPS row still passes the ordered tag and
 // credential checks, including the common Server generation on every front.
 func NewRegisteredGraphContext(ctx context.Context, engine Engine, hops []Hop, mask []bool, server bool) (*Service, error) {
-	if len(hops) < 2 || len(mask) != len(hops) || mask[0] || len(hops) > PhysicalTraversalDepth {
+	if len(hops) < 2 || len(mask) != len(hops) || server && mask[0] || len(hops) > PhysicalTraversalDepth {
 		return nil, errors.New("registered measurement lost its complete original graph")
 	}
 	public := make(map[int]bool)

@@ -119,7 +119,7 @@ func (n *NodeNetworkOwner) PrepareNodePhysicalBroker(policy mobilemultihop.Deskt
 	if !exists || !ok || physical == nil || physical.options != n.capture {
 		return errors.New("Router node desktop physical preparation found another native lower object")
 	}
-	appTCP, err := captureDesktopAppOutbound(manager, meta.AppTCP, n.capture, capture.TUNTag, mobilemultihop.DesktopNodePhysicalTag, meta.KillSwitchPolicy)
+	appTCP, err := captureDesktopAppOutbound(nil, manager, meta.AppTCP, n.capture, capture.TUNTag, mobilemultihop.DesktopNodePhysicalTag, meta.KillSwitchPolicy)
 	if err != nil {
 		return err
 	}

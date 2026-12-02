@@ -14,6 +14,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import stat
 import sys
@@ -124,7 +125,25 @@ def direct_obfs4_tuples(profile):
     return result
 
 
-def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary: str | None = None) -> None:
+def app_selection(*profiles):
+    selected = None
+    for profile in profiles:
+        mode = profile.get("split_tunnel_mode", "off")
+        if mode in {"", "off"}:
+            continue
+        apps = profile.get("split_tunnel_apps")
+        if (mode not in {"include", "exclude"} or type(apps) is not list or not 1 <= len(apps) <= 64
+                or any(type(app) is not str or not app.startswith("/") or len(app) <= 1
+                       or len(app) > 1024 or posixpath.normpath(app) != app
+                       or any(c in app for c in "\x00\r\n")
+                       or sys.platform == "darwin" and not app.endswith(".app") for app in apps)
+                or len(set(apps)) != len(apps) or selected is not None and selected != (mode, apps)):
+            raise ValueError("Tor lost its original consistent application selection")
+        selected = (mode, apps)
+    return selected
+
+
+def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary: str | None = None):
     """Bind the pre-protection environment to the hashed native capture."""
     session = os.environ.get("HOMEVPN_TOR_SESSION", "")
     source = os.environ.get("HOMEVPN_TOR_SOURCE_SHA256", "")
@@ -202,13 +221,12 @@ def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary:
             raise ValueError("Local Tor lost its captured executable identity")
         endpoint = os.environ.get("HOMEVPN_ENDPOINT", "")
         if socket_broker:
-            if (sys.platform not in {"linux", "darwin"} or via_entry or server or physical != policy
+            if (sys.platform not in {"linux", "darwin"}
                     or profile.get("node_kind") != "external"
-                    or profile.get("multihop_enabled", False) is not False
                     or profile.get("kill_switch_policy") not in {"on-connect", "always"}
                     or type(profile.get("kill_switch", False)) is not bool
                     or endpoint or bridge_endpoint not in {None, ""}):
-                raise ValueError("physical broker lost its captured protected direct Unix source")
+                raise ValueError("physical broker lost its captured protected Unix source")
         elif not via_entry and protocol == "tor":
             if (endpoint or bridge_endpoint not in {None, ""}
                     or profile.get("kill_switch_policy") != "off"
@@ -234,7 +252,7 @@ def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary:
                     or profile.get("multihop_entry_mode") != entry["entry_mode"]
                     or profile.get("multihop_exit_mode") != protocol
                     or profile.get("multihop_execution", "") not in ({"server"} if server else {"", "local"})
-                    or os.environ.get("HOMEVPN_EXTERNAL_SESSION") != session):
+                    or not socket_broker and os.environ.get("HOMEVPN_EXTERNAL_SESSION") != session):
                 raise ValueError("predecessor differs from the captured execution")
             if external_entry:
                 external = entry["profile"].get("external")
@@ -247,10 +265,18 @@ def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary:
                 physical_address(external.get("expected_public_ip"))
             elif entry["profile"].get("node_kind") != "router-vpn":
                 raise ValueError("Router proof schema cannot admit an ordinary predecessor")
+            policies = ("off", "on-connect", "always")
+            entry_policy = entry["profile"].get("kill_switch_policy") or ("on-connect" if entry["profile"].get("kill_switch") is True else "off")
+            if (entry_policy not in policies or profile.get("kill_switch_policy") not in policies
+                    or policies.index(entry_policy) > policies.index(profile["kill_switch_policy"])):
+                raise ValueError("Tor lowered its original predecessor protection")
         elif (len(inputs["tor-capture.json"]) > 16 << 10 or physical != policy
               or profile.get("multihop_enabled", False) is not False
               or bridge_endpoint is not None and endpoint != bridge_endpoint):
             raise ValueError("direct Tor acquired an unowned physical predecessor")
+        apps = app_selection(profile, entry["profile"]) if via_entry else app_selection(profile)
+        if via_entry and socket_broker != (profile.get("kill_switch_policy") in {"on-connect", "always"} and apps is not None):
+            raise ValueError("predecessor broker differs from its captured application and protection policy")
         direct = None if via_entry else direct_obfs4_tuples(profile)
         if not via_entry and protocol == "tor-bridge":
             kill = profile.get("kill_switch_policy", "")
@@ -263,7 +289,9 @@ def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary:
             if (os.environ.get("HOMEVPN_NATIVE_ENDPOINTS_JSON") or os.environ.get("HOMEVPN_NATIVE_EGRESS_JSON")
                     or os.environ.get("HOMEVPN_EXTERNAL_SESSION")):
                 raise ValueError("physical broker cannot acquire a destination-wide exemption")
-            if direct is not None:
+            if via_entry:
+                physical_tuples(profile.get("desktop_physical_egress"))
+            elif direct is not None:
                 # This projection proves the complete captured fixed source;
                 # only the native broker can authorize its real sockets.
                 if physical_tuples(profile.get("desktop_physical_egress")) != direct:
@@ -308,21 +336,62 @@ def validate_launch(target: str, bridge_endpoint: str | None = None, tor_binary:
             raise ValueError("native graph network identity changed")
         if (owners[0].get("physical_broker", False) is not socket_broker):
             raise ValueError("native graph physical factory does not match its captured protection")
-        if socket_broker:
-            physical_outbounds = [item for item in graph.get("outbounds", [])
-                                  if type(item) is dict and item.get("type") == "routervpn-desktop-tor-physical"]
+        physical_tag, app_tag = "routervpn-tor-physical-egress", "routervpn-desktop-app-tcp"
+        outbounds = graph.get("outbounds")
+        if type(outbounds) is not list or any(type(item) is not dict for item in outbounds):
+            raise ValueError("native Tor lost its complete outbound graph")
+        physical_outbounds = [item for item in outbounds if item.get("type") == "routervpn-desktop-tor-physical" or item.get("tag") == physical_tag]
+        app_outbounds = [item for item in outbounds if item.get("type") == app_tag or item.get("tag") == app_tag]
+        if socket_broker or apps is not None:
             expected_physical = {"type": "routervpn-desktop-tor-physical", "tag": "routervpn-tor-physical-egress",
                                  "session_id": session, "source_sha256": source}
             if physical_outbounds != [expected_physical]:
                 raise ValueError("native physical outbound has another source or authority")
+        elif physical_outbounds:
+            raise ValueError("Tor acquired an unselected physical outbound")
+        if apps is not None:
+            inbounds, route = graph.get("inbounds"), graph.get("route")
+            if (type(inbounds) is not list or len(inbounds) != 1 or type(inbounds[0]) is not dict
+                    or inbounds[0].get("type") != "tun" or type(route) is not dict
+                    or route.get("final") != "routervpn-tor-exit"):
+                raise ValueError("Tor application routing lost its captured tunnel or final")
+            expected_app = {"type": app_tag, "tag": app_tag, "session_id": session, "source_sha256": source,
+                            "physical": physical_tag, "tun": inbounds[0].get("tag"), "final": route["final"],
+                            "mode": apps[0], "apps": apps[1]}
+            if app_outbounds != [expected_app]:
+                raise ValueError("Tor application sockets lost their exact captured selection")
+        elif app_outbounds:
+            raise ValueError("Tor acquired an unselected application outbound")
+        if socket_broker:
             dns = graph.get("dns")
             servers = dns.get("servers") if type(dns) is dict else None
             bootstrap = ([item for item in servers if type(item) is dict and item.get("tag") == "routervpn-tor-bootstrap"]
                          if type(servers) is list else [])
-            if len(bootstrap) != 1 or bootstrap[0].get("detour") != expected_physical["tag"]:
+            entry_route = entry["config"].get("route") if via_entry else None
+            bootstrap_detour = entry_route.get("final") if type(entry_route) is dict else physical_tag
+            if (server and bootstrap or not server and (len(bootstrap) != 1 or bootstrap[0].get("detour") != bootstrap_detour)):
                 raise ValueError("selected bootstrap DNS bypassed its physical socket owner")
+            if via_entry:
+                transport_count = 0
+                for family in ("endpoints", "outbounds", "dns"):
+                    original_dns = entry["config"].get("dns", {})
+                    originals = original_dns.get("servers", []) if family == "dns" else entry["config"].get(family, [])
+                    rows = servers if family == "dns" else graph.get(family, [])
+                    if type(rows) is not list or type(originals) is not list:
+                        raise ValueError("Tor predecessor lost its original transport rows")
+                    for row in rows:
+                        if type(row) is not dict or row.get("detour") != physical_tag:
+                            continue
+                        matching = [item for item in originals if type(item) is dict and item.get("tag") == row.get("tag")]
+                        if (len(matching) != 1 or "detour" in matching[0]
+                                or {key: value for key, value in row.items() if key != "detour"} != matching[0]):
+                            raise ValueError("physical detour changed its original first-hop credentials")
+                        transport_count += family != "dns"
+                if transport_count == 0:
+                    raise ValueError("Tor predecessor omitted its original broker-bound transport")
         if verifier.verify_directory(root, target) != directory or not os.path.samestat(before, directory.lstat()):
             raise ValueError("private launch directory changed during capture")
+        return profile, capture
     finally:
         os.close(descriptor)
 

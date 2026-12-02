@@ -32,9 +32,20 @@ case "$MODE" in
 esac
 
 python3 "$SCRIPT_DIR/mtu-policy.py" apply "$CONF"
-HOMEVPN_PROFILE_ID="$PROFILE_ID" "$SCRIPT_DIR/check-mode.sh" "$MODE" >/dev/null
-# shellcheck disable=SC1090
-source "$CONF/chain.env"
+HOMEVPN_PROFILE_ID="$PROFILE_ID" "$SCRIPT_DIR/check-mode.sh" "$MODE" "$CONF" >/dev/null
+# Chain metadata is data: sourcing CHAIN_LAYERS would interpret its '>'
+# separators as shell redirections and discard the actual stack description.
+declare -A chain_seen=()
+while IFS='=' read -r key value; do
+  [[ -z $key || $key == \#* ]] && continue
+  case "$key" in
+    CHAIN_READY|PQ_BASE|OUTER_ENGINE|CHAIN_LAYERS|LOCAL_RELAY_PORT|START_LAYER_PORT)
+      [[ -z ${chain_seen[$key]:-} && -n $value ]] || { echo 'Invalid MAX chain metadata' >&2; exit 1; }
+      chain_seen[$key]=1; printf -v "$key" '%s' "$value" ;;
+    *) echo 'Unknown MAX chain metadata' >&2; exit 1 ;;
+  esac
+done <"$CONF/chain.env"
+[[ ${#chain_seen[@]} == 6 ]] || { echo 'Incomplete MAX chain metadata' >&2; exit 1; }
 [[ ${CHAIN_READY:-0} == 1 && ${PQ_BASE:-0} == 1 ]] || { echo 'MAX profile is not validated with PQ base' >&2; exit 1; }
 # shellcheck disable=SC1090
 source "$CONF/rosenpass.env"

@@ -82,6 +82,9 @@ func (m *RouterHopMeasurement) StartLatency(request, exitID string) error {
 	return m.start(func() error { return m.service.StartLatency(request, exitID) })
 }
 func (m *RouterHopMeasurement) StartResponse(request, exitID string) error {
+	if service, ok := m.service.(*hopmeasure.Service); ok && m.localResponse == nil {
+		return service.StartPublicPathResponse(request, exitID)
+	}
 	return m.start(func() error { return m.service.StartResponse(request, exitID) })
 }
 

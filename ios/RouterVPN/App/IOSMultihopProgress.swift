@@ -45,8 +45,9 @@ extension RouterVPNModel {
         guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences(),
               multihopProgressGeneration == generation, iosConnectGeneration == connectionGeneration,
               activeSessionIdentity == identity, selectedNodeProfile?.id == nodeID,
-              managers.filter({ ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel" }).count == 1,
-              let manager = managers.first(where: { ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel" }),
+              let manager = try? IOSManagedAppRouting.activeManager(managers.filter {
+                  ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
+              }),
               let configuration = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
               let bundleData = configuration["bundle"] as? Data,
               let session = manager.connection as? NETunnelProviderSession,

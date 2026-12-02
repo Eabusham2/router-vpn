@@ -154,6 +154,10 @@ import Libbox
               profile.multihopEnabled != true, !selections.isEmpty else {
             message = "Choose a captured single-node native strategy."; return false
         }
+        if connected, activeEngine == "wireguard" {
+            return await replaceIOSRawStrategy(kind: kind, selections: selections, preferredRaw: preferredRaw,
+                                                source: source, originalCustom: originalCustom)
+        }
         let generation = UUID(); iosConnectGeneration = generation
         IOSSpeedLabContext.startupClaimed?(generation)
         iosStrategyTaskActive = true; tunnelTransitioning = true
@@ -168,8 +172,7 @@ import Libbox
             let managers = available.filter {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
             }
-            guard managers.count <= 1 else { throw IOSStrategyWire.failure("Multiple Router VPN managers make strategy ownership ambiguous.") }
-            let manager = managers.first ?? NETunnelProviderManager()
+            let manager = try IOSManagedAppRouting.personalManager(managers) ?? NETunnelProviderManager()
             try IOSManagedAppRouting.requireAppLaunch(profile: profile, manager: manager)
             try requireIOSStrategyPreparation(generation, source: source, manager: manager, disconnected: false)
             let configuration: [String: Any]
@@ -277,6 +280,83 @@ import Libbox
             await refreshTunnelStatus()
             if iosConnectGeneration == generation { message = "Strategy was not completed: \(error.localizedDescription)" }
             return false
+        }
+    }
+
+    /// A raw WireGuardKit owner has no running Libbox catalog. Reuse the
+    /// captured temporary-path transaction so failure or cancellation restores
+    /// its exact native protocol, while a proved winner is explicitly adopted.
+    private func replaceIOSRawStrategy(kind: IOSStrategyPlan.Kind, selections: [IOSRuntimeSelection],
+                                        preferredRaw: String?, source: ClientBundle,
+                                        originalCustom: IOSNamedCustomSelection?) async -> Bool {
+        guard [.automatic, .smart, .custom, .all].contains(kind), !tunnelTransitioning,
+              !iosSpeedLabOwnership.active, let original = activeSessionIdentity, original.engine == "wireguard" else {
+            message = "Wait for the original WireGuard session before changing its strategy."; return false
+        }
+        var worker: Task<Bool, Error>?
+        let owner: UUID
+        do {
+            owner = try iosSpeedLabOwnership.begin { [weak self] in
+                self?.iosConnectGeneration = UUID(); self?.iosStrategyTaskActive = false; worker?.cancel()
+            }
+        } catch { message = error.localizedDescription; return false }
+        defer { iosSpeedLabOwnership.finish(owner) }
+        var committed = false
+        let task = Task { @MainActor [self] in
+            let frozen = try iosStrategySource(source)
+            let lifecycle = IOSSpeedLabRunner()
+            var adoption: IOSSpeedLabTunnel.Adoption?
+            @MainActor func requireSource() throws {
+                try Task.checkCancellation(); try iosSpeedLabOwnership.require(owner)
+                guard !iosUserDisconnectInProgress, originalCustom?.presetIsCurrent() != false,
+                      let current = bundle, try iosStrategySource(current) == frozen else { throw CancellationError() }
+            }
+            return try await IOSSpeedLabContext.$owner.withValue(owner) {
+                try await IOSMTUControl.withHold(model: self) {
+                    try await lifecycle.withTemporaryProvedPath(model: self, borrowing: owner,
+                        lease: IOSMTUMeasurementGate.current, onSuperseded: {},
+                        validateBeforeStart: {
+                            try requireSource()
+                            guard activeSessionIdentity == original, connected, activeEngine == "wireguard" else { throw CancellationError() }
+                        }, validateOriginal: { captured in
+                            guard captured.identity == original else { throw CancellationError() }
+                            try captured.requireRawStrategyRestart(requestedLockdown: self.iosStrategyStrictLockdown)
+                        }, retainOnSuccess: true, adoptionCommitted: { committed },
+                        retireAdoption: { try await adoption?.retire(model: self) },
+                        prepare: { [self] in
+                            try requireSource()
+                            guard !connected, !tunnelTransitioning else { throw CancellationError() }
+                            guard await runIOSOwnedStrategy(kind: kind, selections: selections, preferredRaw: preferredRaw) else {
+                                throw IOSStrategyWire.failure(message)
+                            }
+                            try requireSource()
+                        }, measure: { [self] in
+                            try requireSource()
+                            guard connected, activeEngine == "libbox", iosStrategyStatus?.outcome == .success,
+                                  selections.contains(where: { $0.rawProfileID == activeRawProfile }) else { throw CancellationError() }
+                            let fresh = try await IOSSpeedLabTunnel.capture(model: self, owner: owner)
+                            try requireSource()
+                            let captured = try await IOSSpeedLabTunnel.captureAdoption(model: self, owner: owner, expected: fresh)
+                            adoption = captured
+                            try await captured.releaseTemporaryMarker(model: self) { try requireSource() }
+                            try requireSource(); try captured.requireCurrent(model: self, released: true)
+                            try IOSSpeedLabPersistenceJournal.commitSelection(owner: owner, bundle: IOSNodeUsage.canonical(source),
+                                retainsOwnership: { (try? captured.requireCurrent(model: self)) != nil }) {
+                                    try requireSource(); try captured.requireCurrent(model: self, released: true)
+                                }
+                            committed = true
+                            return true
+                        })
+                }
+            }
+        }
+        worker = task
+        do { return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
+        catch {
+            guard iosSpeedLabOwnership.current(owner) else { return committed }
+            if committed { message = "The new strategy was proved and saved; final MTU cleanup was not confirmed: \(error.localizedDescription)" }
+            else { message = "Strategy transition did not complete: \(error.localizedDescription)" }
+            return committed
         }
     }
 

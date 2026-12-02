@@ -364,12 +364,36 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 		return true, err
 	}
 	defer owner.Close()
-	if _, err = os.Lstat(socket); err == nil {
+	readiness := os.Getenv("NOTIFY_SOCKET")
+	restart, inherited, err := linuxStandardRestartStore(startup, readiness, generation)
+	if err != nil {
+		return true, err
+	}
+	defer restart.close()
+	var listener *net.UnixListener
+	var restartRecord linuxStandardRestartRecord
+	var files []*os.File
+	if inherited {
+		if successor != nil {
+			return true, errors.New("image successor cannot replace an inherited service checkpoint")
+		}
+		restartRecord, files, listener, err = restart.receive(socket, image)
+		if err != nil {
+			return true, err
+		}
+		defer func() {
+			for _, f := range files {
+				if f != nil {
+					f.Close()
+				}
+			}
+		}()
+		defer listener.Close()
+	} else if _, err = os.Lstat(socket); err == nil {
 		return true, errors.New("standard service listener already exists; original owner retirement has not been proved")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return true, err
 	}
-	readiness := os.Getenv("NOTIFY_SOCKET")
 	os.Clearenv()
 	for key, value := range map[string]string{"HOME": "/root", "LANG": "C.UTF-8", "HOMEVPN_ROOT": linuxOwnedControllerRoot, "PATH": linuxOwnedControllerRoot + "/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"} {
 		if err = os.Setenv(key, value); err != nil {
@@ -389,6 +413,7 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 	// Incoming controllers/helpers retain their canonical installed image.
 	// This service separately retains its immutable generation image and lease.
 	service := newLinuxStandardService(linuxOwnedControllerRoot, installed, namespace)
+	service.restart = restart
 	service.readiness = readiness
 	service.imageAuthority, err = captureLinuxStandardImageAuthority(generation, install, owner, linuxOwnedInstallLock)
 	if err != nil {
@@ -396,18 +421,25 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 	}
 	defer service.imageAuthority.sourceIdentity.Close()
 	service.imageUpgrade = successor
-	listener, err := net.ListenUnix("unixpacket", &net.UnixAddr{Name: socket, Net: "unixpacket"})
-	if err != nil {
-		return true, err
+	if listener == nil {
+		listener, err = net.ListenUnix("unixpacket", &net.UnixAddr{Name: socket, Net: "unixpacket"})
+		if err != nil {
+			return true, err
+		}
+		defer listener.Close()
 	}
 	listener.SetUnlinkOnClose(false)
-	defer listener.Close()
-	if err = os.Chmod(socket, 0600); err != nil {
-		return true, err
+	if !inherited {
+		if err = os.Chmod(socket, 0600); err != nil {
+			return true, err
+		}
 	}
 	originalSocket, err := os.Lstat(socket)
 	if err != nil {
 		return true, err
+	}
+	if restart != nil {
+		restart.listener, restart.socket, restart.listenerInfo = listener, socket, originalSocket
 	}
 	// An ordinary service stop signal must not discard retained creation or
 	// engine authority. The authenticated idle-upgrade protocol proves actual
@@ -420,8 +452,21 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 		bounded, stop := context.WithDeadline(startup, time.Unix(0, successor.envelope.DeadlineNS))
 		service.bootFailure = service.prepareImageSuccessor(bounded)
 		stop()
+	} else if inherited {
+		if err = service.resumeRestart(startup, restartRecord, files); err != nil {
+			return true, err
+		}
+		for i, file := range files {
+			if file != nil {
+				file.Close()
+				files[i] = nil
+			}
+		}
 	} else {
 		service.bootFailure = service.reassert(startup)
+	}
+	if service.bootFailure == nil {
+		service.bootFailure = service.checkpointRestart(startup)
 	}
 	cancel()
 	notification, finishNotification := context.WithTimeout(context.Background(), 5*time.Second)
@@ -482,6 +527,9 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 			return true, errors.Join(err, linuxStandardServiceRemoveListener(socket, originalSocket))
 		default:
 		}
+		if err := restart.begin(); err != nil {
+			return true, err
+		}
 		// Unexpected listener failure never exits a process which may retain an
 		// original creator. Recreate only its own still-identical socket inode;
 		// a replacement remains untouched and the original owner stays alive.
@@ -500,6 +548,11 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 					chmodErr := os.Chmod(socket, 0600)
 					err = errors.Join(err, chmodErr)
 					if err == nil {
+						if restart != nil {
+							restart.mu.Lock()
+							restart.listener, restart.listenerInfo = listener, originalSocket
+							restart.mu.Unlock()
+						}
 						break
 					}
 					_ = listener.Close()
@@ -507,6 +560,7 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 			}
 			time.Sleep(time.Second)
 		}
+		restart.end()
 	}
 }
 

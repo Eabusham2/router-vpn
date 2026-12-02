@@ -62,7 +62,7 @@ if [[ "$ACTION" == check ]]; then exit 0; fi
 # native Initialize factory later starts the privileged socket guardian, whose
 # exact isolated-UID/full-tuple permits never become host-wide exemptions.
 HOMEVPN_ROOT="$ROOT" HOMEVPN_PROFILE_ID="$PROFILE_ID" HOMEVPN_POLICY_PROFILE_ID="$POLICY_PROFILE_ID" HOMEVPN_ENDPOINT="$HOMEVPN_ENDPOINT" \
-  python3 "$SCRIPT_DIR/kill-switch-platform.py" apply
+  HOMEVPN_TOR_RUNTIME_DIR="$RUNTIME_DIR" python3 "$SCRIPT_DIR/kill-switch-platform.py" apply
 
 # The native command replaces this shell, so the controller owns and joins the
 # actual native process. Local owns its disabled Tor child and authenticated

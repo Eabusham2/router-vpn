@@ -31,13 +31,13 @@ func (s *registeredGraphScope) admitsProxy(i int, c *externalPredecessor, mode s
 }
 
 func compileRegisteredClosures(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
-	return compileRegisteredPathOwned(nodes, imports, entryHomeDNS, nil, false)
+	return compileRegisteredPathOwned(nodes, imports, entryHomeDNS, nil, false, true)
 }
 func compileRegisteredPath(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string, home *NodeChainServerHomeDNS) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
-	return compileRegisteredPathOwned(nodes, imports, entryHomeDNS, home, true)
+	return compileRegisteredPathOwned(nodes, imports, entryHomeDNS, home, true, false)
 }
 
-func compileRegisteredPathOwned(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string, home *NodeChainServerHomeDNS, server bool) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
+func compileRegisteredPathOwned(nodes []*NodeProfile, imports []*registeredImportedCapture, entryHomeDNS string, home *NodeChainServerHomeDNS, server, draft bool) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 	fail := func(e error) (string, []NodeChainProof, NodeChainDNSCapture, []PhysicalEgress, error) {
 		return "", nil, NodeChainDNSCapture{}, nil, e
 	}
@@ -84,7 +84,9 @@ func compileRegisteredPathOwned(nodes []*NodeProfile, imports []*registeredImpor
 			}
 			scope.roots[i] = meta.PhysicalRoots
 			members[i] = nodeChainGraphMember{profile: m.selected.Profile, source: m.sourceSHA, mode: m.mode, imported: true}
-			if i == len(nodes)-1 {
+			// A measured draft tail becomes an intermediate on the next
+			// extension. Keep the same resolver and original entry detour.
+			if draft || i == len(nodes)-1 {
 				selection := m.selected
 				mode := predecessorText(selection.Profile, "dns_mode")
 				if mode == "" || mode == "home" {
@@ -101,7 +103,7 @@ func compileRegisteredPathOwned(nodes []*NodeProfile, imports []*registeredImpor
 						}
 					} else {
 						if nodes[0] == nil || entryHomeDNS != "" {
-							return fail(nodeChainError)
+							return fail(errors.New("Home DNS requires its original paired first hop; choose an explicit resolver for an imported-first path"))
 						}
 						selection.Entry = nodes[0].profile
 						selection.EntryTag = externalEntryTag
@@ -204,7 +206,7 @@ func newRegisteredLocalChain(source NodeChainSource) (*NodeChain, error) {
 	return registeredLocalChain(source, false)
 }
 func registeredLocalChain(source NodeChainSource, operatorPreview bool) (*NodeChain, error) {
-	if source.Execution != "local" || (source.Schema != 1 && source.Schema != 9) || len(source.Nodes) < 2 || len(source.Nodes) > NodeChainExtendedLocalMaximumNodes || len(source.Nodes) != len(source.IdentitySources) || source.IdentitySources[0] == "" {
+	if source.Execution != "local" || (source.Schema != 1 && source.Schema != 9) || len(source.Nodes) < 2 || len(source.Nodes) > NodeChainExtendedLocalMaximumNodes || len(source.Nodes) != len(source.IdentitySources) {
 		return nil, nodeChainError
 	}
 	raw, e := json.Marshal(source)
@@ -238,19 +240,17 @@ func registeredLocalChain(source NodeChainSource, operatorPreview bool) (*NodeCh
 			if e != nil {
 				return nil, e
 			}
-			descriptor = multihoprelay.NodeChainPrefixMember{ProfileID: m.selected.ExitID, SourceSHA256: m.sourceSHA}
-			// An ordinary Local import can operate without a Server certificate pairing.
-			if m.mode == "wireguard" || m.mode == "amneziawg" {
-				descriptor, e = m.member(i)
-				if e != nil {
-					return nil, e
-				}
+			// Capture the original transport identity without requiring a
+			// Server certificate pairing for an ordinary Local import.
+			descriptor, e = m.localMember(i)
+			if e != nil {
+				return nil, e
 			}
 			owner.imports[i] = m
 			hasImport = true
 		}
 		owner.sources[i] = descriptor.SourceSHA256
-		for _, id := range []string{descriptor.ProfileID, descriptor.NodeID, descriptor.SourceSHA256, descriptor.ClientPublicKey, descriptor.ServerPublicKey, descriptor.CompanionClientPublicKey, descriptor.CompanionServerPublicKey, descriptor.PQClientIdentity} {
+		for _, id := range []string{descriptor.ProfileID, descriptor.NodeID, descriptor.SourceSHA256, descriptor.TransportSHA256, descriptor.CompanionSHA256, descriptor.ClientPublicKey, descriptor.ServerPublicKey, descriptor.CompanionClientPublicKey, descriptor.CompanionServerPublicKey, descriptor.PQClientIdentity} {
 			if id == "" {
 				continue
 			}
@@ -264,7 +264,7 @@ func registeredLocalChain(source NodeChainSource, operatorPreview bool) (*NodeCh
 		return nil, nodeChainError
 	}
 	owner.nodes = slices.Clone(c.nodes)
-	c.config, c.proofs, c.dns, c.physical, e = compileRegisteredPathOwned(c.nodes, owner.imports, "", nil, operatorPreview)
+	c.config, c.proofs, c.dns, c.physical, e = compileRegisteredPathOwned(c.nodes, owner.imports, "", nil, operatorPreview, false)
 	if e != nil {
 		return nil, e
 	}

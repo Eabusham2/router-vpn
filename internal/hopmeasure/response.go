@@ -128,6 +128,25 @@ func (s *Service) StartPairResponseContext(ctx context.Context, id string, sampl
 	return s.startPrefixResponsesContext(ctx, id, samples)
 }
 
+// StartPublicPathResponse measures each original lane when a public exit has
+// a predecessor. A standalone exit retains its original single HTTPS result.
+func (s *Service) StartPublicPathResponse(id, exitID string) error {
+	if s == nil || s.ordered || len(s.hops) < 1 || len(s.hops) > 2 {
+		return errors.New("a retained public exit with at most one predecessor is required")
+	}
+	if len(s.hops) == 1 {
+		return s.StartResponse(id, exitID)
+	}
+	entry, exit := s.hops[0], s.hops[1]
+	privateEntry := entry.Kind == "private-node" && (entry.Tag == "entry-wg" || entry.Tag == "routervpn-hop-entry" || entry.Tag == "external-entry")
+	publicEntry := entry.Kind == "public-path" && entry.Tag == "external-entry"
+	if entry.Role != "entry" || !(privateEntry || publicEntry) || exit.Role != "exit" ||
+		exit.ID != exitID || exit.Kind != "public-path" || exit.Tag != "custom-exit" {
+		return errors.New("public response requires the original predecessor and public exit")
+	}
+	return s.startPrefixResponsesContext(context.Background(), id, PathResponseSamples)
+}
+
 func (s *Service) startPrefixResponsesContext(ctx context.Context, id string, samples int) error {
 	endpoints := s.hops
 	return s.startContext(ctx, id, func(parent context.Context) {

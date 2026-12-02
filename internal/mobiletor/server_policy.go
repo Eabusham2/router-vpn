@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/mobilemultihop"
 )
 
 const ServerTorUnderlayTag = "routervpn-tor-server-underlay"
@@ -19,6 +20,7 @@ type ServerTorPolicy struct {
 	id, entry, mode                 string
 	dns                             SelectedDNS
 	selected                        string
+	dnsProfile                      map[string]any
 	bridges                         []string
 	padding                         TorPaddingPolicy
 }
@@ -96,7 +98,7 @@ func NewServerTorPolicy(source, entryNodeID string) (*ServerTorPolicy, error) {
 		return nil, bad
 	}
 	dns, ok := object["dns"].(map[string]any)
-	if !ok || !serverTorFields(dns, nil, []string{"mode", "transport", "address", "port", "server_name", "path"}) {
+	if !ok || !serverTorFields(dns, nil, []string{"mode", "transport", "address", "port", "server_name", "path", "upstreams"}) {
 		return nil, bad
 	}
 	profile := map[string]any{}
@@ -151,8 +153,15 @@ func NewServerTorPolicy(source, entryNodeID string) (*ServerTorPolicy, error) {
 			return nil, bad
 		}
 	}
-	canonical["dns"] = metadata
-	dnsCapture := map[string]any{"dns": metadata}
+	if members, ok := dns["upstreams"]; ok {
+		profile["dns_parallel"], profile["dns_upstreams"] = true, members
+	}
+	frozenDNS, err := captureTorServerDNS(profile, metadata)
+	if err != nil {
+		return nil, err
+	}
+	canonical["dns"] = frozenDNS
+	dnsCapture := map[string]any{"dns": frozenDNS}
 	if metadata.Mode == "home" {
 		dnsCapture["entry_node_id"] = entryNodeID
 		for _, key := range []string{"adguard_ipv4", "adguard_ipv6"} {
@@ -164,7 +173,7 @@ func NewServerTorPolicy(source, entryNodeID string) (*ServerTorPolicy, error) {
 	canonicalJSON, _ := json.Marshal(canonical)
 	dnsJSON, _ := json.Marshal(dnsCapture)
 	selectedJSON, _ := json.Marshal(selected)
-	return &ServerTorPolicy{source: string(canonicalJSON), sourceSHA256: capturedDigest(canonicalJSON), dnsSHA256: capturedDigest(dnsJSON), id: id, entry: entryNodeID, mode: mode, dns: metadata, selected: string(selectedJSON), bridges: bridges, padding: padding}, nil
+	return &ServerTorPolicy{source: string(canonicalJSON), sourceSHA256: capturedDigest(canonicalJSON), dnsSHA256: capturedDigest(dnsJSON), id: id, entry: entryNodeID, mode: mode, dns: metadata, dnsProfile: profile, selected: string(selectedJSON), bridges: bridges, padding: padding}, nil
 }
 
 func serverTorFields(object map[string]any, required, optional []string) bool {
@@ -216,6 +225,9 @@ func (p *ServerTorPolicy) NativeConfig(socksPort int, username, password string)
 			map[string]any{"type": "socks", "tag": ProfileOutboundTag, "server": "127.0.0.1", "server_port": socksPort, "version": "5", "username": username, "password": password, "network": "tcp"},
 		},
 		"route": map[string]any{"auto_detect_interface": true, "default_domain_resolver": map[string]any{"server": profileDNS}, "final": ProfileOutboundTag},
+	}
+	if err := mobilemultihop.ApplyParallelDNS(graph["dns"].(map[string]any), p.dnsProfile, false); err != nil {
+		return "", err
 	}
 	raw, err := json.Marshal(graph)
 	return string(raw), err

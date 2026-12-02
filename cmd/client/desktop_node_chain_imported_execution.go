@@ -43,6 +43,9 @@ func desktopOrderedExecutionMembers(members []desktopNodeChainMember, requested 
 		return bad
 	}
 	if desktopRegisteredMembers(members) {
+		if requested != "local" && members[0].Profile.External != nil {
+			return errors.New("Server and Compare require the original private Router entry authority")
+		}
 		return nil
 	}
 	if len(members) > 0 && mobilemultihop.NodeChainPrefixMode(members[len(members)-1].Mode) {

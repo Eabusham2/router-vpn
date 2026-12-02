@@ -224,7 +224,7 @@ func (f *routerVPNDesktopLatencyFiles) tick() error {
 // bounded nonce registry on every automatic poll.
 func (f *routerVPNDesktopLatencyFiles) startMeasurement(request string) error {
 	if f.record.ResponseOnly {
-		return f.service.StartResponse(request, f.record.NodeID)
+		return f.service.StartPublicPathResponse(request, f.record.NodeID)
 	}
 	return f.service.StartLatency(request, f.record.NodeID)
 }

@@ -3,6 +3,8 @@ package mobiletor
 import (
 	"encoding/json"
 	"errors"
+
+	"router-vpn/internal/mobilemultihop"
 )
 
 // NewDesktopServerTorPolicy keeps the same captured TUN/device policy compiler
@@ -96,6 +98,15 @@ func desktopServerTorPolicyWithDeviceMTU(source, session, isolation, targetOS st
 	dns["servers"] = retained
 	identity, _ := json.Marshal([]string{"routervpn-desktop-server-tor-v1", source, session, isolation, targetOS, predecessor.profile, predecessor.config, predecessor.assets, server.Source()})
 	sourceSHA := fixed.sourceDigest(desktopDigest(identity))
+	for _, raw := range outbounds {
+		out := raw.(map[string]any)
+		if out["tag"] == DesktopPhysicalOutboundTag || out["tag"] == mobilemultihop.DesktopAppTCPTag {
+			if !policy.metadata.AppTCP || out["session_id"] != session || out["source_sha256"] != policy.SourceSHA256() {
+				return nil, errServerTorClient
+			}
+			out["source_sha256"] = sourceSHA
+		}
+	}
 	services, ok := graph["services"].([]any)
 	if !ok {
 		return nil, errServerTorClient
@@ -145,7 +156,15 @@ func desktopServerTorSource(policy *DesktopBridgePolicy, padding TorPaddingPolic
 	if policy == nil || policy.predecessor == nil || !policy.predecessor.IsRouter() {
 		return nil, errServerTorClient
 	}
-	source := map[string]any{"schema": 1, "id": policy.metadata.NodeID, "entry_node_id": policy.predecessor.proof.node, "mode": policy.Mode(), "dns": policy.metadata.DNS}
+	profile, err := profileObject(policy.source, 256<<10)
+	if err != nil {
+		return nil, err
+	}
+	frozenDNS, err := captureTorServerDNS(profile, policy.metadata.DNS)
+	if err != nil {
+		return nil, err
+	}
+	source := map[string]any{"schema": 1, "id": policy.metadata.NodeID, "entry_node_id": policy.predecessor.proof.node, "mode": policy.Mode(), "dns": frozenDNS}
 	if hasPadding {
 		source["padding"] = padding
 	}

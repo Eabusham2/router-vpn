@@ -138,7 +138,7 @@ func desktopRegisteredImportedMember(p common.RouterProfile, mode string) bool {
 }
 
 func desktopRegisteredMembers(members []desktopNodeChainMember) bool {
-	if len(members) < 2 || len(members) > common.MultihopPhysicalTraversalDepth || members[0].Profile.External != nil {
+	if len(members) < 2 || len(members) > common.MultihopPhysicalTraversalDepth {
 		return false
 	}
 	seen := map[string]bool{}

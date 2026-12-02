@@ -3,7 +3,7 @@ function Add-RouterVPNTelemetryWindowsShell {
     Set-StrictMode -Version Latest
 
     $killOld='<StackPanel Name="UnifiedQuickActions" Grid.Column="2" Orientation="Horizontal"/>'
-    $killNew='<StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0"><ComboBox Name="UnifiedFastestNode" Visibility="Collapsed" Width="150" DisplayMemberPath="display" SelectedValuePath="id" ToolTip="Select the fastest measured node or a specific Router VPN node"/><TextBlock Name="UnifiedLiveLatency" Text="-- ms" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A8B6D5" VerticalAlignment="Center" Margin="8,0"/><Button Name="UnifiedForwardButton" IsEnabled="False" Content="Forward ?" Margin="6,0,0,0" Padding="8,4" ToolTip="Real active-home forwarding master"/></StackPanel>'
+    $killNew='<StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0"><Button Name="UnifiedForwardButton" IsEnabled="False" Content="Forward ?" Margin="0,0,6,0" Padding="8,4" ToolTip="Real active-home forwarding master"/><ComboBox Name="UnifiedFastestNode" Visibility="Collapsed" Width="150" DisplayMemberPath="display" SelectedValuePath="id" ToolTip="Select the fastest measured node or a specific Router VPN node"/><TextBlock Name="UnifiedLiveLatency" Text="-- ms" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A8B6D5" VerticalAlignment="Center" Margin="8,0"/></StackPanel>'
     if(-not $ProductSource.Contains($killOld)){throw 'Windows telemetry connect-row contract drifted.'}
     $ProductSource=$ProductSource.Replace($killOld,$killNew)
 
@@ -169,6 +169,7 @@ function ClearUnifiedGlobeRoute {
 function UpdateUnifiedGlobePathLabel($Label){
  $latency=$script:UnifiedMapLatency
  $text=if($latency -and $latency.token -ceq $script:UnifiedMapRouteID -and [DateTimeOffset]::UtcNow -lt $latency.expires){'PATH {0:N1} ms' -f $latency.ms}else{'Connected route • direction'}
+ if($script:UnifiedMapRouteID.StartsWith('public:')-and(UnifiedLiveHTTPSForID ([string]$RouterCombo.SelectedValue))-gt0){$text='PATH {0:N1} ms HTTPS'-f$script:UnifiedLiveHTTPS.Median}
  if($Label.Text -cne $text){$Label.Text=$text}
 }
 function AddGlobeLine($x1,$y1,$x2,$y2,[string]$Color,[double]$Thickness=1){
@@ -217,6 +218,7 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
    if($null -ne $route){$IDs=$route.IDs;$routeID=$route.RouteID}
   } elseif($MH.connected -is [bool] -and -not $MH.connected -and $Status.connected -is [bool] -and $Status.connected -and $Status.phase -notmatch '^(candidate:|disconnecting|stopping)' -and $Status.router_id){
    $IDs=@([string]$Status.router_id);$routeID='direct:'+[string]$Status.router_id
+   if((UnifiedLiveHTTPSForID ([string]$Status.router_id))-gt0-and$script:UnifiedLiveHTTPS.IDs.Count-gt1){$IDs=$script:UnifiedLiveHTTPS.IDs;$routeID='public:'+$script:UnifiedLiveHTTPS.Binding.session_id}
   } elseif($MH.connected -is [bool] -and -not $MH.connected -and (Control 'UnifiedMultihop').IsChecked){
    if((Control 'UnifiedOrdered').IsChecked){$draft=Get-RouterVPNOrderedConnectionSnapshot $Window;$IDs=@($draft.multihop_nodes | ForEach-Object {$_.id})}
    else{$in=[string]$MultihopEntryCombo.SelectedValue;$out=[string]$MultihopExitCombo.SelectedValue;if($in -and $out -and $in -cne $out){$IDs=@($in,$out)}}
@@ -238,8 +240,8 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
   $Dot.Stroke=if($Profile.node_kind -eq 'external'){'#F25BAC'}else{'#EAF3FF'}
   $Dot.StrokeThickness=if($Profile.node_kind -eq 'external'){2}else{1}
   $Dot.Tag=$ID;[Windows.Controls.Panel]::SetZIndex($Dot,2);$Dot.Cursor='Hand';$Dot.ToolTip="$($Profile.name) • real stored coordinate $Lat,$Lon";[Windows.Controls.Canvas]::SetLeft($Dot,$X-$Size/2);[Windows.Controls.Canvas]::SetTop($Dot,$Y-$Size/2);$Dot.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[void]$MapCanvas.Children.Add($Dot)
-  $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){'{0}  {1:N1} ms HTTPS'-f [string]$Profile.name,$Https}elseif($Ms -gt 0){'{0}  {1:N1} ms saved'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0 -and $IDs.Count -gt 1){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
-  if($routeID -and $IDs.Count -gt 1 -and $position -ge 0){
+  $Mean=ExternalComparisonValue $Profile 'latency_trimmed_mean_ms';$Median=ExternalComparisonValue $Profile 'latency_median_ms';$Ms=if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}elseif($null-ne$Median-and[double]$Median -gt 0){[double]$Median}else{$null};$Label=New-Object Windows.Controls.TextBlock;$Https=UnifiedLiveHTTPSForID $ID;$Label.Text=if($Https-gt0){$Metric=if($script:UnifiedLiveHTTPS.Labels.ContainsKey($ID)){$script:UnifiedLiveHTTPS.Labels[$ID]}else{'HTTPS'};'{0}  {1:N1} ms {2}'-f [string]$Profile.name,$Https,$Metric}elseif($Ms -gt 0){'{0}  {1:N1} ms saved'-f [string]$Profile.name,$Ms}else{[string]$Profile.name};if($Https-gt0){$Label.Uid='live-https-node';$Label.DataContext=$Profile};if($position -ge 0 -and $IDs.Count -gt 1){$Label.Text=('{0}. {1}' -f ($position+1),$Label.Text)};[Windows.Controls.Panel]::SetZIndex($Label,2);$Label.Foreground='#E8F2FF';$Label.FontSize=11;$Label.Tag=$ID;$Label.Cursor='Hand';$Label.Add_MouseLeftButtonUp({param($sender,$event)SelectUnifiedMapNode ([string]$sender.Tag)});[Windows.Controls.Canvas]::SetLeft($Label,$X+$Size/2+4);[Windows.Controls.Canvas]::SetTop($Label,$Y-8);[void]$MapCanvas.Children.Add($Label);$Count++
+  if($routeID -and -not $routeID.StartsWith('public:') -and $IDs.Count -gt 1 -and $position -ge 0){
    $Label.Uid='';$Label.Text=('{0}. {1}' -f ($position+1),$Profile.name);$routeLabels[$position]=@($ID,$Label,$Label.Text)
   }
  }
@@ -315,25 +317,40 @@ function TickUnifiedMapAnimation{
     $telemetry=@'
 $script:UnifiedLiveHTTPS=$null
 function UnifiedLiveNumber($Object,[string]$Key){$V=ExternalComparisonValue $Object $Key;if($null-eq$V-or$V-is[bool]-or$V-is[string]){return [double]::NaN};try{return [double]$V}catch{return [double]::NaN}}
-function ReadUnifiedLiveHTTPS($Value,[long]$Started,[long]$Now=[System.Diagnostics.Stopwatch]::GetTimestamp(),[long]$Wall=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()){
+function ReadUnifiedLiveHTTPS($Value,[long]$Started,[long]$Now=[System.Diagnostics.Stopwatch]::GetTimestamp(),[long]$Wall=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(),[string]$Kind='public-path'){
  if([string](ExternalComparisonValue $Value 'measurement')-cne'routed-https-response-after-tls'-or(ExternalComparisonValue $Value 'connected')-isnot[bool]-or-not(ExternalComparisonValue $Value 'connected')){return $null}
  $R=ExternalComparisonValue $Value 'response';$D=ExternalComparisonValue $R 'distribution'
- if($null-eq$R-or$null-eq$D-or@($R.PSObject.Properties).Count-ne5-or@($D.PSObject.Properties).Count-ne7-or(UnifiedLiveNumber $R 'schema')-ne1-or(UnifiedLiveNumber $R 'attempts')-ne3-or(UnifiedLiveNumber $D 'samples')-ne3-or[string](ExternalComparisonValue $R 'measurement')-cne'routed-https-response-after-tls'-or[string](ExternalComparisonValue $R 'endpoint')-cne'https://speed.cloudflare.com/__down?bytes=1'){return $null}
+ $Metric=if($Kind-ceq'public-path'){'routed-https-response-after-tls'}elseif($Kind-ceq'private-node'){'routed-private-response-including-connection'}else{return $null};$Endpoint=if($Kind-ceq'public-path'){'https://speed.cloudflare.com/__down?bytes=1'}else{''}
+ if($null-eq$R-or$null-eq$D-or@($R.PSObject.Properties).Count-ne5-or@($D.PSObject.Properties).Count-ne7-or(UnifiedLiveNumber $R 'schema')-ne1-or(UnifiedLiveNumber $R 'attempts')-ne3-or(UnifiedLiveNumber $D 'samples')-ne3-or[string](ExternalComparisonValue $R 'measurement')-cne$Metric-or[string](ExternalComparisonValue $R 'endpoint')-cne$Endpoint){return $null}
  $Binding=@{};foreach($Key in @('profile_id','profile_token','session_id','request_id','source_sha256','config_sha256','network_sha256')){$Text=ExternalComparisonValue $Value $Key;if($Text-isnot[string]-or-not$Text){return $null};$Length=if($Key-in@('session_id','request_id')){32}else{64};if($Key-ne'profile_id'-and-not(ExternalComparisonToken $Text $Length)){return $null};$Binding[$Key]=$Text}
  foreach($Key in @('median_ms','benchmark','idle','download','upload')){if(($Value-is[System.Collections.IDictionary]-and$Value.Contains($Key))-or($Value-isnot[System.Collections.IDictionary]-and$null-ne$Value.PSObject.Properties[$Key])){return $null}}
  $Numbers=@();foreach($Key in @('min_ms','median_ms','average_ms','p90_ms','max_ms','jitter_ms')){$N=UnifiedLiveNumber $D $Key;if([double]::IsNaN($N)-or[double]::IsInfinity($N)){return $null};$Numbers+=,$N}
  $Min,$Ms,$Avg,$P90,$Max,$Jitter=$Numbers;$At=UnifiedLiveNumber $Value 'measured_at';$Left=UnifiedLiveNumber $Value 'expires_in_ms'
  if([double]::IsNaN($At)-or[double]::IsNaN($Left)-or[double]::IsInfinity($At)-or[double]::IsInfinity($Left)-or$Min-le0-or$Min-gt$Ms-or$Ms-gt$P90-or$P90-gt$Max-or$Max-gt10000-or$Avg-lt$Min-or$Avg-gt$Max-or$Jitter-lt0-or$Jitter-gt($Max-$Min)-or$Left-le0-or$Left-gt10000-or$Wall-lt$At-or($Wall-$At)-ge10000-or$Now-lt$Started){return $null}
  $Frequency=[double][System.Diagnostics.Stopwatch]::Frequency;$Remaining=[Math]::Min($Left/1000-($Now-$Started)/$Frequency,(10000-($Wall-$At))/1000);if($Remaining-le0){return $null}
- return [pscustomobject]@{Binding=$Binding;Median=$Ms;Values=$Numbers;Deadline=([long]($Now+$Remaining*$Frequency))}
+ $Hops=@(ExternalComparisonValue $Value 'hops');$IDs=@();$HopMs=@{};$Labels=@{}
+ if($Hops.Count -gt 0 -and $null -ne $Hops[0]){
+  if($Hops.Count -gt 2){return $null}
+  for($i=0;$i -lt $Hops.Count;$i++){
+   $Hop=$Hops[$i];$ID=ExternalComparisonValue $Hop 'node_id';$RowKind=ExternalComparisonValue $Hop 'kind';$Role=if($i -eq $Hops.Count-1){'exit'}else{'entry'}
+   if($ID-isnot[string]-or-not$ID-or$HopMs.ContainsKey($ID)-or(ExternalComparisonValue $Hop 'role')-cne$Role-or(ExternalComparisonValue $Hop 'ready')-isnot[bool]-or-not(ExternalComparisonValue $Hop 'ready')-or(ExternalComparisonValue $Hop 'failure')-or($Role-ceq'exit'-and$RowKind-cne'public-path')){return $null}
+   foreach($Key in @('idle','download','upload','benchmark')){if($null-ne(ExternalComparisonValue $Hop $Key)){return $null}}
+   $Sample=@{connected=$true;measurement='routed-https-response-after-tls';response=(ExternalComparisonValue $Hop 'response');measured_at=$At;expires_in_ms=$Left};foreach($Key in $Binding.Keys){$Sample[$Key]=$Binding[$Key]}
+   $Measured=ReadUnifiedLiveHTTPS $Sample $Started $Now $Wall $RowKind;if($null-eq$Measured){return $null}
+   if($Role-ceq'exit'-and($ID-cne$Binding.profile_id-or($Measured.Values-join'|')-cne($Numbers-join'|'))){return $null}
+   $IDs+=,$ID;$HopMs[$ID]=$Measured.Median;$Labels[$ID]=if($RowKind-ceq'public-path'){'HTTPS'}else{'HTTP'}
+  }
+ }else{$Hops=@()}
+ return [pscustomobject]@{Binding=$Binding;Median=$Ms;Values=$Numbers;Hops=$Hops;IDs=$IDs;HopMs=$HopMs;Labels=$Labels;Deadline=([long]($Now+$Remaining*$Frequency))}
 }
-function TestUnifiedLiveHTTPSMatch($A,$B){if($null-eq$A-or$null-eq$B){return $false};foreach($Key in $A.Binding.Keys){if($A.Binding[$Key]-cne$B.Binding[$Key]){return $false}};return ($A.Values-join'|')-ceq($B.Values-join'|')}
+function TestUnifiedLiveHTTPSMatch($A,$B){if($null-eq$A-or$null-eq$B){return $false};foreach($Key in $A.Binding.Keys){if($A.Binding[$Key]-cne$B.Binding[$Key]){return $false}};return ($A.Values-join'|')-ceq($B.Values-join'|')-and(ConvertTo-Json -InputObject $A.Hops -Depth 12 -Compress)-ceq(ConvertTo-Json -InputObject $B.Hops -Depth 12 -Compress)}
 function ClearUnifiedLiveHTTPS{
+ if($null-ne$script:UnifiedLiveHTTPS-and$script:UnifiedLiveHTTPS.IDs.Count-gt1){(Control 'UnifiedMultihopLatency').Text=''}
  $script:UnifiedLiveHTTPS=$null;(Control 'UnifiedLiveLatency').Text='-- ms'
  foreach($Item in @($MapCanvas.Children)){if($Item-is[Windows.Controls.TextBlock]-and$Item.Uid-eq'live-https-node'){$Item.Text=[string]$Item.DataContext.name;$Item.Uid=''}}
 }
 function ExpireUnifiedLiveHTTPS{if($null-ne$script:UnifiedLiveHTTPS-and[System.Diagnostics.Stopwatch]::GetTimestamp()-ge$script:UnifiedLiveHTTPS.Deadline){ClearUnifiedLiveHTTPS}}
-function UnifiedLiveHTTPSForID([string]$ID){$R=$script:UnifiedLiveHTTPS;if($null-ne$R-and$R.Binding.profile_id-ceq$ID-and[string]$RouterCombo.SelectedValue-ceq$ID-and[System.Diagnostics.Stopwatch]::GetTimestamp()-lt$R.Deadline-and-not(UnifiedAsyncBusy)){return $R.Median};return 0.0}
+function UnifiedLiveHTTPSForID([string]$ID){$R=$script:UnifiedLiveHTTPS;if($null-ne$R-and[string]$RouterCombo.SelectedValue-ceq$R.Binding.profile_id-and[System.Diagnostics.Stopwatch]::GetTimestamp()-lt$R.Deadline-and-not(UnifiedAsyncBusy)){if($R.HopMs.ContainsKey($ID)){return $R.HopMs[$ID]};if($R.Binding.profile_id-ceq$ID){return $R.Median}};return 0.0}
 $script:UnifiedTelemetrySync=$false
 function ApplyUnifiedFastestStore($Store){
  $Values=New-Object System.Collections.ArrayList
@@ -341,10 +358,14 @@ function ApplyUnifiedFastestStore($Store){
  $ExternalEligible=$ExternalCount-ge2-and@($Store.profiles|Where-Object{[string]$_.node_kind-ceq'external'}).Count-le128
  if($ExternalEligible){[void]$Values.Add([pscustomobject]@{id='external-comparison';display='External paths · 50 responses…'})}
  $Routers=@($Store.profiles|Where-Object{([string]$_.id) -and (([string]$_.node_kind).Trim().ToLowerInvariant() -in @('','router-vpn'))}|Sort-Object @{Expression={$Mean=ExternalComparisonValue $_ 'latency_trimmed_mean_ms';if($null-ne$Mean-and[double]$Mean -gt 0){[double]$Mean}else{[double]::PositiveInfinity}}},name)
- if($Routers.Count -gt 1){[void]$Values.Insert(0,[pscustomobject]@{id='fastest';display='⚡ Connect fastest Router'})}
- (Control 'UnifiedFastestNode').Visibility=if($Routers.Count -gt 1 -or $ExternalEligible){'Visible'}else{'Collapsed'}
+ $RouterComparison=$Routers.Count -gt 1 -and -not (Control 'UnifiedMultihop').IsChecked
+ if($RouterComparison){[void]$Values.Insert(0,[pscustomobject]@{id='fastest';display='⚡ Connect fastest Router'})}
+ (Control 'UnifiedFastestNode').Visibility=if($RouterComparison -or $ExternalEligible){'Visible'}else{'Collapsed'}
  foreach($P in $Routers){$Ms=ExternalComparisonValue $P 'latency_trimmed_mean_ms';$Label=if($null-ne$Ms-and[double]$Ms -gt 0){'{0}  {1:N1} ms'-f [string]$P.name,[double]$Ms}else{[string]$P.name};[void]$Values.Add([pscustomobject]@{id=[string]$P.id;display=$Label})}
- $Preferred=[string]$Store.selected_id;$Known=@($Values|Where-Object{[string]$_.id -eq $Preferred}).Count -gt 0;if(-not $Preferred -or -not $Known){$Preferred=if($Routers.Count -gt 1){'fastest'}else{'external-comparison'}}
+ $Preferred=[string]$Store.selected_id
+ if(-not $Preferred -or -not @($Routers|Where-Object{[string]$_.id -ceq $Preferred}).Count){
+  [void]$Values.Insert(0,[pscustomobject]@{id='';display='Choose a node or comparison…'});$Preferred=''
+ }
  $script:UnifiedTelemetrySync=$true;(Control 'UnifiedFastestNode').ItemsSource=@($Values);(Control 'UnifiedFastestNode').SelectedValue=$Preferred;$script:UnifiedTelemetrySync=$false
 }
 $script:UnifiedTelemetryClient=New-RouterVPNControllerClient -TimeoutMilliseconds 12000 -ResponseLimit 2097152
@@ -482,6 +503,7 @@ function CompleteUnifiedTelemetryRefresh{
     }
     (Control 'UnifiedMultihopLatency').Text=($Bits-join' • ')
    }
+   if($null-ne$script:UnifiedLiveHTTPS-and$script:UnifiedLiveHTTPS.IDs.Count-gt1){$R=$script:UnifiedLiveHTTPS;$ID=$R.IDs[0];(Control 'UnifiedMultihopLatency').Text=('IN {0:N1} ms {1} • PATH {2:N1} ms HTTPS'-f$R.HopMs[$ID],$R.Labels[$ID],$R.Median)}
    SetUnifiedForwardingDisplay $Payload['forward']
   }
  }finally{
@@ -2131,6 +2153,8 @@ function ShowUnifiedPerformance{
  $D.Add_Closed({CloseUnifiedPerformance $State}.GetNewClosure())
  [void]$D.ShowDialog()
 }
+(Control 'UnifiedMultihop').Add_Checked({RefreshUnifiedFastestChoices})
+(Control 'UnifiedMultihop').Add_Unchecked({RefreshUnifiedFastestChoices})
 (Control 'UnifiedFastestNode').Add_SelectionChanged({
  if($script:UnifiedTelemetrySync){return};$ID=[string](Control 'UnifiedFastestNode').SelectedValue;if(-not$ID){return}
  try{

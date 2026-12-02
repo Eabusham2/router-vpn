@@ -361,8 +361,8 @@ final class RouterVPNModel: ObservableObject {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
         }
         try current()
-        guard managers.count <= 1, iosConnectGeneration == generation, !userDisconnectInProgress else { throw CancellationError() }
-        let manager = managers.first ?? NETunnelProviderManager()
+        guard iosConnectGeneration == generation, !userDisconnectInProgress else { throw CancellationError() }
+        let manager = try IOSManagedAppRouting.personalManager(managers) ?? NETunnelProviderManager()
         guard manager.connection.status == .disconnected || manager.connection.status == .invalid,
               !manager.isOnDemandEnabled else { throw CancellationError() }
         let success = try await IOSSpeedLabContext.$candidateAdmission.withValue(current) {
@@ -391,26 +391,34 @@ final class RouterVPNModel: ObservableObject {
     func connect(rawProfileID: String?) async {
         guard await iosSpeedLabOwnership.admitConnection() else { return }
         multihopProgressGeneration = UUID(); multihopProgressText = ""
+        var rawSelection: IOSRuntimeSelection?
         if selectedRouterProfile?.multihopEnabled != true {
             do {
                 if !connected && !tunnelTransitioning { guard saveRouter() else { return } }
                 let kind: IOSStrategyPlan.Kind = rawProfileID != nil ? .manual :
                     (auto ? .automatic : (selectedLogicalMode == "all" ? .all : .logical))
                 let candidates = try iosStrategySelections(kind: kind, rawProfileID: rawProfileID)
-                _ = await runIOSOwnedStrategy(kind: kind, selections: candidates)
-            } catch { message = error.localizedDescription }
-            return
+                if !connected, !tunnelTransitioning, !iosStrategyTaskActive, !userDisconnectInProgress,
+                   IOSSpeedLabContext.owner == nil, IOSSpeedLabContext.startupAdmission == nil,
+                   kind == .manual, candidates.count == 1, candidates[0].engine == .wireGuard {
+                    rawSelection = candidates[0]
+                } else {
+                    _ = await runIOSOwnedStrategy(kind: kind, selections: candidates)
+                    return
+                }
+            } catch { message = error.localizedDescription; return }
         }
         guard !connected, !tunnelTransitioning, !userDisconnectInProgress else {
             message = "Disconnect the current VPN before replacing its multihop graph."; return
         }
         let generation = UUID(); iosConnectGeneration = generation
         IOSSpeedLabContext.startupClaimed?(generation)
-        guard saveRouter(), let bundle else { return }
+        guard rawSelection != nil || saveRouter(), let bundle else { return }
         tunnelTransitioning = true
         do {
             let selection: IOSRuntimeSelection
-            if IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes != nil {
+            if let rawSelection { selection = rawSelection }
+            else if IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes != nil {
                 guard rawProfileID == nil else { throw IOSMultihopNodeSelection.issue("Connect the saved ordered graph or disable multihop before choosing one raw transport.") }
                 let capture = try captureIOSOrderedRoute(bundle)
                 defer { try? capture.close() }
@@ -420,10 +428,7 @@ final class RouterVPNModel: ObservableObject {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
             }
             guard iosConnectGeneration == generation, !userDisconnectInProgress else { return }
-            guard managers.count <= 1 else {
-                throw IOSRuntimeSelectionError.unsupportedMode("Multiple Router VPN managers make connection ownership ambiguous.")
-            }
-            let manager = managers.first ?? NETunnelProviderManager()
+            let manager = try IOSManagedAppRouting.personalManager(managers) ?? NETunnelProviderManager()
             guard manager.connection.status == .disconnected || manager.connection.status == .invalid,
                   self.bundle?.selectedRouterID == bundle.selectedRouterID,
                   self.bundle?.routerProfiles == bundle.routerProfiles, self.bundle?.profiles == bundle.profiles else {
@@ -437,7 +442,7 @@ final class RouterVPNModel: ObservableObject {
                 message = "Connected • \(engineName(selection)) • selected-node proof passed"
                 let usageIdentity = captureIOSNodeUsageOwner(manager)
                 await refreshTunnelStatus()
-                if connected, IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes == nil,
+                if connected, selection.engine == .multihop, IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes == nil,
                    IOSSpeedLabContext.owner == nil, !iosSpeedLabOwnership.active {
                     do {
                         let configuration = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
@@ -451,7 +456,7 @@ final class RouterVPNModel: ObservableObject {
                 recordIOSNodeUsage(manager: manager, source: bundle, generation: generation, expected: usageIdentity)
             } else {
                 connected = false
-                message = "The captured multihop graph did not complete every selected node proof."
+                message = "The tunnel did not complete its selected-node proof."
                 await refreshTunnelStatus()
             }
         } catch {
@@ -460,7 +465,7 @@ final class RouterVPNModel: ObservableObject {
             let failure = error.localizedDescription
             await refreshTunnelStatus()
             guard iosConnectGeneration == generation, !userDisconnectInProgress else { return }
-            message = "Multihop startup was not completed: \(failure)"
+            message = "VPN startup was not completed: \(failure)"
         }
     }
 
@@ -770,8 +775,7 @@ final class RouterVPNModel: ObservableObject {
             }
             guard !userDisconnectInProgress else { return }
             guard iosConnectGeneration == generation else { return }
-            guard managers.count <= 1 else { throw IOSRuntimeSelectionError.unsupportedMode("Multiple Router VPN sessions make status ownership ambiguous.") }
-            guard let manager = managers.first else {
+            guard let manager = try IOSManagedAppRouting.activeManager(managers) else {
                 connected = false; tunnelTransitioning = false; activeSessionIdentity = nil
                 activeEngine = "none"; activeRawProfile = ""; iosStrategyStatus = nil; return
             }
@@ -864,17 +868,22 @@ final class RouterVPNModel: ObservableObject {
             let managers = try await NETunnelProviderManager.loadAllFromPreferences().filter {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
             }
-            guard managers.count <= 1 else {
-                throw IOSRuntimeSelectionError.unsupportedMode("Multiple Router VPN managers make disconnect ownership ambiguous.")
-            }
-            if let manager = managers.first {
-                manager.isOnDemandEnabled = false
-                manager.onDemandRules = []
+            let active = try IOSManagedAppRouting.activeManager(managers)
+            let personal = managers.filter { $0.routingMethod != .sourceApplication }
+            guard active != nil || personal.count <= 1 else { throw CancellationError() }
+            if let manager = active ?? personal.first {
+                let managed = manager.routingMethod == .sourceApplication
                 var persistenceError: Error?
                 do {
-                    try await manager.saveToPreferences()
+                    if managed {
+                        guard !manager.isOnDemandEnabled else { throw IOSRuntimeSelectionError.unsupportedMode("Device management controls reconnection when an assigned app is active.") }
+                    } else {
+                        manager.isOnDemandEnabled = false
+                        manager.onDemandRules = []
+                        try await manager.saveToPreferences()
+                    }
                     try await manager.loadFromPreferences()
-                    guard !manager.isOnDemandEnabled, (manager.onDemandRules ?? []).isEmpty else {
+                    guard !manager.isOnDemandEnabled, managed || (manager.onDemandRules ?? []).isEmpty else {
                         throw IOSRuntimeSelectionError.unsupportedMode("On-demand reconnect was not disabled by preference readback.")
                     }
                 } catch { persistenceError = error }
@@ -892,7 +901,7 @@ final class RouterVPNModel: ObservableObject {
                 if let persistenceError { throw persistenceError }
                 try await manager.loadFromPreferences()
                 guard (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel",
-                      !manager.isOnDemandEnabled, (manager.onDemandRules ?? []).isEmpty,
+                      !manager.isOnDemandEnabled, managed || (manager.onDemandRules ?? []).isEmpty,
                       manager.connection.status == .disconnected || manager.connection.status == .invalid else {
                     throw IOSRuntimeSelectionError.unsupportedMode("The owned VPN session did not finish a verified stop.")
                 }

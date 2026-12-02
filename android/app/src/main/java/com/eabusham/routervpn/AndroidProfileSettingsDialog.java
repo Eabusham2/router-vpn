@@ -130,7 +130,10 @@ final class AndroidProfileSettingsDialog {
     }
 
     static void editResolvers(Activity activity,JSONObject profile)throws Exception {
-        String[] protocols={"udp","tcp","tls","https","h3"};
+        editResolvers(activity, profile, false);
+    }
+    static void editResolvers(Activity activity, JSONObject profile, boolean tor)throws Exception {
+        String[] protocols = tor ? new String[]{"tcp","tls","https"} : new String[]{"udp","tcp","tls","https","h3"};
         LinearLayout list=new LinearLayout(activity);list.setOrientation(LinearLayout.VERTICAL);
         list.addView(label(activity,"Set two to four servers. The first valid answer wins; all requests stay inside the selected VPN."));
         org.json.JSONArray saved=profile.optJSONArray("dns_upstreams");

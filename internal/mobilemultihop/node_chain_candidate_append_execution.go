@@ -60,7 +60,7 @@ func NewNodeChainCandidateAppendExecutionPolicy(input string) (*NodeChainCandida
 		return nil, errNodeChainAppendExecution
 	}
 	original, err := NewNodeChainCandidateAppendPreparation(record.LocalSource, record.Inventory)
-	if err != nil || original == nil || original.validateAppend() != nil {
+	if err != nil || original == nil || original.validateAppend() != nil || original.prefixNode(0) == nil {
 		return nil, errors.Join(err, errNodeChainAppendExecution)
 	}
 	p := &NodeChainCandidateAppendExecutionPolicy{record: record, original: original, capturedOriginal: original}
@@ -199,7 +199,7 @@ func (p *NodeChainCandidateAppendExecutionPolicy) digest() string {
 	return value
 }
 func (p *NodeChainCandidateAppendExecutionPolicy) validate() error {
-	if p == nil || p.self != p || p.original == nil || p.original != p.capturedOriginal || p.original.validateAppend() != nil || p.seal == "" || p.seal != p.digest() ||
+	if p == nil || p.self != p || p.original == nil || p.original != p.capturedOriginal || p.original.validateAppend() != nil || p.original.prefixNode(0) == nil || p.seal == "" || p.seal != p.digest() ||
 		p.record.LocalSource != p.original.appendSource.source || p.record.Inventory != p.original.candidates.inventory ||
 		len(p.localMembers) != len(p.original.proofs) || len(p.candidates) != len(p.original.candidates.responses) || len(p.inputs) != len(p.candidates) {
 		return errNodeChainAppendExecution
@@ -214,6 +214,11 @@ func (p *NodeChainCandidateAppendExecutionPolicy) validate() error {
 	if s := p.original.appendSource; s.graph != nil {
 		if !reflect.DeepEqual(p.localMembers, s.graph.descriptors) || len(p.original.candidates.graphCandidates) != len(p.candidates) {
 			return errNodeChainAppendExecution
+		}
+		for i, member := range p.localMembers {
+			if !member.ValidGraph(i) {
+				return errNodeChainAppendExecution
+			}
 		}
 		for i, c := range p.original.candidates.graphCandidates {
 			m, d := c.member, p.candidates[i]

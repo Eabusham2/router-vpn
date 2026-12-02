@@ -907,13 +907,21 @@ public final class ProductActivity extends Activity {
             String details=multihop?multihopHint.getText()+"\n\n"+total:total;
             AndroidOrderedPathPresentation presentation="node-chain".equals(home.logicalMode)?currentOrderedPresentation():null;
             if(multihop&&presentation!=null&&presentation.live&&!presentation.comparisonDetails.isEmpty())details+="\n\n"+presentation.comparisonDetails;
-            if(multihop&&"multihop".equals(home.logicalMode)&&currentPathReceipt!=null)try{
-                currentPathReceipt.requireCurrent();
-                Double first=currentPathReceipt.hopMilliseconds.get("router-vpn:"+home.activeEntryId);
-                boolean imported=first==null;
-                if(imported)first=currentPathReceipt.hopMilliseconds.get("external:"+home.activeEntryId);
-                if(first!=null)details+=String.format(Locale.US,"\nEntry prefix • %.1f ms %s",first,imported?"HTTPS":"HTTP");
-                else details+="\nEntry prefix response unavailable";
+            if(multihop)try{
+                java.util.Map<String,Double> hops=java.util.Collections.emptyMap();
+                if(external&&currentExternalReceipt!=null){currentExternalReceipt.requireCurrent();hops=currentExternalReceipt.hopMilliseconds;}
+                else if(!external&&currentPathReceipt!=null){currentPathReceipt.requireCurrent();hops=currentPathReceipt.hopMilliseconds;}
+                if(presentation!=null&&presentation.live){
+                    for(int i=0;i<presentation.members.size()-1;i++){
+                        AndroidOrderedPathPresentation.Member member=presentation.members.get(i);
+                        Double response=hops.get((member.imported?"external:":"router-vpn:")+member.id);
+                        details+="\n"+(i+1)+". "+member.name+" • "+(response==null?"Response unavailable":String.format(Locale.US,"%.1f ms %s",response,member.imported?"HTTPS":"HTTP"));
+                    }
+                }else if(!home.activeEntryId.isEmpty()){
+                    boolean imported=hops.containsKey("external:"+home.activeEntryId);
+                    Double response=hops.get((imported?"external:":"router-vpn:")+home.activeEntryId);
+                    details+=response==null?"\nEntry prefix response unavailable":String.format(Locale.US,"\nEntry prefix • %.1f ms %s",response,imported?"HTTPS":"HTTP");
+                }
             }catch(Exception stale){/* Do not display a previous session's measurement. */}
             liveRouteDetails.setText(details);
         }
@@ -1197,6 +1205,7 @@ public final class ProductActivity extends Activity {
             List<RouterVpnNodeMapView.Marker> markers=new ArrayList<>();AndroidUnifiedNodeCatalog.Item chosen=null;
             java.util.Map<String,Double> liveHops=java.util.Collections.emptyMap();
             if(live&&currentPathReceipt!=null)try{currentPathReceipt.requireCurrent();liveHops=currentPathReceipt.hopMilliseconds;}catch(Exception stale){clearCurrentTelemetry();}
+            else if(live&&currentExternalReceipt!=null)try{currentExternalReceipt.requireCurrent();liveHops=currentExternalReceipt.hopMilliseconds;}catch(Exception stale){clearCurrentTelemetry();}
             for(AndroidUnifiedNodeCatalog.Item item:items) {
                 if(item.kind.equals(selectedKind)&&item.id.equals(selectedId))chosen=item;
                 if(!item.hasCoordinates())continue;

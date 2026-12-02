@@ -145,7 +145,10 @@ func loopback(value string) bool {
 	ip, e := netip.ParseAddr(strings.Trim(value, "[]"))
 	return e == nil && ip.Unmap().IsLoopback()
 }
-func validateOptions(raw string) error {
+
+// ValidateTLSOptions accepts only the owned SIP003 TLS identity and WebSocket
+// options. Complete MAX reuses it for a remote loopback reached via its outer.
+func ValidateTLSOptions(raw string) error {
 	if len(raw) == 0 || len(raw) > 16384 || strings.ContainsAny(raw, "\\\r\n\x00") {
 		return invalid
 	}
@@ -212,6 +215,18 @@ func validateOptions(raw string) error {
 	return nil
 }
 
+// ValidateMAXDatagramStream recognizes the owned remote TLS/WebSocket
+// service whose versioned UoT frames carry the MAX packet and PQ exchanges.
+func ValidateMAXDatagramStream(value map[string]any) error {
+	uot, ok := value["udp_over_tcp"].(map[string]any)
+	if value["type"] != "shadowsocks" || value["method"] != "2022-blake3-aes-256-gcm" ||
+		value["server"] != "127.0.0.1" || value["plugin"] != "v2ray-plugin" ||
+		text(value["detour"]) == "" || !ok || len(uot) != 2 || uot["enabled"] != true || uot["version"] != float64(2) {
+		return invalid
+	}
+	return ValidateTLSOptions(text(value["plugin_opts"]))
+}
+
 // ValidateTCPOutbound checks the compiled, process-free SIP003 TCP leg without
 // needing a helper listener. Composite owners use this when revalidating their
 // frozen TCP/UDP plan; detours must be removed only after their owner is checked.
@@ -242,7 +257,7 @@ func ValidateTCPOutbound(value map[string]any) error {
 	if err != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != text(out["password"]) {
 		return invalid
 	}
-	return validateOptions(text(out["plugin_opts"]))
+	return ValidateTLSOptions(text(out["plugin_opts"]))
 }
 
 // Compile also accepts its own exact output, making DNS patching/reconnect
@@ -271,7 +286,7 @@ func Compile(wrapper, helper []byte) ([]byte, error) {
 	if e != nil || len(key) != 32 || base64.StdEncoding.EncodeToString(key) != text(local["password"]) {
 		return nil, invalid
 	}
-	if e = validateOptions(text(local["plugin_opts"])); e != nil {
+	if e = ValidateTLSOptions(text(local["plugin_opts"])); e != nil {
 		return nil, e
 	}
 	root, e := Object(wrapper)

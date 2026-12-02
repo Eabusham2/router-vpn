@@ -46,7 +46,7 @@ type ExternalSOCKSOutbound struct {
 	entry          adapter.Endpoint
 	entryAddress   M.Socksaddr
 	policy         *mobilemultihop.DesktopExternalPolicy
-	importedPolicy *mobilemultihop.DesktopImportedPolicy
+	importedPolicy mobilemultihop.DesktopPhysicalPolicy
 	importedOwner  *NodeNetworkOwner
 	importedLower  *NodePhysicalOutbound
 	operations     map[*externalSOCKSOperation]struct{}

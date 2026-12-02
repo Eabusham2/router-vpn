@@ -321,7 +321,7 @@ def native_max(assets, mode, node, server, api):
     if set(owned) != {'routervpn-relay-max-ss', 'routervpn-relay-max-outer'}:
         raise bad
     middle, outer = owned['routervpn-relay-max-ss'], owned['routervpn-relay-max-outer']
-    if middle.get('type') != 'shadowsocks' or middle.get('method') != '2022-blake3-aes-256-gcm' or middle.get('server') != private or middle.get('detour') != 'routervpn-relay-max-outer' or outer.get('detour') is not None:
+    if middle.get('type') != 'shadowsocks' or middle.get('method') != '2022-blake3-aes-256-gcm' or middle.get('server') != '127.0.0.1' or middle.get('plugin') != 'v2ray-plugin' or middle.get('udp_over_tcp') != {'enabled': True, 'version': 2} or middle.get('detour') != 'routervpn-relay-max-outer' or outer.get('detour') is not None:
         raise bad
     if mode.startswith('max-tls-'):
         if outer.get('type') != 'routervpn-xray' or outer.get('mode') != 'reality-xhttp':

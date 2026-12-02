@@ -154,11 +154,18 @@ func stageDesktopTorInputsWithPredecessorContext(ctx context.Context, root strin
 		}
 	}
 	policyCopy := cloneRouterProfile(policy)
+	entryPolicy := common.RouterProfile{}
 	if predecessor != nil {
+		entryPolicy = predecessor.entry
 		if policyCopy.MultihopEntryMode == "" {
 			policyCopy.MultihopEntryMode = predecessor.mode
 		}
 	}
+	policyCopy.KillSwitchPolicy = desktopExternalProtectionPolicy(policy, entryPolicy, predecessor == nil)
+	if policyCopy.KillSwitchPolicy == "" {
+		return result, errors.New("Tor protection lost its original entry and exit policies")
+	}
+	policyCopy.KillSwitch = policyCopy.KillSwitchPolicy != "off"
 	profileRaw, err := desktopTorRuntimePolicyJSON(policyCopy)
 	if err != nil {
 		return result, err
@@ -403,7 +410,7 @@ func desktopTorCapturedPhysicalEgressContext(ctx context.Context, launch *deskto
 		return entry.native.PhysicalEgress(plan)
 	}
 	if launch.tor.expected.PhysicalBroker {
-		if launch.tor.expected.TargetOS != "linux" || launch.tor.expected.EntryID != "" || runtime.GOOS != "linux" || launch.tor.expected.KillSwitchPolicy == "off" {
+		if launch.tor.expected.TargetOS != runtime.GOOS || launch.tor.expected.EntryID != "" || launch.tor.expected.KillSwitchPolicy == "off" {
 			return nil, errors.New("Tor socket broker lost its exact protected Direct source")
 		}
 		// The complete fixed plan is still covered by the profile digest and
@@ -460,17 +467,20 @@ func desktopTorLaunchEnvironmentContext(ctx context.Context, base []string, root
 	if err != nil {
 		return nil, err
 	}
-	if len(egress) == 0 {
-		if owner.expected.PhysicalBroker {
-			if runtime.GOOS != "linux" || owner.expected.TargetOS != "linux" || owner.predecessor != nil || owner.expected.KillSwitchPolicy == "off" {
-				return nil, errors.New("Tor socket broker has no exact Linux Direct policy")
-			}
-			environment = envWithValue(environment, "HOMEVPN_TOR_PHYSICAL_BROKER", "1")
+	if owner.expected.PhysicalBroker {
+		if owner.expected.TargetOS != runtime.GOOS || owner.expected.KillSwitchPolicy == "off" ||
+			owner.predecessor != nil && (!owner.expected.AppTCP || len(egress) == 0) {
+			return nil, errors.New("Tor socket broker has no exact protected native source")
 		}
+		// The original typed predecessor and its complete projection stay in
+		// the hashed capture. Only native-owned sockets may traverse it; even a
+		// paired path must not install endpoint-wide firewall exceptions.
+		environment = envWithValue(environment, "HOMEVPN_ENDPOINT", "")
+		environment = envWithValue(environment, "HOMEVPN_TOR_PHYSICAL_BROKER", "1")
 		return environment, nil
 	}
-	if owner.expected.PhysicalBroker {
-		return nil, errors.New("Tor socket broker cannot borrow a fixed endpoint exemption")
+	if len(egress) == 0 {
+		return environment, nil
 	}
 	hosts, seen, found := []string{endpoint}, map[string]bool{endpoint: true}, false
 	for _, tuple := range egress {

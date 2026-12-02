@@ -139,10 +139,7 @@ extension RouterVPNModel {
                 ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == "com.eabusham.routervpn.PacketTunnel"
             }
             guard iosConnectGeneration == generation, !iosUserDisconnectInProgress, !Task.isCancelled else { return }
-            guard managers.count <= 1 else {
-                throw IOSRuntimeSelectionError.unsupportedMode("Multiple Router VPN tunnel configurations make external connection ownership ambiguous.")
-            }
-            let manager = managers.first ?? NETunnelProviderManager()
+            let manager = try IOSManagedAppRouting.personalManager(managers) ?? NETunnelProviderManager()
             try IOSManagedAppRouting.requireAppLaunch(profile: profile, manager: manager)
             guard profile.autoRequirePQ != true else {
                 throw IOSRuntimeSelectionError.unsupportedMode("This external node cannot prove the requested post-quantum key exchange.")

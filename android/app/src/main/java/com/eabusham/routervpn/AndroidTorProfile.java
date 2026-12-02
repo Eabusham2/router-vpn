@@ -21,7 +21,7 @@ final class AndroidTorProfile {
     static final int MAX_METADATA = 256 * 1024;
     static final String[] TRANSPORTS = {"obfs4", "meek_lite", "snowflake", "webtunnel", "custom"};
     private static final Set<String> POLICY = new HashSet<>(Arrays.asList(
-            "dns_mode", "dns_protocol", "dns_host", "dns_port", "dns_server_name", "dns_path",
+            "dns_mode", "dns_protocol", "dns_host", "dns_port", "dns_server_name", "dns_path", "dns_parallel", "dns_upstreams",
             "ipv6_mode", "home_lan_access", "home_lan_cidrs", "mtu_policy", "manual_mtu", "jumbo_tun", "kill_switch", "kill_switch_policy",
             "daita_enabled", "daita_rate_kbps"));
 

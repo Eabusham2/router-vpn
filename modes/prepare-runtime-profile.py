@@ -13,6 +13,7 @@ import tempfile
 
 MAX_FILE = 16 << 20
 MAX_TOTAL = 64 << 20
+MAX_MODES = {"max-tls-wg", "max-tls-awg", "max-quic-wg", "max-quic-awg"}
 
 
 def require_dir(path: Path, label: str) -> os.stat_result:
@@ -124,7 +125,58 @@ def patch_text(body: str, endpoint: str) -> str:
     return re.sub(r"(?m)^(endpoint\s*=\s*[\"'])(.*?)([\"'])", repl, body)
 
 
-def transform(rel: Path, body: bytes, endpoint: str, final_root: Path) -> bytes:
+def check_max_carrier(directory: Path, mode: str) -> None:
+    bad = RuntimeError("MAX requires its original SS2022/V2Ray TLS stream and UoT-v2 relay")
+    try:
+        body, _ = read_regular(directory / "middle-sing-box.json")
+        def unique(pairs):
+            fields = dict(pairs)
+            if len(fields) != len(pairs):
+                raise bad
+            return fields
+        graph = json.loads(body, object_pairs_hook=unique)
+        rows = graph["outbounds"]
+        owners = {row["tag"]: row for row in rows}
+        if len(rows) != 2 or set(owners) != {"outer", "ss-hop"} or graph["route"] != {"final": "ss-hop"}:
+            raise bad
+        ss, outer = owners["ss-hop"], owners["outer"]
+        if set(ss) != {"type", "tag", "server", "server_port", "method", "password", "plugin", "plugin_opts", "udp_over_tcp", "detour"}:
+            raise bad
+        framing = ss["udp_over_tcp"]
+        if (ss["type"] != "shadowsocks" or ss["method"] != "2022-blake3-aes-256-gcm"
+                or ss["server"] != "127.0.0.1" or ss["detour"] != "outer" or ss["plugin"] != "v2ray-plugin"
+                or framing != {"enabled": True, "version": 2} or framing["enabled"] is not True):
+            raise bad
+        opts = [part.partition("=") for part in ss["plugin_opts"].split(";")]
+        values = {key: value for key, _, value in opts}
+        if (len(opts) != len(values) or ("tls", "", "") not in opts or not values.get("host")
+                or not values.get("path", "").startswith("/") or values.get("mode", "websocket") != "websocket"
+                or set(values) - {"tls", "host", "path", "mode", "mux", "certRaw"}):
+            raise bad
+        if mode.startswith("max-tls-"):
+            if outer != {"type": "socks", "tag": "outer", "server": "127.0.0.1", "server_port": 1090, "version": "5"}:
+                raise bad
+        elif outer.get("type") != "hysteria2" or outer.get("tls", {}).get("enabled") is not True or "detour" in outer:
+            raise bad
+        relay, = graph["inbounds"]
+        if relay["type"] != "direct" or relay["network"] != "udp" or relay["listen"] != "127.0.0.1" or relay["override_address"] != "127.0.0.1":
+            raise bad
+        base = "wg" if mode.endswith("-wg") else "awg"
+        for name in (base + ".conf", base + "-socks.conf"):
+            raw, _ = read_regular(directory / name)
+            peers = re.findall(rb"(?m)^Endpoint\s*=\s*([^\s]+)", raw)
+            if peers != [("127.0.0.1:" + str(relay["listen_port"])).encode()]:
+                raise bad
+    except (KeyError, AttributeError, ValueError, TypeError) as exc:
+        raise bad from exc
+
+
+def transform(rel: Path, body: bytes, endpoint: str, final_root: Path, mode: str = "") -> bytes:
+    # MAX's packet peer and TLS proxy are local processes. Only its
+    # independently selected outer remote belongs to endpoint rebinding.
+    if mode in MAX_MODES and (rel.name in {"wg.conf", "wg-socks.conf", "awg.conf", "awg-socks.conf"} or
+                     rel.name == "middle-sing-box.json" and mode.startswith("max-tls-")):
+        return body
     if rel.suffix.lower() == ".json":
         try:
             value = json.loads(body.decode("utf-8"))
@@ -160,7 +212,7 @@ def copy_profile(source: Path, stage: Path, final_root: Path, endpoint: str) -> 
         if not stat.S_ISREG(info.st_mode):
             raise RuntimeError(f"runtime profile source contains non-regular entry: {path}")
         body, mode = read_regular(path)
-        body = transform(rel, body, endpoint, final_root)
+        body = transform(rel, body, endpoint, final_root, source.name)
         total += len(body)
         if total > MAX_TOTAL:
             raise RuntimeError("runtime profile tree exceeds safety limit")
@@ -268,6 +320,9 @@ def prepare(root_text: str, profile_id: str, mode: str, endpoint: str) -> Path:
 
 def main(argv: list[str]) -> int:
     try:
+        if len(argv) == 4 and argv[1] == "check-max" and argv[3] in MAX_MODES:
+            check_max_carrier(Path(argv[2]), argv[3])
+            return 0
         if len(argv) != 5:
             raise RuntimeError("usage: prepare-runtime-profile.py ROOT PROFILE_ID MODE ENDPOINT")
         print(prepare(argv[1], argv[2], argv[3], argv[4]))

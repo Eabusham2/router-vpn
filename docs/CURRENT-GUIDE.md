@@ -230,7 +230,7 @@ Connects first, remembers the last-good stack, tests safe simplifications, and r
 Selects the lightest validated stack satisfying requested properties without redundant layers.
 
 ### MAX / ALL
-MAX uses validated strong layered branches. ALL health-tests strongest MAX TLS branches first and then MAX QUIC fallback branches. Incompatible outer transports are alternatives, not fake nested layers.
+MAX retains Rosenpass, its WG/AWG base and Shadowsocks 2022 through V2Ray WebSocket/TLS in both branches. Versioned UDP-over-TCP keeps base and PQ datagrams inside that same authenticated stream. The outer branch is PQ REALITY/XHTTP/FinalMask or Hysteria2/QUIC. Existing MAX bundles from before this carrier repair must be refreshed from the same node after the server update; their keys are preserved. ALL health-tests strongest MAX TLS branches first and then MAX QUIC fallback branches. Incompatible outer transports are alternatives, not fake nested layers.
 
 ## 6. DNS
 

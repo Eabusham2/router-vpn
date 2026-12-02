@@ -116,7 +116,7 @@ func (p *NodeChainCandidatePreparation) ImportedPrefixProofs() []NodeChainProof 
 	}
 	var result []NodeChainProof
 	for position, proof := range p.proofs {
-		if p.importedPrefix(position) != nil {
+		if _, public := p.prefixPublicIP(position); public {
 			result = append(result, proof)
 		}
 	}

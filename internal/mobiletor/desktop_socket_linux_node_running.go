@@ -26,7 +26,7 @@ type DesktopLinuxNodeRunningSelection struct {
 }
 
 func (s DesktopLinuxNodeRunningSelection) validate() error {
-	if len(s.Interfaces) == 0 || len(s.Interfaces) > 64 || len(s.Destinations) == 0 || len(s.Destinations) > 256 || len(s.SOCKSControls) > 256 {
+	if s.AppGrantKey != "" && !desktopSocketHex(s.AppGrantKey, 64) || len(s.Interfaces) == 0 || len(s.Interfaces) > 64 || len(s.Destinations) == 0 || len(s.Destinations) > 256 || len(s.SOCKSControls) > 256 {
 		return errors.New("Linux running policy lost its bounded original physical selection")
 	}
 	interfaces := make(map[DesktopLinuxSocketInterface]bool)
@@ -213,7 +213,7 @@ func desktopLinuxRunningSOCKS(entries []desktopLinuxRunningTuple, selection Desk
 }
 
 func desktopLinuxRunningRowsWithLAN(n *desktopLinuxNFT, rows []map[string]any, selection DesktopLinuxNodeRunningSelection, homeLAN bool) error {
-	if n == nil || selection.validate() != nil || selection.AppGrantKey != "" && !n.HostProtectionOff {
+	if n == nil || selection.validate() != nil {
 		return errors.New("Linux running inventory lacks its original native selection")
 	}
 	// Validate live elements before removing them from a shallow read-only

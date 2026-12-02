@@ -63,8 +63,8 @@ struct IOSNodeChainEditorView: View {
             $0.id == draft.nodes.first?.id && $0.normalizedNodeKind == "router-vpn" && $0.external == nil
         })
     }
-    private var pairedAppendSources: [RouterProfile] {
-        IOSNodeChainEditorVisible.unique(available).filter { $0.normalizedNodeKind == "router-vpn" && $0.external == nil }
+    private var appendSources: [RouterProfile] {
+        IOSNodeChainEditorVisible.unique(available).filter { !IOSNodeCandidateAppendSource.prefixStartModes($0).isEmpty }
     }
     private var alternateFinals: [RouterProfile] {
         guard draft.unfinished, draft.nodes.contains(where: { $0.id == draft.controlID }) else { return [] }
@@ -98,7 +98,7 @@ struct IOSNodeChainEditorView: View {
             Section("Nodes in connection order") {
                 if !draft.unfinished {
                     Menu("Start a prefix-only draft") {
-                        ForEach(pairedAppendSources) { profile in
+                        ForEach(appendSources) { profile in
                             Menu(profile.name.isEmpty ? profile.id : profile.name) {
                                 ForEach(IOSNodeCandidateAppendSource.prefixStartModes(profile), id: \.self) { mode in
                                     Button(IOSMultihopNodeSelection.transportName(mode)) {
@@ -110,7 +110,7 @@ struct IOSNodeChainEditorView: View {
                                 }
                             }
                         }
-                    }.disabled(owner == nil || pairedAppendSources.isEmpty)
+                    }.disabled(owner == nil || appendSources.isEmpty)
                 }
                 Text(draft.unfinished
                     ? "This draft contains only the real prefix nodes. Choose WireGuard, AmneziaWG or paired Shadowsocks 2022 with Start Layer Off, then measure candidates through the last prefix. A result can be appended only after the temporary test is disconnected. Choose a real final node before saving."
@@ -320,9 +320,8 @@ struct IOSNodeChainEditorView: View {
                         Text("Unavailable saved execution").tag(execution).disabled(true)
                     }
                 }
-                Text("Server and Compare support paired WireGuard or AWG2 preceding nodes and a paired Shadowsocks or Hysteria2 final, with two to eight nodes total. Hysteria2 keeps an independent Off, AES or AES with XOR whitening layer on the final node and retains its saved TLS trust, password and Salamander settings. Longer Server and Compare routes support one WireGuard, AWG2 Fast, or AWG2 Strong entry, literal Shadowsocks imports, and a paired Shadowsocks final, with Start Layer Off throughout. A single imported Shadowsocks hostname can go immediately before a paired Shadowsocks final on a four-to-eight-node route with its saved Custom TCP resolver and explicit resolver IP address and port. HTTP/HTTPS CONNECT can follow one to six paired nodes (three to eight nodes total). Its paired final node keeps its selected Off, AES or AES with XOR whitening layer. SOCKS5 and separately paired OpenVPN also support Server and Compare after one to six paired nodes before the Shadowsocks final. OpenVPN needs independent Local and Server provider credentials with the same captured transport policy. Compare proves both choices before retaining a winner.")
-                Text("Traffic follows this order through one VPN connection. Paired packet nodes use WireGuard or AWG2. A Local route can also mix paired Shadowsocks 2022 nodes and imported streams when every node uses Start Layer Off. One imported stream can use its saved hostname and Custom TCP resolver immediately after the packet nodes. It can also follow a literal import when there is one packet entry and all interior streams are imports. When you measure through a stream node before the penultimate node, you can save the candidate in a named profile that keeps the remaining route and final. On a paired-final route, measuring through the penultimate node offers the candidate as the new final. A Local route with an imported exit keeps that exit when you save the candidate. The selected final Router node can use Shadowsocks 2022 or Hysteria2; Hysteria2 keeps an independent Off, AES or AES with XOR whitening layer on that final node. Local, Server and Compare both support independently saved Shadowsocks 2022 nodes at any interior position between a paired packet entry and a paired Shadowsocks 2022 final. With a WireGuard, AWG2 Fast, or AWG2 Strong entry and a literal import at the next position, Server and Compare can use independent paired Shadowsocks nodes and literal imports throughout the remaining middle positions. Keep every Start Layer Off. Each keeps its original credentials and public proof. A three-node Local route can also start with two literal Shadowsocks 2022 imports, both with Start Layer Off, followed by a paired Shadowsocks 2022 final. A single saved Shadowsocks 2022, SOCKS5, HTTP/HTTPS CONNECT or OpenVPN node can also follow one to six paired prefixes (three to eight nodes total), with Start Layer Off on that custom node and a Shadowsocks 2022 final. An imported Shadowsocks hostname retains its saved Custom TCP transport resolver through the original preceding prefix; application DNS remains on the final node. OpenVPN retains its original single literal TCP or UDP remote and connected native owner. SOCKS5 and CONNECT retain their original literal server address and credentials; HTTPS CONNECT also retains verified TLS and SNI. CONNECT requires the paired final node’s captured SS UoT-v2 service declaration and preserves its selected DNS.")
-                Text("Each node keeps its saved credentials, Start Layer and protection settings. Server and Compare require a matching registration to use the server path. For an imported exit, only the paired entry can use AES or AES with XOR whitening. The imported exit keeps its saved DNS choice. Home DNS stays on the original paired packet entry. Every node must pass verification before Connected.")
+                Text("Each hop keeps its own saved transport, keys, Start Layer and settings. Build a prefix to measure next-node candidates through the whole chosen path before saving. Choosing a measured result extends that same draft.")
+                Text("Local runs on this device. Server and Compare require a paired entry with server execution enabled and authorized sources for the remaining hops. Compare measures both paths and verifies the selected result. DNS uses the final node’s saved policy; Home DNS requires its original paired entry.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Save ordered route") {
                     do { guard let owner else { return }; try model.saveIOSNodeChain(draft.nodes, owner: owner, execution: execution); dismiss() }

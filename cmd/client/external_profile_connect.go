@@ -116,7 +116,7 @@ func externalRuntimePolicy(profile common.RouterProfile) (common.RouterProfile, 
 	if err := desktopRequiredTransport(policy, "external"); err != nil {
 		return common.RouterProfile{}, err
 	}
-	if policy.DNSParallel && (policy.External == nil || !desktopExternalNativeProtocol(policy.External.Protocol)) {
+	if policy.DNSParallel && (policy.External == nil || !desktopExternalNativeProtocol(policy.External.Protocol) && !desktopTorProtocol(policy.External.Protocol)) {
 		return common.RouterProfile{}, errors.New("parallel DNS requires a captured native external transport")
 	}
 	if policy.NodeKind != "external" {

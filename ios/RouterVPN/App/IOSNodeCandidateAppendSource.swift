@@ -38,7 +38,8 @@ struct IOSNodeCandidateAppendSource {
     static func permitsExecution(nodes: [IOSMultihopNodeSelection], profiles: [RouterProfile], choice: NextChoice) -> Bool {
         guard ["local","server","auto"].contains(choice.execution), supportsNext(kind: choice.kind, mode: choice.mode),
               (1..<IOSMultihopNodeSelection.physicalTraversalDepth).contains(nodes.count),
-              Set(nodes.map(\.id)).count == nodes.count else { return false }
+              Set(nodes.map(\.id)).count == nodes.count,
+              choice.execution == "local" || profiles.first(where: { $0.id == nodes[0].id })?.normalizedNodeKind == "router-vpn" else { return false }
         return nodes.enumerated().allSatisfy { position, node in
             let matches = profiles.filter { $0.id == node.id }
             return matches.count == 1 && prefixModes(matches[0],position: position).contains(node.mode)
@@ -57,6 +58,7 @@ struct IOSNodeCandidateAppendSource {
     func requireExecution(_ requested: String) throws {
         try requireDeviceCurrent()
         guard ["local","server","auto"].contains(requested), !members.isEmpty,
+              requested == "local" || members[0].profile["node_kind"] as? String == "router-vpn",
               Self.supportsNext(kind:nextKind,mode:nextMode) else { throw Self.executionIssue() }
     }
     static func executionIssue() -> NSError { IOSMultihopNodeSelection.issue("The requested execution lost its original prefix or candidate transport.") }
@@ -116,8 +118,16 @@ struct IOSNodeCandidateAppendSource {
                 identities.append(try json(identity, maximum: 16 * 1024 * 1024))
             }
         }
+        let layeredCandidate = try records.values.contains { data in
+            let record = try object(data, maximum: 32 * 1024 * 1024)
+            guard let profiles = record["routerProfiles"] as? [[String: Any]],
+                  let assets = record["profiles"] as? [String: [String: String]] else { throw issue() }
+            return assets[nextMode]?.isEmpty == false && profiles.contains {
+                $0["node_kind"] as? String == "router-vpn" && ![nil, "", "off"].contains($0["start_layer"] as? String)
+            }
+        }
         var value: [String: Any] = [
-            "kind": "routervpn-node-chain-candidate-append-source", "schema": nextKind == "external" || identities.contains("") ? 4 : executionSourceSchema(nodes.map(\.mode), nextMode: nextMode) ?? 1, "execution": "local",
+            "kind": "routervpn-node-chain-candidate-append-source", "schema": nextKind == "external" || identities.contains("") || layeredCandidate ? 4 : executionSourceSchema(nodes.map(\.mode), nextMode: nextMode) ?? 1, "execution": "local",
             "draft_revision": draftRevision, "device_revision": deviceRevision, "device_source": deviceInput,
             "next_mode": nextMode, "append_position": nodes.count, "nodes": inputs, "identity_sources": identities
         ]
@@ -178,7 +188,7 @@ struct IOSNodeCandidateAppendSource {
         guard safe["device_source_sha256"] as? String == deviceRecord["source_sha256"] as? String else { throw Self.issue() }
         let members = try nodes.map(Self.member), device = try Self.member(deviceInput)
         guard device.mode == "wg", device.profile["node_kind"] as? String == "router-vpn", device.profile["external"] == nil,
-              schema == (nextKind == "external" || identities.contains("") ? 4 : Self.executionSourceSchema(members.map(\.mode), nextMode: mode) ?? 1),
+              schema == 4 || (nextKind != "external" && !identities.contains("") && schema == (Self.executionSourceSchema(members.map(\.mode), nextMode: mode) ?? 1)),
               Set(members.map(\.id)).count == members.count else { throw Self.issue() }
         for (position, member) in members.enumerated() {
             let typed = try JSONDecoder().decode(RouterProfile.self, from: Data(member.profileJSON.utf8))
@@ -229,7 +239,7 @@ struct IOSNodeCandidateAppendSource {
     static func prefixModes(_ profile: RouterProfile?, position: Int, proxyEntry: Bool = false) -> [String] {
         guard let profile, position >= 0 else { return [] }
         if profile.normalizedNodeKind == "external" {
-            guard position > 0, let mode = profile.external?.protocolName, RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode) else { return [] }
+            guard let mode = profile.external?.protocolName, RouterVPNExternalExitBuilder.ordinaryProtocols.contains(mode) else { return [] }
             return [mode]
         }
         return profile.normalizedNodeKind == "router-vpn" && profile.external == nil ? nextModes : []

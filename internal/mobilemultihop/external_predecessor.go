@@ -194,6 +194,9 @@ func (p *externalPredecessor) validateNode(node map[string]any, family string, p
 		}
 	case "shadowsocks":
 		if node["plugin"] != nil {
+			if node["tag"] == MAXShadowsocksTag && detour == MAXOuterTag {
+				return multihoprelay.ValidateMAXMiddle(node)
+			}
 			return nativesip003.ValidateTCPOutbound(copy)
 		}
 		return validateProxyEntry(copy, kind)

@@ -232,7 +232,7 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 			server["tag"] = dnsNames[predecessorText(server, "tag")]
 			if home != nil && position == len(nodes)-1 && server["detour"] == externalEntryTag {
 				server["detour"] = NodeChainServerEntryHomeTag
-			} else if node.externalHome && server["detour"] == externalEntryTag && position == len(nodes)-1 && len(proofs) > 0 {
+			} else if node.externalHome && server["detour"] == externalEntryTag && (position == len(nodes)-1 || registered != nil) && len(proofs) > 0 {
 				server["detour"] = proofs[0].Tag
 			} else if original, exists := server["detour"]; exists {
 				tag, ok := original.(string)
@@ -302,11 +302,7 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	}
 	traversal.serverHome = home
 	for _, proof := range proofs {
-		networks := []string{"tcp", "udp"}
-		if registered != nil && (proof.Mode == "http-connect" || proof.Mode == "https-connect") {
-			networks = []string{"tcp"}
-		}
-		physical, err = traversal.physical(networks, nil, proof.Tag, false)
+		physical, err = traversal.orderedPhysical(proof, registered != nil, nil)
 		if err != nil || registered == nil && !aggregate && !aggregateProxy && !nodeChainSamePhysical(physical, expected) {
 			return fail(errors.New("ordered chain introduced physical egress outside its original first node"))
 		}
@@ -315,19 +311,9 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 		}
 	}
 	if registered != nil {
-		physical = nil
-		for _, projection := range projections {
-			for _, root := range projection {
-				if !slices.Contains(expected, root) {
-					return fail(bad)
-				}
-				if !slices.Contains(physical, root) {
-					physical = append(physical, root)
-				}
-			}
-		}
-		if !nodeChainSamePhysical(physical, expected) {
-			return fail(bad)
+		physical, err = registeredPhysicalUnion(projections, expected)
+		if err != nil {
+			return fail(err)
 		}
 	}
 	if aggregate {
@@ -366,4 +352,22 @@ func compileNodeChainGraphWithOwnedScopes(nodes []nodeChainGraphMember, closures
 	capture := NodeChainDNSCapture{TUNTag: predecessorText(tun, "tag"), ResolverTag: selected,
 		ResolverSHA256: externalDigest(resolverBytes), FinalTag: finalTag}
 	return string(encoded), proofs, capture, physical, nil
+}
+
+func registeredPhysicalUnion(projections [][]PhysicalEgress, expected []PhysicalEgress) ([]PhysicalEgress, error) {
+	var physical []PhysicalEgress
+	for _, projection := range projections {
+		for _, root := range projection {
+			if !slices.Contains(expected, root) {
+				return nil, nodeChainError
+			}
+			if !slices.Contains(physical, root) {
+				physical = append(physical, root)
+			}
+		}
+	}
+	if !nodeChainSamePhysical(physical, expected) {
+		return nil, nodeChainError
+	}
+	return physical, nil
 }

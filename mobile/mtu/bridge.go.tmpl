@@ -43,6 +43,7 @@ type routerMTUOwner struct {
  mu sync.Mutex
  invalid atomic.Bool
  platform RouterMTUPlatform
+ wireGuard RouterWireGuardMTUMutation
  server *CommandServer
  instance *daemon.Instance
  inbound adapter.Inbound
@@ -75,6 +76,30 @@ func routerMTUState(value *RouterMTUState) (mobilemtu.State,error) {
  return mobilemtu.State{Session:value.Session, Path:value.Path, Interface:value.Interface, MTU:int(value.MTU)},nil
 }
 func routerMTUExport(s mobilemtu.State) *RouterMTUState { return &RouterMTUState{Session:s.Session,Path:s.Path,Interface:s.Interface,MTU:int32(s.MTU)} }
+
+// The mutation is scoped to the same WireGuardKit adapter that supplied
+// CaptureMTU and BindMTUSocket. No Libbox process or TUN reader is replaced.
+type RouterWireGuardMTUMutation interface {
+	ApplyWireGuardMTU(expected *RouterMTUState, mtu int32, timeoutMillis int32) error
+}
+
+func NewRouterWireGuardMTU(platform RouterMTUPlatform, mutation RouterWireGuardMTUMutation, digest, profile string) (*RouterMTU, error) {
+	if platform == nil || mutation == nil {
+		return nil, errors.New("raw WireGuard MTU needs an owned adapter")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), routerMTUObservationBudget)
+	defer cancel()
+	state, err := routerMTUState(platform.CaptureMTU())
+	if err != nil {
+		return nil, err
+	}
+	owner := &routerMTUOwner{platform: platform, wireGuard: mutation, session: state.Session, path: state.Path}
+	controller, err := mobilemtu.NewWireGuardContext(ctx, owner, digest, profile, mobilemtu.NewCache(routerMTUPreferences{platform}))
+	if err != nil {
+		return nil, err
+	}
+	return &RouterMTU{controller: controller, owner: owner}, nil
+}
 
 func NewRouterMTU(server *CommandServer, platform RouterMTUPlatform, config, profile string) (*RouterMTU,error) {
  ctx,cancel:=context.WithTimeout(context.Background(),routerMTUObservationBudget);defer cancel()
@@ -162,6 +187,7 @@ func (m *RouterMTU) StatusJSON() string { if m==nil||m.controller==nil{return "{
 func (o *routerMTUOwner) currentLockedContext(ctx context.Context) error {
  if ctx==nil{return errors.New("MTU native observation has no caller")}
  if err:=ctx.Err();err!=nil{return err}
+ if o!=nil && !o.invalid.Load() && o.wireGuard!=nil {return nil}
  if o==nil||o.invalid.Load()||o.server==nil||o.server.StartedService==nil||o.instance==nil||o.instance.Box()==nil||o.inbound==nil{return errors.New("MTU native session was replaced or stopped")}
  if o.chain!=nil&&!o.chain.ownsMTU(o){return errors.New("MTU lost its original ordered chain claim")}
  instance,err:=o.server.StartedService.RouterVPNInstanceContext(ctx)
@@ -218,6 +244,23 @@ func (o *routerMTUOwner) ChangeMTU(ctx context.Context, expected mobilemtu.State
   captured,finish,err:=mobilemtu.WithCleanupContext(ctx,3*time.Second);if err!=nil{return state,err};defer finish();ctx=captured
  }
  if err=o.platform.BeginMTUChange(routerMTUExport(expected));err!=nil{return state,err}
+ if o.wireGuard != nil {
+		budget := 2 * time.Second
+		if deadline, ok := ctx.Deadline(); ok { budget = min(budget, time.Until(deadline)) }
+		changeErr := ctx.Err()
+		if changeErr == nil && budget.Milliseconds() > 0 {
+			changeErr = o.wireGuard.ApplyWireGuardMTU(routerMTUExport(expected), int32(mtu), int32(budget.Milliseconds()))
+		}
+		endErr := o.platform.EndMTUChange()
+		after, readErr := routerMTUState(o.platform.CaptureMTU())
+		if endErr != nil || readErr != nil || after.Session != expected.Session || after.Path != expected.Path || after.Interface != expected.Interface {
+			o.invalid.Store(true)
+			o.platform.AbortMTU("Raw WireGuard lost its original interface during MTU mutation")
+			return mobilemtu.State{}, errors.New("raw WireGuard interface readback failed")
+		}
+		if after.MTU != mtu && changeErr == nil { changeErr = errors.New("raw WireGuard MTU did not match kernel readback") }
+		return after, errors.Join(changeErr, ctx.Err())
+ }
  if o.chain!=nil {
   paused,pauseErr:=o.chain.beforeMTUChange(ctx,o,mtu)
   if pauseErr!=nil {

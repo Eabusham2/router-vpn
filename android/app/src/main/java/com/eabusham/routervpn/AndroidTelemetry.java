@@ -179,17 +179,8 @@ final class AndroidTelemetry {
                     double median=0;
                     for(int i=0;i<nodes.size();i++){
                         LayeredVpnService.HopMeasurementOwner.ResponseNode node=nodes.get(i);
-                        JSONObject row=rows.getJSONObject(i),response=row.getJSONObject("response"),stats=response.getJSONObject("distribution");
-                        median=stats.getDouble("median_ms");
-                        if(!node.profileId.equals(row.getString("node_id"))||!(i==0?"entry":i==nodes.size()-1?"exit":"intermediate").equals(row.getString("role"))
-                                ||!(node.imported?"public-path":"private-node").equals(row.getString("kind"))||!Boolean.TRUE.equals(row.get("ready"))
-                                ||!row.optString("failure").isEmpty()||row.has("idle")||row.has("download")||row.has("upload")||row.has("benchmark")
-                                ||response.getInt("schema")!=1||response.getInt("attempts")!=3||stats.getInt("samples")!=3
-                                ||!(node.imported?AndroidExternalNodeStatistics.MEASUREMENT:"routed-private-response-including-connection").equals(response.getString("measurement"))
-                                ||!(node.imported?AndroidExternalNodeStatistics.ENDPOINT:"").equals(response.getString("endpoint"))
-                                ||!Double.isFinite(median)||median<=0||median>10000)
-                            throw new IllegalStateException("The response lost an original measured prefix.");
-                        latencies.put((node.imported?"external:":"router-vpn:")+node.id,median);
+                        median=node.median(rows.getJSONObject(i),i==0?"entry":i==nodes.size()-1?"exit":"intermediate");
+                        latencies.put(node.key(),median);
                     }
                     LayeredVpnService.HopMeasurementOwner.ResponseNode last=nodes.get(nodes.size()-1);
                     PathResult measured=new PathResult(median,3,0,"Three live responses through each original prefix; the final response covers the complete route.");

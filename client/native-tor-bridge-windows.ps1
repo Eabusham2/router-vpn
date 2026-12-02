@@ -162,7 +162,37 @@ function Get-RouterVPNTorCaptureIdentity {
   $brokerText=[string]$CapturedEnvironment['HOMEVPN_TOR_PHYSICAL_BROKER']
   if($brokerText -cnotin @('','1')){throw 'Tor capture has an invalid physical broker marker.'}
   $physicalBroker=$brokerText -ceq '1'
-  if($physicalBroker -and ($viaEntry -or $server)){throw 'Only captured Direct Tor can own a physical socket broker.'}
+  $appPolicy=$null
+  $appProfiles=@($profile)
+  if($viaEntry){$appProfiles+=@($entry.profile)}
+  foreach($member in $appProfiles){
+    $mode=$member.PSObject.Properties['split_tunnel_mode']
+    if($null -eq $mode -or $mode.Value -ceq '' -or $mode.Value -ceq 'off'){continue}
+    $apps=$member.PSObject.Properties['split_tunnel_apps']
+    if($mode.Value -isnot [string] -or $mode.Value -cnotin @('include','exclude') -or $null -eq $apps -or
+       $apps.Value -isnot [Array] -or $apps.Value.Count -lt 1 -or $apps.Value.Count -gt 64){throw 'Tor lost its captured application selection.'}
+    $unique=@{}
+    foreach($app in $apps.Value){
+      if($app -isnot [string] -or $app.Length -gt 1024 -or $app -inotmatch '^[a-z]:\\.+\.exe\z' -or $app.Substring(2) -match '[<>:"|?*/\x00\r\n]' -or
+         [IO.Path]::GetFullPath($app) -cne $app -or $unique.ContainsKey($app)){throw 'Tor has an ambiguous application executable.'}
+      $unique[$app]=$true
+    }
+    if($null -ne $appPolicy -and ($appPolicy.split_tunnel_mode -cne $mode.Value -or
+       (ConvertTo-Json -InputObject $appPolicy.split_tunnel_apps -Compress) -cne (ConvertTo-Json -InputObject $apps.Value -Compress))){throw 'Tor members have different application selections.'}
+    $appPolicy=$member
+  }
+  $pairedBroker=$viaEntry -and $physicalBroker
+  if($viaEntry){
+    $protectionRank={param($member)
+      $kill=$member.PSObject.Properties['kill_switch'];$policy=$member.PSObject.Properties['kill_switch_policy']
+      if(($null -ne $kill -and $kill.Value -isnot [bool]) -or ($null -ne $policy -and ($policy.Value -isnot [string] -or $policy.Value -cnotin @('','off','on-connect','always')))){throw 'Tor predecessor has an invalid protection policy.'}
+      if($null -ne $policy -and $policy.Value -cne ''){return [Array]::IndexOf(@('off','on-connect','always'),$policy.Value)}
+      return [int]($null -ne $kill -and $kill.Value)
+    }
+    $effectiveRank=& $protectionRank $profile
+    $entryRank=& $protectionRank $entry.profile
+    if($effectiveRank -lt $entryRank -or $pairedBroker -ne ($effectiveRank -gt 0 -and $null -ne $appPolicy)){throw 'Tor predecessor broker differs from its captured application and protection policy.'}
+  }
   $endpoint=[string]$CapturedEnvironment['HOMEVPN_ENDPOINT']
   $plainDirect=-not $viaEntry -and $protocol -ceq 'tor'
   if($plainDirect){
@@ -229,7 +259,7 @@ function Get-RouterVPNTorCaptureIdentity {
   if($physicalBroker -and ($endpoint -cne '' -or $BridgeEndpoint -cne '' -or $hasArrays -or [string]$CapturedEnvironment['HOMEVPN_EXTERNAL_SESSION'])){
     throw 'Dynamic Tor socket protection cannot acquire a global endpoint exception.'
   }
-  if(($viaEntry -or ($fixedDirect -and -not $physicalBroker)) -and -not $hasArrays){throw 'Tor path requires its exact physical egress tuples.'}
+  if(($viaEntry -or $fixedDirect) -and -not $physicalBroker -and -not $hasArrays){throw 'Tor path requires its exact physical egress tuples.'}
   $addresses=@($endpoint);$egress=@()
   $tuple='\{"host":"[0-9a-f:.]+","port":[1-9][0-9]{0,4},"network":"(?:tcp|udp)"\}'
   if($plainDirect -or $physicalBroker){$addresses=@()}
@@ -277,7 +307,7 @@ function Get-RouterVPNTorCaptureIdentity {
       $_.Value -ceq '"desktop_physical_egress"' -and $profileCapture.raw.Substring($_.Index+$_.Length) -match '^\s*:'
     })
     $projectionTuples=[regex]::Matches($profileCapture.raw,('"desktop_physical_egress":(?<tuples>\['+$tuple+'(?:,'+$tuple+')*\])(?=[,}])'))
-    $expectedProjection=if($physicalBroker){ConvertTo-Json -InputObject @($directEgress) -Depth 8 -Compress}else{$egressRaw}
+    $expectedProjection=if($pairedBroker){ConvertTo-Json -InputObject $projection.Value -Depth 8 -Compress}elseif($physicalBroker){ConvertTo-Json -InputObject @($directEgress) -Depth 8 -Compress}else{$egressRaw}
     $rawProjectionValid=$projectionKeys.Count -eq 1 -and $projectionTuples.Count -eq 1 -and
       $projectionTuples[0].Index -eq $projectionKeys[0].Index -and $projectionTuples[0].Groups['tuples'].Value -ceq $expectedProjection
     if(-not $rawProjectionValid){throw 'Tor physical graph projection differs from its exact captured tuples.'}
@@ -313,6 +343,45 @@ function Get-RouterVPNTorCaptureIdentity {
     $_.type -is [string] -and $_.type -ceq 'routervpn-desktop-tor-network'
   })
   if($observers.Count -ne 1){throw 'Tor graph requires exactly one captured native network owner.'}
+  $appTag='routervpn-desktop-app-tcp';$lower='routervpn-tor-physical-egress'
+  $appOut=@($graph.outbounds|Where-Object{$_.tag -ceq $appTag -or $_.type -ceq $appTag})
+  $lowerOut=@($graph.outbounds|Where-Object{$_.tag -ceq $lower -or $_.type -ceq 'routervpn-desktop-tor-physical'})
+  if($appOut.Count -ne [int]($null -ne $appPolicy) -or $lowerOut.Count -ne [int]($physicalBroker -or $null -ne $appPolicy)){throw 'Tor physical or application outbound count differs from its captured policy.'}
+  if($lowerOut.Count -ne 0){
+    $out=$lowerOut[0]
+    if($out.type -cne 'routervpn-desktop-tor-physical' -or $out.tag -cne $lower -or $out.session_id -cne $Session -or $out.source_sha256 -cne $sourceSHA -or @($out.PSObject.Properties).Count -ne 4){throw 'Tor physical outbound lost its session or source.'}
+  }
+  if($appOut.Count -ne 0){
+    $out=$appOut[0]
+    if($out.type -cne $appTag -or $out.tag -cne $appTag -or $out.session_id -cne $Session -or $out.source_sha256 -cne $sourceSHA -or
+       $out.physical -cne $lower -or $out.final -cne 'routervpn-tor-exit' -or $graph.route.final -cne $out.final -or
+       $graph.inbounds.Count -ne 1 -or $graph.inbounds[0].type -cne 'tun' -or $out.tun -cne $graph.inbounds[0].tag -or
+       $out.mode -cne $appPolicy.split_tunnel_mode -or $out.apps -isnot [Array] -or
+       (ConvertTo-Json -InputObject $out.apps -Compress) -cne (ConvertTo-Json -InputObject $appPolicy.split_tunnel_apps -Compress) -or @($out.PSObject.Properties).Count -ne 9){throw 'Tor application sockets lost their captured executable list, tunnel or final route.'}
+  }
+  if($pairedBroker){
+    if($projection.Value.Count -lt 1 -or $projection.Value.Count -gt 16){throw 'Tor predecessor has no bounded outer socket inventory.'}
+    $transportCount=0
+    foreach($family in @('endpoints','outbounds','dns')){
+      if($family -ceq 'dns'){$rows=$graph.dns.servers;$sourceRows=$entry.config.dns.servers}
+      else{
+        $members=$graph.PSObject.Properties[$family];if($null -eq $members){continue}
+        $rows=$members.Value;$sourceMembers=$entry.config.PSObject.Properties[$family]
+        $sourceRows=if($null -ne $sourceMembers){$sourceMembers.Value}
+      }
+      foreach($row in $rows){
+        $detour=$row.PSObject.Properties['detour']
+        if($null -eq $detour -or $detour.Value -cne $lower){continue}
+        $original=@($sourceRows|Where-Object{$null -ne $_ -and $_.tag -ceq $row.tag})
+        if($original.Count -ne 1 -or $null -ne $original[0].PSObject.Properties['detour']){throw 'Tor physical detour has no unique original first-hop owner.'}
+        $withoutDetour=[ordered]@{}
+        foreach($field in $row.PSObject.Properties){if($field.Name -cne 'detour'){$withoutDetour[$field.Name]=$field.Value}}
+        if((ConvertTo-Json -InputObject $withoutDetour -Depth 100 -Compress) -cne (ConvertTo-Json -InputObject $original[0] -Depth 100 -Compress)){throw 'Tor changed first-hop or bootstrap credentials while binding its physical socket.'}
+        if($family -cne 'dns'){$transportCount++}
+      }
+    }
+    if($transportCount -lt 1){throw 'Tor predecessor omitted its original broker-bound transport.'}
+  }
   $observer=$observers[0]
   $observerFields=@($observer.PSObject.Properties.Name)
   $expectedObserverFields=@('type','tag','session_id','source_sha256')

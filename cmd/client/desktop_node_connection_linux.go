@@ -15,25 +15,26 @@ import (
 	"router-vpn/internal/mobiletor"
 )
 
-// This is a narrow platform dispatcher, not a new graph capability predicate.
-// Other modes keep their existing host. Selected Shadowsocks, WG, AWG2,
-// Hysteria2, ss-v2ray and Naive H2
-// must use its actual installed Linux owner even when its package is missing;
-// verification failure never falls back to a differently owned legacy helper.
+// Ordinary modes retain their installed Linux owner. Other supported protected
+// native graphs join it so SMART transitions never cross protection owners.
+// Verification failure after selection cannot fall back to a legacy helper.
 func (a *app) desktopLinuxNodeConnectionSelected(profile common.RouterProfile, mode string) bool {
 	if a.desktopNodeConnectionHost() != nil {
 		return false
 	}
-	if mode == "wg-pq" || mode == "naive-h3" {
+	if mode == "shadowsocks" || mode == "wg" || mode == "awg2-fast" || mode == "awg2-strong" || mode == "hysteria2" || mode == "ss-v2ray" || mode == "naive-h2" || mode == "reality-vision" || mode == "reality-pq-vision" || mode == "reality-xhttp" {
+		return true
+	}
+	if mobilemultihop.DesktopLinuxRetainedNodeGraphSupported(mode, profile.StartLayer, desktopOwnedNodeProtectionPolicy(profile)) {
 		a.mu.Lock()
 		installed := a.localController != nil
 		a.mu.Unlock()
 		// A verified native package is selected from its receipt. A missing
 		// or altered file observed after selection still fails native preflight.
 		_, retained := desktopNodeOwners.Load(a)
-		return installed && (retained || desktopNodeNativeSelected(mode)) && mobilemultihop.DesktopLinuxRetainedNodeGraphSupported(mode, profile.StartLayer, desktopOwnedNodeProtectionPolicy(profile))
+		return installed && (retained || desktopNodeNativeSelected(mode))
 	}
-	return (mode == "shadowsocks" || mode == "wg" || mode == "awg2-fast" || mode == "awg2-strong" || mode == "hysteria2" || mode == "ss-v2ray" || mode == "naive-h2" || mode == "reality-vision" || mode == "reality-pq-vision" || mode == "reality-xhttp")
+	return false
 }
 
 func validateDesktopLinuxNodeConnection(profile common.RouterProfile, mode string, options [3]bool) error {

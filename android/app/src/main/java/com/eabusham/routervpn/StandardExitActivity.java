@@ -237,6 +237,14 @@ public final class StandardExitActivity extends Activity {
         String dnsMode=policy.optString("dns_mode","home"),protocolDNS=policy.optString("dns_protocol",dnsMode);
         dns.setSelection("home".equals(dnsMode)?0:"rescue".equals(dnsMode)?1:"tcp".equals(protocolDNS)?2:("dot".equals(protocolDNS)||"tls".equals(protocolDNS))?3:4);
         form.addView(text("DNS policy",14,true));form.addView(dns);
+        CheckBox parallel = new CheckBox(this);
+        parallel.setText("Query selected TCP, DoT or DoH resolvers in parallel");
+        parallel.setChecked(policy.optBoolean("dns_parallel")); form.addView(parallel);
+        Button editResolvers = new Button(this); editResolvers.setText("Edit Tor DNS resolvers"); form.addView(editResolvers);
+        editResolvers.setOnClickListener(v -> {
+            try { AndroidProfileSettingsDialog.editResolvers(this, policy, true); }
+            catch (Exception error) { toast(error.getMessage()); }
+        });
         Spinner homeDNS=choice(new String[]{"Home UDP","Home TCP","Home DoT","Home DoH","Home DoH3"});
         homeDNS.setSelection("tcp".equals(protocolDNS)?1:"dot".equals(protocolDNS)?2:"doh".equals(protocolDNS)?3:"doh3".equals(protocolDNS)?4:0);
         form.addView(text("Home AdGuard transport",14,true));form.addView(homeDNS);
@@ -278,6 +286,9 @@ public final class StandardExitActivity extends Activity {
                 if("tor-bridge".equals(protocol)){entry.torTransport=AndroidTorProfile.TRANSPORTS[transport.getSelectedItemPosition()];String block=bridges.getText().toString();if(block.length()>65536)throw new IllegalArgumentException("Bridge block exceeds its bound.");for(String line:block.split("\\r?\\n")){String value=line.trim();if(!value.isEmpty())entry.torBridges.add(value);}if(entry.torBridges.isEmpty()||entry.torBridges.size()>8)throw new IllegalArgumentException("Enter one to eight bridge lines.");}
                 JSONObject edited=readTorEditorPolicy(dns,homeDNS,dnsHost,dnsPort,dnsName,dnsPath,ipv6,blockLAN,lan,mtu,jumbo,padding,paddingRate);
                 entry.torPolicy=AndroidTorProfile.editedPolicy(saved,initialEditor,edited);
+                if (policy.has("dns_upstreams")) entry.torPolicy.put("dns_upstreams", policy.getJSONArray("dns_upstreams"));
+                if (parallel.isChecked()) AndroidProfileSettingsDialog.applyDNSResolvers(entry.torPolicy, true);
+                else entry.torPolicy.remove("dns_parallel");
                 entry.torPolicy=protection.apply(entry.torPolicy);
                 startup.apply(entry);
                 if(saved==null)exitStore.save(entry);else exitStore.saveIfUnchanged(entry,storedSource);refresh();toast("Saved "+entry.name);dialog.dismiss();

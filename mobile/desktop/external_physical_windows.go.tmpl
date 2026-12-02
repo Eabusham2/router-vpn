@@ -58,7 +58,7 @@ func (n *ExternalNetworkOwner) prepareExternalPhysicalWindows(policy *mobilemult
 	if _, err := externalPhysicalAdmissionFor(n.ctx, policy); err != nil {
 		return err
 	}
-	options := mobiletor.DesktopWindowsSocketOptions{KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Enabled: meta.IPv6Mode != "off", RetainBaselineForHandoff: true}
+	options := mobiletor.DesktopWindowsSocketOptions{ApplicationRouting: meta.AppTCP, KillSwitchPolicy: meta.KillSwitchPolicy, IPv6Enabled: meta.IPv6Mode != "off", RetainBaselineForHandoff: true}
 	for _, destination := range captured.PrivateDestinations {
 		address, err := netip.ParseAddr(destination.Host)
 		if err != nil || address.String() != destination.Host || !(address.IsPrivate() || address.IsLinkLocalUnicast()) ||

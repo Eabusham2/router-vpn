@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 )
 
 const nodeChainCandidateAppendSourceKind = "routervpn-node-chain-candidate-append-source"
@@ -88,7 +89,14 @@ func NewNodeChainCandidateAppendSource(input string) (*NodeChainCandidateAppendS
 	if record.Schema != 4 {
 		err = source.captureMembers()
 	}
-	if record.Schema == 4 || record.Schema == 1 && (err != nil || !NodeChainPrefixMode(record.NextMode) && !nodeChainAppendProxyMode(record.NextMode) && !XrayEntryMode(record.NextMode)) {
+	layered := slices.ContainsFunc(source.nodes, func(n *NodeProfile) bool {
+		if n == nil {
+			return false
+		}
+		layer := predecessorText(n.profile, "start_layer")
+		return layer != "" && layer != "off"
+	})
+	if record.Schema == 4 || layered || record.Schema == 1 && (err != nil || !NodeChainPrefixMode(record.NextMode) && !nodeChainAppendProxyMode(record.NextMode) && !XrayEntryMode(record.NextMode)) {
 		err = source.captureRegisteredMembers()
 	}
 	if err != nil {
@@ -370,24 +378,32 @@ func (s *NodeChainCandidateAppendSource) candidateGraphConfig(candidate *NodePro
 		return "", nil, nodeChainCandidateAppendError
 	}
 	config, proofs, physical, err := s.compileGraphCandidate(candidate, imported)
-	if err != nil || len(proofs) != len(s.proofs)+1 || !reflect.DeepEqual(proofs[:len(s.proofs)], s.proofs) ||
-		!nodeChainSamePhysical(physical, s.physical) {
+	if err != nil {
 		return "", nil, errors.Join(err, nodeChainCandidateAppendError)
 	}
+	config, err = s.checkExtension(config, proofs, physical)
+	return config, proofs, err
+}
+
+// A prospective member must preserve every sealed prefix, including its
+// packet budget, original executable services, resolver and physical egress.
+func (s *NodeChainCandidateAppendSource) checkExtension(config string, proofs []NodeChainProof, physical []PhysicalEgress) (string, error) {
+	if len(proofs) != len(s.proofs)+1 || !slices.Equal(proofs[:len(s.proofs)], s.proofs) || !nodeChainSamePhysical(physical, s.physical) {
+		return "", nodeChainCandidateAppendError
+	}
 	config, mtu, err := s.applyDevicePolicy(config, proofs)
-	if err != nil || mtu.Original != s.mtu.Original || len(mtu.Prefixes) != len(proofs) ||
-		!reflect.DeepEqual(mtu.Prefixes[:len(s.proofs)], s.mtu.Prefixes) {
-		return "", nil, errors.Join(err, nodeChainCandidateAppendError)
+	if err != nil || mtu.Original != s.mtu.Original || len(mtu.Prefixes) != len(proofs) || !reflect.DeepEqual(mtu.Prefixes[:len(s.proofs)], s.mtu.Prefixes) {
+		return "", errors.Join(err, nodeChainCandidateAppendError)
 	}
 	original, err := candidatePrefixClosure(s.config, s.proofs)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	prospective, err := candidatePrefixClosure(config, proofs[:len(s.proofs)])
 	if err != nil || !reflect.DeepEqual(original, prospective) {
-		return "", nil, nodeChainCandidateAppendError
+		return "", nodeChainCandidateAppendError
 	}
-	return config, proofs, nil
+	return config, nil
 }
 
 func (s *NodeChainCandidateAppendSource) candidatePacketOptions(input string) (string, error) {

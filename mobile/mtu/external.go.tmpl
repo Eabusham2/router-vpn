@@ -1,7 +1,18 @@
 package libbox
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"time"
+
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemtu"
 )
@@ -50,4 +61,93 @@ func NewRouterExternalMTU(server *CommandServer, platform RouterMTUPlatform, pro
 	}
 	claimed = true
 	return &RouterMTU{controller: controller, owner: owner}, nil
+}
+
+// Verify the node and its configured resolver through the same raw utun used
+// for data. No system resolver, HTTP proxy, redirect, or ambient socket is used.
+func RouterVerifyWireGuardSession(platform RouterMTUPlatform, mutation RouterWireGuardMTUMutation, proofURL, proofID, dns, publicIP string) error {
+	if platform == nil || mutation == nil {
+		return errors.New("raw WireGuard proof has no owned interface")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	state, err := routerMTUState(platform.CaptureMTU())
+	if err != nil {
+		return err
+	}
+	owner := &routerMTUOwner{platform: platform, wireGuard: mutation, session: state.Session, path: state.Path}
+	target, err := url.Parse(proofURL)
+	if err != nil || target.Scheme != "http" || target.User != nil || target.Fragment != "" || target.Hostname() == "" {
+		return errors.New("invalid paired WireGuard proof URL")
+	}
+	addr, err := netip.ParseAddr(target.Hostname())
+	if err != nil || !addr.IsPrivate() || addr.Zone() != "" || addr.Is4In6() {
+		return errors.New("WireGuard proof requires a private literal address")
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, proofURL, nil)
+	if err != nil {
+		return err
+	}
+	port := target.Port()
+	if port == "" {
+		port = "80"
+	}
+	connection, err := owner.dialBoundSocket(ctx, state, "tcp", net.JoinHostPort(target.Hostname(), port))
+	if err != nil {
+		return err
+	}
+	defer connection.Close()
+	// One synchronous exchange keeps the startup deadline and joins cancellation
+	// before the provider can retire the original adapter or report Connected.
+	deadline, _ := ctx.Deadline()
+	if err := connection.SetDeadline(deadline); err != nil {
+		return err
+	}
+	cancelled := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = connection.Close(); close(cancelled) })
+	defer func() {
+		if !stop() {
+			<-cancelled
+		}
+	}()
+	request.Close = true
+	if err := request.Write(connection); err != nil {
+		return err
+	}
+	response, err := http.ReadResponse(bufio.NewReader(io.LimitReader(connection, 16384)), request)
+	if err != nil {
+		return errors.New("the selected WireGuard node did not answer through its interface")
+	}
+	data, readErr := io.ReadAll(io.LimitReader(response.Body, 4097))
+	response.Body.Close()
+	var proof struct {
+		OK    bool
+		Node  string `json:"node_id"`
+		Proof string
+	}
+	if readErr != nil || response.StatusCode != 200 || len(data) > 4096 || json.Unmarshal(data, &proof) != nil || !proof.OK || proof.Node != proofID || proof.Proof != "router-vpn-private-agent-v1" {
+		return errors.New("WireGuard private node identity did not match")
+	}
+	resolver, err := netip.ParseAddr(dns)
+	if err != nil || resolver.Zone() != "" || resolver.Is4In6() || resolver.IsLoopback() || resolver.IsUnspecified() {
+		return errors.New("invalid WireGuard DNS server")
+	}
+	capturedDNS := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return owner.dialBoundSocket(ctx, state, network, net.JoinHostPort(resolver.String(), "53"))
+	}}
+	if ips, err := capturedDNS.LookupNetIP(ctx, "ip4", "example.com."); err != nil || len(ips) == 0 {
+		return errors.New("WireGuard's captured DNS server did not answer through the tunnel")
+	}
+	if publicIP != "" {
+		err = mobilemultihop.ProveExternalPublicIP(ctx, func(ctx context.Context, _ string, address string) (net.Conn, error) {
+			return owner.dialBoundSocket(ctx, state, "tcp", address)
+		}, "proxy", publicIP)
+		if err != nil {
+			return err
+		}
+	}
+	if after, err := owner.CaptureContext(ctx); err != nil || after != state {
+		return errors.New("WireGuard changed during startup proof")
+	}
+	return nil
 }

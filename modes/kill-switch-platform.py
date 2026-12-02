@@ -364,7 +364,9 @@ def darwin_apply(*, spawn_watch: bool = True, retained_state=None, external_capt
     control_id = _linux.policy_profile_id(runtime_id)
     runtime_profile = _linux.required_profile(store, runtime_id, "runtime/entry")
     control_profile = _linux.required_profile(store, control_id, "policy/control")
-    policy = _linux.policy_value(control_profile)
+    policy = _linux.native_tor_protection_policy(control_profile, runtime_profile, verify_launch=retained_state is None)
+    if os.environ.get("HOMEVPN_TOR_PHYSICAL_BROKER") and policy == "off":
+        raise RuntimeError("captured Tor protection changed before baseline installation")
     previous = _linux.read_state(root)
     if sum(value is not None for value in (external_capture, node_chain_capture, candidate_prefix_capture, node_capture)) > 1:
         raise RuntimeError('macOS baseline cannot combine independent native policy families')
@@ -417,7 +419,7 @@ def darwin_apply(*, spawn_watch: bool = True, retained_state=None, external_capt
     if external_capture is not None or node_chain_capture is not None or candidate_prefix_capture is not None or node_capture is not None:
         socket_broker = True
     else:
-        socket_broker = _linux.native_socket_broker_policy(control_profile, runtime_id, control_id, retained_state)
+        socket_broker = _linux.native_socket_broker_policy(control_profile, runtime_id, control_id, retained_state, runtime_profile)
     retained = _linux.retained_native_policy(retained_state, endpoint) if retained_state is not None and not socket_broker else None
     if socket_broker:
         endpoint, endpoint_ips, native_egress = '', [], None
@@ -613,10 +615,25 @@ def darwin_release(force: bool = False, *, retain_protection: bool = False) -> i
 def darwin_reassert() -> int:
     root = _linux.root_dir()
     state = _linux.read_state(root)
-    if not state or state.get("policy") != "always":
-        return 0
-    runtime_id = _linux.validate_profile_id(str(state.get("profile_id") or ""), "persistent kill-switch runtime profile id")
-    control_id = _linux.validate_profile_id(str(state.get("policy_profile_id") or runtime_id), "persistent kill-switch policy profile id")
+    if not state:
+        try:
+            (root / "routers.json").lstat()
+        except FileNotFoundError:
+            return 0
+        store = _linux.read_store(root)
+        selected = store.get("selected_id")
+        control = _linux.profile_from_store(store, selected) if selected else None
+        if not control or not _linux._tor_profile(control):
+            return 0
+        control_id = _linux.validate_profile_id(control["id"], "persistent kill-switch policy profile id")
+        runtime_id, runtime_profile = _linux.reassert_runtime(store, control, state)
+        if _linux.native_tor_protection_policy(control, runtime_profile) != "always":
+            return 0
+    else:
+        if state.get("policy") != "always":
+            return 0
+        runtime_id = _linux.validate_profile_id(str(state.get("profile_id") or ""), "persistent kill-switch runtime profile id")
+        control_id = _linux.validate_profile_id(str(state.get("policy_profile_id") or runtime_id), "persistent kill-switch policy profile id")
     os.environ["HOMEVPN_PROFILE_ID"] = runtime_id
     os.environ["HOMEVPN_POLICY_PROFILE_ID"] = control_id
     os.environ["HOMEVPN_ENDPOINT"] = str(state.get("endpoint") or "")
