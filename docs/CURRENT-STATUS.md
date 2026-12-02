@@ -77,8 +77,20 @@ release while required source functionality remains open.
 
 The release ordering remains explicit: finish source work, review and commit it,
 pass same-SHA CI, then dispatch the regular release. There are two workflows and
-20 conventional Go/Python test files; this closeout extends existing behavioral
-checks and introduces no test framework or generated audit inventory.
+20 conventional Go/Python test files (19 in routine CI); this closeout extends
+existing behavioral checks and introduces no test framework or generated audit inventory.
+
+The shared Go suite, all eight routine Python suites and focused MTU/response
+race checks passed. The refreshed native desktop projection compiles for Linux,
+Windows and macOS. Temporary constructor checks passed extended registered prefixes, imported-
+first Local routes and rejected unauthorized Server execution. A native MAX middle-carrier check transferred TCP and IPv4/IPv6 UDP
+through authenticated Shadowsocks, TLS/WebSocket and UoT-v2; wrong keys and TLS
+identity failed without delivering payload. These checks add no tracked files
+and do not certify the complete outer PQ/WG/Xray/Hysteria path on a device.
+
+The implementation commit `366d0ce6142ee95d1c4825206bfb7ffe11824fd4` passed
+both jobs of [CI run 46802245111](https://github.com/Eabusham2/router-vpn/actions/runs/46802245111).
+No regular release was dispatched while the source recovery item remains open.
 
 Physical VPN, signing/provisioning, off-LAN interoperability, live AI providers,
 performance targets, production deployment and ASUS regression require real
@@ -113,7 +125,7 @@ environment evidence. Keep those acceptance gates open until observed.
 - Linux DNS settings retain entered values and display the reason when a save
   is rejected.
 - Removed the generated qualification framework, repeated native test compilers
-  and CPU-profile machinery. Routine CI retains 20 small Go/Python test files;
+  and CPU-profile machinery. Routine CI retains 19 small Go/Python test files;
   the release retains real native artifact and protection checks.
 - Repaired complete-route private measurements: Go's HTTP transport detached the
   dial context from the request deadline, so every native hop rejected its first
@@ -165,7 +177,7 @@ unsigned iOS/iPadOS app and PacketTunnel build passed. Physical acceptance and
 the newer recursive-candidate source repairs remain separate.
 [Release run 46503303728](https://github.com/Eabusham2/router-vpn/actions/runs/46503303728)
 
-Current source validation on 2026-12-01 passed the routine core suite, the GTK
+Earlier local validation on 2026-12-01 passed the routine core suite, the GTK
 build and startup checks, Windows/Linux candidate behavior checks, and Android
 Java compilation against SDK 36 and real generated Libbox bindings. Verified
 Android Rosenpass JNI and Tor libraries cover all four ABIs; the actual
@@ -173,6 +185,7 @@ ARM64 combined Libbox/Xray archive passed its Java binding, ELF and Tor linkage
 checks. Full APK and emulator acceptance remain part of the package run. Independently
 prepared Linux desktop and server engines compiled and launched with the pinned
 native PQ library; its existing exchange, rekey and handle-ownership tests passed.
+Those results predate this integration and do not validate its newer edits.
 These local engines are unsealed build checks. They do not establish packaged
 or device acceptance. The current environment denied the netlink socket needed
 for live VPN smoke and the Unix socket needed for a graphical display.
