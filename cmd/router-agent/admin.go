@@ -44,24 +44,12 @@ type adminListener struct {
 // The admin plane is intentionally separate from the tunnel-client API. It is
 // loopback-only and uses the Setup Center's server-side token, so a VPN client's
 // forwarding token never becomes a blanket server-administration credential.
-func init() {
-	if strings.HasSuffix(os.Args[0], ".test") || os.Getenv("ROUTER_VPN_DISABLE_ADMIN_PLANE") == "1" {
-		return
-	}
-	go startAdminPlane()
-}
-
-func startAdminPlane() {
+func startAdminPlane(c cfg) {
 	tokenPath := getenv("ROUTER_VPN_ADMIN_TOKEN_FILE", "/etc/router-vpn/setup-center.token")
-	configPath := getenv("ROUTER_VPN_CONFIG", getenv("HOMEVPN_ROUTER_CONFIG", "/etc/router-vpn/router-agent.json"))
 	var token string
-	var c cfg
 	for attempt := 0; attempt < 60; attempt++ {
 		if b, err := os.ReadFile(tokenPath); err == nil {
 			token = strings.TrimSpace(string(b))
-		}
-		if b, err := os.ReadFile(configPath); err == nil {
-			_ = json.Unmarshal(b, &c)
 		}
 		if len(token) >= 32 && c.WANInterface != "" {
 			break

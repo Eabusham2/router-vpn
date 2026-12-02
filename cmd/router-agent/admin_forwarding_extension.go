@@ -46,17 +46,7 @@ type adminForwardingExtensionServer struct {
 	tunnelNets     []*net.IPNet
 }
 
-func init() {
-	if strings.HasSuffix(os.Args[0], ".test") || os.Getenv("ROUTER_VPN_DISABLE_ADMIN_PLANE") == "1" {
-		return
-	}
-	go startAdminForwardingExtensionPlane()
-}
-
-func startAdminForwardingExtensionPlane() {
-	// Let the config-reservation init finish first. It may redirect ROUTER_VPN_CONFIG
-	// to a private augmented copy that includes dynamically discovered listeners.
-	time.Sleep(250 * time.Millisecond)
+func startAdminForwardingExtensionPlane(c cfg) {
 	listen := getenv("ROUTER_VPN_ADMIN_FORWARDING_EXTENSION_LISTEN", defaultAdminForwardingExtensionListen)
 	host, _, err := net.SplitHostPort(listen)
 	ip := net.ParseIP(host)
@@ -66,14 +56,9 @@ func startAdminForwardingExtensionPlane() {
 	}
 	tokenPath := getenv("ROUTER_VPN_ADMIN_TOKEN_FILE", "/etc/router-vpn/setup-center.token")
 	var token string
-	var c cfg
 	for attempt := 0; attempt < 60; attempt++ {
-		configPath := getenv("ROUTER_VPN_CONFIG", getenv("HOMEVPN_ROUTER_CONFIG", "/etc/router-vpn/router-agent.json"))
 		if b, readErr := os.ReadFile(tokenPath); readErr == nil {
 			token = strings.TrimSpace(string(b))
-		}
-		if b, readErr := os.ReadFile(configPath); readErr == nil {
-			_ = json.Unmarshal(b, &c)
 		}
 		if len(token) >= 32 && c.WANInterface != "" {
 			break

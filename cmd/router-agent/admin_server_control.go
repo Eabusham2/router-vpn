@@ -45,16 +45,7 @@ type emergencyPeerResult struct {
 	Details   []string
 }
 
-func init() {
-	if strings.HasSuffix(os.Args[0], ".test") || os.Getenv("ROUTER_VPN_DISABLE_ADMIN_PLANE") == "1" {
-		return
-	}
-	go startAdminServerControlPlane()
-}
-
-func startAdminServerControlPlane() {
-	// Wait for reserved_dynamic.go to finish augmenting ROUTER_VPN_CONFIG.
-	time.Sleep(300 * time.Millisecond)
+func startAdminServerControlPlane(c cfg) {
 	listen := getenv("ROUTER_VPN_ADMIN_SERVER_CONTROL_LISTEN", defaultAdminServerControlListen)
 	host, _, err := net.SplitHostPort(listen)
 	ip := net.ParseIP(host)
@@ -64,14 +55,9 @@ func startAdminServerControlPlane() {
 	}
 	tokenPath := getenv("ROUTER_VPN_ADMIN_TOKEN_FILE", "/etc/router-vpn/setup-center.token")
 	var token string
-	var c cfg
 	for attempt := 0; attempt < 60; attempt++ {
-		configPath := getenv("ROUTER_VPN_CONFIG", getenv("HOMEVPN_ROUTER_CONFIG", "/etc/router-vpn/router-agent.json"))
 		if b, readErr := os.ReadFile(tokenPath); readErr == nil {
 			token = strings.TrimSpace(string(b))
-		}
-		if b, readErr := os.ReadFile(configPath); readErr == nil {
-			_ = json.Unmarshal(b, &c)
 		}
 		if len(token) >= 32 && c.WANInterface != "" {
 			break
@@ -83,8 +69,8 @@ func startAdminServerControlPlane() {
 		return
 	}
 	s := &adminServerControl{
-		token: token,
-		cfg: c,
+		token:     token,
+		cfg:       c,
 		statePath: getenv("ROUTER_VPN_ADMIN_SERVER_CONTROL_STATE", "/var/lib/router-vpn/server-control.json"),
 	}
 	if err := s.load(); err != nil {

@@ -3,11 +3,34 @@ package main
 import (
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestProtectedForwardingRetainsPrivateTargetsAndReservedPorts(t *testing.T) {
+	root := t.TempDir()
+	for path, body := range map[string]string{
+		"wireguard/wg0.conf":     "ListenPort = 23456\n",
+		"transports/server.json": `{"inbounds":[{"listen_port":23457}]}`,
+		"tls/generated.json":     `{"naive_port":23458}`,
+		"aux/generated.json":     `{"overtls_internal_port":23459}`,
+	} {
+		name := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captured := withReservedPorts(cfg{ReservedPorts: []int{11111}}, filepath.Join(root, "router-agent.json"))
+	for _, port := range []int{22, 8786, 8793, 11111, 23456, 23457, 23458, 23459, 26240, 26271} {
+		if rangesContainPort(protectedDMZAllowedRanges(captured.ReservedPorts, nil), port) {
+			t.Fatalf("startup configuration lost protected port %d", port)
+		}
+	}
 	_, network, _ := net.ParseCIDR("10.77.0.0/24")
 	local := []net.Addr{&net.IPNet{IP: net.ParseIP("10.77.0.1"), Mask: net.CIDRMask(24, 32)}}
 	if err := validateForwardingPeer(net.ParseIP("10.77.0.1"), local); err == nil {

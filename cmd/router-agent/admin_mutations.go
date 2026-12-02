@@ -59,16 +59,8 @@ type adminMutationServer struct {
 	tunnelNets []*net.IPNet
 }
 
-func init() {
-	if strings.HasSuffix(os.Args[0], ".test") || os.Getenv("ROUTER_VPN_DISABLE_ADMIN_PLANE") == "1" {
-		return
-	}
-	go startAdminMutationPlane()
-}
-
-func startAdminMutationPlane() {
+func startAdminMutationPlane(c cfg) {
 	tokenPath := getenv("ROUTER_VPN_ADMIN_TOKEN_FILE", "/etc/router-vpn/setup-center.token")
-	configPath := getenv("ROUTER_VPN_CONFIG", getenv("HOMEVPN_ROUTER_CONFIG", "/etc/router-vpn/router-agent.json"))
 	listen := getenv("ROUTER_VPN_ADMIN_MUTATION_LISTEN", defaultAdminMutationListen)
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
@@ -77,13 +69,9 @@ func startAdminMutationPlane() {
 	}
 
 	var token string
-	var c cfg
 	for attempt := 0; attempt < 60; attempt++ {
 		if b, err := os.ReadFile(tokenPath); err == nil {
 			token = strings.TrimSpace(string(b))
-		}
-		if b, err := os.ReadFile(configPath); err == nil {
-			_ = json.Unmarshal(b, &c)
 		}
 		if len(token) >= 32 && c.WANInterface != "" {
 			break

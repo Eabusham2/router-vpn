@@ -195,6 +195,7 @@ func main() {
 	if err := json.Unmarshal(b, &c); err != nil {
 		log.Fatal(err)
 	}
+	c = withReservedPorts(c, path)
 	if c.Listen == "" {
 		c.Listen = "0.0.0.0:8787"
 	}
@@ -223,6 +224,15 @@ func main() {
 	}
 	if err := s.ensureBaseRules(); err != nil {
 		log.Fatal(err)
+	}
+	// Listener reservations have been captured synchronously.
+	// Pass one snapshot to every admin service so forwarding and Stop share the
+	// same protected listeners as the tunnel API.
+	if !strings.HasSuffix(os.Args[0], ".test") && os.Getenv("ROUTER_VPN_DISABLE_ADMIN_PLANE") != "1" {
+		go startAdminPlane(c)
+		go startAdminMutationPlane(c)
+		go startAdminForwardingExtensionPlane(c)
+		go startAdminServerControlPlane(c)
 	}
 	go s.runDAITASink()
 	h := http.NewServeMux()

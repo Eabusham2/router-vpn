@@ -7,36 +7,15 @@ import (
 	"regexp"
 	"sort"
 	"strconv"
-	"strings"
 )
 
-// init runs before main reads ROUTER_VPN_CONFIG. The config volume is mounted
-// read-only, so create a private augmented copy in /tmp instead of mutating the
-// user's persistent JSON. This keeps Protected DMZ/forwarding safe when custom
-// listener ports were chosen during installation or an older persisted config
-// predates a newly protected management listener.
-func init() {
-	path := os.Getenv("ROUTER_VPN_CONFIG")
-	if path == "" {
-		path = os.Getenv("HOMEVPN_ROUTER_CONFIG")
-	}
-	if path == "" {
-		path = "/etc/router-vpn/router-agent.json"
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var doc map[string]any
-	if json.Unmarshal(b, &doc) != nil {
-		return
-	}
+// withReservedPorts captures fixed and generated listener reservations before
+// the tunnel and administrator services receive their startup configuration.
+func withReservedPorts(c cfg, path string) cfg {
 	reserved := map[int]bool{}
-	if raw, ok := doc["reserved_ports"].([]any); ok {
-		for _, v := range raw {
-			if n, ok := v.(float64); ok && n >= 1 && n <= 65535 {
-				reserved[int(n)] = true
-			}
+	for _, port := range c.ReservedPorts {
+		if port >= 1 && port <= 65535 {
+			reserved[port] = true
 		}
 	}
 	// These fixed/default management, transport, and private-control ports are
@@ -142,35 +121,6 @@ func init() {
 		ports = append(ports, p)
 	}
 	sort.Ints(ports)
-	values := make([]any, len(ports))
-	for i, p := range ports {
-		values[i] = p
-	}
-	doc["reserved_ports"] = values
-	out, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp("/tmp", "router-vpn-agent-*.json")
-	if err == nil {
-		tmpPath := tmp.Name()
-		ok := tmp.Chmod(0o600) == nil
-		if ok {
-			_, err = tmp.Write(append(out, '\n'))
-			ok = err == nil
-		}
-		if ok {
-			ok = tmp.Sync() == nil
-		}
-		if closeErr := tmp.Close(); ok && closeErr != nil {
-			ok = false
-		}
-		if ok {
-			os.Setenv("ROUTER_VPN_CONFIG", tmpPath)
-		} else {
-			_ = os.Remove(tmpPath)
-		}
-	}
-
-	_ = strings.Builder{}
+	c.ReservedPorts = ports
+	return c
 }
