@@ -135,7 +135,8 @@ manufacture evidence or weaken protection.
 
 The latest package run for `da034755a7d68bc0c5984125e56ac56c870d7b4f`
 failed iOS compilation: `IOSNodeCandidateAppendSource.swift` conditionally bound
-a non-optional Libbox string. Android APK and VPN/lockdown checks, all six desktop
+a non-optional Libbox string. The binding was corrected in source; a fresh iOS
+package build is still required. Android APK and VPN/lockdown checks, all six desktop
 engines, Windows/Linux packages and macOS packages/launches passed. Publication
 and matching server images did not run after the iOS failure.
 [Release run 46774101685](https://github.com/Eabusham2/router-vpn/actions/runs/46774101685)
@@ -187,8 +188,10 @@ Apple per-app routing requires an administrator-managed VPN configuration.
 
 Live ordered-route telemetry measures every retained prefix and expires with
 its exact route. These cumulative HTTP/HTTPS responses are not isolated
-router-to-router link RTTs. Legacy mobile two-node profiles retain endpoint-only
-live responses. Registered graph source includes paired and imported next-hop
+router-to-router link RTTs. Legacy mobile pairs with a private final node now
+reuse the retained native entry and exit measurement lanes, including supported
+imported entries. Native compilation and device verification remain open.
+Registered graph source includes paired and imported next-hop
 candidates, independent Start Layers and captured hostname resolution for Local,
 Server and Compare. Candidate adoption retains its original private-response or
 public-HTTPS measurement identity. This source support still needs full native

@@ -12,8 +12,7 @@ import java.util.Map;
 final class AndroidTelemetryCapture {
     final AndroidTelemetryNetwork route;
     final JSONObject bundle,profile;
-    final String nodeId,proofId,api,token,signature,entryId;
-    private final byte[] entrySource;
+    final String nodeId,proofId,api,token,signature;
     private final Context context;
     private final String orderedHome;
     private final AndroidNodeStore store;
@@ -26,11 +25,7 @@ final class AndroidTelemetryCapture {
         orderedHome="node-chain".equals(home.logicalMode)?home.sessionId:"";
         signature=signature(home);nodeId="multihop".equals(home.logicalMode)?home.activeExitId:home.activeNodeId;
         if(nodeId.isEmpty())throw new IllegalStateException("The current Router VPN node identity is unavailable.");
-        byte[] raw=capture(nodeId);
-        byte[] first=null;
-        if(!home.activeEntryId.isEmpty()&&!home.activeEntryId.equals(nodeId))first=capture(home.activeEntryId);
-        entryId="multihop".equals(home.logicalMode)&&first!=null?home.activeEntryId:"";
-        entrySource=entryId.isEmpty()?null:first;
+        byte[] raw=capture(nodeId);if(!home.activeEntryId.isEmpty()&&!home.activeEntryId.equals(nodeId))capture(home.activeEntryId);
         bundle=new JSONObject(new String(raw,StandardCharsets.UTF_8));profile=AndroidProfileSelection.selectedRouterProfile(bundle);
         if(profile==null)throw new IllegalStateException("The captured Router profile is unavailable.");
         proofId=AndroidNodeStore.stableNodeIdentity(bundle);
@@ -46,17 +41,6 @@ final class AndroidTelemetryCapture {
         route=candidates.get(0);requireCurrent();
     }
     static AndroidTelemetryCapture current(Context context,AndroidNodeStore store)throws Exception{return new AndroidTelemetryCapture(context,store);}
-    AndroidTelemetryHttp entryResponse(AndroidTelemetryIO io)throws Exception{
-        if(entrySource==null)return null;
-        requireCurrent();
-        JSONObject first=new JSONObject(new String(entrySource,StandardCharsets.UTF_8));
-        JSONObject selected=AndroidProfileSelection.selectedRouterProfile(first);
-        if(selected==null)return null;
-        String identity=AndroidNodeStore.stableNodeIdentity(first);
-        if(!identity.matches("[0-9a-f]{64}")||identity.equals(proofId))return null;
-        String origin=selected.optString("router_api",first.optString("routerAPI","")).trim();
-        return new AndroidTelemetryHttp(io,origin,identity,AndroidMultihopController.ENTRY_PROOF_PORT);
-    }
     private byte[] capture(String id)throws Exception{
         File file=store.file(id).getCanonicalFile();byte[] raw=AndroidPrivateFileStore.read(file,AndroidNodeStore.MAX_BUNDLE);
         files.put(id,file);sources.put(id,AndroidTelemetryNetwork.digest(raw));return raw;

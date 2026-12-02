@@ -910,7 +910,9 @@ public final class ProductActivity extends Activity {
             if(multihop&&"multihop".equals(home.logicalMode)&&currentPathReceipt!=null)try{
                 currentPathReceipt.requireCurrent();
                 Double first=currentPathReceipt.hopMilliseconds.get("router-vpn:"+home.activeEntryId);
-                if(first!=null)details+=String.format(Locale.US,"\nEntry prefix • %.1f ms HTTP",first);
+                boolean imported=first==null;
+                if(imported)first=currentPathReceipt.hopMilliseconds.get("external:"+home.activeEntryId);
+                if(first!=null)details+=String.format(Locale.US,"\nEntry prefix • %.1f ms %s",first,imported?"HTTPS":"HTTP");
                 else details+="\nEntry prefix response unavailable";
             }catch(Exception stale){/* Do not display a previous session's measurement. */}
             liveRouteDetails.setText(details);
@@ -1217,10 +1219,10 @@ public final class ProductActivity extends Activity {
                         ms=presentation.members.get(position).httpResponseMs;
                         metric=item.isRouterVpn()?"HTTP proof at startup":"public-path proof at startup";
                     }
-                } else if(routedPair&&item.isRouterVpn()) {
+                } else if(routedPair&&(item.isRouterVpn()||liveHops.containsKey(item.kind+":"+item.id))) {
                     Double measured=liveHops.get(item.kind+":"+item.id);
                     if(measured!=null)ms=measured;
-                    metric="live prefix HTTP";
+                    metric=item.isRouterVpn()?"live prefix HTTP":"live prefix HTTPS";
                 } else if(item.isRouterVpn()) {
                     if(!routedPair) {
                         ms=telemetry==null?0:telemetry.cachedMedian(item.id);

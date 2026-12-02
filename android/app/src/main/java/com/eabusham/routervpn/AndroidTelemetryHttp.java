@@ -19,7 +19,7 @@ final class AndroidTelemetryHttp {
     private final AndroidTelemetryIO io;
     private final InetAddress address;
     private final String host,token,expectedNode;
-    private final int port,proofPort;
+    private final int port;
     private final AndroidTelemetryIO.Check authorize;
     private boolean proved;
 
@@ -27,16 +27,6 @@ final class AndroidTelemetryHttp {
         this(io,api,token,expectedNode,()->{});
     }
     AndroidTelemetryHttp(AndroidTelemetryIO io,String api,String token,String expectedNode,AndroidTelemetryIO.Check authorize)throws Exception{
-        this(io,api,token,expectedNode,authorize,0);
-    }
-    // Only the existing reserved entry lane is used for unauthenticated
-    // health timing. Benchmark credentials never enter this local proxy.
-    AndroidTelemetryHttp(AndroidTelemetryIO io,String api,String expectedNode,int proofPort)throws Exception{
-        this(io,api,"",expectedNode,()->{},proofPort);
-    }
-    private AndroidTelemetryHttp(AndroidTelemetryIO io,String api,String token,String expectedNode,AndroidTelemetryIO.Check authorize,int proofPort)throws Exception{
-        if(proofPort!=0&&proofPort!=AndroidMultihopController.ENTRY_PROOF_PORT)throw new IllegalArgumentException("Unexpected multihop proof lane.");
-        this.proofPort=proofPort;
         this.io=io;
         this.authorize=authorize;
         URI origin=new URI(AndroidPrivateBenchmarkHttp.requireBase(api));
@@ -72,15 +62,12 @@ final class AndroidTelemetryHttp {
 
     private Reply request(String method,String route,boolean authenticated,int upload,int maximum,boolean discard)throws Exception{
         io.check();if(authenticated&&!proved)throw new IllegalStateException("Private identity proof is required before sending credentials.");
-        if(proofPort!=0&&(authenticated||!"GET".equals(method)||!"/health".equals(route)))throw new IllegalStateException("The entry response lane permits only health probes.");
-        Socket socket=proofPort==0?io.open():io.openLoopback();
+        Socket socket=io.open();
         try{
-            InetSocketAddress destination=proofPort==0?new InetSocketAddress(address,port):new InetSocketAddress("127.0.0.1",proofPort);
-            socket.connect(destination,3000);socket.setSoTimeout(3000);io.check();
+            socket.connect(new InetSocketAddress(address,port),3000);socket.setSoTimeout(3000);io.check();
             if(authenticated)authorize.run();
             OutputStream out=socket.getOutputStream();
-            String target=proofPort==0?route:"http://"+host+route;
-            String headers=method+" "+target+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\nCache-Control: no-store\r\nAccept-Encoding: identity\r\n"
+            String headers=method+" "+route+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\nCache-Control: no-store\r\nAccept-Encoding: identity\r\n"
                     +(authenticated?"Authorization: Bearer "+token+"\r\n":"")+(upload>0?"Content-Type: application/octet-stream\r\nContent-Length: "+upload+"\r\n":"")+"\r\n";
             out.write(headers.getBytes(StandardCharsets.US_ASCII));
             if(upload>0){byte[] chunk=new byte[65536];new SecureRandom().nextBytes(chunk);for(int remaining=upload;remaining>0;){io.check();int count=Math.min(remaining,chunk.length);out.write(chunk,0,count);remaining-=count;}}

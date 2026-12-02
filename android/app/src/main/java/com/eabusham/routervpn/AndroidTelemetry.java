@@ -214,21 +214,6 @@ final class AndroidTelemetry {
                 for(int i=0;i<count;i++){io.check();try{values.add(http.health());}catch(Exception error){io.check();failed++;}if(i+1<count)Thread.sleep(35);}
                 if(values.isEmpty())throw new IllegalStateException("The exact Router node did not prove its private health endpoint on this captured VPN path.");
                 Collections.sort(values);captured.requireCurrent();result=new PathResult(round(percentile(values,.5)),values.size(),failed,"Private HTTP health response time, including connection setup, through the captured native VPN network; exact Router node identity verified.");result.capture=captured;
-                if(!captured.entryId.isEmpty()){
-                    result.hopMilliseconds.put("router-vpn:"+captured.nodeId,result.medianMs);
-                    // Measure the original entry through its own reserved
-                    // proof lane. Never substitute a direct-node RTT.
-                    try{
-                        AndroidTelemetryHttp entry=captured.entryResponse(io);
-                        if(entry!=null){
-                            List<Double> prefix=new ArrayList<>();
-                            for(int i=0;i<2;i++){io.check();prefix.add(entry.health());if(i==0)Thread.sleep(35);}
-                            Collections.sort(prefix);captured.requireCurrent();
-                            double median=round(percentile(prefix,.5));
-                            if(Double.isFinite(median)&&median>0)result.hopMilliseconds.put("router-vpn:"+captured.entryId,median);
-                        }
-                    }catch(Exception unavailable){io.check();} // final remains valid; no invented entry metric
-                }
             }catch(Throwable error){failure=error;}finally{if(io!=null){io.drain();if(failure==null)failure=io.failure();}pathIO=null;processPathIO=null;PATH_RUNNING.set(false);}
             try{if(failure==null)result.requireCurrent();}catch(Throwable stale){failure=stale;}
             callback.finished(failure==null?result:null,failure);
