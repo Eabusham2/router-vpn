@@ -110,6 +110,25 @@ func (s *Service) StartOrderedResponseContext(ctx context.Context, id string, sa
 	if entry.Role != "entry" || exit.Role != "exit" || (entry.Kind != "private-node" && entry.Kind != "public-path") || exit.Kind != "private-node" && !(s.orderedExternalFinal && exit.Kind == "public-path" && entry.Kind == "private-node") {
 		return errors.New("ordered live responses require the original private final endpoint")
 	}
+	return s.startPrefixResponsesContext(ctx, id, samples)
+}
+
+// StartPairResponseContext uses the two original legacy dial lanes, not the
+// physical network or a newly selected route.
+func (s *Service) StartPairResponseContext(ctx context.Context, id string, samples int) error {
+	if s == nil || s.ordered || len(s.hops) != 2 || samples < 1 || samples > 10 {
+		return errors.New("a retained pair and 1–10 responses are required")
+	}
+	entry, exit := s.hops[0], s.hops[1]
+	privateEntry := entry.Kind == "private-node" && (entry.Tag == "entry-wg" || entry.Tag == "routervpn-hop-entry") && entry.Proof != exit.Proof
+	publicEntry := entry.Kind == "public-path" && entry.Tag == "external-entry"
+	if entry.Role != "entry" || exit.Role != "exit" || entry.ID == exit.ID || exit.Tag != "proxy" || exit.Kind != "private-node" || !(privateEntry || publicEntry) {
+		return errors.New("legacy live responses require the original entry and private final endpoint")
+	}
+	return s.startPrefixResponsesContext(ctx, id, samples)
+}
+
+func (s *Service) startPrefixResponsesContext(ctx context.Context, id string, samples int) error {
 	endpoints := s.hops
 	return s.startContext(ctx, id, func(parent context.Context) {
 		worker, cancel := context.WithTimeout(parent, PathResponseTimeout)

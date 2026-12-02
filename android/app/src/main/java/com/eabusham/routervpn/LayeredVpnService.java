@@ -903,13 +903,35 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 requireCurrent();
             }
         }
-        java.util.List<AndroidNodeStore.ChainSource> orderedResponseNodes(){
+        static final class ResponseNode {
+            final String id,profileId; final boolean imported;
+            ResponseNode(String id,String profileId,boolean imported){this.id=id;this.profileId=profileId;this.imported=imported;}
+        }
+        private CapturedMultihop legacyResponse;
+        java.util.List<ResponseNode> orderedResponseNodes(){
             synchronized(service.lock){
                 requireCurrent();
-                if(chain==null||chain.source.measurementOnly()||chain.candidatePrefix!=null||
+                if(chain==null){
+                    try{
+                        CapturedMultihop current=capturedMultihop(service,AndroidHomeStateStore.snapshot(service).sessionId);
+                        if(legacyResponse!=null&&!legacyResponse.sameOwner(current))
+                            throw new IllegalStateException("The original pair changed during live response.");
+                        JSONObject metadata=new JSONObject(current.metadata);
+                        String entry=metadata.getString("entry_id"),exit=metadata.getString("exit_id");
+                        if(entry.isEmpty()||exit.isEmpty()||entry.equals(exit)||current.entryId.isEmpty()||current.exitId.isEmpty()||current.entryId.equals(current.exitId))
+                            throw new IllegalStateException("The captured pair lost its distinct identities.");
+                        legacyResponse=current;
+                        return java.util.Arrays.asList(new ResponseNode(current.entryId,entry,"external".equals(metadata.optString("entry_kind"))),
+                                new ResponseNode(current.exitId,exit,false));
+                    }catch(Exception stale){throw new IllegalStateException("No captured complete legacy pair.",stale);}
+                }
+                if(chain.source.measurementOnly()||chain.candidatePrefix!=null||
                         !nodeChainReady(chain)||!AndroidHomeStateStore.ownsNodeChain(service,chain.home))
                     throw new IllegalStateException("No captured complete ordered path.");
-                return chain.source.members;
+                java.util.List<ResponseNode> nodes=new java.util.ArrayList<>();
+                for(AndroidNodeStore.ChainSource member:chain.source.members)
+                    nodes.add(new ResponseNode(member.id,member.profileId,member.imported));
+                return nodes;
             }
         }
         void startResponse()throws Exception{
@@ -1003,7 +1025,9 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     static boolean hasOrderedResponse(){
         LayeredVpnService service=currentService.get();
         AndroidNodeChainSession chain=service==null?null:service.nodeChainSession;
-        return chain!=null&&!chain.source.measurementOnly()&&chain.candidatePrefix==null&&service.hopMeasurement!=null;
+        return service!=null&&service.hopMeasurement!=null&&(chain!=null
+                ?!chain.source.measurementOnly()&&chain.candidatePrefix==null
+                :service.multihopMetadata!=null&&service.multihopHomeOwner!=null&&service.executionProved);
     }
     static HopMeasurementOwner captureHopMeasurement(String request)throws Exception{
         LayeredVpnService service=currentService.get();if(service==null||request==null||!request.matches("[0-9a-f]{32}"))throw new IllegalStateException("No captured path measurement session.");

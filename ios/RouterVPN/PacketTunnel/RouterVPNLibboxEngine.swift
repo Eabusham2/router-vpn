@@ -31,6 +31,7 @@ final class RouterVPNLibboxEngine {
     private var multihopExecutionSource: IOSMultihopExecution.Source?
     private var hopMeasurement: LibboxRouterHopMeasurement?
     private var hopMeasurementExitID: String?
+    private var legacyPairMeasurement = false
     private var dnsMeasurement: RouterVPNDNSMeasurementSession?
     private var multihopHealth: DispatchSourceTimer?
     private var performanceHealth: DispatchSourceTimer?
@@ -621,7 +622,7 @@ final class RouterVPNLibboxEngine {
             pendingTorCleanup = torCleanup
             Self.torServerRetirement.retain(torCleanup!)
         }
-        hopMeasurement = nil; hopMeasurementExitID = nil; multihop = nil; importedMultihop = false; multihopExecutionSource = nil; server = nil; multihopHealth = nil; performanceHealth = nil; runtimeRoot = nil; configContent = ""; starting = false
+        hopMeasurement = nil; hopMeasurementExitID = nil; legacyPairMeasurement = false; multihop = nil; importedMultihop = false; multihopExecutionSource = nil; server = nil; multihopHealth = nil; performanceHealth = nil; runtimeRoot = nil; configContent = ""; starting = false
         torProofDelivery = nil
         self.torHealth = nil
         externalProofDelivery = nil; self.externalHealth = nil; externalPolicy = nil
@@ -2038,6 +2039,7 @@ final class RouterVPNLibboxEngine {
             throw failure ?? error("Cannot bind hop measurement to the native tunnel")
         }
         hopMeasurement = probe
+        legacyPairMeasurement = true
     }
     func enableExternalHopMeasurement(exitID: String) throws {
         guard !exitID.isEmpty, exitID.utf8.count <= 128 else { throw error("External measurement has no captured exit identity") }
@@ -2287,7 +2289,7 @@ final class RouterVPNLibboxEngine {
                 maximumBytes: max(16384, Int(nodeChainExecution?.capture.plan.extendedOriginalStatusLimit() ?? nodeChain?.extendedLocalStatusLimit() ?? 0)))
         }
         if operation == "hop-measure-response-start", nodeCandidatePrefix == nil, nodeCandidate == nil,
-           nodeChainExecution != nil || nodeChainDelivery != nil && nodeChain != nil || nodeChainSOCKS != nil || nodeChainCONNECT != nil {
+           legacyPairMeasurement || nodeChainExecution != nil || nodeChainDelivery != nil && nodeChain != nil || nodeChainSOCKS != nil || nodeChainCONNECT != nil {
             guard !starting, hopMeasurementExitID == nil, !platform.mtu.hasOwner || platform.mtu.measurementReady else { return nil }
             return Self.retiredMeasurements.start(probe, request: request, session: session, liveResponse: true, requiresLiveOwner: true,
                 maximumBytes: max(16384, Int(nodeChainExecution?.capture.plan.extendedOriginalStatusLimit() ?? nodeChain?.extendedLocalStatusLimit() ?? 0)))

@@ -95,6 +95,9 @@ func (m *RouterHopMeasurement) StartOrderedResponse(request string) error {
 			return local.service.StartOrderedResponseContext(context.Background(), request, hopmeasure.PathResponseSamples)
 		})
 	}
+	if pair, ok := m.service.(*hopmeasure.Service); ok {
+		return pair.StartPairResponseContext(context.Background(), request, hopmeasure.PathResponseSamples)
+	}
 	service, ok := m.service.(interface{ startOrderedResponse(string) error })
 	if !ok {
 		return errors.New("no captured ordered execution")

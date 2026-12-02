@@ -14,15 +14,23 @@ import Foundation
     private var worker: Task<Double, Error>?
     private var generation: UInt64 = 0
     private var receipt: IOSDNSMeasurementCapture?
+    private var legacyReceipt: IOSCurrentTelemetryCapture?
     private var receiptSource: Data?
     private var receiptAt: TimeInterval = 0
     private var lastRefresh: TimeInterval = -.infinity
     private var performanceVisible = false
     private var backgroundRefresh = false
 
+    private static func legacyPairPath(_ model: RouterVPNModel) -> [IOSNodePathPoint]? {
+        guard let identity = model.activeSessionIdentity, identity.engine == "multihop-libbox",
+              identity.nodeChainSource == nil, identity.nodeChainExecutionSource == nil,
+              let path = model.iosVisibleMapPath, path.count == 2, path.last?.kind == "router-vpn" else { return nil }
+        return path
+    }
+
     static func supported(_ model: RouterVPNModel) -> Bool {
         model.connected && !model.tunnelTransitioning && !model.iosCandidateTesting &&
-            (IOSNodeChainPresentation.active(model.activeSessionIdentity) != nil ||
+            (IOSNodeChainPresentation.active(model.activeSessionIdentity) != nil || legacyPairPath(model) != nil ||
              (model.activeEngine == "external-libbox" && model.unifiedSelectedProfile?.normalizedNodeKind == "external"))
     }
 
@@ -37,13 +45,14 @@ import Foundation
         if running { progress = "Cancelling live responses and waiting for the original native workers…" }
     }
 
-    private func clear() { milliseconds = nil; hopMilliseconds = [:]; receipt = nil; receiptSource = nil; receiptAt = 0 }
+    private func clear() { milliseconds = nil; hopMilliseconds = [:]; receipt = nil; legacyReceipt = nil; receiptSource = nil; receiptAt = 0 }
 
     func currentMilliseconds(model: RouterVPNModel) -> Double? {
         guard let receipt, let source = receiptSource, Self.supported(model),
               ProcessInfo.processInfo.systemUptime - receiptAt < 15,
               (try? receipt.requireCurrent(model: model)) != nil,
               Self.storedCurrent(node: receipt.nodeID, source: source, model: model) else { return nil }
+        if let legacyReceipt, (try? legacyReceipt.requireCurrent(model)) == nil { return nil }
         return milliseconds
     }
 
@@ -78,14 +87,23 @@ import Foundation
         }
         let ordered = capture.identity.selectedMeasurementSource.flatMap { $0.externalFinal ? $0 : nil }
         let local = capture.identity.localPublicResponseSource
-        let orderedPath = IOSNodeChainPresentation.active(capture.identity)
+        let legacyPath = Self.legacyPairPath(model)
+        let orderedPath = IOSNodeChainPresentation.active(capture.identity) ?? legacyPath
         let privateSource = capture.identity.privateResponseSource
         let requested = try privateSource?.requested ?? ordered?.requested ?? (orderedPath != nil ? "local" : IOSExternalNodeStatistics.requestedExecution(node: capture.nodeID, bundle: capture.identity.bundleData))
         running = true; progress = "Measuring three live responses through each proved prefix…"
         defer { running = false; transaction = nil; worker = nil }
         let task = Task { @MainActor [self] in
-            capture.network = try await IOSViaEntryNetwork.shared.snapshot()
+            let network = try await IOSViaEntryNetwork.shared.snapshot()
+            capture.network = network
             try Task.checkCancellation(); try capture.requireCurrent(model: model)
+            let legacy: IOSCurrentTelemetryCapture?
+            if let legacyPath {
+                guard Self.legacyPairPath(model) == legacyPath else { throw CancellationError() }
+                let pair = try IOSCurrentTelemetryCapture(model: model, network: network)
+                guard pair.source.identity == capture.identity else { throw CancellationError() }
+                legacy = pair
+            } else { legacy = nil }
             guard generation == round, !model.iosSpeedLabOwnership.active, !IOSMTUMeasurementGate.held,
                   Self.storedCurrent(node: capture.nodeID, source: stored, model: model) else { throw CancellationError() }
             let captured = capture
@@ -102,7 +120,12 @@ import Foundation
                     let data = try await IOSMTUControl.send(binding.connection, operation: "hop-measure-info", request: id, session: "")
                     let initial = try IOSHopMeasurementBinding.decode(data, request: id, mtuSession: binding.session)
                     let path: IOSExternalNodeStatistics.PathReceipt?
-                    if let local {
+                    if legacy != nil {
+                        try legacy?.requireCurrent(model)
+                        guard initial.node_id == nil, initial.execution == nil, initial.ordered_execution == nil,
+                              initial.private_response == nil, initial.local_public_final == nil else { throw CancellationError() }
+                        path = nil
+                    } else if let local {
                         guard initial.node_id == nil, initial.execution == nil, initial.ordered_execution == nil, let binding = initial.local_public_final,
                               binding.source_sha256 == local.source, binding.config_sha256 == local.config else { throw CancellationError() }
                         path = nil
@@ -142,13 +165,13 @@ import Foundation
                         await model.refreshTunnelStatus()
                         guard self.generation == round,
                               Self.storedCurrent(node: captured.nodeID, source: stored, model: model) else { return false }
-                        do { try captured.requireCurrent(model: model); try model.iosSpeedLabOwnership.require(owner) }
+                        do { try captured.requireCurrent(model: model); try legacy?.requireCurrent(model); try model.iosSpeedLabOwnership.require(owner) }
                         catch { return false }
                         return IOSMTUControl.current(binding, model: model)
                     }, update: { completed = $0; self.progress = $0.stage })
                     let finalData = try await IOSMTUControl.send(binding.connection, operation: "hop-measure-info", request: id, session: "")
                     let final = try IOSHopMeasurementBinding.decode(finalData, request: id, mtuSession: binding.session)
-                    try Task.checkCancellation(); try captured.requireCurrent(model: model)
+                    try Task.checkCancellation(); try captured.requireCurrent(model: model); try legacy?.requireCurrent(model)
                     try model.iosSpeedLabOwnership.require(owner)
                     guard generation == round, IOSMTUControl.current(binding, model: model),
                           Self.storedCurrent(node: captured.nodeID, source: stored, model: model),
@@ -178,10 +201,10 @@ import Foundation
                     return (response.distribution.median_ms, measuredHops)
                 }
             }
-            try Task.checkCancellation(); try captured.requireCurrent(model: model)
+            try Task.checkCancellation(); try captured.requireCurrent(model: model); try legacy?.requireCurrent(model)
             try model.iosSpeedLabOwnership.require(owner)
             guard generation == round, Self.storedCurrent(node: captured.nodeID, source: stored, model: model) else { throw CancellationError() }
-            receipt = captured; receiptSource = stored; receiptAt = ProcessInfo.processInfo.systemUptime
+            receipt = captured; legacyReceipt = legacy; receiptSource = stored; receiptAt = ProcessInfo.processInfo.systemUptime
             milliseconds = value; hopMilliseconds = measuredHops; progress = "Live responses through the captured path."
             return value
         }

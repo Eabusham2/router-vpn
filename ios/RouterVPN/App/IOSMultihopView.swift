@@ -353,6 +353,14 @@ struct IOSMultihopView: View {
                     Section("Complete route") {
                         LabeledContent("Live total response", value: totalResponse)
                             .monospacedDigit()
+                        if IOSExternalLiveTelemetry.supported(model), let path = model.iosVisibleMapPath, path.count > 1 {
+                            ForEach(path, id: \.id) { point in
+                                LabeledContent(point.name, value: IOSExternalLiveTelemetry.shared.currentHopMilliseconds(model: model)[point.id].map {
+                                    String(format: "%.1f ms", $0)
+                                } ?? "Awaiting response")
+                                .monospacedDigit()
+                            }
+                        }
                     }
                 }
                 Section("Ordered route") {

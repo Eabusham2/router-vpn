@@ -231,6 +231,28 @@ func TestMeasuresActualSeparateHopBytesAndLatency(t *testing.T) {
 	if _, err := OrderedResponseLatencies(live, id, PathResponseSamples, s.hops, false); err == nil {
 		t.Fatal("live responses accepted a substituted intermediate node")
 	}
+	// The legacy pair reuses its own retained entry and exit lanes.
+	pairHops := []Hop{s.hops[0], s.hops[len(s.hops)-1]}
+	for i, tag := range []string{"entry-wg", "proxy"} {
+		old := pairHops[i].Tag
+		engine.servers[tag], engine.destinations[tag] = engine.servers[old], engine.destinations[old]
+		if engine.lanes != nil {
+			engine.lanes[tag] = engine.lanes[old]
+		}
+		pairHops[i].Tag = tag
+	}
+	pair, err := NewContext(t.Context(), engine, pairHops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pair.Close()
+	id = strings.Repeat("4", 32)
+	if err := pair.StartPairResponseContext(t.Context(), id, PathResponseSamples); err != nil {
+		t.Fatal(err)
+	}
+	if values, err := OrderedResponseLatencies(wait(t, pair), id, PathResponseSamples, pair.hops, false); err != nil || len(values) != 2 {
+		t.Fatal("legacy pair lost its original entry or exit response", values, err)
+	}
 	engine.mu.Lock()
 	engine.generation = "different-original-owner"
 	engine.mu.Unlock()

@@ -37,7 +37,7 @@ final class AndroidTelemetry {
         PathResult(double median,int samples,int failed,String proof){this.medianMs=median;this.samples=samples;this.failed=failed;this.proof=proof;}
         void requireCurrent()throws Exception{
             if(android.os.SystemClock.elapsedRealtime()-measuredAt>15000)throw new IllegalStateException("The live path response expired. Measure again.");
-            if(orderedOwner!=null){List<AndroidNodeStore.ChainSource> nodes=orderedOwner.orderedResponseNodes();if(!orderedExitId.equals(nodes.get(nodes.size()-1).profileId))throw new IllegalStateException("The measured final node changed.");}
+            if(orderedOwner!=null){List<LayeredVpnService.HopMeasurementOwner.ResponseNode> nodes=orderedOwner.orderedResponseNodes();if(!orderedExitId.equals(nodes.get(nodes.size()-1).profileId))throw new IllegalStateException("The measured final node changed.");}
             else if(capture!=null)capture.requireCurrent();
             else throw new IllegalStateException("No captured live path response.");
         }
@@ -172,13 +172,13 @@ final class AndroidTelemetry {
             orderedResponse.runOrderedResponse(new AndroidNativeHopMeasurement.Callback(){
                 public void progress(String status){}
                 public void commit(LayeredVpnService.HopMeasurementOwner owner,String raw)throws Exception{
-                    List<AndroidNodeStore.ChainSource> nodes=owner.orderedResponseNodes();
+                    List<LayeredVpnService.HopMeasurementOwner.ResponseNode> nodes=owner.orderedResponseNodes();
                     org.json.JSONArray rows=new JSONObject(raw).getJSONArray("results");
                     if(rows.length()!=nodes.size()||nodes.size()<2)throw new IllegalStateException("Incomplete ordered response.");
                     java.util.Map<String,Double> latencies=new java.util.HashMap<>();
                     double median=0;
                     for(int i=0;i<nodes.size();i++){
-                        AndroidNodeStore.ChainSource node=nodes.get(i);
+                        LayeredVpnService.HopMeasurementOwner.ResponseNode node=nodes.get(i);
                         JSONObject row=rows.getJSONObject(i),response=row.getJSONObject("response"),stats=response.getJSONObject("distribution");
                         median=stats.getDouble("median_ms");
                         if(!node.profileId.equals(row.getString("node_id"))||!(i==0?"entry":i==nodes.size()-1?"exit":"intermediate").equals(row.getString("role"))
@@ -191,7 +191,7 @@ final class AndroidTelemetry {
                             throw new IllegalStateException("The response lost an original measured prefix.");
                         latencies.put((node.imported?"external:":"router-vpn:")+node.id,median);
                     }
-                    AndroidNodeStore.ChainSource last=nodes.get(nodes.size()-1);
+                    LayeredVpnService.HopMeasurementOwner.ResponseNode last=nodes.get(nodes.size()-1);
                     PathResult measured=new PathResult(median,3,0,"Three live responses through each original prefix; the final response covers the complete route.");
                     measured.orderedOwner=owner;measured.orderedExitId=last.profileId;measured.publicExitId=last.imported?last.profileId:"";
                     measured.hopMilliseconds.putAll(latencies);measured.requireCurrent();result[0]=measured;
