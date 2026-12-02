@@ -243,6 +243,10 @@ def transform(source: str, mode: str) -> str:
     for old64, new64 in _captured_dns_editor_pairs(_captured_quick_dns_pairs(_captured_protection_pairs(_external_path_pairs(_pairs_for(mode), mode), mode), mode), mode):
         old=base64.b64decode(old64).decode('utf-8')
         new=base64.b64decode(new64).decode('utf-8')
+        # Node removal guards do not depend on the neighboring forwarding UI.
+        if mode == "product" and '@objc func removeNode()' in old:
+            old = old[:old.index('    @objc func applyForward()')]
+            new = new[:new.index('    @objc func applyForward()')]
         # Preserve the existing mutation guards while following the shipping
         # profile-selection owner hooks on both sides of each exact anchor.
         for before, after in (
