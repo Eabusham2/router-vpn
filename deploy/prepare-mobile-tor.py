@@ -70,6 +70,7 @@ def rewrite(data):
         ('router-vpn/internal/nativeopenvpn', MODULE+'/routervpn/nativeopenvpn'),
         ('router-vpn/internal/multihoprelay', MODULE+'/experimental/libbox/routervpn/multihoprelay'),
         ('router-vpn/internal/mobilemultihop', MODULE+'/experimental/libbox/routervpn/mobilemultihop'),
+        ('router-vpn/internal/nativesip003', MODULE+'/experimental/libbox/routervpn/nativesip003'),
         ('router-vpn/mobile/torpt', MODULE+'/routervpn/torpt'),
     ):
         data = data.replace(('"'+source).encode(), ('"'+target).encode())

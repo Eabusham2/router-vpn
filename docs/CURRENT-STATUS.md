@@ -172,7 +172,15 @@ environment evidence. Keep those acceptance gates open until observed.
 
 ## Verified native baseline
 
-The latest package run for `da034755a7d68bc0c5984125e56ac56c870d7b4f`
+The run for `da42aa297a13a22fa685cf3a3712705e0befad0c` stopped during native
+source preparation: the shared Tor copy omitted the SIP003 import relocation.
+The preparer now includes that mapping and the three existing pure network
+receipt files needed by standalone server FD11 history. The cancelled run
+produced no completed package release; subsequent exact-SHA Actions results
+establish delivery of the correction.
+[Release run 46822946618](https://github.com/Eabusham2/router-vpn/actions/runs/46822946618)
+
+An earlier package run for `da034755a7d68bc0c5984125e56ac56c870d7b4f`
 failed iOS compilation: `IOSNodeCandidateAppendSource.swift` conditionally bound
 a non-optional Libbox string. The binding was corrected in source; a fresh iOS
 package build is still required. Android APK and VPN/lockdown checks, all six desktop

@@ -22,6 +22,8 @@ NETWORK_SOURCES = (
     'desktop_network_lock.go', 'desktop_network_interface.go',
     'desktop_network_interface_linux.go', 'desktop_network_interface_other.go',
     'desktop_network_dump_linux.go', 'desktop_network_decode_linux.go',
+    'desktop_network_receipt.go', 'desktop_network_retirement.go',
+    'desktop_network_wire.go',
 )
 
 
