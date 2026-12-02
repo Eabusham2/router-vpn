@@ -1,6 +1,6 @@
 # Local and server-side multihop execution
 
-Select the entry, final node and transport in traffic order. **Local** runs the final tunnel on the client and is the default for existing profiles. **Server** runs an isolated final engine on the paired entry server, which receives its own final credentials and can see decrypted inner traffic. **Compare both** tests each eligible execution and retains the winner. A saved choice takes effect only after the runtime proves the selected path. [Binding requirements](CURRENT-REQUIREMENTS.md) · [Speed Lab](SPEED-LAB.md)
+Select the entry, final node and transport in traffic order. **Local** runs the final tunnel on the client and is the default for existing profiles. **Server** runs an isolated final engine on the paired entry server, which receives its own final credentials and can see decrypted inner traffic. **Compare both** tests each eligible execution and retains the winner. A saved choice takes effect only after the runtime proves the selected path. [Speed Lab](SPEED-LAB.md)
 
 ## Scoring and failure handling
 

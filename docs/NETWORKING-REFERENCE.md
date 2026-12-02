@@ -54,30 +54,7 @@ candidate results and final restoration/commit state. A saved historical MTU
 is labelled as saved; it is not presented as a fresh measurement of the current
 connection. Invalid fixed values are rejected by the profile/runtime contract.
 
-This document describes the shipping source contract. Exact-commit native
-builds, kernel execution, physical networking and private-server acceptance
-remain separate evidence. See [REQUIREMENTS-RECONCILED.md](CURRENT-REQUIREMENTS.md#section-requirements-reconciled)
-and [the production release contract](PRODUCTION-RELEASE.md#section-current-certification).
-
-## Requirement evidence for this change
-
-These identifiers retain the recovered numbered requirement set in `mm.md`
-and `router_vpn_chat_audit_addendum_v2.txt`.
-Its old missing/partial labels describe that historical checkpoint; they do not
-override current source or supply today's device evidence. The later product
-request explicitly retained the best-MTU finder and all-device native scope.
-
-| Requirement | Current source and test connection | Evidence still required |
-|---|---|---|
-| 231–232: effective manual MTU and WG/AWG plumbing | Profile policy, native configuration, retained TUN and kernel-interface adapters | Exact new native packages and applicable real-device readback |
-| 233: default/manual/auto/effective display | Native PowerShell, AppKit and GTK MTU views; operation-specific status and saved-value labels | Packaged visual, scaling and accessibility acceptance |
-| 234–237: finder, bounded probes/comparison, path storage and Retest | Captured optimizer capability, Auto admission, authenticated path probes, transactional persistence and cancellation tests | Private-server/cellular performance and current-path measurements |
-| 214–224: compatible real multihop | Both node identities, exit DNS/proof, selected execution and entry protection remain captured through MTU and Speed Lab | Real entry-to-exit, forwarding, per-hop and off-LAN acceptance for each requested platform |
-| 324–325: Portable clean exit and relocation (also Portable Exit, §86) | Terminal controller drain, exact launcher PID/nonce, checked native cleanup and process join | Actual removable-drive/folder release and normal device exit |
-
-Requirements 225–230 and 239 include live performance diagnosis, CPU/path
-comparison and appropriate Jumbo validation. This change does not supply those
-observations or establish the cause of the historical cellular regression.
+See the [platform support](CURRENT-STATUS.md) and [production release procedure](PRODUCTION-RELEASE.md) for native and physical validation.
 
 ## Captured path and native interface
 
@@ -181,25 +158,6 @@ SIGINT/SIGTERM use the same terminal drain for independently launched
 controllers. A controller that failed to acquire any runtime does not release
 another controller's persisted firewall protection. A native application that
 reuses an existing controller does not take ownership of its process.
-
-## Executable evidence
-
-| Boundary | Executable coverage |
-|---|---|
-| Progress, Cancel and final readback | `deploy/test_desktop_mtu.py`, `deploy/test_macos_mtu.py`, the shipping PowerShell, GTK and Swift fixtures |
-| Parent capability and retained interface | `cmd/client/mtu_live_owner_capability_test.go`, `desktop_node_mtu_owner_test.go`, `mtu_kernel_*_test.go` |
-| Auto hold races and nested transitions | `cmd/client/mtu_automatic_test.go` |
-| Multihop identity, persistence and restoration | `cmd/client/mtu_multihop_snapshot_test.go`, `desktop_node_mtu_restore_test.go` and native multihop/Speed Lab tests |
-| Real native construction and cancellation | `mobile/desktop/mtu_node_test.go.tmpl`, included in the actual native builder's race test invocation |
-| Shipping native command and real kernel TUN | `deploy/test_desktop_node_mtu_kernel.py`, run against the exact built Linux native artifact in a fresh network namespace |
-| Checked process shutdown | `internal/controllerprocess/client_test.go` and controller/native GUI lifecycle fixtures |
-
-The kernel gate retains its existing same-name replacement/rollback cases and
-adds the shipping native command's private-file protocol. The local development
-environment lacks `/dev/net/tun`, so that new privileged command path must pass
-on CI before being described as kernel-tested. Real private probes, leaks,
-network transitions, performance and physical UI acceptance remain live tests.
-
 
 ---
 
@@ -481,53 +439,6 @@ the complete copied module and exact helper templates. Preparation refuses an
 unrelated module replacement, altered source, partial projection, linked file
 or shared file owner. It never edits the shared Go module cache.
 
-The release source audit runs both policy suites:
-
-```sh
-python3 deploy/test_native_naive_transport_policy.py
-python3 deploy/test_native_naive_literal_policy.py
-```
-
-The prepared native host runner retains its original H2/H3 transport suite and
-requires `TestRouterVPNDesktopNodeNaiveLiteral` with all 23 leaves and its
-parent verdict. Missing, duplicated, skipped or replaced verdicts fail the
-gate. The source authority and native library must pass the existing runner's
-readback before and after execution.
-
-## Validation on 2026-11-09
-
-The first real native baseline failed both captured IPv6 endpoint cases with
-`name not resolved`; its eight original IPv4, credential and DNS controls
-passed. An exact original-startup control then confirmed that a dotted IPv4
-name also failed before reaching its TLS peer. The untrimmed native resolver
-alias did not match the DNS question. With IPv6 mapping installed alone, the
-dotted IPv6 case reached the correct peer, which rejected the trailing dot in
-wire SNI. Those failures were retained separately from the final passing run.
-
-The final production-order prepared source passed:
-
-- 18 policy/source contract tests, including eight deliberate policy mutations
-  that each failed at the intended boundary.
-- 64 existing native-runner and source-authority contract tests.
-- All 13 original prepared H2/H3 transport verdicts under the race detector.
-- All 47 actual projected Cronet rule/name verdicts under the race detector.
-- All 24 shipping native peer verdicts, plus all 11 verdicts from the unchanged
-  original IPv6 witness, under the race detector.
-
-The native peer cases used real TLS, the pinned Naive H2 client and inbound,
-authenticated TCP and UoT-v2 payloads, captured UDP/TCP bootstrap definitions,
-and separate wrong-user, password, TLS-name and certificate refusals. Dotted
-IPv4 and IPv6 names both authenticated successfully; their wrong-host and
-wrong-trust variants still failed. The caller's original native options were
-checked byte-for-byte after construction/startup. Successful literal cases
-made zero upstream DNS queries and zero lower UDP calls.
-
-Two separate declared native overlays removed one anchor at a time. Removing
-the IPv6 rule restored the original IPv6 failure. Removing wire-name derivation
-restored the dotted IPv4 and IPv6 failures. Both controls retained the TCP-only
-guard, native peer assertions and all other prepared source. The final source,
-native library and executable identities were read back after execution.
-
 ## Evidence limits
 
 This is a native protocol and source-preparation result. The captured IPv6
@@ -589,62 +500,6 @@ The original `DNSResolver` closure and its `ResolveDialer` remain byte-identical
 All mobile, relay/server and desktop preparations include the policy and its
 source closure. The private Cronet copy retains the complete checksum/reversal,
 ownership and drift checks documented in [the H2 resolution unit](NETWORKING-REFERENCE.md#section-naive-h2-native-resolution).
-
-## Validation on 2026-11-09
-
-The final production-order preparation passed `go mod verify`, then the following
-strict gates without skipped verdicts:
-
-| Gate | Observed result |
-| --- | --- |
-| Policy/source contracts | 18 roots passed, including seven transport and five resolver/name causal mutations |
-| Existing runner/source-authority contracts | 64 roots passed |
-| Prepared transport helpers | All 40 verdicts passed under the race detector |
-| Projected Cronet helpers | All 83 verdicts passed under the race detector |
-| Real native H2 and H3 peers | All 48 verdicts passed under the race detector, 24 for each protocol |
-| Separate native causal overlays | All three failed at their intended boundary: unwrapped H3, removed IPv6 mapping, and removed dotted-name derivation |
-
-The native peers retained the original IPv4/IPv6, UDP/TCP bootstrap, username,
-password, TLS-name, certificate and fresh-owner controls. Wrong identity or
-trust delivered no authenticated payload. Positive captured-literal cases
-performed real authenticated TCP and UoT-v2 exchanges with zero upstream
-bootstrap queries and zero unexpected lower callbacks. Removing only the H3
-wrapper restored the unrelated callback; removing only the IPv6 mapping or
-wire-name derivation restored the corresponding name/handshake failure.
-
-The first literal-only run passed every actual literal case but failed the two
-negative cases that deliberately replace the endpoint with a raw hostname.
-Their former blanket zero-callback assertion did not match the chosen raw
-compatibility scope. The corrected negatives require the exact original
-refusal and exact original DNS authority; they do not permit any additional
-lower I/O. The initial failure, final source and causal overlays are separate
-records.
-
-A separate test-only overlay compared the published original production at
-`8be50dbfbd16173980ce672aa91dfba2cee65cc7` against this unit, using the same strict
-lower owner and original resolver. Both A cases made one A query, opened one
-owned UDP connection and delivered one authenticated TCP and one UoT payload.
-Both still failed the strict unowned-callback diagnostic because the original
-lower refused one unrelated reachability request. Both AAAA-only cases made
-two A queries and no AAAA queries, failed name resolution, and opened no owned
-UDP connection or authenticated payload path. Those failed diagnostics confirm
-unchanged raw behavior; they are not successful generic hostname acceptance.
-
-The actual native image SHA-256 was
-`b97f181521e84aa2f06482388afaa997b07dcd0a7ac82ab6f943e8714b28b283`.
-The frozen shipping source receipt contained 3,142 files with digest
-`02a23a6922253ab1e3cee478f4ac7c66ebb02095324b77d763800a99390c5863`;
-the 4,711 prepared entries had digest
-`4a98b43bb3061de53fb9f7f7c5fecc2a197367399171a481f189cf20e5715e9f`.
-The unchanged Linux AMD64 Cronet library SHA-256 was
-`23109c55b08829bb1a68682a61a64852b1bbf243753b153cbd8f6e4ea2c05294`.
-Source, prepared bytes and native library were read back after the final native
-execution at 07:15:32 UTC and raw comparison at 07:17:32 UTC.
-
-These measurements used the declared unit on base `8be50dbf`, not an existing
-release artifact. The subsequent rebase preserves the tested unit bytes.
-Current package/release source receipts must be regenerated for the combined
-main tree; these protocol measurements do not substitute for them.
 
 ## Evidence limits
 

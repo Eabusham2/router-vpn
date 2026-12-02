@@ -66,78 +66,6 @@ a different owner. Process exit by itself is not a native lease or rollback
 receipt. Signals are appropriate for an independently owned CLI/service process;
 they do not provide a launcher with the HTTP acknowledgement above.
 
-## Executable evidence
-
-`cmd/client/controller_shutdown_test.go` exercises admission and startup
-cancellation, temporary Speed Lab restore suppression, bounded strict owner
-requests, timeout/retry and failed-response retention, actual HTTP response
-delivery, and failed-listener isolation. It also runs separate controller and
-native helper processes: real SIGINT/SIGTERM must obtain the native close
-acknowledgement and retire the owned workspace before controller exit. A native
-cleanup failure must retain its registry entry and workspace until the exact
-cleanup command succeeds on retry. These are automated ownership tests; physical
-device and removable-drive acceptance remain separate evidence.
-
-
----
-
-<a id="section-darwin-race-toolchain"></a>
-
-# Darwin native race compiler
-
-The macOS physical-socket and installed-controller validation workflows select
-the official Go 1.26.5 compiler explicitly, including `GOTOOLCHAIN`. Their
-native race executables still run every original ownership case, negative
-control and cleanup check under the original deadlines. The shared production
-runtime/package toolchain and its exact provenance pins remain separate.
-
-The upstream [Darwin fork regression](https://github.com/golang/go/issues/79804)
-affects Go 1.26.3 race executables which fork child processes before `exec`.
-The [approved backport](https://github.com/golang/go/issues/79806) adds the
-missing `//go:norace` annotation in Darwin's raw syscall path and is included
-in Go 1.26.5. The [official release history](https://go.dev/doc/devel/release#go1.26.5)
-records that release on July 7, 2026.
-
-At source `d58501ee1428a3bcf7fae0a8c7ff1a0cd01bb9b0`, the authoritative
-[ARM64 guardian job](https://github.com/Eabusham2/router-vpn/actions/runs/43482476120/job/132082447995)
-failed its eleventh sequential UDP socket admission. The captured PF grant
-reported a command still in `Start` and two commands in `Wait` at the original
-native deadline. After the test had exited, its original guardian and another
-process carrying the same pre-exec image remained alive and retained the output
-pipe. The later closed-control error and outer timeout did not establish a
-successful native cleanup.
-
-This observation matches the upstream race/fork defect, but that attribution
-remains an inference until the unchanged native cases pass with the corrected
-compiler. A parsed workflow, Linux test, or cross-compilation does not establish
-Darwin PF, socket, process, or utun acceptance.
-
-`deploy/darwin_race_toolchain.py` also separates native validation from product
-preparation in the runtime builder, copied-source UID/PF/route gates, retirement
-and lifecycle gates, pinned dependency race tests, generated ordered child, and
-installed external/ordered/prefix host gates. It resolves official `go1.26.5`,
-checks its native host and target, captures its absolute executable and GOROOT,
-then verifies identity again with automatic dispatch disabled. A production
-GOROOT is removed only from the copied validation environment. The official Go
-toolchain resolver can download that exact compiler on hosts where it is absent.
-Product builds, source preparation, bundle reuse, module locks and provenance
-continue to use their existing `go1.26.3` contract.
-
-Generated child receipts name `go1.26.5`, and read back the compiler version from
-each exact executable before signing, hashing or running it. Their consumer
-rejects a `go1.26.3` receipt, including one substituted for the original eight
-cases. Installed host and source-lifecycle receipts identify the validation
-compiler separately from the unchanged product bundle. Historical focused
-candidate sources must adopt this compiler contract before their new native
-receipt can pass; an older image is never relabeled.
-
-Portable compiler controls reject an old compiler, wrong host/architecture,
-changed captured identity, unavailable executable, and an image carrying another
-compiler version. Native Intel and ARM64 re-execution remains mandatory.
-
-
----
-
 <a id="section-durable-state"></a>
 
 # Durable state and transaction safety
@@ -268,15 +196,6 @@ Candidate transport/Xray/TLS/XHTTP states are validated before their authoritati
 They are **derived presentation data**, not stable identity or active policy. Finalization fails if required Setup assets cannot be generated, and they can be regenerated from already-transactional private source material.
 
 Persistent unauthenticated/static node bundles and `CREDENTIALS.txt` are explicitly removed from the downloads directory. Private bundles are produced on demand by the authenticated broker and cleaned up after delivery.
-
-## Release gate
-
-`deploy/durable-state-transaction-audit.py` is the authoritative source gate for this safety class. It is invoked by `deploy/release-orchestration-audit.py`, which the exact-SHA release candidate already runs.
-
-The durable-state gate checks source invariants and executes focused behavior/fault-injection tests for private publication, endpoint rollback, DNS ownership, Setup Center credential preservation, and generated-state preservation.
-
-A green durability audit proves only the source/release-gate contract for that exact SHA. The project still requires the exact-current native/package/image chain and then physical/live/production validation before release.
-
 
 ---
 
@@ -1600,17 +1519,6 @@ programs. Its uploaded connection qualification records describe the exercised
 package and path. The PowerShell WFP check covers its own production helper;
 it does not by itself certify the separate native Tor socket owner, a live Tor
 circuit, or every supported network/device configuration.
-
-Earlier native identity, WFP, traffic, bootstrap and Wintun diagnostics have
-been retired from this checkout. Their old script names, case counts and
-prospective overlays are historical evidence, not current packaging commands
-or unfinished source integration. At commit
-`d6337bea2ee3c5f6d52351b0971b0c95bbc98649`, completed steps recorded in
-[Windows job 123224546154](https://github.com/Eabusham2/router-vpn/actions/runs/40805819408/job/123224546154)
-covered identity, baseline, TCP/UDP IPv4/IPv6 transfer and renewal, blocked
-control, process death and adapter DHCP readback. That workflow was subsequently
-cancelled. Those named boundary results do not establish a complete release
-or current-package acceptance.
 
 Cross-compilation and pure policy checks establish source/build behavior.
 Actual selected-path DNS, WFP enforcement, TUN traffic, a live Tor circuit and

@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.3'
-          cache: false
+          cache-dependency-path: go.mod
       - name: Test profiles, routing, MTU, measurements and protection
         run: go test -timeout 5m ./...
 

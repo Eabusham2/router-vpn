@@ -28,7 +28,7 @@ The macOS release builds the native engine for Intel and Apple Silicon, transfer
 
 macOS also ships the native Tor bridge builder with an owned standalone Tor process and native Go pluggable transports. The UI exposes obfs4, meek/meek_lite, Snowflake, WebTunnel and validated Auto/Custom bridge sets while keeping private bridge lines out of public profile/status output.
 
-Unsigned/local builds use the targeted System Settings → Privacy & Security → Open Anyway flow only after verifying the artifact. Do not globally disable Gatekeeper. Original requirement #339 qualifies macOS signing/notarization as optional polish when practical; signed/notarized claims require actual evidence. Physical macOS visual/network validation remains required. This qualification does not waive iOS provisioning or truthful Apple distribution requirements; see [the recovered authority](https://github.com/Eabusham2/router-vpn/blob/13b7624cda832920ce0b4f647d7552e07f0bf083/docs/AI-DEVELOPMENT-HISTORY.md#note-reconciliation-2026-10-30-sources).
+Unsigned/local builds use the targeted System Settings → Privacy & Security → Open Anyway flow only after verifying the artifact. Do not globally disable Gatekeeper. Check the release signing status before installation. Physical networking and visual checks require a compatible Mac.
 
 ## Linux
 
@@ -68,7 +68,7 @@ The native graph includes supported WG/AWG, PQ, proxy/Xray, helper/composite and
 
 Plain Tor and supported Tor bridges use the native Tor and pluggable-transport PacketTunnel implementation. Direct and supported captured-predecessor Local paths preserve their own circuit, selected-DNS and entry proofs. `RouterVPNExternalExit` compiles the distinct authenticated Server path; `RouterVPNTorCompare` and `PacketTunnelProvider` retain candidate engines, source/network ownership, cancellation and the proved winner. Server/Compare requires the captured private Router entry and its matching private Tor source. These source integrations do not replace native package and physical iPhone/iPad acceptance.
 
-The iOS release builds the app and PacketTunnel against the pinned engines with the iPhoneOS SDK, checks their source identity, reads the generated SDK APIs and launches iPhone and iPad simulators. Earlier via-entry candidate checks are recorded in the [historical development evidence](AI-DEVELOPMENT-HISTORY.md).
+The iOS release builds the app and PacketTunnel against the pinned engines with the iPhoneOS SDK, checks their source identity and packages the unsigned app and extension in an IPA.
 
 Physical iPhone/iPad permission, route-lockdown, reconnect/network change, DNS/IPv4/IPv6, Libbox/custom-exit traffic, leak-negative behavior and signing validation remain release gates.
 

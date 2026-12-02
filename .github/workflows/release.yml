@@ -16,6 +16,9 @@ permissions:
   contents: read
   actions: read
 
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: false
+
 concurrency:
   group: routervpn-release-${{ github.sha }}
   cancel-in-progress: false
@@ -93,22 +96,18 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  native-runtimes:
+  linux-engines:
     name: Complete native engine ${{ matrix.target }}
-    needs: tor-windows
+    needs: source-snapshot
     strategy:
       fail-fast: false
       matrix:
         include:
           - {target: linux/amd64, slug: linux-amd64, runner: ubuntu-24.04}
           - {target: linux/arm64, slug: linux-arm64, runner: ubuntu-24.04-arm}
-          - {target: darwin/amd64, slug: darwin-amd64, runner: macos-15-intel}
-          - {target: darwin/arm64, slug: darwin-arm64, runner: macos-15}
-          - {target: windows/amd64, slug: windows-amd64, runner: windows-latest}
-          - {target: windows/arm64, slug: windows-arm64, runner: windows-11-arm}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
-    steps:
+    steps: &engine-build
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -143,13 +142,61 @@ jobs:
           python3 deploy/native-runtime-bundle.py archive '${{ matrix.target }}' 'dist/native-runtime/${{ matrix.slug }}' 'dist/native-artifact/native-${{ matrix.slug }}.tar.gz'
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: RouterVPN-native-runtime-${{ matrix.slug }}-${{ github.sha }}
           path: dist/native-artifact/native-${{ matrix.slug }}.tar.gz
           if-no-files-found: error
           retention-days: 3
 
+  macos-engines:
+    name: Complete native engine ${{ matrix.target }}
+    needs: source-snapshot
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: darwin/amd64, slug: darwin-amd64, runner: macos-15-intel}
+          - {target: darwin/arm64, slug: darwin-arm64, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: *engine-build
+
+  windows-engines:
+    name: Complete native engine ${{ matrix.target }}
+    needs: tor-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: windows/amd64, slug: windows-amd64, runner: windows-latest}
+          - {target: windows/arm64, slug: windows-arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps: *engine-build
+
+  unix-helpers:
+    name: Unix controller and DNS helper packages
+    needs: source-snapshot
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: {go-version: '1.26.3', cache-dependency-path: go.mod}
+      - name: Package Linux ARMv7, BSD and illumos tools
+        run: |
+          bash deploy/build-client.sh --unix-helpers
+          bash deploy/package-builds.sh --unix-helpers
+          (cd dist/packages && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RouterVPN-Unix-helpers-${{ github.sha }}
+          path: dist/packages/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   generic-builds:
-    needs: native-runtimes
+    needs: windows-engines
     name: Windows installed and Portable packages
     runs-on: ubuntu-24.04
     steps:
@@ -174,6 +221,7 @@ jobs:
           bash deploy/scope-windows-release-candidate.sh
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: RouterVPN-generic-release-candidate
           path: |
             dist/packages/*
@@ -277,7 +325,7 @@ jobs:
 
   android-native-smoke:
     name: Android App VPN and OS lockdown
-    needs: [android, native-runtimes]
+    needs: [android, linux-engines]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -324,9 +372,23 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with: {go-version: '1.26.3', cache: false}
-      - name: Install XcodeGen
+      - name: Install Apple build tools
+        id: apple-tools
         run: |
           brew install xcodegen autoconf automake libtool pkg-config
+          toolset=$({ echo "$ImageVersion"; xcodebuild -version; go version; brew list --versions autoconf automake libtool pkg-config; } | shasum -a 256 | cut -d' ' -f1)
+          echo "fingerprint=$toolset" >> "$GITHUB_OUTPUT"
+      - name: Restore matching native iOS dependencies
+        uses: actions/cache@v4
+        with:
+          key: ios-native-${{ runner.arch }}-${{ steps.apple-tools.outputs.fingerprint }}-${{ hashFiles('ios/**', 'android/routervpn*.go', 'deploy/**', 'native/**', 'internal/**', 'mobile/**', 'configs/**', 'go.mod', '.github/workflows/release.yml') }}
+          path: |
+            ios/RouterVPN/.deps/rosenpass-native
+            ios/RouterVPN/.deps/tor-native
+            ios/RouterVPN/.deps/Libbox.xcframework
+            ios/RouterVPN/.deps/Libbox.xcframework.pin
+            ios/RouterVPN/.deps/Libbox.routervpn-openvpn.sha256
+            ios/RouterVPN/.deps/*-LICENSE.txt
       - name: Prepare exact pinned WireGuardKit
         working-directory: ios/RouterVPN
         run: |
@@ -351,10 +413,10 @@ jobs:
           python3 ../../server/scripts/mobile-artifact-provenance.py --name router-vpn-ios.ipa \
             --path build/RouterVPN-native-unsigned-resignable.ipa --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
       - uses: actions/upload-artifact@v4
-        with: {name: RouterVPN-iOS-release-candidate, path: ios/RouterVPN/build/RouterVPN-native-unsigned-resignable.ipa, if-no-files-found: error, retention-days: 1}
+        with: {name: RouterVPN-iOS-release-candidate, compression-level: 0, path: ios/RouterVPN/build/RouterVPN-native-unsigned-resignable.ipa, if-no-files-found: error, retention-days: 1}
 
   macos:
-    needs: native-runtimes
+    needs: macos-engines
     name: macOS native AppKit amd64 + arm64
     runs-on: macos-15
     timeout-minutes: 90
@@ -377,6 +439,7 @@ jobs:
         run: bash deploy/package-macos-native.sh
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: RouterVPN-macOS-release-candidate
           path: |
             dist/macos-native/RouterVPN-darwin-amd64.tar.gz
@@ -441,7 +504,7 @@ jobs:
             --package "$root/RouterVPN-darwin-$ARCH" --evidence "$root/connection"
 
   linux:
-    needs: native-runtimes
+    needs: linux-engines
     name: Linux native GTK ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -477,20 +540,17 @@ jobs:
           tar -xzf "dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.tar.gz" -C "$RUNNER_TEMP/routervpn-linux-layout"
           xvfb-run -a "$RUNNER_TEMP/routervpn-linux-layout/RouterVPN-linux-${{ matrix.arch }}/router-vpn-app" --layout-self-test
       - name: Verify native route-loss protection
-        if: matrix.arch == 'amd64'
         run: sudo env ROUTERVPN_NATIVE_KILLSWITCH=1 python3 modes/test_kill_switch.py
       - name: Verify installed recursive measurements and VPN
-        if: matrix.arch == 'amd64'
         timeout-minutes: 20
-        run: python3 deploy/verify-linux-smart.py --ordered-ci-archive dist/linux-native/RouterVPN-linux-amd64.tar.gz "$RUNNER_TEMP/routervpn-installed-ordered"
+        run: python3 deploy/verify-linux-smart.py --ordered-ci-archive dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.tar.gz "$RUNNER_TEMP/routervpn-installed-ordered"
       - name: Verify Rosenpass and Naive application traffic
-        if: matrix.arch == 'amd64'
         timeout-minutes: 25
-        run: python3 deploy/verify-linux-smart.py --protocol-smoke-archive dist/linux-native/RouterVPN-linux-amd64.tar.gz
+        run: python3 deploy/verify-linux-smart.py --protocol-smoke-archive dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.arch == 'amd64'
+        if: always()
         with:
-          name: RouterVPN-Linux-connection-${{ github.sha }}
+          name: RouterVPN-Linux-connection-${{ matrix.arch }}-${{ github.sha }}
           path: |
             ${{ runner.temp }}/routervpn-installed-ordered/ordered-result.json
             ${{ runner.temp }}/routervpn-installed-ordered/ordered-topology-result.json
@@ -499,6 +559,7 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: RouterVPN-Linux-${{ matrix.arch }}-release-candidate
           path: dist/linux-native/RouterVPN-linux-${{ matrix.arch }}.*
           if-no-files-found: error
@@ -513,15 +574,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {pattern: '*-release-candidate', path: dist/release-candidate}
       - run: python3 deploy/verify-release-candidate-provenance.py dist/release-candidate --sha "$GITHUB_SHA"
+      - name: Record verified package inputs
+        working-directory: dist/release-candidate
+        run: find . -type f -print0 | sort -z | xargs -0 -r sha256sum > "$RUNNER_TEMP/package-inputs.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: RouterVPN-release-candidate-${{ github.sha }}
-          path: dist/release-candidate/
+          name: RouterVPN-verified-inputs-${{ github.sha }}
+          path: ${{ runner.temp }}/package-inputs.sha256
           if-no-files-found: error
           retention-days: 1
 
   server-images:
-    needs: aggregate
+    needs: windows-engines
     permissions: {contents: read, actions: read, packages: write}
     name: Build and publish ARM64 images
     runs-on: ubuntu-24.04-arm
@@ -572,9 +636,7 @@ jobs:
           platforms: linux/arm64
           load: true
           push: false
-          tags: |
-            ghcr.io/eabusham2/${{ matrix.image }}:arm64-main
-            ghcr.io/eabusham2/${{ matrix.image }}:${{ github.sha }}
+          tags: ghcr.io/eabusham2/${{ matrix.image }}:${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/Eabusham2/router-vpn
             org.opencontainers.image.revision=${{ github.sha }}
@@ -628,30 +690,34 @@ jobs:
             --entrypoint python3 ghcr.io/eabusham2/router-vpn-agent:${GITHUB_SHA} \
             /usr/local/share/router-vpn/tor/verify.py --prefix /usr/local \
             --platform linux/arm64 --offline-self-test
-      - name: Push the already built and verified image
-        shell: bash
+      - name: Stage the tested image and capture its registry digest
+        env:
+          IMAGE: ghcr.io/eabusham2/${{ matrix.image }}
         run: |
           set -euo pipefail
-          ref="ghcr.io/eabusham2/${{ matrix.image }}:${GITHUB_SHA}"
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:candidate"
+          docker push "$IMAGE:candidate"
+          ref=$(docker image inspect "$IMAGE:$GITHUB_SHA" --format '{{index .RepoDigests 0}}')
+          [[ "$ref" == "$IMAGE@sha256:"* ]]
+          docker pull --platform linux/arm64 "$ref" >/dev/null
           test "$(docker image inspect "$ref" --format '{{.Architecture}}')" = arm64
           test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
-          docker push "$ref"
-          docker push "ghcr.io/eabusham2/${{ matrix.image }}:arm64-main"
-      - name: Verify published exact-SHA ARM64 image provenance
-        shell: bash
-        run: |
-          set -euo pipefail
-          ref="ghcr.io/eabusham2/${{ matrix.image }}:${GITHUB_SHA}"
-          docker pull --platform linux/arm64 "$ref" >/dev/null
-          test "$(docker image inspect "$ref" --format '{{.Architecture}}')" = 'arm64'
-          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')" = "$GITHUB_SHA"
-          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.source" }}')" = 'https://github.com/Eabusham2/router-vpn'
+          test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.source" }}')" = "https://github.com/$GITHUB_REPOSITORY"
           test "$(docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.source-tree" }}')" = "$SOURCE_TREE_SHA"
-          printf '%s %s\n' "$ref" "$SOURCE_TREE_SHA"
+          printf '%s\n' "$ref" > "$RUNNER_TEMP/${IMAGE##*/}.digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-${{ matrix.image }}
+          path: ${{ runner.temp }}/${{ matrix.image }}.digest
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
   production-compose:
-    needs: server-images
+    needs: [server-images, aggregate, unix-helpers]
+    permissions: {contents: read, actions: read, packages: write}
     name: Materialize exact-head production compose
+    concurrency: routervpn-image-promotion
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -662,6 +728,38 @@ jobs:
           python3 deploy/materialize-production-compose.py --sha "$GITHUB_SHA" --output "$out"
           test "$(python3 server/scripts/verify-production-compose.py "$out")" = "$GITHUB_SHA"
           (cd dist/production-release && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'staged-router-vpn-*', path: staged-images, merge-multiple: true}
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish verified images by digest
+        run: |
+          set -euo pipefail
+          compose="dist/production-release/RouterVPN-Portainer-$GITHUB_SHA.yaml"
+          mapfile -t tags < <(awk '$1 == "image:" && $2 ~ /^ghcr[.]io\/eabusham2\/router-vpn-/ {print $2}' "$compose" | sort -u)
+          declare -A source
+          for tagged in "${tags[@]}"; do
+            image=${tagged%:*}
+            ref=$(cat "staged-images/${image##*/}.digest")
+            [[ "${ref%@*}" == "$image" && "${ref#*@}" =~ ^sha256:[a-f0-9]{64}$ ]]
+            source[$tagged]=$ref
+            if existing=$(docker buildx imagetools inspect "$tagged" --format '{{.Manifest.Digest}}' 2>"$RUNNER_TEMP/lookup.err"); then
+              [[ "$existing" == "${ref#*@}" ]] || { echo "Conflicting published digest for $tagged" >&2; exit 1; }
+            else
+              grep -Eqi 'manifest unknown|: not found' "$RUNNER_TEMP/lookup.err" || { cat "$RUNNER_TEMP/lookup.err" >&2; exit 1; }
+            fi
+          done
+          main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          for tagged in "${tags[@]}"; do
+            ref=${source[$tagged]}
+            aliases=(-t "$tagged")
+            if [[ "$main" == "$GITHUB_SHA" ]]; then aliases+=(-t "${tagged%:*}:arm64-main"); fi
+            docker buildx imagetools create --prefer-index=false "${aliases[@]}" "$ref"
+            test "$(docker buildx imagetools inspect "$tagged" --format '{{.Manifest.Digest}}')" = "${ref#*@}"
+          done
       - name: Upload exact-head Portainer compose
         uses: actions/upload-artifact@v4
         with:
@@ -682,10 +780,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: RouterVPN-release-candidate-${{ github.sha }}
-          path: dist/release-input
+          name: RouterVPN-verified-inputs-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-inputs
+      - uses: actions/download-artifact@v4
+        with: {pattern: '*-release-candidate', path: dist/release-input}
       - name: Materialize packages and manifests
         run: |
+          (cd dist/release-input && sha256sum --strict -c "$RUNNER_TEMP/verified-inputs/package-inputs.sha256")
           python3 deploy/materialize-exact-sha-release.py --input dist/release-input --output dist/exact-sha-release \
             --sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY"
           (cd dist/exact-sha-release && sha256sum -c SHA256SUMS)
@@ -720,7 +821,10 @@ jobs:
           gh api "$release_api" > "$RUNNER_TEMP/uploaded.json"
           diff -u <(ls -1 | sort) <(jq -r '.assets[].name' "$RUNNER_TEMP/uploaded.json" | sort)
           if [[ "$(jq -r .draft "$RUNNER_TEMP/uploaded.json")" == true ]]; then
-            gh release edit "$TAG" --draft=false --prerelease=false --latest
+            main=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+            latest=false
+            if [[ "$main" == "$GITHUB_SHA" ]]; then latest=true; fi
+            gh release edit "$TAG" --draft=false --prerelease=false --latest="$latest"
           fi
       - name: Verify release target, tag and uploaded asset digests
         run: |
@@ -761,6 +865,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PACKAGE_RUN: ${{ inputs.production_run }}
+          ANDROID_CERT: ${{ vars.ROUTERVPN_ANDROID_CERT_SHA256 }}
         run: |
           set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
@@ -774,6 +879,18 @@ jobs:
           tag="router-vpn-sha-$GITHUB_SHA"
           gh api "$api/git/ref/tags/$tag" --jq '.object | select(.type == "commit") | .sha' | grep -Fx "$GITHUB_SHA"
           gh api "$api/releases/tags/$tag" --jq 'select(.draft == false) | .target_commitish' | grep -Fx "$GITHUB_SHA"
+          # Preview publications may carry a debug build. A production promotion
+          # requires the same persistent signing identity configured for delivery.
+          certificate=${ANDROID_CERT//:/}
+          certificate=${certificate,,}
+          [[ "$certificate" =~ ^[0-9a-f]{64}$ ]] || { echo 'Configure the persistent Android signing certificate before production approval.' >&2; exit 1; }
+          gh release download "$tag" --pattern RouterVPN-RELEASE.json --dir "$RUNNER_TEMP" --repo "$GITHUB_REPOSITORY"
+          jq -e --arg sha "$GITHUB_SHA" --arg cert "$certificate" '
+            .source_sha == $sha and (.android_delivery |
+              .source_sha == $sha and .apk_signature_verified == true and .signing == "production-signed"
+              and .variant == "release" and .certificate_sha256 == $cert)' "$RUNNER_TEMP/RouterVPN-RELEASE.json" >/dev/null || {
+            echo 'The published APK must be signed by the configured production identity.' >&2; exit 1;
+          }
 
   production-approval:
     name: Approve production deployment

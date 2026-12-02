@@ -14,7 +14,7 @@ runs the init/finalize preflight, and generates image-only Portainer Compose.
 It publishes a regular GitHub release tagged with the full source SHA. The release
 contains the packages, manifest and checksums. The manifest records the Android
 signing identity and the iOS IPA requires signing and provisioning. The generated
-Compose is a separate artifact in the package run.
+Compose is a separate artifact in the package run. To combine the committed source and all published client downloads for offline use, run `./release-make-zip.sh /path/to/router-vpn.zip` from that release checkout. The script requires GitHub CLI, jq, zip, unzip and shasum.
 
 Hosted macOS launches the extracted Intel and Apple Silicon applications on
 their native architectures and verifies the app signatures. Whole-device PF
@@ -47,7 +47,7 @@ The native desktop release package matrix contains:
 - Linux x64
 - Linux ARM64
 
-`deploy/build-client.sh` also retains Linux ARMv7 and FreeBSD/OpenBSD/NetBSD/DragonFly BSD/illumos controller/helper targets where supported. Those targets are not evidence of an equivalent native daily-use application or of inclusion in the published ten-package native release. Their feasibility-qualified requirements remain accounted for separately.
+The manual release also produces a separate `RouterVPN-Unix-helpers-<sha>` Actions artifact with controller, DNS and relay packages for Linux ARMv7, FreeBSD, OpenBSD, NetBSD, DragonFly BSD and illumos. These command-line packages have no native desktop UI. The job cross-compiles and verifies the archives. Running them on the target systems requires separate qualification.
 
 **PortableApps.com / PAF is not produced.** Use the normal Router VPN Portable ZIP.
 
@@ -77,7 +77,7 @@ Release CI builds the native AppKit/MapKit macOS application for amd64/arm64 and
 
 The AI Board runtime image intentionally does **not** contain AppKit or GTK native build SDK environments. Therefore if the matching same-SHA macOS/Linux native artifact is unavailable, the download broker fails closed with an exact reason instead of returning a controller-only archive pretending to be the finished native app. This is the deliberate “requested package only / where possible” boundary, not a loss of platform support.
 
-Physical macOS/Linux networking, custom-exit and leak-negative validation remain separate. Under recovered requirement #339, macOS release signing/notarization is optional polish when practical; iOS signing and provisioning remain necessary for legitimate device installation. See the [recovered qualification](https://github.com/Eabusham2/router-vpn/blob/13b7624cda832920ce0b4f647d7552e07f0bf083/docs/AI-DEVELOPMENT-HISTORY.md#note-reconciliation-2026-10-30-sources).
+Physical macOS/Linux networking, custom-exit and leak-negative validation remain separate. macOS Developer ID signing and notarization are optional. Physical iOS installation requires compatible signing and provisioning.
 
 ## Home Setup Center download policy
 
@@ -105,7 +105,7 @@ Private node data is **not injected into the public generic package**. Link/impo
 
 ## Server images
 
-Production custom server services are built/published by GitHub Actions for ARM64 with both moving development convenience tags and exact commit-SHA tags. Production Portainer must use the release-approved **exact-SHA image set**, never a moving branch tag and never a local source-build fallback.
+ARM64 images build alongside the client packages. After the package and image checks pass, the workflow promotes the tested registry digests to commit-SHA and development tags. Production Portainer must use the release-approved **exact-SHA image set**, never a moving branch tag and never a local source-build fallback.
 
 ## What CI proves
 

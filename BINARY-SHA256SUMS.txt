@@ -1,7 +1,0 @@
-8b2aeec9a26ba4e037629faa25b9caaca9d3c1f290b5db49a346c130e1824a57  dist/router-vpn-agent-linux-amd64
-a5ee6aa1f6f6d0221c20cb9813b3c261d40fdc0ff6bd51fbf24f878379cbe214  dist/router-vpn-agent-linux-arm64
-1685e7f7bdacd9034a9cc4c34d42e214f528de3806ed97431b19febfb20fb83a  dist/router-vpn-client-darwin-amd64
-4248137ebdf9c5c4c93faf87a194a48aff0933ddb044213bd547720bfbcbeb59  dist/router-vpn-client-darwin-arm64
-c5eda271dcf979b449e5031c4f6b3329740865dc592750888e74f8d2c2d7dc0f  dist/router-vpn-client-linux-amd64
-0a207a8e66d4b2f14f506c7581f7084e2025e50e94afd583e4aa3c736bc448ee  dist/router-vpn-client-linux-arm64
-f561d2749409ecbaf64b3cd21747110612e87490f4312f106986b695af854d80  dist/router-vpn-client-windows-amd64.exe

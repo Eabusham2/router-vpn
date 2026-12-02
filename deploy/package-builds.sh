@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd);DIST="$ROOT/dist";OUT="$DIST/packages";rm -rf "$OUT";mkdir -p "$OUT"
+windows_arches=(amd64 arm64)
+case "${1:-all}" in
+  all) ;;
+  --unix-helpers) windows_arches=() ;;
+  *) echo "usage: $0 [--unix-helpers]" >&2; exit 2 ;;
+esac
+(( $# <= 1 )) || { echo "usage: $0 [--unix-helpers]" >&2; exit 2; }
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+DIST="$ROOT/dist"
+OUT="$DIST/packages"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
 write_blank_routers(){ cat >"$1" <<'JSON'
 {"schema_version":4,"selected_id":"","profiles":[]}
 JSON
@@ -34,7 +46,9 @@ exit ([int]$process.ExitCode)
 PS1
 }
 # Package the native Windows Router VPN WPF app and its recovery launcher.
-for arch in amd64 arm64;do dir="$OUT/work/RouterVPN-Windows-$arch";mkdir -p "$dir";copy_runtime "$dir";cp "$DIST/client/router-vpn-client-windows-$arch.exe" "$dir/router-vpn-client.exe";cp "$DIST/dnsproxy/router-vpn-dns-windows-$arch.exe" "$dir/router-vpn-dns.exe";cp "$DIST/start-layer/router-vpn-start-layer-relay-windows-$arch.exe" "$dir/router-vpn-start-layer-relay.exe";cp "$DIST/app-update/router-vpn-update-windows-$arch.exe" "$dir/router-vpn-update.exe";cp "$DIST/client/RouterVPN-$arch.exe" "$dir/RouterVPN.exe";cp -a "$ROOT/client" "$dir/client";cp "$ROOT/client/install-windows.ps1" "$dir/install-windows.ps1";cp "$ROOT/client/Setup-Windows-Runtime.ps1" "$dir/Setup-Windows-Runtime.ps1";materialize_icons "$dir";write_windows_app_launcher "$dir/Start-RouterVPN.ps1";cat >"$dir/README-WINDOWS.txt" <<'TXT'
+for index in "${!windows_arches[@]}"; do
+  arch=${windows_arches[index]}
+  dir="$OUT/work/RouterVPN-Windows-$arch";mkdir -p "$dir";copy_runtime "$dir";cp "$DIST/client/router-vpn-client-windows-$arch.exe" "$dir/router-vpn-client.exe";cp "$DIST/dnsproxy/router-vpn-dns-windows-$arch.exe" "$dir/router-vpn-dns.exe";cp "$DIST/start-layer/router-vpn-start-layer-relay-windows-$arch.exe" "$dir/router-vpn-start-layer-relay.exe";cp "$DIST/app-update/router-vpn-update-windows-$arch.exe" "$dir/router-vpn-update.exe";cp "$DIST/client/RouterVPN-$arch.exe" "$dir/RouterVPN.exe";cp -a "$ROOT/client" "$dir/client";cp "$ROOT/client/install-windows.ps1" "$dir/install-windows.ps1";cp "$ROOT/client/Setup-Windows-Runtime.ps1" "$dir/Setup-Windows-Runtime.ps1";materialize_icons "$dir";write_windows_app_launcher "$dir/Start-RouterVPN.ps1";cat >"$dir/README-WINDOWS.txt" <<'TXT'
 Double-click RouterVPN.exe for the normal native Windows Router VPN app. install-windows.ps1 can
 install the package and create a Start Menu entry with the Router VPN icon. Start-RouterVPN.ps1
 remains a recovery launcher for the same WPF product. The app talks only to the local 127.0.0.1
@@ -52,7 +66,9 @@ This generic application package contains no linked home/server node; link nodes
 Router VPN is MIT-licensed open-source software; see LICENSE.
 TXT
 "$ROOT/deploy/package-xray-runtime.sh" "windows/$arch" "$dir";"$ROOT/deploy/package-amnezia-runtime.sh" "windows/$arch" "$dir";"$ROOT/deploy/package-native-runtime.sh" "windows/$arch" "$dir";write_provenance "$dir" "windows-$arch";package_zip "RouterVPN-Windows-$arch" "$dir";python3 "$ROOT/deploy/native-runtime-bundle.py" verify-package "windows/$arch" "$OUT/RouterVPN-Windows-$arch.zip";done
-for arch in amd64 arm64;do root="$OUT/work/RouterVPNPortable-$arch";app="$root/App/RouterVPN";data="$root/Data";mkdir -p "$app" "$data/generated";copy_runtime "$app";cp -a "$ROOT/client" "$app/client";cp "$DIST/client/router-vpn-client-windows-$arch.exe" "$app/router-vpn-client.exe";cp "$DIST/dnsproxy/router-vpn-dns-windows-$arch.exe" "$app/router-vpn-dns.exe";cp "$DIST/start-layer/router-vpn-start-layer-relay-windows-$arch.exe" "$app/router-vpn-start-layer-relay.exe";cp "$DIST/app-update/router-vpn-update-windows-$arch.exe" "$app/router-vpn-update.exe";cp "$DIST/client/RouterVPNPortable-$arch.exe" "$root/RouterVPNPortable.exe";cp "$DIST/client/RouterVPNPortableCore-$arch.exe" "$root/RouterVPNPortableCore.exe";cp "$DIST/client/RouterVPNSetupRuntime-$arch.exe" "$root/RouterVPNSetupRuntime.exe";cp "$ROOT/client/Setup-Windows-Runtime.ps1" "$root/Setup-Windows-Runtime.ps1";materialize_icons "$app";cat >"$root/README.txt" <<'TXT'
+for index in "${!windows_arches[@]}"; do
+  arch=${windows_arches[index]}
+  root="$OUT/work/RouterVPNPortable-$arch";app="$root/App/RouterVPN";data="$root/Data";mkdir -p "$app" "$data/generated";copy_runtime "$app";cp -a "$ROOT/client" "$app/client";cp "$DIST/client/router-vpn-client-windows-$arch.exe" "$app/router-vpn-client.exe";cp "$DIST/dnsproxy/router-vpn-dns-windows-$arch.exe" "$app/router-vpn-dns.exe";cp "$DIST/start-layer/router-vpn-start-layer-relay-windows-$arch.exe" "$app/router-vpn-start-layer-relay.exe";cp "$DIST/app-update/router-vpn-update-windows-$arch.exe" "$app/router-vpn-update.exe";cp "$DIST/client/RouterVPNPortable-$arch.exe" "$root/RouterVPNPortable.exe";cp "$DIST/client/RouterVPNPortableCore-$arch.exe" "$root/RouterVPNPortableCore.exe";cp "$DIST/client/RouterVPNSetupRuntime-$arch.exe" "$root/RouterVPNSetupRuntime.exe";cp "$ROOT/client/Setup-Windows-Runtime.ps1" "$root/Setup-Windows-Runtime.ps1";materialize_icons "$app";cat >"$root/README.txt" <<'TXT'
 Double-click RouterVPNPortable.exe. It supervises a short-lived exact-SHA updater and the mature
 Portable runtime owner in RouterVPNPortableCore.exe. Closing Router VPN always terminates an updater
 that is still running, so no process can keep the Portable folder or USB mounted.

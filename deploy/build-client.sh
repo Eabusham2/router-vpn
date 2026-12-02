@@ -1,44 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-build_scope=all
-if [[ $# -eq 1 && $1 == --windows ]]; then
-  build_scope=windows
-elif [[ $# -ne 0 ]]; then
-  printf 'usage: %s [--windows]\n' "$0" >&2
-  exit 2
-fi
+build_scope=${1:-all}
+case "$build_scope" in
+  all|--windows|--unix-helpers) ;;
+  *) echo "usage: $0 [--windows|--unix-helpers]" >&2; exit 2 ;;
+esac
+(( $# <= 1 )) || exit 2
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 rm -rf dist
 mkdir -p dist/client dist/dnsproxy dist/start-layer dist/router-agent dist/app-update
 
-# The same exact Go source backport is mandatory for cross-built Windows
-# clients, launchers and helpers. Keep its independent identity with the build.
-python3 deploy/prepare-go-windows-sockets.py --receipt dist/GO-WINDOWS-SOCKETS.json > dist/go-windows-sockets-selection.json
-GOROOT=$(python3 -c 'import json; print(json.load(open("dist/go-windows-sockets-selection.json"))["goroot"])')
-export GOROOT
-export GOTOOLCHAIN=local
-export PATH="$GOROOT/bin:$PATH"
-rm dist/go-windows-sockets-selection.json
-
-client_targets=(
-  windows/amd64 windows/arm64
-  darwin/amd64 darwin/arm64
-  linux/amd64 linux/arm64 linux/arm
-  freebsd/amd64 freebsd/arm64
-  openbsd/amd64 openbsd/arm64
-  netbsd/amd64 netbsd/arm64
-  dragonfly/amd64
-  illumos/amd64
-)
-updater_targets=(windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64)
+windows_targets=(windows/amd64 windows/arm64)
+desktop_targets=(darwin/amd64 darwin/arm64 linux/amd64 linux/arm64)
+helper_targets=(linux/arm freebsd/amd64 freebsd/arm64 openbsd/amd64 openbsd/arm64 netbsd/amd64 netbsd/arm64 dragonfly/amd64 illumos/amd64)
+client_targets=("${windows_targets[@]}" "${desktop_targets[@]}" "${helper_targets[@]}")
+updater_targets=("${windows_targets[@]}" "${desktop_targets[@]}")
 router_agent_targets=(linux/amd64 linux/arm64)
-if [[ $build_scope == windows ]]; then
-  # The release's native Linux/macOS jobs build their own complete applications.
-  # Keep the broader controller/helper targets available through the default build.
-  client_targets=(windows/amd64 windows/arm64)
-  updater_targets=("${client_targets[@]}")
-  router_agent_targets=()
+
+case "$build_scope" in
+  --windows)
+    client_targets=("${windows_targets[@]}")
+    updater_targets=("${windows_targets[@]}")
+    router_agent_targets=()
+    ;;
+  --unix-helpers)
+    client_targets=("${helper_targets[@]}")
+    windows_targets=() updater_targets=() router_agent_targets=()
+    ;;
+esac
+
+if [[ "$build_scope" != --unix-helpers ]]; then
+  python3 deploy/prepare-go-windows-sockets.py --receipt dist/GO-WINDOWS-SOCKETS.json > dist/go-windows-sockets-selection.json
+  GOROOT=$(python3 -c 'import json; print(json.load(open("dist/go-windows-sockets-selection.json"))["goroot"])')
+  export GOROOT GOTOOLCHAIN=local
+  export PATH="$GOROOT/bin:$PATH"
+  rm dist/go-windows-sockets-selection.json
 fi
 
 for target in "${client_targets[@]}"; do
@@ -69,7 +67,9 @@ done
 
 # The self-update helper is intentionally limited to mainstream desktop
 # platforms whose exact-SHA release assets have a real install/staging path.
-for target in "${updater_targets[@]}"; do
+# Index expansion also handles an empty group under nounset on Bash 3.2.
+for index in "${!updater_targets[@]}"; do
+  target=${updater_targets[index]}
   GOOS=${target%/*}
   GOARCH=${target#*/}
   ext=''
@@ -81,7 +81,8 @@ for target in "${updater_targets[@]}"; do
   cp "$output" "dist/$(basename "$output")"
 done
 
-for target in windows/amd64 windows/arm64; do
+for index in "${!windows_targets[@]}"; do
+  target=${windows_targets[index]}
   GOOS=${target%/*}
   GOARCH=${target#*/}
   echo "building normal and portable Windows launchers $GOOS/$GOARCH"
@@ -101,7 +102,8 @@ for target in windows/amd64 windows/arm64; do
     -o "dist/client/RouterVPNSetupRuntime-${GOARCH}.exe" ./cmd/portable-runtime-setup
 done
 
-for target in "${router_agent_targets[@]}"; do
+for index in "${!router_agent_targets[@]}"; do
+  target=${router_agent_targets[index]}
   GOOS=${target%/*}
   GOARCH=${target#*/}
   echo "building router agent $GOOS/$GOARCH"
