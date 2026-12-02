@@ -235,6 +235,13 @@ func (c *windowsOwnedController) pinPackage() error {
 		}
 		c.code = append(c.code, code)
 		count++
+		// Directory enumeration may omit identity on some Windows filesystems.
+		// Capture the current name while the original code and ancestors remain
+		// pinned, then require the same opened object and unchanged permissions.
+		info, err = os.Lstat(code.Path())
+		if err != nil {
+			return err
+		}
 		file, err := openPrivateRuntimeForRead(code.Path(), info)
 		if err != nil {
 			return err

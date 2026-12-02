@@ -58,7 +58,15 @@ jobs:
           work.mkdir()
           patched = work / 'main.go'
           patched.write_text(source.replace(old, new, 1), encoding='utf-8')
-          (work / 'overlay.json').write_text(json.dumps({'Replace': {str(original): str(patched)}}), encoding='utf-8')
+          pin_source = source_root / 'cmd/client/controller_privilege_windows.go'
+          pin_original = pin_source.read_text(encoding='utf-8')
+          pin_old = '\t\tc.code = append(c.code, code)\n\t\tcount++\n\t\tfile, err := openPrivateRuntimeForRead(code.Path(), info)\n'
+          pin_new = pin_old.replace('\t\tfile, err := openPrivateRuntimeForRead(code.Path(), info)', '\t\t// Directory enumeration may omit identity on some Windows filesystems.\n\t\t// Capture the current name while the original code and ancestors remain\n\t\t// pinned, then require the same opened object and unchanged permissions.\n\t\tinfo, err = os.Lstat(code.Path())\n\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n\t\tfile, err := openPrivateRuntimeForRead(code.Path(), info)')
+          if pin_original.count(pin_old) != 1:
+              raise SystemExit('Original controller code pin branch changed')
+          pin_patched = work / 'controller_privilege_windows.go'
+          pin_patched.write_text(pin_original.replace(pin_old, pin_new, 1), encoding='utf-8')
+          (work / 'overlay.json').write_text(json.dumps({'Replace': {str(original): str(patched), str(pin_source): str(pin_patched)}}), encoding='utf-8')
           '@ | python - $sourceRoot $overlayRoot
           if ($LASTEXITCODE -ne 0) { throw 'Controller diagnostic overlay failed' }
           $env:CGO_ENABLED = '0'
