@@ -133,6 +133,13 @@ manufacture evidence or weaken protection.
 
 ## Verified native baseline
 
+The latest package run for `da034755a7d68bc0c5984125e56ac56c870d7b4f`
+failed iOS compilation: `IOSNodeCandidateAppendSource.swift` conditionally bound
+a non-optional Libbox string. Android APK and VPN/lockdown checks, all six desktop
+engines, Windows/Linux packages and macOS packages/launches passed. Publication
+and matching server images did not run after the iOS failure.
+[Release run 46774101685](https://github.com/Eabusham2/router-vpn/actions/runs/46774101685)
+
 The package run for `859012d239a81c2c443585c3665f66fae8410d87` succeeded on
 attempt 1. It published ten client packages and nine matching ARM64 server
 images. The Linux amd64 engine transferred payloads in both directions through
