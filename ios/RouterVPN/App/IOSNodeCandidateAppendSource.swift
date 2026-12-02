@@ -267,7 +267,8 @@ struct IOSNodeCandidateAppendSource {
         let bootstrap = try profile["dns_bootstrap"].map { try json($0, maximum: 16384) } ?? ""
         var failure: NSError?
         let capturedFiles = try json(files, maximum: 16 * 1024 * 1024), capturedProfile = try json(profile, maximum: 256 * 1024)
-        if let raw = LibboxRouterNodeChainMemberInput(mode,capturedFiles,capturedProfile,start,bootstrap,&failure), failure == nil, !raw.isEmpty { return raw }
+        let raw = LibboxRouterNodeChainMemberInput(mode,capturedFiles,capturedProfile,start,bootstrap,&failure)
+        if failure == nil, !raw.isEmpty { return raw }
         failure = nil
         let value: String? = LibboxRouterNodeChainEnrolledMemberInput(mode,capturedFiles,capturedProfile,start,bootstrap,&failure)
         guard failure == nil, let value, !value.isEmpty else { throw failure ?? issue() }
