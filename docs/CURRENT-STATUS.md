@@ -181,6 +181,10 @@ path-owner checks, preserve the fast-node menu refresh through the macOS
 transform, and split the GTK parser statements without changing validation.
 The complete macOS source transformation passes locally; fresh exact-SHA package
 builds remain required. The failed app jobs blocked package publication.
+Windows amd64 installed and Portable checks subsequently passed. The ARM64
+launcher failed before its VPN checks without captured error output; a temporary
+job in the existing CI workflow diagnoses that original package. Hold the next
+regular Release until the cause is resolved, then remove the diagnostic job.
 [Release run 46826834520](https://github.com/Eabusham2/router-vpn/actions/runs/46826834520)
 
 The earlier Tor preparation failure is corrected: the shared source now

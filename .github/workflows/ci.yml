@@ -13,6 +13,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-arm64-startup-diagnostic:
+    if: github.ref == 'refs/heads/main'
+    name: Diagnose original Windows ARM64 launcher
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    permissions: {contents: read, actions: read}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: RouterVPN-generic-release-candidate
+          path: artifacts
+          github-token: ${{ github.token }}
+          repository: Eabusham2/router-vpn
+          run-id: 46826834520
+      - name: Capture the original packaged launcher error
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $destination = Join-Path $env:RUNNER_TEMP 'original-windows-arm64'
+          Expand-Archive 'artifacts/RouterVPN-Windows-arm64.zip' $destination
+          $root = (Get-ChildItem -Directory $destination).FullName
+          & (Join-Path $root 'client/Protect-RouterVPN-Windows-PrivateRoot.ps1') -Root $root -TraceSetup
+          $stdout = Join-Path $env:RUNNER_TEMP 'launcher-stdout.txt'
+          $stderr = Join-Path $env:RUNNER_TEMP 'launcher-stderr.txt'
+          $process = Start-Process (Join-Path $root 'RouterVPN.exe') -ArgumentList '--self-test' -WorkingDirectory $root -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+          $exited = $process.WaitForExit(120000)
+          if ($exited) { $process.WaitForExit() }
+          Write-Host "Launcher exited=$exited code=$($process.ExitCode)"
+          foreach ($log in $stdout,$stderr) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 80 }
+          }
+          if (-not $exited -or $process.ExitCode -ne 0) { throw 'Original ARM64 packaged launcher failed' }
+
   go-core:
     if: github.ref == 'refs/heads/main'
     name: Shared Go core
