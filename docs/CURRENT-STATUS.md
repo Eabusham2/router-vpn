@@ -36,6 +36,12 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
+- [ ] Complete the explicit Jumbo setting for ordinary imported proxy nodes.
+  The shared runtime already supports a 9000-byte virtual interface, but the
+  desktop capability is restricted to Tor and the Android/iOS ordinary editors
+  do not expose or fully preserve this preference. Reuse the existing settings,
+  profile and native MTU owners, retain incompatible-path and Fixed-MTU checks,
+  and hold publication until this integration is complete.
 - [x] Complete imported-node app selection in Windows, macOS, Linux and Android
   Settings, including Tor. Desktop editors reuse the existing picker and save
   the mode and applications together under the original profile/entry token.
