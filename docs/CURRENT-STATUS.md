@@ -36,6 +36,10 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
+- [ ] Finish imported-node app selection in desktop Settings. The native runtime
+  already applies captured per-app policy, but the imported device editor does
+  not expose or save the existing app picker. Carry the selection through the
+  original source-bound transaction and check the corresponding mobile editors.
 - [x] Close the identified recursive draft and saved-route integration gaps:
   registered paired/imported members, independently layered candidates,
   public-first Local routes, authorized Server/Compare, exact DNS and MTU
@@ -171,6 +175,13 @@ environment evidence. Keep those acceptance gates open until observed.
   fingerprints must be regenerated from their original paired bundles.
 
 ## Verified native baseline
+
+The regular release for `e3a3e9b42686523fc56f049af826dd13a7a716e9` succeeded,
+publishing all ten client packages, nine ARM64 server images and matching
+production Compose. Its CI, native engine builds and mandatory packaged checks
+passed. This is the baseline before the imported-node settings correction above;
+that correction needs its own same-commit CI and release.
+[Release run 46850665503](https://github.com/Eabusham2/router-vpn/actions/runs/46850665503)
 
 The run for `63eb041b7b33abd828fd57c29574e936014fe4a1` passed all ten client
 packages and their embedded source provenance, all six native engines, both
