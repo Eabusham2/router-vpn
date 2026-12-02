@@ -36,12 +36,13 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
-- [ ] Complete the explicit Jumbo setting for ordinary imported proxy nodes.
-  The shared runtime already supports a 9000-byte virtual interface, but the
-  desktop capability is restricted to Tor and the Android/iOS ordinary editors
-  do not expose or fully preserve this preference. Reuse the existing settings,
-  profile and native MTU owners, retain incompatible-path and Fixed-MTU checks,
-  and hold publication until this integration is complete.
+- [x] Complete the explicit Jumbo setting for ordinary imported proxy nodes.
+  Windows, macOS, Linux, Android and iOS reuse the existing settings and native
+  owners for a compatible 9000-byte virtual interface. Android whole profiles
+  preserve the preference; idle native validation rejects incompatible graphs.
+  Entry or final Jumbo rejects a conflicting device-wide Fixed MTU, and native
+  Auto/Retest cannot silently lower the interface. This does not change the
+  physical network MTU or add Jumbo support to raw packet exits.
 - [x] Complete imported-node app selection in Windows, macOS, Linux and Android
   Settings, including Tor. Desktop editors reuse the existing picker and save
   the mode and applications together under the original profile/entry token.
@@ -101,12 +102,15 @@ Delivery requires successful CI and a regular Release run for the final commit,
 covering all ten packages and matching images/Compose. The earlier failed iOS
 run and older successful packages cannot validate this source generation.
 
-The final imported-settings correction passed the shared Go suite, an actual
+The imported-settings corrections passed the shared Go suite, an actual
 controller save/reload with stale and invalid request rejection, the Windows
 PowerShell parser and sixteen payload/readback cases, and the Linux GTK build
 and existing self-test. The six edited Android classes passed Java syntax
-parsing. These focused checks added no tracked test files; native macOS and
-Android package compilation remains part of the same-commit release gate.
+parsing. The Jumbo follow-up passed controller persistence/conflict checks,
+six native entry/final MTU cases and Android policy/profile preservation checks;
+its edited Java and Swift files passed syntax parsing. These focused checks
+added no tracked test files. Native package compilation and acceptance remain
+part of the same-commit release and device gates.
 
 The shared Go suite, all eight routine Python suites, tracked source syntax and
 focused process, policy, MTU/response and ownership race checks passed. Native

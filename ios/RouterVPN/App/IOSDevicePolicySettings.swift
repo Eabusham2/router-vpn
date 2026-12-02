@@ -43,15 +43,15 @@ struct IOSDevicePolicySettings: Equatable {
             fixed = value
         } else { fixed = 0 }
         let tor = ["tor", "tor-bridge"].contains(source.external?.protocolName.lowercased() ?? "")
-        if tor && jumboTUN && mtuPolicy == "manual" && fixed != 9000 {
-            throw issue("Tor Jumbo requires a 9000-byte virtual interface; choose Fixed 9000 or retain Auto/Runtime default.")
+        if jumboTUN && mtuPolicy == "manual" && fixed != 9000 {
+            throw issue("Jumbo requires a 9000-byte virtual interface; choose Fixed 9000 or retain Auto/Runtime default.")
         }
         var profile = source
         profile.homeLANAccess = homeLANAccess
         profile.killSwitchPolicy = killSwitchPolicy; profile.killSwitch = killSwitchPolicy != "off"
         profile.ipv6Mode = ipv6Mode
         profile.mtuPolicy = mtuPolicy; profile.manualMTU = fixed
-        if tor, jumboTUN != (source.jumboTUN ?? false) { profile.jumboTUN = jumboTUN }
+        if jumboTUN != (source.jumboTUN ?? false) { profile.jumboTUN = jumboTUN }
         if tor {
             if torPaddingEnabled != (source.daitaEnabled ?? false) { profile.daitaEnabled = torPaddingEnabled }
             if torPaddingEnabled {

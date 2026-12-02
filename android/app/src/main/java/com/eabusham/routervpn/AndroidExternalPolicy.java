@@ -22,7 +22,7 @@ final class AndroidExternalPolicy {
     private static final Set<String> POLICY = new HashSet<>(Arrays.asList(
             "dns_mode", "dns_protocol", "dns_host", "dns_port", "dns_server_name", "dns_path",
             "fastest_dns_host", "fastest_dns_latency_ms", "dns_results", "dns_bootstrap", "dns_parallel", "dns_upstreams", "ipv6_mode", "home_lan_access",
-            "home_lan_cidrs", "mtu_policy", "manual_mtu", "effective_mtu", "start_layer", "kill_switch", "kill_switch_policy", "split_tunnel_mode", "split_tunnel_apps"));
+            "home_lan_cidrs", "mtu_policy", "manual_mtu", "effective_mtu", "jumbo_tun", "start_layer", "kill_switch", "kill_switch_policy", "split_tunnel_mode", "split_tunnel_apps"));
 
     static boolean supports(String protocol) {
         return Arrays.asList("wireguard", "amneziawg", "socks5", "http", "https", "shadowsocks", "hysteria2", "openvpn").contains(protocol);
@@ -59,6 +59,7 @@ final class AndroidExternalPolicy {
         if (!Arrays.asList("", "home", "rescue", "custom", "fastest", "dot", "doh", "doh3").contains(policy.optString("dns_mode", ""))) throw new IllegalArgumentException("Choose the exact saved DNS policy.");
         if (!Arrays.asList("", "on", "auto", "off").contains(policy.optString("ipv6_mode", ""))) throw new IllegalArgumentException("Choose On, Auto or Off for IPv6.");
         if (policy.has("home_lan_access") && !(policy.get("home_lan_access") instanceof Boolean)) throw new IllegalArgumentException("LAN access must be explicitly On or Off.");
+        if (policy.has("jumbo_tun") && !(policy.get("jumbo_tun") instanceof Boolean)) throw new IllegalArgumentException("Jumbo must be explicitly On or Off.");
         if (policy.has("home_lan_cidrs") && !(policy.get("home_lan_cidrs") instanceof JSONArray)) throw new IllegalArgumentException("LAN ranges must be a captured list.");
         if (policy.has("dns_bootstrap") && !(policy.get("dns_bootstrap") instanceof JSONObject)) throw new IllegalArgumentException("DNS bootstrap must capture its server and query together.");
         if (policy.has("dns_port")) {
@@ -72,6 +73,7 @@ final class AndroidExternalPolicy {
             Object raw = policy.get("manual_mtu");
             if (!(raw instanceof Number) || ((Number) raw).doubleValue() != ((Number) raw).intValue()
                     || ((Number) raw).intValue() < 1280 || ((Number) raw).intValue() > 9000) throw new IllegalArgumentException("Fixed MTU must be an integer from 1280 to 9000.");
+            if (policy.optBoolean("jumbo_tun", false) && ((Number) raw).intValue() != 9000) throw new IllegalArgumentException("Jumbo conflicts with Fixed MTU; choose 9000 or turn Jumbo off.");
         }
     }
 

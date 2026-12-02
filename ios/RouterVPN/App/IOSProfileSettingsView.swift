@@ -56,10 +56,15 @@ struct IOSProfileSettingsView: View {
                         if mtuPolicy == "manual" {
                             TextField("Fixed MTU 1280–9000", text: $manualMTU).keyboardType(.numberPad)
                         }
+                        Toggle("Jumbo virtual interface (9000)", isOn: $jumboTUN)
                         if torNode {
-                            Toggle("Jumbo virtual interface (9000)", isOn: $jumboTUN)
                             Text("Tor carries TCP streams through this virtual interface; 9000 is not a measured Internet packet limit. Jumbo disables Auto MTU and Retest. Fixed MTU must also be 9000, and the captured entry must be compatible.")
                                 .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Jumbo sets a compatible proxy TUN to 9000 bytes without changing the underlying network MTU. Raw WireGuard, AmneziaWG and OpenVPN exits cannot use it. Fixed MTU must also be 9000, and the selected entry must be compatible.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if torNode {
                             Toggle("Bounded outgoing Tor padding", isOn: $daitaEnabled)
                             if daitaEnabled {
                                 TextField("Padding rate 32–192 kbps", text: $torPaddingRate).keyboardType(.numberPad)

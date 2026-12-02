@@ -138,7 +138,8 @@ func ParseDesktopExternalDevicePreference(raw string, original *ExternalPolicy, 
 
 func validateDesktopExternalDeviceMTU(original *ExternalPolicy, capture ExternalDesktopCapture, mtu int) error {
 	jumbo, err := externalJumboPreference(original.capture.Profile)
-	if err != nil || mtu < 1280 || mtu > 9000 || jumbo && mtu != 9000 {
+	entryJumbo, entryErr := externalJumboPreference(original.capture.Entry)
+	if err != nil || entryErr != nil || mtu < 1280 || mtu > 9000 || (jumbo || entryJumbo) && mtu != 9000 {
 		return errors.New("device fixed MTU conflicts with the captured external configuration")
 	}
 	plan, err := mobilemtu.NewDeviceFixedPlan(original.Config(), capture.ConfiguredMTU)

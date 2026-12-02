@@ -570,6 +570,10 @@ public final class StandardExitActivity extends Activity {
         CheckBox blockLAN=new CheckBox(this);blockLAN.setText("Block private LAN ranges");blockLAN.setChecked(!policy.optBoolean("home_lan_access",true));form.addView(blockLAN);
         EditText lan=field("Private LAN CIDRs, comma separated (blank uses defaults)",false);JSONArray cidrs=policy.optJSONArray("home_lan_cidrs");if(cidrs!=null){List<String> values=new ArrayList<>();for(int i=0;i<cidrs.length();i++)values.add(cidrs.optString(i));lan.setText(android.text.TextUtils.join(", ",values));}form.addView(lan);
         EditText mtu=field("Fixed MTU 1280–9000 (blank: Auto baseline)",false);mtu.setInputType(InputType.TYPE_CLASS_NUMBER);if(!"auto".equals(policy.optString("mtu_policy","auto")))mtu.setText(Integer.toString(policy.optInt("manual_mtu",0)));form.addView(mtu);
+        CheckBox jumbo=new CheckBox(this);jumbo.setText("Jumbo virtual interface (9000)");jumbo.setChecked(policy.optBoolean("jumbo_tun",false));form.addView(jumbo);
+        boolean jumboCompatible=java.util.Arrays.asList("socks5","http","https","shadowsocks","hysteria2").contains(captured.protocol);
+        jumbo.setEnabled(jumboCompatible||jumbo.isChecked());
+        form.addView(text(jumboCompatible?"Jumbo sets this proxy's virtual interface to 9000, not the Internet packet limit. It disables Auto MTU and Retest. Leave Fixed MTU blank or set it to 9000; the full path must support this interface size.":"Jumbo requires a compatible proxy path. Raw WireGuard, AmneziaWG and OpenVPN keep their own packet-interface MTU.",13,false));
         final ExternalStartupControls startup=new ExternalStartupControls(form,captured);
         final ExternalProtectionControls protection=new ExternalProtectionControls(form,policy);
         final AndroidProfileSettingsDialog.AppRoutingControls apps=new AndroidProfileSettingsDialog.AppRoutingControls(this,form,policy);
@@ -649,7 +653,9 @@ public final class StandardExitActivity extends Activity {
                     }
                 }
                 p.put("ipv6_mode",new String[]{"on","auto","off"}[ipv6.getSelectedItemPosition()]).put("home_lan_access",!blockLAN.isChecked()).put("home_lan_cidrs",new JSONArray(csv(lan.getText().toString())));
-                String fixed=mtu.getText().toString().trim();p.put("mtu_policy",fixed.isEmpty()?"auto":"fixed");if(!fixed.isEmpty())p.put("manual_mtu",Integer.parseInt(fixed));AndroidExternalPolicy.checkPolicy(p);next.policy=p;
+                String fixed=mtu.getText().toString().trim();p.put("mtu_policy",fixed.isEmpty()?"auto":"fixed");if(!fixed.isEmpty())p.put("manual_mtu",Integer.parseInt(fixed));
+                if(policy.has("jumbo_tun")||jumbo.isChecked())p.put("jumbo_tun",jumbo.isChecked());
+                AndroidExternalPolicy.checkPolicy(p);next.policy=p;
                 if(AndroidStandardExitStore.serverExecutionProtocol(next.protocol)){
                     int selectedLayer=exitLayer.getSelectedItemPosition();String chosenLayer=new String[]{"off","aes-256-gcm","aes-256-gcm+xor-whitening"}[selectedLayer];p.put("start_layer",chosenLayer);next.startLayer=null;
                     boolean mappedLayers="openvpn".equals(next.protocol)&&!openVPNLayers.getText().toString().trim().isEmpty();

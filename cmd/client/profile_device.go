@@ -131,7 +131,14 @@ func externalDevicePolicySupportForPath(profile, entry common.RouterProfile) (bo
 
 func profileDeviceJumboSupported(profile common.RouterProfile) bool {
 	supported, _ := externalDevicePolicySupport(profile)
-	return supported && profile.External != nil && desktopTorProtocol(profile.External.Protocol)
+	if !supported || profile.External == nil {
+		return false
+	}
+	switch profile.External.Protocol {
+	case "socks5", "http-connect", "https-connect", "shadowsocks", "hysteria2", "tor", "tor-bridge":
+		return true
+	}
+	return false
 }
 
 func profileDeviceTorCoverSelection(profile common.RouterProfile) bool {
@@ -182,6 +189,9 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 		startup = "smart-auto"
 	}
 	note := "Save while disconnected. Fixed MTU is a requested interface value, not a measured path result. Effective MTU is historical; use Retest on the connected path. Parallel DNS sends each application query through the final node to all selected resolvers."
+	if profileDeviceJumboSupported(profile) && !desktopTorProtocol(protocol) {
+		note += " Jumbo sets the compatible proxy's virtual interface to 9000 bytes, not the physical link. Fixed MTU must also be 9000; turn Jumbo off before Auto MTU or Retest."
+	}
 	if desktopTorProtocol(protocol) {
 		note = "Save while disconnected. Tor Auto starts with a 1280-byte virtual interface, then compares HTTPS response time and download/upload performance at tested MTUs. Retest repeats those measurements with fresh Tor and DNS proof; Cancel waits for the previous interface value to be restored. Default keeps 1280; Fixed applies your interface value. Interface readback is not a UDP path-MTU measurement. DNS, credentials and graph selection are preserved."
 		if profile.JumboTUN {
@@ -410,7 +420,7 @@ func validateExternalDeviceSettings(profile common.RouterProfile) error {
 		ID: profile.ID, NodeKind: profile.NodeKind, External: profile.External,
 		StartLayer: profile.StartLayer, HomeLANAccess: profile.HomeLANAccess,
 		HomeLANCIDRs: profile.HomeLANCIDRs, IPv6Mode: profile.IPv6Mode,
-		MTUPolicy: profile.MTUPolicy, ManualMTU: profile.ManualMTU,
+		MTUPolicy: profile.MTUPolicy, ManualMTU: profile.ManualMTU, JumboTUN: profile.JumboTUN,
 		MultihopExecution: profile.MultihopExecution,
 	}
 	source, err := json.Marshal(graph)
