@@ -23,6 +23,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         init(owner: PacketTunnelProvider) { self.owner = owner }
 
+        var isCurrent: Bool { owner?.currentPathProofGuard() === self }
+
         var hasCurrentPhysicalPath: Bool {
             lock.lock(); defer { lock.unlock() }
             return sawInitialPath && physical != nil && !invalidated
@@ -535,7 +537,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         forwardingChannel?.activate(profile: profile, proofID: proofID)
         guard let channel = try? RouterVPNTelemetryChannel(profile: profile, proofID: proofID,
                 factory: RouterVPNTelemetryNativeConnection.factory(self, current: {
-                    proof.owner?.currentPathProofGuard() === proof
+                    proof.isCurrent
                 })) else { return }
         telemetryLock.lock()
         guard currentPathProofGuard() === proof else { telemetryLock.unlock(); channel.close(); return }

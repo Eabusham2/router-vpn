@@ -39,7 +39,7 @@ enum RouterVPNOrderedNodes {
         guard (2...8).contains(rows.count), rows.last?["mode"] == "hysteria2",
               rows.dropLast().allSatisfy({ prefixModes.contains($0["mode"] ?? "") }),
               Set(rows.compactMap { $0["id"] }).count == rows.count else { return false }
-        for row in rows {
+        for (position, row) in rows.enumerated() {
             let matches = profiles.filter { $0["id"] as? String == row["id"] }
             guard matches.count == 1,
                   finalProfile(matches[0], mode: position == rows.count - 1 ? "hysteria2" : "shadowsocks") else { return false }
@@ -453,7 +453,7 @@ enum RouterVPNOrderedNodes {
             throw issue("Choose at least two ordered nodes. Longer routes require a supported sequence of paired and imported nodes.")
         }
         var seen = Set<String>()
-        for (position, row) in rows.enumerated() {
+        for row in rows {
             guard Set(row.keys) == Set(["id", "mode"]), let id = row["id"],
                   id.range(of: "\\A[A-Za-z0-9_-]{1,64}\\z", options: .regularExpression) != nil,
                   seen.insert(id).inserted,

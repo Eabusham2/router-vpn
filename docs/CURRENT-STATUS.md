@@ -172,25 +172,25 @@ environment evidence. Keep those acceptance gates open until observed.
 
 ## Verified native baseline
 
-The run for `63e3b6330e35bd4ed1a132545aa4c2e08f652d1d` passed all six native
-engines, Android APK delivery and iOS native framework preparation. App packaging
-found a Swift 6 provider capture in the iOS MTU abort callback, a stale macOS
-source-transformation anchor, and a GTK misleading-indentation error. The fixes
-use the existing Sendable network-proof guard with unchanged generation and
-path-owner checks, preserve the fast-node menu refresh through the macOS
-transform, and split the GTK parser statements without changing validation.
-The complete macOS source transformation passes locally; subsequent exact-SHA
-Actions results establish package delivery of the corrected source. The failed
-app jobs blocked that earlier release.
-Windows amd64 installed and Portable checks subsequently passed. Captured ARM64
-startup errors identified package identity checks using directory-listing
-metadata. Startup now samples the file identity after retaining the original
-code pin, keeping the same object and permission checks. The original ARM64
-launcher passed with exit code zero using that exact controller correction.
-The temporary CI diagnostic was removed after confirmation. The regular Release
-also verifies packaged ARM64 VPN lifecycle and Portable behavior.
-[ARM64 startup confirmation](https://github.com/Eabusham2/router-vpn/actions/runs/46834613262)
-[Release run 46826834520](https://github.com/Eabusham2/router-vpn/actions/runs/46826834520)
+The run for `7172a39d884f60ef4cee617eb9e014fc495a5427` passed all six native
+engines, both Windows installed/Portable lifecycle checks, both Linux GTK
+package/runtime jobs, and Android APK plus App VPN/OS lockdown checks. Linux
+amd64 also passed installed recursive measurements and Rosenpass/Naive traffic.
+Apple app compilation found two remaining Swift scope errors: the macOS
+Hysteria loop used an unbound index, and iOS telemetry accessed a private proof
+owner. Source now binds the index in the correct loop and exposes the identical
+path-owner predicate through the existing guard. Subsequent exact-SHA Actions
+results establish package delivery of those corrections; the failed Apple
+jobs blocked publication in that run.
+[Release run 46835573930](https://github.com/Eabusham2/router-vpn/actions/runs/46835573930)
+
+Windows ARM64 startup now samples file identity after retaining the original
+code pin instead of relying on directory-listing metadata. Its original object,
+ACL, reparse and hardlink checks remain active. The full installed/Portable
+connection, peer-loss and restoration gates above passed with this correction.
+Temporary CI diagnostics were removed; the original compact CI is restored.
+The earlier GTK statement-format and macOS transformation-anchor corrections
+also passed their affected stages in that run.
 
 The earlier Tor preparation failure is corrected: the shared source now
 relocates SIP003 imports and includes the three existing network receipt files
