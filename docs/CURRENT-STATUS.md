@@ -179,14 +179,17 @@ source-transformation anchor, and a GTK misleading-indentation error. The fixes
 use the existing Sendable network-proof guard with unchanged generation and
 path-owner checks, preserve the fast-node menu refresh through the macOS
 transform, and split the GTK parser statements without changing validation.
-The complete macOS source transformation passes locally; fresh exact-SHA package
-builds remain required. The failed app jobs blocked package publication.
+The complete macOS source transformation passes locally; subsequent exact-SHA
+Actions results establish package delivery of the corrected source. The failed
+app jobs blocked that earlier release.
 Windows amd64 installed and Portable checks subsequently passed. Captured ARM64
 startup errors identified package identity checks using directory-listing
 metadata. Startup now samples the file identity after retaining the original
-code pin, keeping the same object and permission checks. A temporary job in the
-existing CI workflow validates that correction on ARM64. Hold the next regular
-Release until it passes, then remove the diagnostic job.
+code pin, keeping the same object and permission checks. The original ARM64
+launcher passed with exit code zero using that exact controller correction.
+The temporary CI diagnostic was removed after confirmation. The regular Release
+also verifies packaged ARM64 VPN lifecycle and Portable behavior.
+[ARM64 startup confirmation](https://github.com/Eabusham2/router-vpn/actions/runs/46834613262)
 [Release run 46826834520](https://github.com/Eabusham2/router-vpn/actions/runs/46826834520)
 
 The earlier Tor preparation failure is corrected: the shared source now
