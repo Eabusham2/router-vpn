@@ -30,6 +30,48 @@ commit. That run checks the published packages on both isolated Macs and
 verifies the operator’s original predeployment evidence. See
 [AUTO-UPDATES.md](AUTO-UPDATES.md) for the migration and approval contract.
 
+## Open completion work — before the final release
+
+Keep this list in the existing status document; remove an item only when the
+shipping implementation and appropriate evidence close it. Do not dispatch a
+new regular release while required source functionality remains open.
+
+- [ ] Finish recursive next-hop selection/measurement through the captured
+  prefix (including unsaved drafts), compatible paired/imported and layered
+  paths, and Local/authorized Server/Compare. Close missing native graph
+  combinations without admitting incompatible carriers or weakening ownership.
+- [ ] Complete live cumulative per-hop latency, total path latency and real
+  routed throughput on legacy and ordered mobile/desktop routes; preserve
+  cancellation, exact winner restoration and independent node identity.
+- [ ] Complete raw iOS WireGuardKit Auto/Retest MTU with effective readback and
+  rollback; preserve device-wide Fixed, configuration-specific retest and
+  genuine Jumbo capability.
+- [ ] Finish compatible parallel DNS coverage, desktop split tunneling with
+  kill-switch protection, and managed Apple per-app VPN where supported.
+  Personal iOS cannot promise arbitrary per-app interception. Preserve DNS,
+  IPv6, LAN-Off and fail-closed enforcement throughout.
+- [ ] Close remaining strict desktop Tor bridge paths, OverTLS interoperability
+  and any legacy-to-native SMART transition defects; retain the agreed stacks,
+  WG-first fallback, quantum filter and bounded padding.
+- [ ] Review shipping map-first UI on every platform: reachable controls,
+  Fastest eligibility, control order/flanking toggles, presets and complete
+  profiles, actual coordinates, colored hops, packet animation and fresh
+  measurements. Fix remaining functionality rather than count disabled controls.
+- [ ] Review native/Setup Center functionality against
+  [all binding requirements](CURRENT-REQUIREMENTS.md), including onboarding,
+  third-party Methods, seven AI provider options, admin, updates/recovery,
+  forwarding, download retention and household safety. Fix genuine source
+  defects and record environmental acceptance separately.
+- [ ] Review final source diff and run focused existing checks; keep main only,
+  two workflows, approximately 20 small behavioral test files and no redundant
+  source/docs. Commit working changes. Only after all source requirements are
+  satisfied and same-SHA CI passes, dispatch the regular release workflow.
+
+Physical VPN, signing/provisioning, off-LAN interoperability, live AI providers,
+performance targets, production deployment and ASUS regression require real
+environment evidence. Keep those acceptance gates open until observed; do not
+manufacture evidence or weaken protection.
+
 ## Current source repairs
 
 - Live latency on supported ordered routes measures every retained prefix on
