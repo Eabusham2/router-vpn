@@ -36,6 +36,12 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
+- [ ] Finish Android's Fastest dropdown and live latency beside Disconnect.
+- [ ] Complete native Settings forwarding controls across Windows, macOS,
+  Linux, Android and iOS: peer-owned TCP/UDP rules and ranges with clear/remove,
+  using the existing authenticated owner. Protected DMZ retains its separate
+  Setup Center administrator authority. Review the actual handlers before
+  restarting the release for the completed commit.
 - [x] Preserve exact ASUS firewall ownership during cleanup, conflict detection
   and verification. Complete quoted/unquoted comment and jump fields identify
   owned rules; foreign prefixes and option-like comment text remain untouched.
