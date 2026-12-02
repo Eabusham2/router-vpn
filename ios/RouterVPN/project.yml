@@ -29,6 +29,7 @@ targets:
     sources:
       - App
       - PacketTunnel/IOSStartLayer.swift
+      - PacketTunnel/RouterVPNForwardingPolicy.swift
       - Resources
       - ../../client/shared/RouterVPNMapGeometry.swift
       - ../../client/shared/RouterVPNVectorMap.swift

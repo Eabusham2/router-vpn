@@ -36,12 +36,19 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
-- [ ] Finish Android's Fastest dropdown and live latency beside Disconnect.
-- [ ] Complete native Settings forwarding controls across Windows, macOS,
-  Linux, Android and iOS: peer-owned TCP/UDP rules and ranges with clear/remove,
-  using the existing authenticated owner. Protected DMZ retains its separate
-  Setup Center administrator authority. Review the actual handlers before
-  restarting the release for the completed commit.
+- [x] Complete Android's Fastest dropdown and live latency beside Disconnect,
+  retaining node selection without connection and adapting the control width.
+- [x] Complete native Settings forwarding controls across Windows, macOS,
+  Linux, Android and iOS: peer-owned TCP/UDP rules, ranges, target-port mapping
+  and clearing this peer's rules through the captured authenticated owner.
+  Settings remains reachable while connected; macOS reuses one forwarding
+  panel. The server rejects its own interface addresses as peer targets.
+  Protected DMZ retains its separate Setup Center administrator authority.
+- [x] Use the existing bounded private HTTP transport for Android forwarding
+  and pair-route per-hop Speed Lab; global cleartext stays disabled. Remove
+  duplicate transfer code and iOS's old ambient forwarding requests. Focused
+  handler/ownership checks, a real loopback byte transfer, GTK compilation and
+  native source parsing passed without adding test files or workflows.
 - [x] Preserve exact ASUS firewall ownership during cleanup, conflict detection
   and verification. Complete quoted/unquoted comment and jump fields identify
   owned rules; foreign prefixes and option-like comment text remain untouched.

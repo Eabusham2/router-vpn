@@ -19,7 +19,7 @@ final class AndroidTelemetryHttp {
     private final AndroidTelemetryIO io;
     private final InetAddress address;
     private final String host,token,expectedNode;
-    private final int port;
+    private final int port,proofPort;
     private final AndroidTelemetryIO.Check authorize;
     private boolean proved;
 
@@ -27,8 +27,13 @@ final class AndroidTelemetryHttp {
         this(io,api,token,expectedNode,()->{});
     }
     AndroidTelemetryHttp(AndroidTelemetryIO io,String api,String token,String expectedNode,AndroidTelemetryIO.Check authorize)throws Exception{
+        this(io,api,token,expectedNode,authorize,0);
+    }
+    AndroidTelemetryHttp(AndroidTelemetryIO io,String api,String token,String expectedNode,AndroidTelemetryIO.Check authorize,int proofPort)throws Exception{
         this.io=io;
         this.authorize=authorize;
+        if(proofPort!=0&&proofPort!=1098&&proofPort!=1099)throw new IllegalArgumentException("Use an owned reserved Router VPN proof lane.");
+        this.proofPort=proofPort;
         URI origin=new URI(AndroidPrivateBenchmarkHttp.requireBase(api));
         address=AndroidNumericAddress.parse(origin.getHost());host=origin.getRawAuthority();port=origin.getPort()>0?origin.getPort():80;
         if(expectedNode==null||!expectedNode.matches("[0-9a-f]{64}"))throw new IllegalStateException("The captured Router node has no exact private proof identity.");
@@ -60,16 +65,32 @@ final class AndroidTelemetryHttp {
         return new AndroidTelemetry.SpeedResult(mbits/(downMs/1000d),mbits/(upMs/1000d),downMs,upMs,response.optDouble("server_receive_ms",0),bytes);
     }
 
+    JSONObject forwarding(String method,String route,String payload)throws Exception{
+        if(!(("GET".equals(method)||"PUT".equals(method))&&"/api/forwarding/master".equals(route))
+                &&!("POST".equals(method)&&("/api/forward".equals(route)||"/api/forward/clear".equals(route))))
+            throw new IllegalArgumentException("Unsupported private forwarding operation.");
+        if(token.isEmpty())throw new IllegalStateException("The captured Router node has no forwarding token.");
+        byte[] body=payload==null?null:payload.getBytes(StandardCharsets.UTF_8);
+        if(body!=null&&body.length>4096)throw new IllegalArgumentException("Forwarding request is too large.");
+        health();
+        return new JSONObject(new String(request(method,route,true,0,65536,false,body).body,StandardCharsets.UTF_8));
+    }
+
     private Reply request(String method,String route,boolean authenticated,int upload,int maximum,boolean discard)throws Exception{
+        return request(method,route,authenticated,upload,maximum,discard,null);
+    }
+    private Reply request(String method,String route,boolean authenticated,int upload,int maximum,boolean discard,byte[] json)throws Exception{
         io.check();if(authenticated&&!proved)throw new IllegalStateException("Private identity proof is required before sending credentials.");
         Socket socket=io.open();
         try{
-            socket.connect(new InetSocketAddress(address,port),3000);socket.setSoTimeout(3000);io.check();
+            socket.connect(new InetSocketAddress(proofPort==0?address:AndroidNumericAddress.parse("127.0.0.1"),proofPort==0?port:proofPort),3000);socket.setSoTimeout(3000);io.check();
             if(authenticated)authorize.run();
             OutputStream out=socket.getOutputStream();
-            String headers=method+" "+route+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\nCache-Control: no-store\r\nAccept-Encoding: identity\r\n"
-                    +(authenticated?"Authorization: Bearer "+token+"\r\n":"")+(upload>0?"Content-Type: application/octet-stream\r\nContent-Length: "+upload+"\r\n":"")+"\r\n";
+            String target=proofPort==0?route:"http://"+host+route;
+            String headers=method+" "+target+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\nCache-Control: no-store\r\nAccept-Encoding: identity\r\n"
+                    +(authenticated?"Authorization: Bearer "+token+"\r\n":"")+(json!=null?"Content-Type: application/json\r\nContent-Length: "+json.length+"\r\n":upload>0?"Content-Type: application/octet-stream\r\nContent-Length: "+upload+"\r\n":"")+"\r\n";
             out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            if(json!=null)out.write(json);
             if(upload>0){byte[] chunk=new byte[65536];new SecureRandom().nextBytes(chunk);for(int remaining=upload;remaining>0;){io.check();int count=Math.min(remaining,chunk.length);out.write(chunk,0,count);remaining-=count;}}
             out.flush();InputStream in=socket.getInputStream();int[] headerBytes={0};
             String status=line(in,headerBytes,16384);if(!status.matches("HTTP/1\\.[01] 200(?: .*)?"))throw new IllegalStateException("The private API returned a non-200 response; redirects are not followed.");

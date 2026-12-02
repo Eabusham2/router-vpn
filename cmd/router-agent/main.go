@@ -329,12 +329,37 @@ func (s *server) tunnelPeer(r *http.Request) (net.IP, error) {
 	return nil, errors.New("source is not a tunnel peer")
 }
 
+func (s *server) forwardingPeer(r *http.Request) (net.IP, error) {
+	ip, err := s.authorized(r)
+	if err != nil {
+		return nil, err
+	}
+	addresses, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, errors.New("could not verify forwarding peer ownership")
+	}
+	if err := validateForwardingPeer(ip, addresses); err != nil {
+		return nil, err
+	}
+	return ip, nil
+}
+
+func validateForwardingPeer(ip net.IP, addresses []net.Addr) error {
+	for _, address := range addresses {
+		local, _, err := net.ParseCIDR(address.String())
+		if err == nil && local.Equal(ip) {
+			return errors.New("forwarding requires a routable tunnel peer; this path originates on the server itself")
+		}
+	}
+	return nil
+}
+
 func (s *server) forward(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	ip, err := s.authorized(r)
+	ip, err := s.forwardingPeer(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
@@ -363,7 +388,7 @@ func (s *server) clear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", 405)
 		return
 	}
-	ip, err := s.authorized(r)
+	ip, err := s.forwardingPeer(r)
 	if err != nil {
 		http.Error(w, err.Error(), 403)
 		return
@@ -374,6 +399,7 @@ func (s *server) clear(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	fmt.Fprint(w, `{"ok":true}`)
 }
 

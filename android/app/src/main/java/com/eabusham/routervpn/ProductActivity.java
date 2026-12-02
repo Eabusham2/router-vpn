@@ -22,6 +22,7 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -662,9 +663,19 @@ public final class ProductActivity extends Activity {
         sheetHandle.setOnClickListener(v->{sheetExpanded=!sheetExpanded;applySheetWeight();});sheet.addView(sheetHandle);
 
         LinearLayout connectRow=row();primaryControls=connectRow;
-        LinearLayout primaryAction=new LinearLayout(this);
-        primaryAction.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout primaryAction=new LinearLayout(this){
+            @Override protected void onMeasure(int widthSpec,int heightSpec){
+                int free=View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED),needed=0;
+                for(View view:new View[]{connectButton,liveLatency,fastestButton})if(view.getVisibility()!=View.GONE){view.measure(free,free);needed+=view.getMeasuredWidth();}
+                boolean beside=View.MeasureSpec.getMode(widthSpec)==View.MeasureSpec.UNSPECIFIED||needed<=View.MeasureSpec.getSize(widthSpec);
+                setOrientation(beside?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams action=(LinearLayout.LayoutParams)getChildAt(0).getLayoutParams();
+                action.width=beside?0:LinearLayout.LayoutParams.MATCH_PARENT;action.weight=beside?1f:0;
+                super.onMeasure(widthSpec,heightSpec);
+            }
+        };
         primaryAction.setGravity(Gravity.CENTER);
+        LinearLayout connectLine=row();
         killSwitch=new CheckBox(this);killSwitch.setText("Kill");killSwitch.setContentDescription("Kill switch");
         killSwitch.setTextColor(Color.WHITE);killSwitch.setButtonTintList(ColorStateList.valueOf(Color.rgb(123,104,255)));
         killSwitch.setOnClickListener(v -> setQuickKillSwitch(killSwitch.isChecked()));
@@ -672,15 +683,16 @@ public final class ProductActivity extends Activity {
         connectRow.addView(killSwitch);
         connectButton=primaryButton("Connect");connectButton.setMinimumHeight(dp(50));connectButton.setOnClickListener(v->{if(connectionQualification!=null)connectionQualification.clicked(connection.isActiveOrTransitioning());connectOrDisconnect();});
         connectButton.setSingleLine(false);
-        primaryAction.addView(connectButton,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
+        connectLine.addView(connectButton,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));
+        primaryAction.addView(connectLine,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));
         connectRow.addView(primaryAction,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));
         liveLatency=text("-- ms",11,true);liveLatency.setTextColor(Color.rgb(173,190,214));liveLatency.setGravity(Gravity.CENTER);
-        liveLatency.setPadding(dp(6),0,dp(6),0);liveLatency.setContentDescription("Current path response; tap for measurement details");
-        liveLatency.setOnClickListener(v->showLiveTelemetry());primaryAction.addView(liveLatency);
-        fastestButton=smallButton("Fastest");fastestButton.setVisibility(View.GONE);fastestButton.setSingleLine(false);
-        fastestButton.setContentDescription("Compare Router nodes by direct TCP, or compare external paths using 50 routed HTTPS responses.");
-        fastestButton.setOnClickListener(v->{if(isExternalSelected())showExternalComparison(true);else runRouterNodeComparison(true);});
-        connectRow.addView(fastestButton);
+        liveLatency.setPadding(dp(6),0,dp(6),0);liveLatency.setMinimumHeight(dp(48));liveLatency.setMaxWidth(dp(86));liveLatency.setVisibility(View.GONE);liveLatency.setContentDescription("Current path response; tap for measurement details");
+        liveLatency.setOnClickListener(v->showLiveTelemetry());connectLine.addView(liveLatency);
+        fastestButton=smallButton("Fastest ▾");fastestButton.setVisibility(View.GONE);fastestButton.setSingleLine(false);
+        fastestButton.setContentDescription("Fastest and node choices. Compare measured paths, connect the fastest, or select a node.");
+        fastestButton.setOnClickListener(v->showFastestMenu());
+        primaryAction.addView(fastestButton);
         forwardButton=smallButton("Forward");forwardButton.setContentDescription("Server port-forwarding master");forwardButton.setSingleLine(false);
         forwardButton.setOnClickListener(v->showForwarding());
         connectRow.addView(forwardButton);
@@ -778,7 +790,7 @@ public final class ProductActivity extends Activity {
     }
 
     private AndroidUnifiedConnectionController.Callback callback(){return new AndroidUnifiedConnectionController.Callback(){public boolean recordsNodeUsage(){return true;}public void progress(String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.progress(message);statusView.setText(message);connectButton.setText("Disconnect");});}public void finished(boolean ok,String message){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;if(connectionQualification!=null)connectionQualification.finished(ok,message);statusView.setText(message);String usageWarning=AndroidNodeUsage.saveWarning(message);if(!ok)toast(message);else if(!usageWarning.isEmpty())toast(usageWarning);refreshAll();refreshConnectionLater();});}};}
-    private void refreshConnectionState(){boolean active=connection!=null&&connection.isActiveOrTransitioning(),busy=mutationBusy(),candidate=AndroidNodeCandidatePreparation.busy()||AndroidViaEntryLatencyProbe.hasActiveOperation()||AndroidExternalNodeComparison.hasActiveOperation(),startup=startupCapturePending||connection!=null&&connection.isStartupPending(),permission=orderedConnectCapturePending||connection!=null&&connection.isPermissionPending();connectButton.setText(startup?"Cancel startup":candidate?"Cancel test":permission?"Cancel connection":active?"Disconnect":"Connect");nodeButton.setEnabled(!busy);fastestButton.setEnabled((!busy||connection.isConnected())&&!candidate&&!permission&&!startup&&!AndroidMTUMeasurementGate.held());killSwitch.setEnabled(!busy && (!externalProtectionID.isEmpty() || !routerProtectionID.isEmpty()));multihopToggle.setEnabled(!busy);modeSpinner.setEnabled(!busy&&!isExternalSelected()&&!(prefs().getBoolean(MULTI_ON,false)&&!prefs().getString("multihop_nodes","").isEmpty()));dnsSpinner.setEnabled(!busy&&!isExternalSelected());if(startupCapturePending)statusView.setText("Checking saved startup settings…");else if(startup)statusView.setText("Waiting for Android permission for the captured startup path. Cancel startup keeps the app disconnected.");else if(AndroidNodeCandidatePreparation.busy())statusView.setText("Testing saved path. Cancel test waits for the temporary VPN and candidate connections to stop.");else if(permission)statusView.setText("Waiting for Android permission for the captured connection. Cancel connection keeps the app disconnected.");else if(!candidate)statusView.setText(AndroidHomeSummary.status(this,nodeStore,isExternalSelected()));else if(AndroidExternalNodeComparison.hasActiveOperation())statusView.setText("Comparing captured external paths. Cancel test waits for native cleanup and original restoration.");else if(!viaEntryProbe.isBusy())statusView.setText("A captured candidate test is draining. Cancel test retries only its temporary entry cleanup.");if(!connection.isConnected()){liveLatency.setText("-- ms");}}
+    private void refreshConnectionState(){boolean active=connection!=null&&connection.isActiveOrTransitioning(),busy=mutationBusy(),candidate=AndroidNodeCandidatePreparation.busy()||AndroidViaEntryLatencyProbe.hasActiveOperation()||AndroidExternalNodeComparison.hasActiveOperation(),startup=startupCapturePending||connection!=null&&connection.isStartupPending(),permission=orderedConnectCapturePending||connection!=null&&connection.isPermissionPending();connectButton.setText(startup?"Cancel startup":candidate?"Cancel test":permission?"Cancel connection":active?"Disconnect":"Connect");nodeButton.setEnabled(!busy);fastestButton.setEnabled((!busy||connection.isConnected())&&!candidate&&!permission&&!startup&&!AndroidMTUMeasurementGate.held());killSwitch.setEnabled(!busy && (!externalProtectionID.isEmpty() || !routerProtectionID.isEmpty()));multihopToggle.setEnabled(!busy);modeSpinner.setEnabled(!busy&&!isExternalSelected()&&!(prefs().getBoolean(MULTI_ON,false)&&!prefs().getString("multihop_nodes","").isEmpty()));dnsSpinner.setEnabled(!busy&&!isExternalSelected());if(startupCapturePending)statusView.setText("Checking saved startup settings…");else if(startup)statusView.setText("Waiting for Android permission for the captured startup path. Cancel startup keeps the app disconnected.");else if(AndroidNodeCandidatePreparation.busy())statusView.setText("Testing saved path. Cancel test waits for the temporary VPN and candidate connections to stop.");else if(permission)statusView.setText("Waiting for Android permission for the captured connection. Cancel connection keeps the app disconnected.");else if(!candidate)statusView.setText(AndroidHomeSummary.status(this,nodeStore,isExternalSelected()));else if(AndroidExternalNodeComparison.hasActiveOperation())statusView.setText("Comparing captured external paths. Cancel test waits for native cleanup and original restoration.");else if(!viaEntryProbe.isBusy())statusView.setText("A captured candidate test is draining. Cancel test retries only its temporary entry cleanup.");liveLatency.setVisibility(connection.isConnected()?View.VISIBLE:View.GONE);if(!connection.isConnected()){liveLatency.setText("-- ms");}}
 
     private void showConnectionDetails(){String truth=AndroidHomeSummary.format(this,nodeStore)+multihopExecutionSummary();new AlertDialog.Builder(this).setTitle("Connection details & proof").setMessage(truth+"\n\nConnected is not treated as a proved public exit until the current app-owned VPN network, frozen session node/path and current-session exit proof all agree.").setPositiveButton("Prove actual exit",(d,w)->{statusView.setText("Proving actual public VPN exit for this session…");AndroidHomeSummary.proveActualExit(this,nodeStore,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();}));}).setNeutralButton("Emergency disconnect",(d,w)->{statusView.setText("Emergency disconnect requested…");AndroidHomeSummary.emergencyDisconnect(this,(message,error)->runOnUiThread(()->{statusView.setText(message);if(error!=null)toast(message);refreshAll();refreshConnectionLater();}));}).setNegativeButton("Close",null).show();}
 
@@ -801,7 +813,7 @@ public final class ProductActivity extends Activity {
         progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v->{telemetry.cancelFastest();progress.setMessage("Cancelling; waiting for the captured sockets to drain…");progress.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);});
         telemetry.measureFastest((values,error)->runOnUiThread(()->{
             if(fastestProgressDialog!=progress||isFinishing()||isDestroyed())return;
-            fastestProgressDialog=null;progress.dismiss();fastestButton.setEnabled(true);fastestButton.setText("Fastest");refreshNodes();
+            fastestProgressDialog=null;progress.dismiss();fastestButton.setEnabled(true);fastestButton.setText("Fastest ▾");refreshNodes();
             if(error!=null){toast("Fastest-node test failed: "+safe(error));return;}
             if(values==null||values.isEmpty()){toast("No Router node completed all 50 TCP responses.");return;}
             if(!chooseNode){
@@ -1251,6 +1263,25 @@ public final class ProductActivity extends Activity {
         } catch(Exception error) {
             nodeButton.setText("Node catalog unavailable");mapView.setMarkers(new ArrayList<>());mapView.setOrderedPath(new ArrayList<>(),false,null);
         }
+    }
+    private void showFastestMenu() {
+        try {
+            PopupMenu popup=new PopupMenu(this,fastestButton);
+            boolean external=isExternalSelected(),canMeasure=!mutationBusy()||external&&connection.isConnected();
+            popup.getMenu().add("Measure and connect fastest").setEnabled(canMeasure).setOnMenuItemClickListener(item->{
+                if(isExternalSelected())showExternalComparison(true);else runRouterNodeComparison(true);return true;
+            });
+            popup.getMenu().add("Measure without connecting").setEnabled(canMeasure).setOnMenuItemClickListener(item->{
+                if(isExternalSelected())showExternalComparison(false);else runRouterNodeComparison(false);return true;
+            });
+            android.view.SubMenu nodes=popup.getMenu().addSubMenu("Choose node");
+            for(AndroidUnifiedNodeCatalog.Item node:catalog.list(AndroidUnifiedNodeCatalog.SORT_LATENCY)) {
+                String measured=node.hasMeasuredLatency()?String.format(Locale.US," • %.1f ms / 50 samples",node.latencyTrimmedMeanMs):"";
+                nodes.add((node.isRouterVpn()?"Router • ":"Custom • ")+node.name+measured)
+                    .setEnabled(!mutationBusy()).setOnMenuItemClickListener(item->{selectCatalog(node.kind,node.id);return true;});
+            }
+            popup.show();
+        } catch(Exception error){toast(safe(error));}
     }
     private void refreshFastestAvailability() {
         if(!resumed)return;
@@ -1765,7 +1796,13 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         Intent intent=new Intent(this,StandardExitActivity.class);intent.putExtra(StandardExitActivity.EXTRA_EXIT_ID,selected.id);intent.putExtra(StandardExitActivity.EXTRA_SELECT_PATH,selectPath);startActivity(intent);return true;
     }
 
-    private void showSettings(){if(openSelectedExternal(false))return;JSONObject p=activeRouterProfile();if(p==null){toast("Select a Router VPN node first.");return;}AndroidProfileSettingsDialog.show(this,nodeStore,this::refreshAll);}
+    private void showSettings(){
+        choiceDialog("Settings","Node settings apply to the next connection. Live forwarding, MTU and speed tools use the current connection.")
+            .setItems(new String[]{"Node / connection settings","Port forwarding / Protected DMZ","MTU — global Fixed / current Retest","Performance and speed tests","Connection profiles"},(d,w)->{
+                switch(w){case 0:showNodeSettings();break;case 1:showForwarding();break;case 2:showMtuHelp();break;case 3:showPerformance();break;default:showConnectionProfiles();}
+            }).setNegativeButton("Close",null).show();
+    }
+    private void showNodeSettings(){if(openSelectedExternal(false))return;JSONObject p=activeRouterProfile();if(p==null){toast("Select a Router VPN node first.");return;}AndroidProfileSettingsDialog.show(this,nodeStore,this::refreshAll,this::showForwarding);}
     private void setQuickMultihop(boolean enabled) {
         if (mutationBusy()) {
             toast("Finish/disconnect the current VPN operation before changing multihop configuration.");
@@ -1875,7 +1912,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         if (measuring || !connection.isConnected() || !forwardingMaster.isCurrent(home)) {
             forwardButton.setText("Forward");
             if (showControls) {
-                String reason = "Connect a Router VPN home-node path first to manage its forwarding master.";
+                String reason = "Connect a Router VPN home-node path first to manage its forwarding master and your tunnel’s port rules. Protected DMZ is managed separately in the authenticated private Setup Center.";
                 if (measuring) reason = "Via-entry candidate measurement is using a temporary tunnel. Wait for it to disconnect before managing forwarding.";
                 else if (home.connected && "external".equals(home.logicalMode))
                     reason = "A direct external exit has no Router VPN home-node forwarding policy. Connect a Router VPN home-node path first.";
@@ -1906,7 +1943,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
                     .setTitle("Master port forwarding • " + (verified.enabled ? "ON" : "OFF"))
                     .setMessage("This changes existing WAN→tunnel forwarding rules and Protected DMZ on the active Router VPN home node. The Setup Center admin token never leaves the server.")
                     .setPositiveButton(verified.enabled ? "Turn OFF" : "Turn ON", (d, w) -> setForwardingMaster(verified))
-                    .setNeutralButton("Rules in Setup Center", (d, w) -> dialog("Forwarding rules", "Manage individual rules and Protected DMZ in Setup Center."))
+                    .setNeutralButton("Port rules…", (d, w) -> showForwardingRules(verified))
                     .setNegativeButton("Close", null).show();
         }));
     }
@@ -1934,13 +1971,59 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         }));
     }
 
+    private void showForwardingRules(AndroidForwardingMaster.Verified displayed) {
+        if(!forwardingMaster.isCurrent(displayed)){showForwarding();return;}
+        AlertDialog.Builder builder=new AlertDialog.Builder(this);
+        android.content.Context theme=builder.getContext();
+        LinearLayout body=new LinearLayout(theme);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(24),dp(12),dp(24),dp(8));
+        TextView note=new TextView(theme);note.setText("Forward incoming ports to this connected tunnel peer. Reserved server ports are refused. Rules take effect while the forwarding master is On. Clear removes only this peer’s rules.\n\nProtected DMZ requires administrator authorization in the private Setup Center.");body.addView(note);
+        Spinner protocol=new Spinner(theme);protocol.setAdapter(new ArrayAdapter<>(theme,android.R.layout.simple_spinner_dropdown_item,new String[]{"TCP","UDP","TCP + UDP"}));protocol.setContentDescription("Forwarding protocol");body.addView(protocol);
+        EditText[] ports=new EditText[3];String[] hints={"First public port (1–65535)","Last public port (blank = first)","Target port (blank = same; single public port only)"};
+        for(int i=0;i<ports.length;i++){ports[i]=new EditText(theme);ports[i].setHint(hints[i]);ports[i].setContentDescription(hints[i]);ports[i].setInputType(InputType.TYPE_CLASS_NUMBER);body.addView(ports[i]);}
+        ScrollView scroll=new ScrollView(theme);scroll.addView(body);
+        AlertDialog form=builder.setTitle("Port forwarding rules").setView(scroll).setPositiveButton("Add rule",null)
+            .setNeutralButton("Clear my rules",(d,w)->new AlertDialog.Builder(this).setTitle("Clear this tunnel’s rules?")
+                .setMessage("Remove the explicit forwarding rules owned by this connected peer. Other peers’ rules and administrator-owned Protected DMZ remain unchanged.")
+                .setPositiveButton("Clear rules",(confirm,which)->changeForwardingRules(displayed,null,null)).setNegativeButton("Cancel",null).show())
+            .setNegativeButton("Close",null).create();
+        form.setOnShowListener(ignored->form.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try {
+                int from=Integer.parseInt(ports[0].getText().toString().trim());
+                String last=ports[1].getText().toString().trim(),target=ports[2].getText().toString().trim();
+                int to=last.isEmpty()?from:Integer.parseInt(last),targetPort=target.isEmpty()?0:Integer.parseInt(target);
+                if(from<1||to<from||to>65535||to-from>4096)throw new IllegalArgumentException("Use ports 1–65535 with last ≥ first and a range span of at most 4096.");
+                if(!target.isEmpty()&&(targetPort<1||targetPort>65535||from!=to))throw new IllegalArgumentException("A target port of 1–65535 is allowed only for one public port.");
+                JSONObject rule=new JSONObject().put("protocol",new String[]{"tcp","udp","both"}[protocol.getSelectedItemPosition()])
+                    .put("from",from).put("to",to).put("target_port",targetPort).put("dmz",false);
+                changeForwardingRules(displayed,rule,form);
+            } catch(Exception error){toast("Rule not added: "+safe(error));}
+        }));
+        form.show();
+    }
+
+    private void changeForwardingRules(AndroidForwardingMaster.Verified displayed,JSONObject rule,AlertDialog form) {
+        if(forwardingBusy||!resumed||isFinishing()||isDestroyed())return;
+        if(!forwardingMaster.isCurrent(displayed)){dialog("Port forwarding","The connection changed. Reopen forwarding before changing rules.");return;}
+        forwardingBusy=true;forwardButton.setText("Forward …");
+        AndroidForwardingMaster.Callback completion=(verified,error)->runOnUiThread(()->{
+            forwardingBusy=false;
+            if(!resumed||isFinishing()||isDestroyed())return;
+            if(!forwardingMaster.isCurrent(displayed)){forwardButton.setText("Forward");return;}
+            if(error!=null||verified==null){forwardButton.setText("Forward ?");dialog("Forwarding update failed",safe(error));return;}
+            if(form!=null)form.dismiss();
+            toast(rule==null?"This tunnel peer’s forwarding rules were cleared.":"Forwarding rule added for this tunnel peer.");
+            refreshForwardingState();
+        });
+        if(rule==null)forwardingMaster.clearRules(displayed,completion);else forwardingMaster.addRule(displayed,rule,completion);
+    }
+
     private void selectHomeDns(int position){
         if(displayedDnsIndex<0||position==displayedDnsIndex||position!=dnsSpinner.getSelectedItemPosition()||isExternalSelected())return;
         // Keep the saved choice visible while an editor or an unsuccessful request is pending.
         dnsSpinner.setSelection(displayedDnsIndex,false);
         if(mutationBusy()){toast("Disconnect/finish the current VPN operation before changing DNS.");return;}
         String mode=DNS_MODES[position];
-        if("parallel".equals(mode)){showSettings();return;}
+        if("parallel".equals(mode)){showNodeSettings();return;}
         if("home".equals(mode)||"fastest".equals(mode)||"rescue".equals(mode))setQuickDns(mode);
         else AndroidProductParity.showDNS(this,nodeStore,mode,this::refreshDnsSelection);
     }

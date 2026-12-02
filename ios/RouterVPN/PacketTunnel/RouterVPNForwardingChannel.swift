@@ -40,7 +40,7 @@ final class RouterVPNForwardingChannel: @unchecked Sendable {
             do {
                 let command = try Policy.decode(message)
                 guard let endpoint, !sessionID.isEmpty else {
-                    throw Policy.issue("Connect and prove a Router VPN node before using forwarding master.")
+                    throw Policy.issue("Connect and prove a Router VPN node before using forwarding.")
                 }
                 try Policy.authorize(command, endpoint: endpoint, sessionID: sessionID)
                 guard operationID == nil else { throw Policy.issue("A forwarding operation is still settling; retry after it finishes.") }
@@ -51,7 +51,14 @@ final class RouterVPNForwardingChannel: @unchecked Sendable {
                 exchange(Policy.request(endpoint: endpoint, proof: true), endpoint: endpoint, id: id, lease: lease) { [self] result in
                     do {
                         try Policy.verifyProof(Policy.response(try result.get()), endpoint: endpoint)
-                        master(command: command, endpoint: endpoint, id: id, lease: lease)
+                        if command.action == "add" || command.action == "clear" {
+                            exchange(try Policy.ruleRequest(endpoint: endpoint, command: command), endpoint: endpoint, id: id, lease: lease) { [self] result in
+                                do {
+                                    try Policy.acknowledgeRule(Policy.response(try result.get()))
+                                    master(command: command, endpoint: endpoint, id: id, lease: lease)
+                                } catch { fail(id: id) }
+                            }
+                        } else { master(command: command, endpoint: endpoint, id: id, lease: lease) }
                     } catch { fail(id: id) }
                 }
             } catch { once.send(Policy.failure(error.localizedDescription)) }
@@ -68,11 +75,11 @@ final class RouterVPNForwardingChannel: @unchecked Sendable {
                     exchange(Policy.request(endpoint: endpoint), endpoint: endpoint, id: id, lease: lease) { [self] readback in
                         do {
                             let verified = try Policy.master(Policy.response(try readback.get()), expected: enabled)
-                            finish(id: id, data: Policy.reply(sessionID: lease, nodeID: endpoint.nodeID, enabled: verified))
+                            finish(id: id, data: Policy.reply(sessionID: lease, nodeID: endpoint.nodeID, enabled: verified, action: command.action))
                         } catch { fail(id: id) }
                     }
                 } else {
-                    finish(id: id, data: Policy.reply(sessionID: lease, nodeID: endpoint.nodeID, enabled: enabled))
+                    finish(id: id, data: Policy.reply(sessionID: lease, nodeID: endpoint.nodeID, enabled: enabled, action: command.action))
                 }
             } catch { fail(id: id) }
         }

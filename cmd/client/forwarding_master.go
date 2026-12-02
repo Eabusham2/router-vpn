@@ -54,9 +54,18 @@ func registerForwardingMasterRoute(h *http.ServeMux, a *app) {
 }
 
 func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPut {
-		w.Header().Set("Allow", "GET, PUT")
-		http.Error(w, "GET or PUT only", http.StatusMethodNotAllowed)
+	a.forwardingAction(w, r, desktopForwardingMasterPath)
+}
+
+func (a *app) forwardingAction(w http.ResponseWriter, r *http.Request, path string) {
+	master := path == desktopForwardingMasterPath
+	if master && r.Method != http.MethodGet && r.Method != http.MethodPut || !master && r.Method != http.MethodPost {
+		allow := "POST"
+		if master {
+			allow = "GET, PUT"
+		}
+		w.Header().Set("Allow", allow)
+		http.Error(w, allow+" only", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -73,7 +82,7 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !st.Connected || strings.EqualFold(strings.TrimSpace(profile.NodeKind), "external") || profile.External != nil {
-		http.Error(w, "connect a Router VPN home-node path before changing forwarding master", http.StatusConflict)
+		http.Error(w, "connect a Router VPN home-node path before changing forwarding", http.StatusConflict)
 		return
 	}
 	base, err := validatedPrivateRouterAPI(profile.RouterAPI)
@@ -89,20 +98,35 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 
 	var displayedRouter, displayedPath string
 	var requested *bool
-	if r.Method == http.MethodPut {
+	var rule common.ForwardRequest
+	if r.Method != http.MethodGet {
 		var body struct {
 			Enabled   *bool  `json:"enabled"`
 			RouterID  string `json:"router_id"`
 			PathToken string `json:"path_token"`
+			common.ForwardRequest
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&body); err != nil || dec.Decode(&struct{}{}) != io.EOF || body.Enabled == nil || body.RouterID == "" || body.PathToken == "" {
+		if err := dec.Decode(&body); err != nil || dec.Decode(&struct{}{}) != io.EOF || master && body.Enabled == nil || body.RouterID == "" || body.PathToken == "" {
 			http.Error(w, "an explicit state and original displayed router and path are required", http.StatusBadRequest)
 			return
 		}
 		displayedRouter, displayedPath = body.RouterID, body.PathToken
 		requested = body.Enabled
+		rule = body.ForwardRequest
+		if master && (rule != (common.ForwardRequest{})) || !master && body.Enabled != nil || rule.DMZ {
+			http.Error(w, "explicit peer rules and forwarding master are separate; Protected DMZ requires Setup Center administrator authentication", http.StatusBadRequest)
+			return
+		}
+		if path == "/api/forward" && (rule.Protocol != "tcp" && rule.Protocol != "udp" && rule.Protocol != "both" || rule.From < 1 || rule.To < rule.From || rule.To > 65535 || rule.To-rule.From > 4096 || rule.TargetPort < 0 || rule.TargetPort > 65535 || rule.TargetPort != 0 && rule.From != rule.To) {
+			http.Error(w, "choose TCP, UDP or both; ports 1–65535, at most 4097 ports; target 0 preserves a range", http.StatusBadRequest)
+			return
+		}
+		if path == "/api/forward/clear" && rule != (common.ForwardRequest{}) {
+			http.Error(w, "Clear accepts only the original router and path", http.StatusBadRequest)
+			return
+		}
 	}
 
 	pathToken, err := a.forwardingPathToken(profile, st)
@@ -110,7 +134,7 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	if requested != nil && (displayedRouter != profile.ID || displayedPath != pathToken) {
+	if r.Method != http.MethodGet && (displayedRouter != profile.ID || displayedPath != pathToken) {
 		http.Error(w, "the displayed forwarding control belongs to a different connection", http.StatusConflict)
 		return
 	}
@@ -121,16 +145,23 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 		method = http.MethodPut
 		raw, _ := json.Marshal(map[string]bool{"enabled": *requested})
 		payload = bytes.NewReader(raw)
+	} else if !master {
+		method = http.MethodPost
+		raw := []byte("{}")
+		if path == "/api/forward" {
+			raw, _ = json.Marshal(rule)
+		}
+		payload = bytes.NewReader(raw)
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), method, base+desktopForwardingMasterPath, payload)
+	req, err := http.NewRequestWithContext(r.Context(), method, base+path, payload)
 	if err != nil {
-		http.Error(w, "could not create forwarding-master request", http.StatusInternalServerError)
+		http.Error(w, "could not create forwarding request", http.StatusInternalServerError)
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	if requested != nil {
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 
@@ -140,7 +171,7 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 		Transport: transport,
 		Timeout:   6 * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return errors.New("forwarding-master redirects are not allowed")
+			return errors.New("forwarding redirects are not allowed")
 		},
 	}
 	resp, err := client.Do(req)
@@ -151,7 +182,7 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, desktopForwardingMasterMaxResponse+1))
 	if err != nil || len(body) > desktopForwardingMasterMaxResponse {
-		http.Error(w, "forwarding-master response is invalid", http.StatusBadGateway)
+		http.Error(w, "forwarding response is invalid", http.StatusBadGateway)
 		return
 	}
 	if resp.StatusCode/100 != 2 {
@@ -166,8 +197,8 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var remote desktopForwardingMasterReply
-	if err := json.Unmarshal(body, &remote); err != nil || !remote.OK || remote.Enabled == nil {
-		http.Error(w, "forwarding-master response could not be verified", http.StatusBadGateway)
+	if err := json.Unmarshal(body, &remote); err != nil || !remote.OK || master && remote.Enabled == nil {
+		http.Error(w, "forwarding response could not be verified", http.StatusBadGateway)
 		return
 	}
 	if requested != nil && *remote.Enabled != *requested {
@@ -178,20 +209,29 @@ func (a *app) forwardingMaster(w http.ResponseWriter, r *http.Request) {
 	// Re-check that the active graph did not change while the mutation was in flight.
 	after, err := a.forwardingPathToken(profile, st)
 	if err != nil || after != pathToken {
-		http.Error(w, "active Router VPN graph changed while forwarding master was being verified", http.StatusConflict)
+		http.Error(w, "active Router VPN graph changed while forwarding was being verified", http.StatusConflict)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	reply := map[string]any{
 		"ok":         true,
-		"enabled":    *remote.Enabled,
 		"path_token": pathToken,
 		"router_id":  profile.ID,
 		"name":       profile.Name,
 		"proof":      "active desktop Router VPN graph -> authenticated private router-agent forwarding master; Setup Center admin token remains server-side",
-	})
+	}
+	if master {
+		reply["enabled"] = *remote.Enabled
+	} else {
+		reply["action"] = path
+		reply["proof"] = "authenticated private router-agent accepted the peer-owned operation; off-LAN reachability is not implied"
+		if path == "/api/forward" {
+			reply["rule"] = rule
+		}
+	}
+	_ = json.NewEncoder(w).Encode(reply)
 }
 
 func validatedPrivateRouterAPI(raw string) (string, error) {

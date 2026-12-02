@@ -366,7 +366,11 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         selfTestMapRenderingObserver?(fullyRendered)
     }
     let nodesText = NSTextView(); let modesText = NSTextView(); let dnsText = NSTextView(); let advancedText = NSTextView(); let settingsText = NSTextView(); let helpText = NSTextView()
-    let forwardInput = NSTextView(); let forwardOutput = NSTextView()
+    let forwardOutput = NSTextView()
+    let forwardProtocol = NSPopUpButton(), forwardFrom = NSTextField(string: ""), forwardTo = NSTextField(string: ""), forwardTarget = NSTextField(string: "0")
+    var forwardCapture: [String: Any]?, forwardRequestID = UUID()
+    var forwardButtons: [NSButton] = []
+    weak var forwardingPanel: NSPanel?
     var routerIDs: [String] = []; var modeIDs: [String] = []; var profiles: [[String: Any]] = []; var eventSeq: UInt64 = 0; var timer: Timer?
     var multihopNodeIDs: [String] = []
     var multihopNodeTokens: [String: String] = [:]
@@ -417,7 +421,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         header.addArrangedSubview(title); header.addArrangedSubview(NSView()); header.addArrangedSubview(statusLabel); root.addArrangedSubview(header)
         detailLabel.textColor = .secondaryLabelColor; errorLabel.textColor = .systemRed; root.addArrangedSubview(detailLabel); root.addArrangedSubview(errorLabel)
         let tabs = NSTabViewController(); tabs.tabStyle = .segmentedControlOnTop
-        addTab(tabs, "Home", homeView()); addTab(tabs, "Nodes & Map", nodesMapView()); addTab(tabs, "Modes", scroll(modesText)); addTab(tabs, "DNS", dnsView()); addTab(tabs, "Advanced", advancedView()); addTab(tabs, "Forwarding", forwardingView()); addTab(tabs, "Settings", settingsView()); addTab(tabs, "Help", helpView())
+        addTab(tabs, "Home", homeView()); addTab(tabs, "Nodes & Map", nodesMapView()); addTab(tabs, "Modes", scroll(modesText)); addTab(tabs, "DNS", dnsView()); addTab(tabs, "Advanced", advancedView()); addTab(tabs, "Forwarding", button("Port forwarding rules…", #selector(openUnifiedForwarding))); addTab(tabs, "Settings", settingsView()); addTab(tabs, "Help", helpView())
         root.addArrangedSubview(tabs.view); tabs.view.heightAnchor.constraint(greaterThanOrEqualToConstant: 540).isActive = true
     }
 
@@ -469,7 +473,24 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
     }
     func settingsView() -> NSView { let s = NSStackView(); s.orientation = .vertical; s.spacing = 10; s.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18); s.addArrangedSubview(scroll(settingsText)); return s }
     func helpView() -> NSView { let s = NSStackView(); s.orientation = .vertical; s.spacing = 10; s.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18); let row = NSStackView(); row.orientation = .horizontal; row.addArrangedSubview(button("Pair/add node", #selector(pairNode))); row.addArrangedSubview(button("Prove public VPN exit", #selector(publicExit))); row.addArrangedSubview(button("Emergency stop", #selector(emergencyStop))); row.addArrangedSubview(button("Refresh", #selector(refreshAction))); s.addArrangedSubview(row); s.addArrangedSubview(scroll(helpText)); return s }
-    func forwardingView() -> NSView { let s = NSStackView(); s.orientation = .vertical; s.spacing = 8; s.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18); let note = NSTextField(wrappingLabelWithString: "Forwarding is sent only to the selected Router VPN node through its authenticated private router API. Enter the node-supported JSON rule payload; proxy-only modes cannot fake arbitrary DNAT."); note.textColor = .secondaryLabelColor; s.addArrangedSubview(note); forwardInput.isEditable = true; forwardInput.font = .monospacedSystemFont(ofSize: 12, weight: .regular); forwardInput.string = "{\n  \"enabled\": true\n}"; let inputScroll = NSScrollView(); inputScroll.hasVerticalScroller = true; inputScroll.documentView = forwardInput; inputScroll.heightAnchor.constraint(equalToConstant: 130).isActive = true; s.addArrangedSubview(inputScroll); let row = NSStackView(); row.orientation = .horizontal; row.addArrangedSubview(button("Apply forwarding payload", #selector(applyForward))); row.addArrangedSubview(button("Clear forwarding", #selector(clearForward))); s.addArrangedSubview(row); s.addArrangedSubview(scroll(forwardOutput)); return s }
+    func forwardingView() -> NSView {
+        let s = NSStackView(); s.orientation = .vertical; s.spacing = 8
+        s.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
+        let note = NSTextField(wrappingLabelWithString: "Connect a routable Router VPN path first. Rules forward ports to this tunnel peer; reserved service ports are rejected. Protected DMZ is managed by an administrator in the private Setup Center.")
+        note.textColor = .secondaryLabelColor; s.addArrangedSubview(note)
+        forwardProtocol.removeAllItems(); forwardProtocol.addItems(withTitles: ["TCP", "UDP", "TCP and UDP"])
+        let fields: [(String, NSView)] = [("Protocol", forwardProtocol), ("External port / range start (1–65535)", forwardFrom),
+            ("Range end (empty = same port; at most 4097 ports)", forwardTo),
+            ("Target port (0 preserves ports; remapping requires one external port)", forwardTarget)]
+        for (title, field) in fields {
+            s.addArrangedSubview(label(title)); s.addArrangedSubview(field)
+        }
+        let row = NSStackView(); row.orientation = .horizontal
+        forwardButtons = [button("Add rule", #selector(applyForward)), button("Clear my rules", #selector(clearForward))]
+        forwardButtons.forEach { row.addArrangedSubview($0) }
+        row.addArrangedSubview(button("Refresh connection", #selector(refreshForward))); s.addArrangedSubview(row)
+        s.addArrangedSubview(scroll(forwardOutput)); refreshForward(); return s
+    }
 
     func stopMultihopProgress() {
         multihopProgressGeneration = UUID()
@@ -744,8 +765,60 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         asyncAction { _ = try self.api.request("/api/profile/delete", method: "POST", body: ["id": id], timeout: 10); return "Removed node \(id)" }
     }
-    @objc func applyForward() { guard let d = forwardInput.string.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: d), let body = obj as? [String: Any] else { appendHelp("Forwarding payload must be a JSON object."); return }; asyncAction { String(data: try self.api.request("/api/forward", method: "POST", body: body, timeout: 20), encoding: .utf8) ?? "" } }
-    @objc func clearForward() { asyncAction { String(data: try self.api.request("/api/forward/clear", method: "POST", body: [:], timeout: 20), encoding: .utf8) ?? "Forwarding cleared" } }
+    @objc func refreshForward() { performForwarding("/api/forwarding/master") }
+    @objc func applyForward() {
+        let first = Int(forwardFrom.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+        let end = forwardTo.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let from = first, let to = end.isEmpty ? first : Int(end),
+              let target = Int(forwardTarget.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (1...65535).contains(from), to >= from, to <= 65535, to - from <= 4096,
+              (0...65535).contains(target), target == 0 || from == to,
+              (0...2).contains(forwardProtocol.indexOfSelectedItem) else {
+            forwardOutput.string = "Use ports 1–65535, at most 4097 ports. Target 0 preserves a range; remapping requires one external port."; return
+        }
+        performForwarding("/api/forward", rule: ["protocol": ["tcp", "udp", "both"][forwardProtocol.indexOfSelectedItem],
+            "from": from, "to": to, "target_port": target, "dmz": false])
+    }
+    @objc func clearForward() { performForwarding("/api/forward/clear", rule: [:]) }
+    func performForwarding(_ path: String, rule: [String: Any]? = nil) {
+        let reading = rule == nil
+        var body = rule
+        if reading { forwardCapture = nil }
+        else {
+            guard let captured = forwardCapture else { forwardOutput.string = "Refresh the connected Router VPN path first."; return }
+            body?["router_id"] = captured["router_id"]; body?["path_token"] = captured["path_token"]
+        }
+        let requestBody = body, requestID = UUID(); forwardRequestID = requestID
+        forwardButtons.forEach { $0.isEnabled = false }; forwardOutput.string = "Checking the connected router…"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            do {
+                let data = try self.api.request(path, method: reading ? "GET" : "POST", body: requestBody, timeout: 10)
+                guard let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any], reply["ok"] as? Bool == true,
+                      let router = reply["router_id"] as? String, !router.isEmpty,
+                      let token = reply["path_token"] as? String, token.count == 64,
+                      token.allSatisfy({ "0123456789abcdef".contains($0) }),
+                      (reading ? reply["enabled"] is Bool : (router == requestBody?["router_id"] as? String && token == requestBody?["path_token"] as? String && reply["action"] as? String == path)) else {
+                    throw NSError(domain: "RouterVPN.Forwarding", code: 1, userInfo: [NSLocalizedDescriptionKey: "The forwarding result did not match the captured connection. Refresh before retrying."])
+                }
+                let message = reading
+                    ? "Connected node: \(reply["name"] as? String ?? router). Forwarding master: \(reply["enabled"] as? Bool == true ? "On" : "Off — enable Forward beside Connect for incoming traffic")."
+                    : path == "/api/forward" ? "The router accepted the rule. Enable the Forward master and check reachability from outside your home network."
+                    : "The router cleared your peer-owned rules. Other clients and administrator rules are unchanged."
+                DispatchQueue.main.async {
+                    guard self.forwardRequestID == requestID else { return }
+                    self.forwardCapture = ["router_id": router, "path_token": token]
+                    self.forwardOutput.string = message; self.forwardButtons.forEach { $0.isEnabled = true }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.forwardRequestID == requestID else { return }
+                    self.forwardCapture = nil; self.forwardOutput.string = error.localizedDescription
+                    self.forwardButtons.forEach { $0.isEnabled = false }
+                }
+            }
+        }
+    }
 
     func refreshAll() {
         do { try recoverCoordinatedProfileLoad() }

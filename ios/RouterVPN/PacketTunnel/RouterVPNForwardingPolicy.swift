@@ -5,12 +5,29 @@ import Darwin
 import Glibc
 #endif
 
-// Pure policy/HTTP boundary shared by the real extension and executable tests.
-// IPC accepts a boolean, never a URL, port, credential, or arbitrary admin route.
+// Pure policy/HTTP boundary shared by the app and the running extension.
+// IPC accepts only master changes and bounded peer rules, never an endpoint,
+// credential, target address, DMZ request, or arbitrary admin route.
 enum RouterVPNForwardingPolicy {
     static let maxMessage = 4096
     static let maxResponse = 64 * 1024
     static let route = "/api/forwarding/master"
+
+    struct Rule: Codable, Sendable {
+        let transport: String
+        let from: Int
+        let to: Int
+        let targetPort: Int
+        enum CodingKeys: String, CodingKey {
+            case from, to
+            case transport = "protocol", targetPort = "target_port"
+        }
+        var isValid: Bool {
+            ["tcp", "udp", "both"].contains(transport) && (1...65535).contains(from) &&
+            to >= from && to <= 65535 && to - from <= 4096 &&
+            (0...65535).contains(targetPort) && (targetPort == 0 || from == to)
+        }
+    }
 
     struct Command: Decodable, Sendable {
         let version: Int
@@ -18,8 +35,9 @@ enum RouterVPNForwardingPolicy {
         let nodeID: String
         let sessionID: String?
         let enabled: Bool?
+        let rule: Rule?
         enum CodingKeys: String, CodingKey {
-            case version, action, enabled
+            case version, action, enabled, rule
             case nodeID = "node_id", sessionID = "session_id"
         }
     }
@@ -64,26 +82,35 @@ enum RouterVPNForwardingPolicy {
     static func decode(_ data: Data) throws -> Command {
         guard !data.isEmpty, data.count <= maxMessage,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys).isSubset(of: ["version", "action", "node_id", "session_id", "enabled"]) else {
-            throw issue("Invalid forwarding message; only the master control is permitted.")
+              Set(object.keys).isSubset(of: ["version", "action", "node_id", "session_id", "enabled", "rule"]) else {
+            throw issue("Invalid forwarding message; only the master and explicit peer rules are permitted.")
         }
         let command = try JSONDecoder().decode(Command.self, from: data)
-        guard command.version == 1, ["get", "set"].contains(command.action), !command.nodeID.isEmpty else {
+        guard command.version == 1, ["get", "set", "add", "clear"].contains(command.action), !command.nodeID.isEmpty else {
             throw issue("Unsupported forwarding command.")
         }
-        if command.action == "set" {
-            guard command.enabled != nil, let session = command.sessionID, UUID(uuidString: session) != nil else {
-                throw issue("Refresh forwarding state before changing the master.")
+        if command.action != "get" {
+            guard let session = command.sessionID, UUID(uuidString: session) != nil else {
+                throw issue("Refresh forwarding state before changing it.")
             }
-        } else if object["enabled"] != nil {
-            throw issue("A read cannot change forwarding state.")
+        }
+        guard (command.action == "set") == (object["enabled"] != nil),
+              command.action != "set" || command.enabled != nil,
+              (command.action == "add") == (object["rule"] != nil) else {
+            throw issue("Forwarding fields do not match the selected action.")
+        }
+        if command.action == "add" {
+            guard command.rule?.isValid == true, let rule = object["rule"] as? [String: Any],
+                  Set(rule.keys) == ["protocol", "from", "to", "target_port"] else {
+                throw issue("Use TCP, UDP or both, valid ports, and target 0 for a range; Protected DMZ requires Setup Center.")
+            }
         }
         return command
     }
 
     static func authorize(_ command: Command, endpoint: Endpoint, sessionID: String) throws {
         guard command.nodeID == endpoint.nodeID else { throw issue("The active tunnel belongs to a different node.") }
-        if command.action == "set" || command.sessionID != nil {
+        if command.action != "get" || command.sessionID != nil {
             guard command.sessionID == sessionID else { throw issue("Tunnel changed; refresh forwarding state before retrying.") }
         }
     }
@@ -92,10 +119,25 @@ enum RouterVPNForwardingPolicy {
         let body = enabled.map { Data("{\"enabled\":\($0 ? "true" : "false")}".utf8) } ?? Data()
         let method = enabled == nil ? "GET" : "PUT"
         let path = proof ? "/health" : route
+        return request(endpoint: endpoint, path: path, method: method, body: body, proof: proof)
+    }
+
+    static func ruleRequest(endpoint: Endpoint, command: Command) throws -> Data {
+        guard command.action == "add" || command.action == "clear" else { throw issue("Invalid peer rule action.") }
+        var body = Data()
+        if command.action == "add" {
+            guard let rule = command.rule, rule.isValid else { throw issue("Invalid forwarding rule.") }
+            body = try JSONSerialization.data(withJSONObject: ["protocol": rule.transport, "from": rule.from,
+                "to": rule.to, "target_port": rule.targetPort, "dmz": false])
+        }
+        return request(endpoint: endpoint, path: command.action == "add" ? "/api/forward" : "/api/forward/clear", method: "POST", body: body)
+    }
+
+    private static func request(endpoint: Endpoint, path: String, method: String, body: Data, proof: Bool = false) -> Data {
         var headers = "\(method) \(path) HTTP/1.1\r\nHost: \(endpoint.authority)\r\nConnection: close\r\nAccept: application/json\r\nAccept-Encoding: identity\r\nCache-Control: no-store\r\n"
         // The public identity proof does not require a credential.
         if !proof { headers += "Authorization: Bearer \(endpoint.token)\r\n" }
-        if enabled != nil { headers += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n" }
+        if method != "GET" { headers += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\n" }
         return Data((headers + "\r\n").utf8) + body
     }
 
@@ -149,8 +191,15 @@ enum RouterVPNForwardingPolicy {
         return value.enabled
     }
 
-    static func reply(sessionID: String, nodeID: String, enabled: Bool) -> Data {
-        (try? JSONSerialization.data(withJSONObject: ["version": 1, "ok": true, "session_id": sessionID, "node_id": nodeID, "enabled": enabled])) ?? Data()
+    static func acknowledgeRule(_ object: [String: Any]) throws {
+        struct Acknowledgment: Decodable { let ok: Bool }
+        guard try JSONDecoder().decode(Acknowledgment.self, from: JSONSerialization.data(withJSONObject: object)).ok else {
+            throw issue("Server did not accept the peer forwarding change.")
+        }
+    }
+
+    static func reply(sessionID: String, nodeID: String, enabled: Bool, action: String) -> Data {
+        (try? JSONSerialization.data(withJSONObject: ["version": 1, "ok": true, "session_id": sessionID, "node_id": nodeID, "enabled": enabled, "action": action])) ?? Data()
     }
     static func failure(_ message: String) -> Data {
         (try? JSONSerialization.data(withJSONObject: ["version": 1, "ok": false, "error": message])) ?? Data()

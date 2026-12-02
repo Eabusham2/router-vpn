@@ -20,7 +20,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** Real forwarding-master state through the active Router VPN private path. */
+/** Forwarding controls through the captured Router VPN private path. */
 final class AndroidForwardingMaster {
     static final class Verified {
         final boolean enabled;
@@ -64,13 +64,15 @@ final class AndroidForwardingMaster {
         return isCurrent(verified.session) && verified.vpn.equals(ownedVpnNetwork());
     }
 
-    void get(AndroidHomeStateStore.Snapshot session, Callback callback) { run(session, null, callback); }
-    void set(Verified displayed, Callback callback) { run(displayed.session, displayed, callback); }
+    void get(AndroidHomeStateStore.Snapshot session, Callback callback) { run(session, null, "GET", "/api/forwarding/master", null, callback); }
+    void set(Verified displayed, Callback callback) { run(displayed.session, displayed, "PUT", "/api/forwarding/master", "{\"enabled\":"+!displayed.enabled+"}", callback); }
+    void addRule(Verified displayed, JSONObject rule, Callback callback) { run(displayed.session, displayed, "POST", "/api/forward", rule.toString(), callback); }
+    void clearRules(Verified displayed, Callback callback) { run(displayed.session, displayed, "POST", "/api/forward/clear", "{}", callback); }
 
-    private void run(AndroidHomeStateStore.Snapshot session, Verified displayed, Callback callback) {
+    private void run(AndroidHomeStateStore.Snapshot session, Verified displayed, String method, String path, String body, Callback callback) {
         new Thread(() -> {
             Verified result;
-            try { result = request(session, displayed); }
+            try { result = request(session, displayed, method, path, body); }
             catch (Exception error) { callback.finished(null, error); return; }
             callback.finished(result, null);
         }, "routervpn-forwarding-master").start();
@@ -80,7 +82,15 @@ final class AndroidForwardingMaster {
         return new IllegalStateException("The Router VPN connection or linked node changed. Refresh forwarding and confirm again.");
     }
 
-    private Verified request(AndroidHomeStateStore.Snapshot state, Verified displayed) throws Exception {
+    private void requireSource(Verified owner)throws Exception {
+        if(!isCurrent(owner))throw changed();
+        JSONObject bundle=readBundle(store.file(nodeId(owner.session))),profile=AndroidProfileSelection.selectedRouterProfile(bundle);
+        String api=profile.optString("router_api","").trim(),token=profile.optString("api_token","").trim();
+        if(api.isEmpty())api=bundle.optString("routerAPI","").trim();if(token.isEmpty())token=bundle.optString("apiToken","").trim();
+        if(!owner.api.equals(api)||!owner.token.equals(token)||!owner.profileId.equals(profile.optString("id",""))||!owner.proofId.equals(profile.optString("node_proof_id","")))throw changed();
+    }
+
+    private Verified request(AndroidHomeStateStore.Snapshot state, Verified displayed, String method, String path, String payload) throws Exception {
         if (!isCurrent(state)) throw changed();
         JSONObject bundle=readBundle(store.file(nodeId(state)));
         JSONObject profile=AndroidProfileSelection.selectedRouterProfile(bundle);
@@ -102,30 +112,45 @@ final class AndroidForwardingMaster {
         Network vpn=ownedVpnNetwork();
         if(vpn==null)throw new IllegalStateException("Android has no active VPN network owned by Router VPN.");
         if (!isCurrent(state) || displayed != null && !displayed.vpn.equals(vpn)) throw changed();
-        HttpURLConnection c=(HttpURLConnection)vpn.openConnection(new URL(base+"/api/forwarding/master"));
-        try {
+        JSONObject reply;
+        if("http".equalsIgnoreCase(uri.getScheme())) {
+            // Private HTTP is already inside the captured VPN. Reuse its bounded
+            // socket transport; Android's global cleartext policy stays disabled.
+            Verified owner=displayed==null?new Verified(false,state,vpn,api,token,profileId,proofId):displayed;
+            AndroidTelemetryIO io=new AndroidTelemetryIO(vpn.getSocketFactory(),()->{if(!isCurrent(owner))throw changed();},15000);
+            io.attach();
+            try{reply=new AndroidTelemetryHttp(io,api,token,proofId,()->requireSource(owner)).forwarding(method,path,payload);}
+            finally{io.drain();}
+            if(io.failure()!=null)throw new IllegalStateException("The captured forwarding operation failed.",io.failure());
+        } else {
+          HttpURLConnection c=(HttpURLConnection)vpn.openConnection(new URL(base+path));
+          try {
             c.setConnectTimeout(3000);c.setReadTimeout(5000);c.setUseCaches(false);c.setInstanceFollowRedirects(false);
             c.setRequestProperty("Authorization","Bearer "+token);c.setRequestProperty("Accept","application/json");c.setRequestProperty("Cache-Control","no-store");
-            if (displayed != null) {
-                byte[] body = (new JSONObject().put("enabled", !displayed.enabled).toString()+"\n").getBytes(StandardCharsets.UTF_8);
-                c.setRequestMethod("PUT");c.setDoOutput(true);c.setFixedLengthStreamingMode(body.length);
+            c.setRequestMethod(method);
+            if (payload != null) {
+                byte[] body = (payload+"\n").getBytes(StandardCharsets.UTF_8);
+                if(body.length>4096)throw new IllegalArgumentException("Forwarding request is too large.");
+                c.setDoOutput(true);c.setFixedLengthStreamingMode(body.length);
                 c.setRequestProperty("Content-Type","application/json");
-                if (!isCurrent(displayed)) throw changed();
+                requireSource(displayed);
                 try(OutputStream out=c.getOutputStream()){out.write(body);}
             }
             int code=c.getResponseCode();
-            if(code<200||code>=300)throw new IllegalStateException("Forwarding master returned HTTP "+code+".");
+            if(code<200||code>=300)throw new IllegalStateException("Forwarding returned HTTP "+code+". Check the port range and the server’s reserved service ports.");
             byte[] raw;
             try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[]buf=new byte[4096];for(int n,total=0;(n=in.read(buf))!=-1;){total+=n;if(total>MAX_REPLY)throw new IllegalStateException("Forwarding-master response is too large.");out.write(buf,0,n);}raw=out.toByteArray();}
-            JSONObject reply=new JSONObject(new String(raw,StandardCharsets.UTF_8));
-            if(!Boolean.TRUE.equals(reply.opt("ok")) || !(reply.opt("enabled") instanceof Boolean))
-                throw new IllegalStateException("Forwarding-master response could not be verified.");
-            boolean enabled=reply.getBoolean("enabled");
-            if(displayed!=null && enabled==displayed.enabled)throw new IllegalStateException("Forwarding master did not reach the requested state.");
-            Verified result = new Verified(enabled, state, vpn, api, token, profileId, proofId);
-            if (!isCurrent(result)) throw changed();
-            return result;
-        } finally { c.disconnect(); }
+            reply=new JSONObject(new String(raw,StandardCharsets.UTF_8));
+          } finally { c.disconnect(); }
+        }
+        boolean master="/api/forwarding/master".equals(path);
+        if(!Boolean.TRUE.equals(reply.opt("ok")) || master && !(reply.opt("enabled") instanceof Boolean))
+            throw new IllegalStateException("Forwarding response could not be verified.");
+        boolean enabled=master?reply.getBoolean("enabled"):displayed.enabled;
+        if("PUT".equals(method) && enabled==displayed.enabled)throw new IllegalStateException("Forwarding master did not reach the requested state.");
+        Verified result = new Verified(enabled, state, vpn, api, token,profileId,proofId);
+        requireSource(result);
+        return result;
     }
 
     private Network ownedVpnNetwork(){ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);if(cm==null)return null;Network n=cm.getActiveNetwork();if(n==null)return null;NetworkCapabilities caps=cm.getNetworkCapabilities(n);if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return null;if(Build.VERSION.SDK_INT<Build.VERSION_CODES.R)return null;return caps.getOwnerUid()==Process.myUid()?n:null;}

@@ -1358,6 +1358,58 @@ function global:Show-RouterVPNDeviceMTU {
     [void]$dialog.ShowDialog()
 }
 
+function global:Show-RouterVPNForwardingDialog {
+    param([string]$BaseUrl,[System.Windows.Window]$Owner)
+    [xml]$xaml=@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Port forwarding" Width="540" Height="490" MinWidth="440" MinHeight="440" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
+<ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="20">
+<TextBlock Text="Forward ports to this device" FontSize="21" FontWeight="Bold"/>
+<TextBlock Text="Connect a routable Router VPN path first. Each rule belongs to your tunnel peer. Reserved service ports are rejected by the router. Protected DMZ is managed by an administrator in the private Setup Center." TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,8,0,14"/>
+<TextBlock Text="Protocol"/><ComboBox Name="Protocol" SelectedIndex="0" Margin="0,3,0,10"><ComboBoxItem Content="TCP" Tag="tcp"/><ComboBoxItem Content="UDP" Tag="udp"/><ComboBoxItem Content="TCP and UDP" Tag="both"/></ComboBox>
+<TextBlock Text="External port / range start (1–65535)"/><TextBox Name="From" Margin="0,3,0,8"/>
+<TextBlock Text="Range end (empty uses the same port; at most 4097 ports)"/><TextBox Name="To" Margin="0,3,0,8"/>
+<TextBlock Text="Target port (0 preserves ports; remapping requires one external port)" TextWrapping="Wrap"/><TextBox Name="Target" Text="0" Margin="0,3,0,10"/>
+<WrapPanel><Button Name="Add" Content="Add rule" Padding="10,6" Margin="0,0,8,6"/><Button Name="Clear" Content="Clear my rules" Padding="10,6" Margin="0,0,8,6"/><Button Name="Refresh" Content="Refresh connection" Padding="10,6" Margin="0,0,8,6"/><Button Name="Close" Content="Close" Padding="10,6" Margin="0,0,8,6"/></WrapPanel>
+<TextBlock Name="Status" TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,8,0,0"/>
+</StackPanel></ScrollViewer></Window>
+'@
+    $dialog=[Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml));if($Owner){$dialog.Owner=$Owner}
+    $state=@{Capture=$null};$status=$dialog.FindName('Status');$add=$dialog.FindName('Add');$clear=$dialog.FindName('Clear')
+    $refresh={
+        $state.Capture=$null;$add.IsEnabled=$false;$clear.IsEnabled=$false
+        try {
+            $reply=Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/')+'/api/forwarding/master') -Method Get -TimeoutSec 10
+            if($reply.ok -ne $true -or -not $reply.router_id -or [string]$reply.path_token -cnotmatch '\A[0-9a-f]{64}\z' -or $reply.enabled -isnot [bool]){throw 'The active forwarding connection could not be verified.'}
+            $state.Capture=$reply;$add.IsEnabled=$true;$clear.IsEnabled=$true
+            $master=if($reply.enabled){'On'}else{'Off — enable Forward beside Connect to accept incoming traffic'}
+            $status.Text="Connected node: $($reply.name). Forwarding master: $master."
+        }catch{$status.Text=$_.Exception.Message}
+    }.GetNewClosure()
+    $submit={param([bool]$clearRules)
+        if($null-eq$state.Capture){$status.Text='Refresh the connected Router VPN path first.';return}
+        $capture=$state.Capture;$body=@{router_id=[string]$capture.router_id;path_token=[string]$capture.path_token};$path='/api/forward/clear'
+        try {
+            if(-not$clearRules){
+                [int]$from=0;[int]$to=0;[int]$target=0
+                if(-not[int]::TryParse($dialog.FindName('From').Text,[ref]$from)){throw 'Enter an external port from 1 through 65535.'}
+                $to=$from;$end=$dialog.FindName('To').Text.Trim()
+                if($end -and -not[int]::TryParse($end,[ref]$to)){throw 'Enter a valid range end.'}
+                if(-not[int]::TryParse($dialog.FindName('Target').Text,[ref]$target) -or $from-lt1 -or $to-lt$from -or $to-gt65535 -or $to-$from-gt4096 -or $target-lt0 -or $target-gt65535 -or ($target-ne0 -and $from-ne$to)){throw 'Use ports 1–65535, at most 4097 ports. Target 0 preserves a range; remapping requires a single port.'}
+                $body.protocol=[string]$dialog.FindName('Protocol').SelectedItem.Tag;$body.from=$from;$body.to=$to;$body.target_port=$target;$body.dmz=$false;$path='/api/forward'
+            }
+            $add.IsEnabled=$false;$clear.IsEnabled=$false
+            $reply=Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/')+$path) -Method Post -ContentType 'application/json' -Body ($body|ConvertTo-Json -Compress) -TimeoutSec 10
+            if($reply.ok-ne$true -or [string]$reply.router_id-cne$body.router_id -or [string]$reply.path_token-cne$body.path_token -or [string]$reply.action-cne$path){throw 'The forwarding result did not match the captured connection. Refresh before retrying.'}
+            $status.Text=if($clearRules){'The router cleared your peer-owned rules. Other clients and administrator rules are unchanged.'}else{'The router accepted the rule. Enable the Forward master and check reachability from outside your home network.'}
+        }catch{$status.Text=$_.Exception.Message}
+        finally{$add.IsEnabled=$null-ne$state.Capture;$clear.IsEnabled=$null-ne$state.Capture}
+    }.GetNewClosure()
+    $dialog.FindName('Refresh').Add_Click($refresh)
+    $add.Add_Click({& $submit $false}.GetNewClosure());$clear.Add_Click({& $submit $true}.GetNewClosure())
+    $dialog.FindName('Close').Add_Click({$dialog.Close()}.GetNewClosure());& $refresh
+    [void]$dialog.ShowDialog()
+}
+
 function global:Show-RouterVPNProfileSettingsDialog {
     param([string]$BaseUrl,[System.Windows.Window]$Owner,[hashtable]$ConnectionSnapshot,[scriptblock]$OnConnectionProfileLoaded,[string]$DisplayedProfileID,[string]$DisplayedNodeKind)
     Repair-RouterVPNProfileLoad $BaseUrl
@@ -1413,10 +1465,10 @@ function global:Show-RouterVPNProfileSettingsDialog {
 </StackPanel>
 <StackPanel Name="RouterFeatureSettings">
 <CheckBox Name="DAITA" Content="DAITA-like traffic padding (bounded; supported modes only)" Margin="0,5"/><CheckBox Name="Socks" Content="Enable private in-tunnel SOCKS5 utility" Margin="0,5"/>
-<StackPanel Orientation="Horizontal" Margin="0,4,0,10"><Button Name="Forwarding" Content="Port forwarding / Protected DMZ…" Padding="10,6"/></StackPanel>
 <TextBlock Text="Retest is path/config specific. A fixed MTU stays fixed until changed. Incoming forwarding is owned by the authenticated private home node and is available only to routable tunnel modes; proxy-only paths never claim arbitrary DNAT." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,12"/>
 </StackPanel>
 </StackPanel>
+<Button Name="Forwarding" Content="Port forwarding rules…" HorizontalAlignment="Left" Padding="10,6" Margin="0,4,0,10"/>
 <StackPanel Name="StartupSettings">
 <TextBlock Text="Startup / default mode" Margin="0,10,0,0"/><ComboBox Name="Startup" Margin="0,3,0,5"><ComboBoxItem Content="SMART AUTO — recommended" Tag="smart-auto"/><ComboBoxItem Content="AUTO" Tag="auto"/><ComboBoxItem Content="Last proven mode" Tag="last"/><ComboBoxItem Content="Manual / stay disconnected" Tag="manual"/></ComboBox><CheckBox Name="AutoConnect" Content="Auto-connect when the native app starts" Margin="0,0,0,10"/>
 <TextBlock Name="StartupNote" TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
@@ -1561,7 +1613,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
     $profileDelete.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect Router VPN before deleting a connection profile.'};if(-not$profileCombo.SelectedValue){throw 'Select a saved profile.'};$body=@{id=[string]$profileCombo.SelectedValue};[void](Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/connection-profile/setup/delete') -Method Post -ContentType 'application/json' -Body ($body|ConvertTo-Json -Compress) -TimeoutSec 10);$profileStatus.Text='Deleted saved connection profile and setup metadata.';& $refreshProfiles}catch{$profileStatus.Text='Delete failed: '+$_.Exception.Message}})
     & $refreshProfiles
     $dialog.FindName('MtuRetest').Add_Click({Show-RouterVPNMTUDialog -BaseUrl $BaseUrl -Owner $dialog})
-    $dialog.FindName('Forwarding').Add_Click({[System.Windows.MessageBox]::Show('Port forwarding / Protected DMZ is configured through the authenticated private home-node forwarding surface and must be validated off-LAN. Router VPN will not advertise arbitrary DNAT for proxy-only paths.','Router VPN forwarding')|Out-Null})
+    $dialog.FindName('Forwarding').Add_Click({Show-RouterVPNForwardingDialog -BaseUrl $BaseUrl -Owner $dialog}.GetNewClosure())
     $script:RVPNSettingsSave=$false;$dialog.FindName('Cancel').Add_Click({$dialog.Close()});$settingsSave.Add_Click({if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){$settingsSave.IsEnabled=$false;$nodeSettings.IsEnabled=$false;$startupSettings.IsEnabled=$false;$settingsNote.Text='VPN is active or transitioning; persistent node settings remain locked until it is fully disconnected.';return};$script:RVPNSettingsSave=$true;$dialog.Close()});[void]$dialog.ShowDialog();if(-not$script:RVPNSettingsSave -or ($null -eq $current -and $null -eq $externalStartup -and $null -eq $externalDevice)){return $null}
     if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){throw 'VPN became active or began transitioning before settings save; disconnect and try again.'}
     if($null -ne $externalDevice -and $externalDevice.device_policy_supported){

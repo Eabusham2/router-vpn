@@ -679,13 +679,21 @@ extension ProductWindowController {
     }
 
     @objc func openUnifiedSettings() { editProfileSettings() }
-    @objc func openUnifiedForwarding() { presentUnifiedDetail(title: "Port forwarding / Protected DMZ", view: forwardingView(), width: 760, height: 580) }
+    @objc func openUnifiedForwarding() {
+        if let panel = forwardingPanel {
+            if !panel.isVisible { refreshForward() }
+            panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return
+        }
+        forwardingPanel = presentUnifiedDetail(title: "Port forwarding", view: forwardingView(), width: 760, height: 580, worksWhenModal: true)
+    }
 
-    private func presentUnifiedDetail(title: String, view: NSView, width: CGFloat, height: CGFloat) {
+    @discardableResult private func presentUnifiedDetail(title: String, view: NSView, width: CGFloat, height: CGFloat, worksWhenModal: Bool = false) -> NSPanel {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.worksWhenModal = worksWhenModal
         panel.title = title; panel.minSize = NSSize(width: min(width, 560), height: min(height, 420)); panel.isReleasedWhenClosed = false
         let controller = NSWindowController(window: panel); retainUnifiedController(controller)
         let root = NSStackView(); root.orientation = .vertical; root.spacing = 8; root.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10); root.addArrangedSubview(view); panel.contentView = root; panel.center(); panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        return panel
     }
 
     @objc func unifiedMultihopChanged(_ sender: NSButton) { UserDefaults.standard.set(sender.state == .on, forKey: unifiedMultihopEnabledKey); recordVisibleConnectionProfileSelection(); refreshUnifiedHopOverlay(); refreshUnifiedFastNodeMenu() }

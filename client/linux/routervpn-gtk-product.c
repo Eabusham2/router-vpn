@@ -1911,7 +1911,9 @@ static void build_ui_legacy_v5(App *app) {
     add_tab(tabs, advanced, "Advanced");
     remember_button_v5(app, advanced, "router-vpn-advanced-settings-v7", "Edit profile settings");
     remember_button_v5(app, advanced, "router-vpn-advanced-mtu-v5", "Retest MTU");
-    add_tab(tabs, make_info_page("Forwarding", "Incoming forwarding is available only when the active routable Router VPN dataplane can implement it. Proxy-only/external modes never pretend arbitrary DNAT is available."), "Forwarding");
+    GtkWidget *forwarding = make_info_page("Forwarding", "Manage explicit ports and ranges for the connected Router VPN peer. Protected DMZ remains an authenticated private Setup Center administrator action.");
+    gtk_box_pack_start(GTK_BOX(forwarding), make_button("Port forwarding rules…", G_CALLBACK(on_linux_forwarding_rules), app), FALSE, FALSE, 0);
+    add_tab(tabs, forwarding, "Forwarding");
     add_tab(tabs, make_info_page("Settings", "Router VPN Linux talks only to the fixed local controller at 127.0.0.1:8788. External protocol credentials remain in the private 0600 profile store and are redacted from public node/profile APIs."), "Settings");
     add_tab(tabs, build_help_page_v5(app), "Help");
 

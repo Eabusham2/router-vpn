@@ -550,13 +550,14 @@ extension ProductWindowController {
                     : [("SMART AUTO — recommended","smart-auto"),("AUTO","auto"),("Last proven mode","last"),("Manual / stay disconnected","manual")]
                 let startup = popup("Default mode on startup", values: startupValues, selected: settings.startupMode)
                 let auto = check("Auto-connect when Router VPN starts", value: settings.autoConnect)
-                let forwarding = NSButton(title: "Port forwarding / Protected DMZ…", target: self, action: #selector(self.openUnifiedForwarding)); forwarding.bezelStyle = .rounded; form.addArrangedSubview(forwarding)
+                let forwarding = NSButton(title: "Port forwarding rules…", target: self, action: #selector(self.openUnifiedForwarding)); forwarding.bezelStyle = .rounded; form.addArrangedSubview(forwarding)
                 let retest = NSButton(title: "Retest MTU for current config/path", target: self, action: #selector(self.retestMTU)); retest.bezelStyle = .rounded; form.addArrangedSubview(retest)
 
                 let connectionProfiles = MacConnectionProfileControls(api: self.api, owner: self)
                 form.addArrangedSubview(connectionProfiles.root)
-                let routerPreferenceViews: [NSControl] = [base, fallback, autoEncrypted, autoObfuscated, pq, startLayer, daita, socks, forwarding]
+                let routerPreferenceViews: [NSControl] = [base, fallback, autoEncrypted, autoObfuscated, pq, startLayer, daita, socks]
                 routerPreferenceViews.forEach { $0.isEnabled = supportsNodeSettings && !settingsMutationBusy }
+                forwarding.isEnabled = supportsNodeSettings
                 if torCoverKnown { daita.isEnabled = supportsDeviceSettings && capturedDevice?.torCoverSupported == true && !settingsMutationBusy }
                 torCoverRate.isEnabled = torCoverKnown && daita.isEnabled
                 jumbo.isEnabled = (supportsNodeSettings || supportsDeviceSettings && capturedDevice?.jumboTUNSupported == true) && !settingsMutationBusy

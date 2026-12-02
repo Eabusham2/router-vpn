@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Edits only non-secret Router VPN node policy fields in the private app store. */
 final class AndroidProfileSettingsDialog {
-    static void show(Activity activity, AndroidNodeStore store, Runnable onSaved) {
+    static void show(Activity activity, AndroidNodeStore store, Runnable onSaved, Runnable onForwarding) {
         try {
             if (AndroidVpnMutationGuard.isBusy(activity)) throw new IllegalStateException("Disconnect Router VPN or let the active transition finish before changing persistent Router VPN profile settings.");
             final AndroidNodeStore.SelectionSnapshot source=store.snapshotSelection();
@@ -69,13 +69,14 @@ final class AndroidProfileSettingsDialog {
             CheckBox socks=check(activity,"Private in-tunnel SOCKS5 utility",profile.optBoolean("socks_enabled",false)); body.addView(socks);
             TextView effective=label(activity,"Saved MTU fields are history, not current measurements. Use the home-screen MTU control on the active VPN for Retest and live results.");body.addView(effective);
 
-            Button forwarding=new Button(activity); forwarding.setAllCaps(false); forwarding.setText("Port forwarding / Protected DMZ"); forwarding.setOnClickListener(v->new AlertDialog.Builder(activity).setTitle("Port forwarding / Protected DMZ").setMessage("Incoming forwarding is owned by the authenticated private home-node Setup Center/router-agent. It is available only to routable tunnel modes; proxy-only paths never claim arbitrary DNAT. Configure it there, then validate it off-LAN.").setPositiveButton("OK",null).show()); body.addView(forwarding);
+            Button forwarding=new Button(activity); forwarding.setAllCaps(false); forwarding.setText("Port forwarding / Protected DMZ"); body.addView(forwarding);
             Button mtuRetest=new Button(activity);mtuRetest.setAllCaps(false);mtuRetest.setText("Live MTU / Retest…");mtuRetest.setOnClickListener(v->AndroidMTUDialog.show(activity));body.addView(mtuRetest);
             Button connectionProfiles=new Button(activity);connectionProfiles.setAllCaps(false);connectionProfiles.setText("Connection profiles — Add / Load / Update / Delete");body.addView(connectionProfiles);
             TextView profileNote=label(activity,"Connection profiles reference the selected Router/Custom node and copy only non-secret Mode/CUSTOM, DNS, kill-switch, IPv6, WG/AWG base/fallback, Start Layer, encryption, obfuscation and post-quantum requirements, MTU, DAITA/Jumbo/SOCKS policy where supported, and multihop choices. Node keys, API tokens and external credentials stay in their private node stores. Loading a profile never counts as runtime proof.");body.addView(profileNote);
 
             ScrollView scroll=new ScrollView(activity);scroll.addView(body);
             AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("Settings").setView(scroll).setPositiveButton("Save",null).setNegativeButton("Cancel",null).create();
+            forwarding.setOnClickListener(v->{dialog.dismiss();onForwarding.run();});
             connectionProfiles.setOnClickListener(v->AndroidConnectionProfilesDialog.show(activity,store,new AndroidStandardExitStore(activity),onSaved,dialog::dismiss));
             dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
                 try {

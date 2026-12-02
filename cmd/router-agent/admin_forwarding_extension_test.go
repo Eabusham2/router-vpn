@@ -9,6 +9,13 @@ import (
 
 func TestProtectedForwardingRetainsPrivateTargetsAndReservedPorts(t *testing.T) {
 	_, network, _ := net.ParseCIDR("10.77.0.0/24")
+	local := []net.Addr{&net.IPNet{IP: net.ParseIP("10.77.0.1"), Mask: net.CIDRMask(24, 32)}}
+	if err := validateForwardingPeer(net.ParseIP("10.77.0.1"), local); err == nil {
+		t.Fatal("peer forwarding admitted a server-owned source")
+	}
+	if err := validateForwardingPeer(net.ParseIP("10.77.0.25"), local); err != nil {
+		t.Fatalf("original routable tunnel peer rejected: %v", err)
+	}
 	s := &adminForwardingExtensionServer{
 		cfg:        cfg{NftTable: "router_vpn", WANInterface: "eth0", ReservedPorts: []int{22, 53, 8786}},
 		tunnelNets: []*net.IPNet{network},

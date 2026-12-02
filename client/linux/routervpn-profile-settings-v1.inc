@@ -495,6 +495,88 @@ static void profile_settings_grid_row_v7(GtkWidget *grid, int row, const char *l
     gtk_grid_attach(GTK_GRID(grid), widget, 1, row, 1, 1);
 }
 
+static void on_linux_forwarding_rules(GtkButton *button, gpointer data) {
+    App *app = data;
+    GtkWidget *parent = button != NULL ? gtk_widget_get_toplevel(GTK_WIDGET(button)) : app->window;
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("Port forwarding", GTK_WINDOW(GTK_IS_WINDOW(parent) ? parent : app->window),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Add rule", 1, "Clear my rules", 2,
+        "Refresh connection", 3, "Close", GTK_RESPONSE_CLOSE, NULL);
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 560, 350);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 18); gtk_box_set_spacing(GTK_BOX(box), 10);
+    GtkWidget *note = gtk_label_new("Connect a routable Router VPN path first. Rules belong to this tunnel peer; reserved service ports are rejected. Protected DMZ is managed by an administrator in the private Setup Center.");
+    gtk_label_set_line_wrap(GTK_LABEL(note), TRUE); gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
+    gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 0);
+    GtkWidget *grid = gtk_grid_new(); gtk_grid_set_row_spacing(GTK_GRID(grid), 8); gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+    static const char *const labels[] = {"TCP", "UDP", "TCP and UDP"};
+    static const char *const ids[] = {"tcp", "udp", "both"};
+    GtkWidget *protocol = profile_settings_combo_v7(labels, ids, 3, "tcp");
+    GtkWidget *from = gtk_spin_button_new_with_range(1, 65535, 1);
+    GtkWidget *to = gtk_spin_button_new_with_range(0, 65535, 1);
+    GtkWidget *target = gtk_spin_button_new_with_range(0, 65535, 1);
+    profile_settings_grid_row_v7(grid, 0, "Protocol", protocol);
+    profile_settings_grid_row_v7(grid, 1, "External port / range start", from);
+    profile_settings_grid_row_v7(grid, 2, "Range end (0 = same port)", to);
+    profile_settings_grid_row_v7(grid, 3, "Target port (0 = preserve)", target);
+    gtk_box_pack_start(GTK_BOX(box), grid, FALSE, FALSE, 0);
+    GtkWidget *status = gtk_label_new(""); gtk_label_set_line_wrap(GTK_LABEL(status), TRUE); gtk_label_set_xalign(GTK_LABEL(status), 0.0f);
+    gtk_box_pack_start(GTK_BOX(box), status, FALSE, FALSE, 0); gtk_widget_show_all(dialog);
+    char *router = NULL, *path_token = NULL;
+    int action = 3;
+    do {
+        const char *path = action == 3 ? "/api/forwarding/master" : action == 1 ? "/api/forward" : "/api/forward/clear";
+        char *payload = NULL;
+        int first = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(from));
+        int last = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(to));
+        int destination = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(target));
+        if (last == 0) last = first;
+        if (action == 1 && (last < first || last - first > 4096 || (destination != 0 && first != last))) {
+            gtk_label_set_text(GTK_LABEL(status), "Use at most 4097 ports. Target 0 preserves a range; remapping requires one external port.");
+        } else if (action != 3 && (router == NULL || path_token == NULL)) {
+            gtk_label_set_text(GTK_LABEL(status), "Refresh the connected Router VPN path first.");
+        } else {
+            if (action == 3) { g_clear_pointer(&router, g_free); g_clear_pointer(&path_token, g_free); }
+            else {
+                JsonObject *body = json_object_new();
+                json_object_set_string_member(body, "router_id", router); json_object_set_string_member(body, "path_token", path_token);
+                if (action == 1) {
+                    json_object_set_string_member(body, "protocol", gtk_combo_box_get_active_id(GTK_COMBO_BOX(protocol)));
+                    json_object_set_int_member(body, "from", first); json_object_set_int_member(body, "to", last);
+                    json_object_set_int_member(body, "target_port", destination); json_object_set_boolean_member(body, "dmz", FALSE);
+                }
+                JsonNode *body_root = json_node_new(JSON_NODE_OBJECT); json_node_take_object(body_root, body);
+                payload = json_to_string(body_root, FALSE); json_node_free(body_root);
+            }
+            Buffer reply = {0}; char *err = NULL;
+            gboolean sent = api_request(path, action == 3 ? "GET" : "POST", payload, 10000, &reply, &err);
+            JsonNode *root = sent ? parse_json(reply.data) : NULL;
+            JsonObject *result = root != NULL && JSON_NODE_HOLDS_OBJECT(root) ? json_node_get_object(root) : NULL;
+            gboolean ok = FALSE, enabled = FALSE;
+            gboolean accepted = linux_device_bool_v1(result, "ok", &ok) && ok;
+            if (action == 3) accepted = accepted && linux_device_bool_v1(result, "enabled", &enabled) &&
+                obj_string(result, "router_id")[0] != '\0' && linux_device_token_v1(linux_device_string_v1(result, "path_token"));
+            else accepted = accepted && g_strcmp0(obj_string(result, "router_id"), router) == 0 &&
+                g_strcmp0(obj_string(result, "path_token"), path_token) == 0 && g_strcmp0(obj_string(result, "action"), path) == 0;
+            if (!accepted) {
+                gtk_label_set_text(GTK_LABEL(status), err != NULL ? err : "The forwarding response could not be verified. Refresh before retrying.");
+                g_clear_pointer(&router, g_free); g_clear_pointer(&path_token, g_free);
+            } else if (action == 3) {
+                router = g_strdup(obj_string(result, "router_id")); path_token = g_strdup(obj_string(result, "path_token"));
+                char *message = g_strdup_printf("Connected node: %s. Forwarding master: %s.", obj_string(result, "name"), enabled ? "On" : "Off — enable Forward beside Connect for incoming traffic");
+                gtk_label_set_text(GTK_LABEL(status), message); g_free(message);
+            } else gtk_label_set_text(GTK_LABEL(status), action == 1
+                ? "The router accepted the rule. Enable the Forward master and check reachability from outside your home network."
+                : "The router cleared your peer-owned rules. Other clients and administrator rules are unchanged.");
+            if (root != NULL) json_node_free(root);
+            g_free(payload); free(reply.data); g_free(err);
+        }
+        gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), 1, router != NULL);
+        gtk_dialog_set_response_sensitive(GTK_DIALOG(dialog), 2, router != NULL);
+        action = gtk_dialog_run(GTK_DIALOG(dialog));
+    } while (action >= 1 && action <= 3);
+    g_free(router); g_free(path_token); gtk_widget_destroy(dialog);
+}
+
 // Startup-only payload: retain the captured node revision, never serialize an
 // imported protocol or its private credentials through the Router settings UI.
 static char *profile_startup_payload_v7(JsonObject *captured, const char *mode, gboolean automatic) {
@@ -619,6 +701,7 @@ static void on_profile_settings_v7(GtkButton *button, gpointer data) {
     gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
     gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), make_button("Port forwarding rules…", G_CALLBACK(on_linux_forwarding_rules), app), FALSE, FALSE, 0);
     GtkWidget *multihop = gtk_button_new_with_label("Multihop / Map — choose Entry -> Exit");
     g_signal_connect(multihop, "clicked", G_CALLBACK(on_linux_multihop_v7), app);
     gtk_box_pack_start(GTK_BOX(box), multihop, FALSE, FALSE, 0);

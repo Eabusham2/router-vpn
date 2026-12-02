@@ -1641,37 +1641,9 @@ func (a *app) startCoverTraffic(p common.RouterProfile) {
 	}()
 }
 
-func (a *app) forward(w http.ResponseWriter, r *http.Request) { proxyJSON(a, w, r, "/api/forward") }
-func (a *app) clearForward(w http.ResponseWriter, r *http.Request) {
-	proxyJSON(a, w, r, "/api/forward/clear")
+func (a *app) forward(w http.ResponseWriter, r *http.Request) {
+	a.forwardingAction(w, r, "/api/forward")
 }
-
-func proxyJSON(a *app, w http.ResponseWriter, r *http.Request, path string) {
-	release, guardErr := a.beginNodeBoundOperation()
-	if guardErr != nil {
-		http.Error(w, guardErr.Error(), http.StatusConflict)
-		return
-	}
-	defer release()
-	p, err := a.activeProfile()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, strings.TrimRight(p.RouterAPI, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+p.APIToken)
-	req.Header.Set("content-type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+func (a *app) clearForward(w http.ResponseWriter, r *http.Request) {
+	a.forwardingAction(w, r, "/api/forward/clear")
 }

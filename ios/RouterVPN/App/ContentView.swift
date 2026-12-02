@@ -117,6 +117,7 @@ private struct ConnectView: View {
 private struct NodesView: View {
     @EnvironmentObject var model: RouterVPNModel
     @Binding var importing: Bool
+    @State private var showingForwarding = false
 
     var body: some View {
         NavigationStack {
@@ -141,19 +142,12 @@ private struct NodesView: View {
                     TextField("SOCKS5 port", text: $model.socksPort).keyboardType(.numberPad)
                 }
                 Section("Incoming forwarding") {
-                    Picker("Protocol", selection: $model.forwardProtocol) { Text("Both").tag("both"); Text("TCP").tag("tcp"); Text("UDP").tag("udp") }
-                    TextField("External start", text: $model.forwardFrom).keyboardType(.numberPad)
-                    TextField("External end", text: $model.forwardTo).keyboardType(.numberPad)
-                    TextField("Target port (0 preserves range)", text: $model.forwardTarget).keyboardType(.numberPad)
-                    HStack {
-                        Button("Apply") { Task { await model.applyForward(dmz: false) } }
-                        Button("Protected DMZ") { Task { await model.applyForward(dmz: true) } }
-                        Button("Clear") { Task { await model.clearForward() } }
-                    }
-                    Text("Forwarding is authenticated through a real peer path; proxy-only modes cannot fake DNAT semantics.").font(.caption).foregroundStyle(.secondary)
+                    Button("Port forwarding / Protected DMZ…") { showingForwarding = true }
+                    Text("Manage the forwarding master and explicit peer rules through the connected tunnel.").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Nodes")
+            .sheet(isPresented: $showingForwarding) { IOSForwardingView().environmentObject(model) }
         }
     }
 }

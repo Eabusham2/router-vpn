@@ -1,6 +1,7 @@
 import Libbox
 import Combine
 import Foundation
+import Network
 @preconcurrency import NetworkExtension
 
 @MainActor
@@ -41,10 +42,6 @@ final class RouterVPNModel: ObservableObject {
     var iosStrategyTaskActive = false
     private(set) var iosStrategyStatus: IOSStrategyStatus?
     var iosUserDisconnectInProgress: Bool { userDisconnectInProgress }
-    @Published var forwardProtocol = "both"
-    @Published var forwardFrom = "25565"
-    @Published var forwardTo = "25565"
-    @Published var forwardTarget = "25565"
     @Published var routerName = "Home Router"
     @Published var endpoint = ""
     @Published var routerAPI = "http://10.77.0.1:8787"
@@ -57,6 +54,29 @@ final class RouterVPNModel: ObservableObject {
     private(set) var bundle: ClientBundle?
     private let bundleKey = "router-vpn.bundle"
     private let lanImportKey = "router-vpn.lan-import-host"
+
+    // Reuse only the explicit successful LAN pairing location. It is global,
+    // not proof of the selected node, and never carries an administrator token.
+    var savedSetupCenterURL: URL? {
+        guard let raw = UserDefaults.standard.string(forKey: lanImportKey)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty, raw.utf8.count <= 512,
+              raw.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              !raw.contains("%"),
+              var url = URLComponents(string: raw.contains("://") ? raw : "http://\(raw)"),
+              ["http", "https"].contains(url.scheme ?? ""), url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, url.path.isEmpty || url.path == "/",
+              url.port == nil || url.port == 8786, let rawHost = url.host else { return nil }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+        let privateHost: Bool
+        if let address = IPv4Address(host) {
+            let bytes = [UInt8](address.rawValue)
+            privateHost = bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1])) || (bytes[0] == 192 && bytes[1] == 168)
+        } else if let address = IPv6Address(host) { privateHost = address.rawValue.first.map { ($0 & 0xfe) == 0xfc } ?? false }
+        else { privateHost = host.range(of: "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+local$", options: .regularExpression) != nil }
+        guard privateHost else { return nil }
+        url.port = 8786; url.path = ""
+        return url.url
+    }
 
     /// Linking another node may preserve the durable selection, never the
     /// temporary bundle currently installed by a Speed Lab transaction.
@@ -921,37 +941,4 @@ final class RouterVPNModel: ObservableObject {
         }
     }
 
-    func applyForward(dmz: Bool) async {
-        guard saveRouter() else { return }
-        if dmz {
-            message = "Protected DMZ is a broad server/admin action. Manage it in the authenticated home Setup Center; this app creates only explicit forwarding owned by this tunnel peer."
-            return
-        }
-        guard let b = bundle, let url = URL(string: b.routerAPI + "/api/forward") else { message = "Configure your home router first"; return }
-        guard let from = Int(forwardFrom), let to = Int(forwardTo), let target = Int(forwardTarget) else { message = "Enter valid ports"; return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(b.apiToken)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: ["protocol": forwardProtocol, "from": from, "to": to, "target_port": target, "dmz": false])
-        do {
-            let (_, response) = try await URLSession.shared.data(for: req)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            message = "Port forwarding applied for this tunnel peer"
-        } catch { message = "Port forwarding requires a connected Router VPN peer path: \(error.localizedDescription)" }
-    }
-
-    func clearForward() async {
-        guard saveRouter() else { return }
-        guard let b = bundle, let url = URL(string: b.routerAPI + "/api/forward/clear") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(b.apiToken)", forHTTPHeaderField: "Authorization")
-        do {
-            let (_, response) = try await URLSession.shared.data(for: req)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            message = "This tunnel peer's forwarding cleared"
-        }
-        catch { message = error.localizedDescription }
-    }
 }

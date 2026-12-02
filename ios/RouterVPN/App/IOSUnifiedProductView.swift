@@ -944,6 +944,7 @@ private struct IOSUnifiedSettingsView: View {
     @State private var showingPerformance = false
     @State private var showingProfiles = false
     @State private var showingDNS = false
+    @State private var showingForwarding = false
 
     var body: some View {
         NavigationStack {
@@ -989,6 +990,7 @@ private struct IOSUnifiedSettingsView: View {
                 Section("Platform truth") {
                     Text("Padding and Jumbo settings apply to compatible native paths. Multihop preserves each selected node and layer; external and Tor exits use their own DNS and exit proofs. Incoming forwarding requires a routable Router VPN path and the authenticated node's forwarding API.").font(.caption).foregroundStyle(.secondary)
                     Button("DNS details / Retest…") { showingDNS = true }
+                    Button("Port forwarding / Protected DMZ…") { showingForwarding = true }
                 }
                 Section { Button("Done") { dismiss() } }
             }
@@ -997,6 +999,7 @@ private struct IOSUnifiedSettingsView: View {
             .sheet(isPresented: $showingPerformance) { IOSUnifiedPerformanceView(telemetry: telemetry).environmentObject(model) }
             .sheet(isPresented: $showingProfiles) { IOSConnectionProfilesView().environmentObject(model) }
             .sheet(isPresented: $showingDNS) { IOSDNSPolicyView().environmentObject(model) }
+            .sheet(isPresented: $showingForwarding) { IOSForwardingView().environmentObject(model) }
         }
     }
 }
