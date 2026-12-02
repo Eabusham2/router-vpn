@@ -172,25 +172,26 @@ environment evidence. Keep those acceptance gates open until observed.
 
 ## Verified native baseline
 
-The run for `7172a39d884f60ef4cee617eb9e014fc495a5427` passed all six native
-engines, both Windows installed/Portable lifecycle checks, both Linux GTK
-package/runtime jobs, and Android APK plus App VPN/OS lockdown checks. Linux
-amd64 also passed installed recursive measurements and Rosenpass/Naive traffic.
-Apple app compilation found two remaining Swift scope errors: the macOS
-Hysteria loop used an unbound index, and iOS telemetry accessed a private proof
-owner. Source now binds the index in the correct loop and exposes the identical
-path-owner predicate through the existing guard. Subsequent exact-SHA Actions
-results establish package delivery of those corrections; the failed Apple
-jobs blocked publication in that run.
-[Release run 46835573930](https://github.com/Eabusham2/router-vpn/actions/runs/46835573930)
+The run for `63eb041b7b33abd828fd57c29574e936014fe4a1` passed all ten client
+packages and their embedded source provenance, all six native engines, both
+Windows installed/Portable lifecycle checks, both Linux GTK package/runtime
+jobs, both macOS native launches, the iOS app/PacketTunnel build, and Android
+APK plus App VPN/OS lockdown checks. Eight ARM64 server images also passed,
+including init and finalizer end-to-end checks. The agent's native core compiled,
+but its offline registry gate rejected two obsolete MAX examples that omitted
+the mandatory V2Ray TLS and UoT-v2 middle carrier. Those existing examples now
+match the production generator; the validator and all release gates remain
+unchanged. Publication requires a successful regular run for the corrected
+source commit.
+[Release run 46841016834](https://github.com/Eabusham2/router-vpn/actions/runs/46841016834)
 
 Windows ARM64 startup now samples file identity after retaining the original
 code pin instead of relying on directory-listing metadata. Its original object,
 ACL, reparse and hardlink checks remain active. The full installed/Portable
 connection, peer-loss and restoration gates above passed with this correction.
 Temporary CI diagnostics were removed; the original compact CI is restored.
-The earlier GTK statement-format and macOS transformation-anchor corrections
-also passed their affected stages in that run.
+The earlier GTK statement-format, macOS transformation-anchor and Swift scope
+corrections also passed their affected stages in that run.
 
 The earlier Tor preparation failure is corrected: the shared source now
 relocates SIP003 imports and includes the three existing network receipt files
