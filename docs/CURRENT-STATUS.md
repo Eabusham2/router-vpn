@@ -172,21 +172,22 @@ environment evidence. Keep those acceptance gates open until observed.
 
 ## Verified native baseline
 
-The run for `da42aa297a13a22fa685cf3a3712705e0befad0c` stopped during native
-source preparation: the shared Tor copy omitted the SIP003 import relocation.
-The preparer now includes that mapping and the three existing pure network
-receipt files needed by standalone server FD11 history. The cancelled run
-produced no completed package release; subsequent exact-SHA Actions results
-establish delivery of the correction.
-[Release run 46822946618](https://github.com/Eabusham2/router-vpn/actions/runs/46822946618)
+The run for `63e3b6330e35bd4ed1a132545aa4c2e08f652d1d` passed all six native
+engines, Android APK delivery and iOS native framework preparation. App packaging
+found a Swift 6 provider capture in the iOS MTU abort callback, a stale macOS
+source-transformation anchor, and a GTK misleading-indentation error. The fixes
+use the existing Sendable network-proof guard with unchanged generation and
+path-owner checks, preserve the fast-node menu refresh through the macOS
+transform, and split the GTK parser statements without changing validation.
+The complete macOS source transformation passes locally; fresh exact-SHA package
+builds remain required. The failed app jobs blocked package publication.
+[Release run 46826834520](https://github.com/Eabusham2/router-vpn/actions/runs/46826834520)
 
-An earlier package run for `da034755a7d68bc0c5984125e56ac56c870d7b4f`
-failed iOS compilation: `IOSNodeCandidateAppendSource.swift` conditionally bound
-a non-optional Libbox string. The binding was corrected in source; a fresh iOS
-package build is still required. Android APK and VPN/lockdown checks, all six desktop
-engines, Windows/Linux packages and macOS packages/launches passed. Publication
-and matching server images did not run after the iOS failure.
-[Release run 46774101685](https://github.com/Eabusham2/router-vpn/actions/runs/46774101685)
+The earlier Tor preparation failure is corrected: the shared source now
+relocates SIP003 imports and includes the three existing network receipt files
+needed by standalone server FD11 history. Fresh standalone preparation and the
+native builds above passed. Earlier failed package attempts remain in Actions
+and commit history; they do not establish delivery of newer source.
 
 The package run for `859012d239a81c2c443585c3665f66fae8410d87` succeeded on
 attempt 1. It published ten client packages and nine matching ARM64 server

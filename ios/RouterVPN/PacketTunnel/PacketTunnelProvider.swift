@@ -19,7 +19,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         private var sawInitialPath = false
         private var physical: (name: String, signature: String)?
         private var invalidated = false
-        weak var owner: PacketTunnelProvider?
+        private weak var owner: PacketTunnelProvider?
 
         init(owner: PacketTunnelProvider) { self.owner = owner }
 
@@ -31,6 +31,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var physicalSnapshot: (name: String, signature: String)? {
             lock.lock(); defer { lock.unlock() }
             return invalidated ? nil : physical
+        }
+
+        func abortWireGuard(generation: UUID, message: String) {
+            guard let owner, owner.currentMAXGeneration(generation), owner.currentPathProofGuard() === self else { return }
+            owner.cancelTunnelWithError(owner.tunnelError(60, message))
         }
 
         func handle(_ path: NWPath) {
@@ -837,9 +842,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                           let dns = tunnelConfiguration.interface.dns.first?.stringRepresentation else {
                         throw self.tunnelError(60, "WireGuard could not identify its physical path and active interface.")
                     }
-                    let abort: @Sendable (String) -> Void = { [weak self, weak rawPathGuard] message in
-                        guard let self, let rawPathGuard, self.currentMAXGeneration(generation), self.currentPathProofGuard() === rawPathGuard else { return }
-                        self.cancelTunnelWithError(self.tunnelError(60, message))
+                    let abort: @Sendable (String) -> Void = { [weak rawPathGuard] message in
+                        rawPathGuard?.abortWireGuard(generation: generation, message: message)
                     }
                     let lease = try adapter.routerVPNCaptureBackend(configuration: tunnelConfiguration, interface: name) {
                         abort("WireGuard replaced its proved native backend.")

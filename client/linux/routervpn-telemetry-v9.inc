@@ -322,7 +322,10 @@ static gboolean linux_live_receipt(JsonObject*o,gint64 now_ms,gint64 uptime,gint
     double remaining=fmin(left*1000-(uptime-started),(10000-(now_ms-at))*1000);if(remaining<=0)return FALSE;
     JsonNode*raw=linux_ec_member(o,"hops");
     if(raw){
-        if(!JSON_NODE_HOLDS_ARRAY(raw))return FALSE;JsonArray*rows=json_node_get_array(raw);guint count=json_array_get_length(rows);if(count<1||count>2)return FALSE;
+        if(!JSON_NODE_HOLDS_ARRAY(raw))return FALSE;
+        JsonArray*rows=json_node_get_array(raw);
+        guint count=json_array_get_length(rows);
+        if(count<1||count>2)return FALSE;
         for(guint i=0;i<count;i++){
             JsonNode*member=json_array_get_element(rows,i);if(!JSON_NODE_HOLDS_OBJECT(member))return FALSE;JsonObject*row=json_node_get_object(member);
             const char*id=linux_ec_string(row,"node_id"),*kind=linux_ec_string(row,"kind");
