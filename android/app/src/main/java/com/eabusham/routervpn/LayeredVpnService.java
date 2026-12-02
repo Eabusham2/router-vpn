@@ -1746,6 +1746,8 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 mtuMetadata=capturedMTU;
                 JSONObject routingProfile=preparedChain!=null
                     ? preparedChain.source.members.get(preparedChain.source.members.size()-1).profile()
+                    : torMetadata!=null?torMetadata.getJSONObject("tor_profile")
+                    : externalMetadata!=null?new JSONObject(externalMetadata.getString("capture_json")).getJSONObject("profile")
                     : capturedMTU.isEmpty()?new JSONObject():new JSONObject(capturedMTU);
                 JSONObject appPolicy=new JSONObject();
                 AndroidNativeProfilePolicy.copySplitPolicy(routingProfile,appPolicy);

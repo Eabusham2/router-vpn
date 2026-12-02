@@ -38,6 +38,10 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
     let dnsParallel: Bool?
     let dnsParallelSupported: Bool?
     let dnsUpstreams: [MacDNSUpstream]?
+    let splitMode: String?
+    let splitApps: [String]?
+    let splitSupported: Bool?
+    let splitReason: String?
     let jumboTUN: Bool?
     let jumboTUNSupported: Bool?
     let daitaEnabled: Bool?
@@ -57,6 +61,8 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         case killSwitchPolicy = "kill_switch_policy", ipv6Mode = "ipv6_mode", mtuPolicy = "mtu_policy"
         case manualMTU = "manual_mtu", effectiveMTU = "effective_mtu", mtuSource = "mtu_source"
         case dnsParallel = "dns_parallel", dnsParallelSupported = "dns_parallel_supported", dnsUpstreams = "dns_upstreams"
+        case splitMode = "split_tunnel_mode", splitApps = "split_tunnel_apps"
+        case splitSupported = "split_tunnel_supported", splitReason = "split_tunnel_reason"
         case jumboTUN = "jumbo_tun", jumboTUNSupported = "jumbo_tun_supported"
         case daitaEnabled = "daita_enabled", daitaRateKbps = "daita_rate_kbps"
         case torCoverSupported = "tor_cover_supported", torCoverNote = "tor_cover_note"
@@ -79,6 +85,7 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         let hasJumbo = object?["jumbo_tun"] != nil
         let hasJumboSupport = object?["jumbo_tun_supported"] != nil
         let coverFields = ["daita_enabled", "daita_rate_kbps", "tor_cover_supported"].filter { object?[$0] != nil }.count
+        let splitFields = ["split_tunnel_mode", "split_tunnel_apps", "split_tunnel_supported"].filter { object?[$0] != nil }.count
         guard !displayedProfileID.isEmpty, value.profileID == displayedProfileID,
               validToken(value.profileToken), value.nodeKind == "external", !value.protocolName.isEmpty,
               ["off", "on-connect", "always"].contains(value.killSwitchPolicy),
@@ -88,6 +95,8 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
               (value.mtuPolicy == "manual" ? (1280...9000).contains(value.manualMTU) : value.manualMTU == 0),
               hasJumbo == hasJumboSupport,
               !hasJumbo || (value.jumboTUN != nil && value.jumboTUNSupported != nil),
+              splitFields == 0 || (splitFields == 3 && value.splitApps != nil && value.splitSupported != nil &&
+                  ["off", "include", "exclude"].contains(value.splitMode ?? "")),
               coverFields == 0 || (coverFields == 3 && value.daitaEnabled != nil && value.torCoverSupported != nil &&
                   value.daitaRateKbps.map { $0 == 0 || (32...192).contains($0) } == true),
               value.torCoverSupported != true || (value.isTor && value.devicePolicySupported) else {
@@ -111,6 +120,8 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         var autoConnect: Bool
         var dnsParallel: Bool? = nil
         var dnsUpstreams: [MacDNSUpstream]? = nil
+        var splitMode: String? = nil
+        var splitApps: [String]? = nil
         var jumboTUN: Bool? = nil
         var daitaEnabled: Bool? = nil
         var daitaRateKbpsText: String? = nil
@@ -157,6 +168,16 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
             guard dnsParallelSupported == true else { throw Self.issue("The selected path cannot capture a parallel DNS group.") }
             body["dns_parallel"] = parallel
             body["dns_upstreams"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(upstreams))
+        }
+        guard (edits.splitMode != nil) == (edits.splitApps != nil) else {
+            throw Self.issue("Per-app mode and applications must be edited together.")
+        }
+        if let mode = edits.splitMode, let apps = edits.splitApps {
+            guard ["off", "include", "exclude"].contains(mode), splitSupported == true || mode == "off" else {
+                throw Self.issue("The selected path cannot apply this per-app policy.")
+            }
+            body["split_tunnel_mode"] = mode
+            body["split_tunnel_apps"] = apps
         }
         if edits.startupMode != displayedStartup || edits.autoConnect != autoConnect {
             body["startup_mode"] = edits.startupMode == displayedStartup ? startupMode : edits.startupMode
@@ -207,6 +228,8 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         let request = try JSONSerialization.jsonObject(with: body) as? [String: Any]
         guard saved.devicePolicySupported,
               edits.dnsParallel == nil || (saved.dnsParallel == edits.dnsParallel && saved.dnsUpstreams == edits.dnsUpstreams),
+              edits.splitMode == nil || (saved.splitMode == edits.splitMode && saved.splitApps == edits.splitApps &&
+                  (edits.splitMode == "off" || saved.splitSupported == true)),
               saved.homeLANAccess == edits.homeLANAccess, saved.killSwitchPolicy == edits.killSwitchPolicy,
               saved.ipv6Mode == edits.ipv6Mode, saved.mtuPolicy == edits.mtuPolicy,
               saved.manualMTU == (request?["manual_mtu"] as? Int),

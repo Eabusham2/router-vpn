@@ -89,6 +89,32 @@ static GtkWidget *linux_policy_resolver_rows(GtkWidget *box, JsonObject *setting
     return linux_policy_lines(box, "One resolver per line: protocol IP port [TLS name] [path]. Example: https 1.1.1.1 443 cloudflare-dns.com /dns-query", rows->str, dns_supported);
 }
 
+static GtkWidget *linux_policy_app_rows(GtkWidget *box, JsonObject *settings, gboolean editable, GtkWidget **choice) {
+    *choice = gtk_combo_box_text_new();
+    GtkWidget *split = *choice;
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "off", "Per-app split tunneling: Off");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "include", "Keep these apps on VPN");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "exclude", "Bypass VPN for these apps");
+    const char *mode = linux_device_string_v1(settings, "split_tunnel_mode");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(split), mode && *mode ? mode : "off");
+    gtk_widget_set_sensitive(split, editable || (mode && *mode && strcmp(mode,"off")));
+    gtk_box_pack_start(GTK_BOX(box), split, FALSE, FALSE, 0);
+    g_autoptr(GString) rows = g_string_new(NULL);
+    JsonArray *apps = json_object_has_member(settings, "split_tunnel_apps") ? json_object_get_array_member(settings, "split_tunnel_apps") : NULL;
+    for (guint i = 0; apps && i < json_array_get_length(apps); i++) {
+        const char *app_name = json_array_get_string_element(apps, i);
+        if (!app_name) continue;
+        if (rows->len) g_string_append_c(rows, '\n');
+        g_string_append(rows, app_name);
+    }
+    GtkWidget *app_rows = linux_policy_lines(box, "Application executables, one full path per line", rows->str, editable);
+    GtkWidget *choose_app = gtk_button_new_with_label("Choose executable…");
+    gtk_widget_set_sensitive(choose_app, editable);
+    g_signal_connect(choose_app, "clicked", G_CALLBACK(choose_split_app), app_rows);
+    gtk_box_pack_start(GTK_BOX(box), choose_app, FALSE, FALSE, 0);
+    return app_rows;
+}
+
 static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
     (void)button;
     App *app = data;
@@ -154,27 +180,8 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
     gtk_widget_set_sensitive(parallel_dns, dns_supported || parallel);
     gtk_box_pack_start(GTK_BOX(box), parallel_dns, FALSE, FALSE, 0);
     GtkWidget *dns_rows = linux_policy_resolver_rows(box, settings, dns_supported);
-    GtkWidget *split = gtk_combo_box_text_new();
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "off", "Per-app split tunneling: Off");
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "include", "Keep these apps on VPN");
-    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(split), "exclude", "Bypass VPN for these apps");
-    const char *mode = linux_device_string_v1(settings, "split_tunnel_mode");
-    gtk_combo_box_set_active_id(GTK_COMBO_BOX(split), mode && *mode ? mode : "off");
-    gtk_widget_set_sensitive(split, split_supported || (mode && *mode && strcmp(mode,"off")));
-    gtk_box_pack_start(GTK_BOX(box), split, FALSE, FALSE, 0);
-    g_autoptr(GString) rows = g_string_new(NULL);
-    JsonArray *apps = json_object_has_member(settings, "split_tunnel_apps") ? json_object_get_array_member(settings, "split_tunnel_apps") : NULL;
-    for (guint i = 0; apps && i < json_array_get_length(apps); i++) {
-        const char *app_name = json_array_get_string_element(apps, i);
-        if (!app_name) continue;
-        if (rows->len) g_string_append_c(rows, '\n');
-        g_string_append(rows, app_name);
-    }
-    GtkWidget *app_rows = linux_policy_lines(box, "Application executables, one full path per line", rows->str, split_supported);
-    GtkWidget *choose_app = gtk_button_new_with_label("Choose executable…");
-    gtk_widget_set_sensitive(choose_app, split_supported);
-    g_signal_connect(choose_app, "clicked", G_CALLBACK(choose_split_app), app_rows);
-    gtk_box_pack_start(GTK_BOX(box), choose_app, FALSE, FALSE, 0);
+    GtkWidget *split = NULL;
+    GtkWidget *app_rows = linux_policy_app_rows(box, settings, split_supported, &split);
     const char *reason_keys[] = { "dns_parallel_reason", "split_tunnel_reason" };
     for (guint i = 0; i < G_N_ELEMENTS(reason_keys); i++) {
         const char *reason = linux_device_string_v1(settings, reason_keys[i]);

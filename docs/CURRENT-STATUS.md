@@ -36,10 +36,13 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
-- [ ] Finish imported-node app selection in desktop Settings. The native runtime
-  already applies captured per-app policy, but the imported device editor does
-  not expose or save the existing app picker. Carry the selection through the
-  original source-bound transaction and check the corresponding mobile editors.
+- [x] Complete imported-node app selection in Windows, macOS, Linux and Android
+  Settings, including Tor. Desktop editors reuse the existing picker and save
+  the mode and applications together under the original profile/entry token.
+  Android applies the verified final imported/Tor profile in VpnService and
+  preserves app selection and Tor parallel DNS in whole-connection profiles.
+  Android's system-lockdown restrictions and managed Apple per-app requirement
+  remain explicit; no editor silently weakens protection.
 - [x] Close the identified recursive draft and saved-route integration gaps:
   registered paired/imported members, independently layered candidates,
   public-first Local routes, authorized Server/Compare, exact DNS and MTU
@@ -91,6 +94,13 @@ existing behavioral checks and introduces no test framework or generated audit i
 Delivery requires successful CI and a regular Release run for the final commit,
 covering all ten packages and matching images/Compose. The earlier failed iOS
 run and older successful packages cannot validate this source generation.
+
+The final imported-settings correction passed the shared Go suite, an actual
+controller save/reload with stale and invalid request rejection, the Windows
+PowerShell parser and sixteen payload/readback cases, and the Linux GTK build
+and existing self-test. The six edited Android classes passed Java syntax
+parsing. These focused checks added no tracked test files; native macOS and
+Android package compilation remains part of the same-commit release gate.
 
 The shared Go suite, all eight routine Python suites, tracked source syntax and
 focused process, policy, MTU/response and ownership race checks passed. Native

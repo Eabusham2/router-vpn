@@ -45,6 +45,12 @@ function global:Assert-RouterVPNProfileDeviceCapture {
        ($null -ne $jumbo -and ($jumbo.Value -isnot [bool] -or $jumboSupport.Value -isnot [bool]))){
         throw 'The captured Jumbo capability is incomplete or invalid. Reopen Settings.'
     }
+    $split=$Captured.PSObject.Properties['split_tunnel_mode'];$apps=$Captured.PSObject.Properties['split_tunnel_apps'];$splitSupport=$Captured.PSObject.Properties['split_tunnel_supported']
+    $splitFields=@($split,$apps,$splitSupport|Where-Object{$null-ne$_}).Count
+    if($splitFields-ne0-and($splitFields-ne3-or$split.Value-cnotin@('off','include','exclude')-or$apps.Value-isnot[array]-or$splitSupport.Value-isnot[bool]-or
+       @($apps.Value|Where-Object{$_-isnot[string]}).Count)){
+        throw 'The captured application policy is incomplete or invalid. Reopen Settings.'
+    }
     $cover=$Captured.PSObject.Properties['daita_enabled'];$rate=$Captured.PSObject.Properties['daita_rate_kbps'];$coverSupport=$Captured.PSObject.Properties['tor_cover_supported']
     $coverFields=@($cover,$rate,$coverSupport|Where-Object{$null-ne$_}).Count
     if($coverFields-ne0-and($coverFields-ne3-or$cover.Value-isnot[bool]-or$coverSupport.Value-isnot[bool]-or
@@ -75,7 +81,7 @@ function global:ConvertFrom-RouterVPNResolverRows([string]$Text) {
 }
 
 function global:New-RouterVPNProfileDevicePayload {
-    param($Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams)
+    param($Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams,$SplitMode,$SplitApps)
     Assert-RouterVPNProfileDeviceCapture -Captured $Captured -DisplayedProfileID $DisplayedProfileID
     if(-not $Captured.device_policy_supported){throw 'This node cannot apply common device settings through its native runtime.'}
     if($HomeLANAccess -isnot [bool]){throw 'LAN access must be an explicit Boolean.'}
@@ -105,6 +111,13 @@ function global:New-RouterVPNProfileDevicePayload {
     if($PSBoundParameters.ContainsKey('DNSParallel')){
         if(-not $Captured.dns_parallel_supported -or $DNSParallel -isnot [bool]){throw 'This node cannot capture a parallel DNS group.'}
         $body.dns_parallel=$DNSParallel;$body.dns_upstreams=@($DNSUpstreams)
+    }
+    $hasSplitMode=$PSBoundParameters.ContainsKey('SplitMode');$hasSplitApps=$PSBoundParameters.ContainsKey('SplitApps')
+    if($hasSplitMode-ne$hasSplitApps){throw 'Per-app mode and applications must be edited together.'}
+    if($hasSplitMode){
+        if($SplitMode-cnotin@('off','include','exclude')-or$SplitApps-isnot[array]-or@($SplitApps|Where-Object{$_-isnot[string]}).Count-or
+           ($SplitMode-cne'off'-and-not$Captured.split_tunnel_supported)){throw 'This node cannot apply the selected per-app policy.'}
+        $body.split_tunnel_mode=$SplitMode;$body.split_tunnel_apps=@($SplitApps)
     }
     if($jumboChanged){$body.jumbo_tun=$JumboTUN}
     $hasCover=$PSBoundParameters.ContainsKey('DAITAEnabled');$hasRate=$PSBoundParameters.ContainsKey('DAITARateKbps')
@@ -141,7 +154,7 @@ function global:New-RouterVPNProfileDevicePayload {
 }
 
 function global:Save-RouterVPNProfileDevice {
-    param([string]$BaseUrl,$Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams)
+    param([string]$BaseUrl,$Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams,$SplitMode,$SplitApps)
     $arguments=@{};foreach($key in $PSBoundParameters.Keys){if($key -cne 'BaseUrl'){$arguments[$key]=$PSBoundParameters[$key]}}
     $body=New-RouterVPNProfileDevicePayload @arguments
     if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){throw 'Disconnect Router VPN before saving device settings.'}
@@ -171,6 +184,12 @@ function global:Save-RouterVPNProfileDevice {
                 if([string](Get-RouterVPNOrderedValue $actual[$i] $field '') -cne [string](Get-RouterVPNOrderedValue $wanted[$i] $field '')){throw 'The controller returned a different DNS resolver.'}
             }
         }
+    }
+    if($body.ContainsKey('split_tunnel_mode')){
+        $actual=@($saved.split_tunnel_apps);$wanted=@($body.split_tunnel_apps)
+        if($saved.split_tunnel_mode-cne$body.split_tunnel_mode-or$actual.Count-ne$wanted.Count-or
+           ($body.split_tunnel_mode-cne'off'-and-not$saved.split_tunnel_supported)){throw 'The controller did not confirm the per-app policy.'}
+        for($i=0;$i-lt$wanted.Count;$i++){if($actual[$i]-cne$wanted[$i]){throw 'The controller returned a different application selection.'}}
     }
     if($body.ContainsKey('jumbo_tun') -and -not $saved.jumbo_tun_supported){throw 'The controller did not confirm native Jumbo support.'}
     if($null-ne$Captured.PSObject.Properties['daita_enabled']){
@@ -1372,10 +1391,12 @@ function global:Show-RouterVPNProfileSettingsDialog {
 <TextBlock Text="WG / AWG base preference"/><ComboBox Name="Base" Margin="0,3,0,5"><ComboBoxItem Content="Auto" Tag="auto"/><ComboBoxItem Content="WireGuard" Tag="wg"/><ComboBoxItem Content="AmneziaWG" Tag="awg"/></ComboBox><CheckBox Name="Fallback" Content="Allow compatible WG/AWG base fallback" Margin="0,0,0,10"/>
 <TextBlock Text="AUTO / SMART AUTO filters" FontWeight="SemiBold" Margin="0,8,0,2"/><CheckBox Name="RequireEncrypted" Content="Require encrypted AUTO candidates" Margin="0,3"/><CheckBox Name="RequireObfuscation" Content="Require obfuscation for AUTO candidates" Margin="0,3"/><TextBlock Text="These filters default to Off. Enabled filters remove non-matching candidates before AUTO tries them; SMART cannot simplify below the selected requirements." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
 <CheckBox Name="RequirePQ" Content="Require quantum resistance" Margin="0,3"/>
+<TextBlock Text="Start encryption / obfuscation layer" FontWeight="SemiBold"/><ComboBox Name="StartLayer" Margin="0,3,0,4"><ComboBoxItem Content="Off — default" Tag="off"/><ComboBoxItem Content="AES-256-GCM — authenticated" Tag="aes-256-gcm"/><ComboBoxItem Content="AES-256-GCM + XOR whitening" Tag="aes-256-gcm+xor-whitening"/></ComboBox><TextBlock Name="StartLayerTruth" Text="AES uses vetted Shadowsocks 2022 AES-256-GCM. XOR is reversible whitening of already-authenticated ciphertext only; it is never counted as encryption. Unsupported runtime graphs fail closed." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
+</StackPanel>
+<StackPanel Name="SplitSettings">
 <TextBlock Text="Per-app split tunneling" Margin="0,6,0,2"/><ComboBox Name="SplitMode"><ComboBoxItem Content="Off" Tag="off"/><ComboBoxItem Content="Keep these apps on VPN" Tag="include"/><ComboBoxItem Content="Bypass VPN for these apps" Tag="exclude"/></ComboBox>
 <Button Name="ChooseSplitApps" Content="Choose executable files…" HorizontalAlignment="Left"/><TextBlock Text="One full executable path per line"/><TextBox Name="SplitApps" AcceptsReturn="True" Height="48" VerticalScrollBarVisibility="Auto"/>
 <TextBlock Name="SplitSupport" TextWrapping="Wrap" Foreground="#A8B6D5"/>
-<TextBlock Text="Start encryption / obfuscation layer" FontWeight="SemiBold"/><ComboBox Name="StartLayer" Margin="0,3,0,4"><ComboBoxItem Content="Off — default" Tag="off"/><ComboBoxItem Content="AES-256-GCM — authenticated" Tag="aes-256-gcm"/><ComboBoxItem Content="AES-256-GCM + XOR whitening" Tag="aes-256-gcm+xor-whitening"/></ComboBox><TextBlock Name="StartLayerTruth" Text="AES uses vetted Shadowsocks 2022 AES-256-GCM. XOR is reversible whitening of already-authenticated ciphertext only; it is never counted as encryption. Unsupported runtime graphs fail closed." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,10"/>
 </StackPanel>
 <StackPanel Name="DnsSettings">
 <CheckBox Name="ParallelDNS" Content="Query multiple DNS upstreams in parallel" Margin="0,3"/>
@@ -1417,24 +1438,6 @@ function global:Show-RouterVPNProfileSettingsDialog {
     if($null -ne $current){
         $lan.IsChecked=[bool]$current.home_lan_access;SetTag $kill ([string]$current.kill_switch_policy);SetTag $ipv6 $(if([string]::IsNullOrWhiteSpace([string]$current.ipv6_mode)){'on'}else{[string]$current.ipv6_mode});SetTag $base ([string]$current.base_tunnel);$fallback.IsChecked=[bool]$current.base_fallback;$requireEncrypted.IsChecked=[bool]$current.auto_require_encrypted;$requireObfuscation.IsChecked=[bool]$current.auto_require_obfuscation;SetTag $startLayer $(if([string]::IsNullOrWhiteSpace([string]$current.start_layer)){'off'}else{[string]$current.start_layer});SetTag $mtuPolicy $(if([string]::IsNullOrWhiteSpace([string]$current.mtu_policy)){'auto'}else{[string]$current.mtu_policy});$manual.Text=if([int]$current.manual_mtu-gt0){[string]$current.manual_mtu}else{''};$daita.IsChecked=[bool]$current.daita_enabled;$jumbo.IsChecked=[bool]$current.jumbo_tun;$socks.IsChecked=[bool]$current.socks_enabled;SetTag $startup $(if([string]::IsNullOrWhiteSpace([string]$current.startup_mode)){'smart-auto'}else{[string]$current.startup_mode});$autoConnect.IsChecked=[bool]$current.auto_connect;$effective.Text="Current effective MTU: $(if([int]$current.effective_mtu-gt0){$current.effective_mtu}else{'not measured yet'}) • $(if([string]::IsNullOrWhiteSpace([string]$current.effective_mtu_source)){'Auto will use a valid path/config-specific value'}else{$current.effective_mtu_source})"
         $dialog.FindName('RequirePQ').IsChecked=[bool](Get-RouterVPNOrderedValue $current 'auto_require_pq' $false)
-        $splitMode=$dialog.FindName('SplitMode');$appRows=$dialog.FindName('SplitApps')
-        $split=[string](Get-RouterVPNOrderedValue $current 'split_tunnel_mode' 'off');if(-not $split){$split='off'}
-        $splitSupported=[bool](Get-RouterVPNOrderedValue $current 'split_tunnel_supported' $false)
-        SetTag $splitMode $split
-        $splitMode.IsEnabled=$splitSupported -or $split -cne 'off'
-        $appRows.IsEnabled=$splitSupported
-        $chooseApps=$dialog.FindName('ChooseSplitApps');$chooseApps.IsEnabled=$splitSupported
-        $chooseApps.Add_Click({
-            $picker=New-Object Microsoft.Win32.OpenFileDialog
-            $picker.Filter='Applications (*.exe)|*.exe';$picker.Multiselect=$true
-            if($picker.ShowDialog($dialog)) {
-                $paths=@($appRows.Text -split '\r?\n' | Where-Object {$_})
-                foreach($file in $picker.FileNames) {if($paths -notcontains $file){$paths += $file}}
-                $appRows.Text=$paths -join [Environment]::NewLine
-            }
-        }.GetNewClosure())
-        $appRows.Text=(@(Get-RouterVPNOrderedValue $current 'split_tunnel_apps' @()) -join [Environment]::NewLine)
-        $dialog.FindName('SplitSupport').Text=[string](Get-RouterVPNOrderedValue $current 'split_tunnel_reason' '')
         if($null -eq $startCaps){$startLayer.IsEnabled=$false;$startLayerTruth.Text='Start Layer capability check failed closed: '+$startCapsError}
         elseif(-not[bool]$startCaps.selected_node_supported){$startLayer.IsEnabled=$false;$startLayerTruth.Text=[string]$startCaps.selected_node_reason}
         else{$startLayer.IsEnabled=$true;$startLayer.ToolTip='Proved raw-mode composition: '+(@($startCaps.supported_raw_modes)-join ', ')}
@@ -1463,6 +1466,27 @@ function global:Show-RouterVPNProfileSettingsDialog {
             $dialog.FindName('TorCoverNote').Text=[string]$externalDevice.tor_cover_note
         }
     }
+    $splitMode=$dialog.FindName('SplitMode');$appRows=$dialog.FindName('SplitApps');$splitSupported=$false
+    $splitCapture=if($null -ne $current){$current}else{$externalDevice}
+    if($null -ne $splitCapture -and $null -ne $splitCapture.PSObject.Properties['split_tunnel_mode']){
+        $split=[string](Get-RouterVPNOrderedValue $splitCapture 'split_tunnel_mode' 'off');if(-not $split){$split='off'}
+        $splitSupported=[bool](Get-RouterVPNOrderedValue $splitCapture 'split_tunnel_supported' $false)
+        SetTag $splitMode $split
+        $splitMode.IsEnabled=$splitSupported -or $split -cne 'off'
+        $appRows.IsEnabled=$splitSupported
+        $chooseApps=$dialog.FindName('ChooseSplitApps');$chooseApps.IsEnabled=$splitSupported
+        $chooseApps.Add_Click({
+            $picker=New-Object Microsoft.Win32.OpenFileDialog
+            $picker.Filter='Applications (*.exe)|*.exe';$picker.Multiselect=$true
+            if($picker.ShowDialog($dialog)) {
+                $paths=@($appRows.Text -split '\r?\n' | Where-Object {$_})
+                foreach($file in $picker.FileNames) {if($paths -notcontains $file){$paths += $file}}
+                $appRows.Text=$paths -join [Environment]::NewLine
+            }
+        }.GetNewClosure())
+        $appRows.Text=(@(Get-RouterVPNOrderedValue $splitCapture 'split_tunnel_apps' @()) -join [Environment]::NewLine)
+        $dialog.FindName('SplitSupport').Text=[string](Get-RouterVPNOrderedValue $splitCapture 'split_tunnel_reason' '')
+    }else{$dialog.FindName('SplitSettings').Visibility='Collapsed'}
     $dnsSupported=$false
     $dnsCapture=if($null -ne $current){$current}else{$externalDevice}
     if($null -ne $dnsCapture){
@@ -1543,6 +1567,10 @@ function global:Show-RouterVPNProfileSettingsDialog {
     if($null -ne $externalDevice -and $externalDevice.device_policy_supported){
         $externalManual=if([string]$mtuPolicy.SelectedItem.Tag -ceq 'manual'){$manual.Text.Trim()}else{0}
         $jumboArguments=@{};if($null -ne $externalDevice.PSObject.Properties['jumbo_tun']){$jumboArguments.JumboTUN=[bool]$jumbo.IsChecked}
+        if($null -ne $externalDevice.PSObject.Properties['split_tunnel_mode']){
+            $jumboArguments.SplitMode=[string]$splitMode.SelectedItem.Tag
+            $jumboArguments.SplitApps=@($appRows.Text -split '\r?\n' | ForEach-Object {$_.Trim()} | Where-Object {$_})
+        }
         if($dnsSupported){$jumboArguments.DNSParallel=[bool]$dnsParallel.IsChecked;$jumboArguments.DNSUpstreams=@(ConvertFrom-RouterVPNResolverRows $dnsRows.Text)}
         if([string]$externalDevice.protocol-cin@('tor','tor-bridge')-and$null-ne$externalDevice.PSObject.Properties['daita_enabled']){
             $jumboArguments.DAITAEnabled=[bool]$dialog.FindName('TorCover').IsChecked

@@ -23,7 +23,7 @@ final class AndroidTorProfile {
     private static final Set<String> POLICY = new HashSet<>(Arrays.asList(
             "dns_mode", "dns_protocol", "dns_host", "dns_port", "dns_server_name", "dns_path", "dns_parallel", "dns_upstreams",
             "ipv6_mode", "home_lan_access", "home_lan_cidrs", "mtu_policy", "manual_mtu", "jumbo_tun", "kill_switch", "kill_switch_policy",
-            "daita_enabled", "daita_rate_kbps"));
+            "daita_enabled", "daita_rate_kbps", "split_tunnel_mode", "split_tunnel_apps"));
 
     static boolean isTor(String protocol) { return "tor".equals(protocol) || "tor-bridge".equals(protocol); }
 
@@ -89,6 +89,7 @@ final class AndroidTorProfile {
         JSONObject result = new JSONObject();
         JSONObject policy = exit.torPolicy == null ? new JSONObject() : new JSONObject(exit.torPolicy.toString());
         AndroidExternalProtection.validate(policy);
+        AndroidNativeProfilePolicy.splitPackages(policy);
         JSONArray keys = policy.names();
         for (int i = 0; keys != null && i < keys.length(); i++) {
             String key = keys.getString(i);

@@ -55,11 +55,7 @@ final class AndroidProfileSettingsDialog {
             CheckBox parallel=check(activity,"Query selected DNS resolvers in parallel",profile.optBoolean("dns_parallel",false));body.addView(parallel);
             Button resolvers=new Button(activity);resolvers.setText("Edit DNS resolvers");body.addView(resolvers);
             resolvers.setOnClickListener(v->{try{editResolvers(activity,profile);}catch(Exception error){Toast.makeText(activity,safe(error),Toast.LENGTH_LONG).show();}});
-            String[] splitModes={"off","include","exclude"};
-            Spinner split=spinner(activity,new String[]{"All apps use VPN","Only selected apps use VPN","Selected apps bypass VPN"},index(splitModes,profile.optString("split_tunnel_mode","off")));
-            body.addView(label(activity,"Per-app routing"));body.addView(split);
-            Button selectApps=new Button(activity);selectApps.setText("Select installed apps");body.addView(selectApps);
-            selectApps.setOnClickListener(v->{try{editApps(activity,profile);}catch(Exception error){Toast.makeText(activity,safe(error),Toast.LENGTH_LONG).show();}});
+            AppRoutingControls apps=new AppRoutingControls(activity,body,profile);
             TextView filterNote=label(activity,"These requirements are off by default. AUTO and SMART only try modes that meet your requirements."); body.addView(filterNote);
 
             String[] startLayerValues={AndroidStartLayer.OFF,AndroidStartLayer.AES,AndroidStartLayer.AES_XOR};
@@ -94,9 +90,7 @@ final class AndroidProfileSettingsDialog {
                     profile.put("base_tunnel",baseValues[base.getSelectedItemPosition()]); profile.put("base_fallback",fallback.isChecked());
                     profile.put("auto_require_encrypted",requireEncrypted.isChecked()); profile.put("auto_require_obfuscation",requireObfuscation.isChecked());
                     profile.put("auto_require_pq",requirePQ.isChecked());
-                    profile.put("split_tunnel_mode",splitModes[split.getSelectedItemPosition()]);
-                    if(!AndroidNativeProfilePolicy.splitPackages(profile).isEmpty() && (android.os.Build.VERSION.SDK_INT<29 || kill.getSelectedItemPosition()!=0))
-                        throw new IllegalArgumentException("Per-app routing requires Android 10+ and the kill switch Off. Android lockdown always covers every app.");
+                    apps.apply(profile,kill.getSelectedItemPosition()!=0);
                     applyDNSResolvers(profile,parallel.isChecked());
                     profile.put("start_layer",startLayerValue);
                     profile.put("mtu_policy",mtuPolicy); profile.put("manual_mtu",manualValue);
@@ -179,6 +173,29 @@ final class AndroidProfileSettingsDialog {
                 profile.put("dns_upstreams",result);dialog.dismiss();
             }catch(Exception error){Toast.makeText(activity,safe(error),Toast.LENGTH_LONG).show();}
         }));dialog.show();
+    }
+
+    static final class AppRoutingControls {
+        private static final String[] MODES={"off","include","exclude"};
+        private final Activity activity;
+        private final JSONObject draft;
+        private final Spinner mode;
+        AppRoutingControls(Activity activity,LinearLayout form,JSONObject draft){
+            this.activity=activity;this.draft=draft;
+            mode=spinner(activity,new String[]{"All apps use VPN","Only selected apps use VPN","Selected apps bypass VPN"},index(MODES,draft.optString("split_tunnel_mode","off")));
+            form.addView(label(activity,"Per-app routing"));form.addView(mode);
+            Button select=new Button(activity);select.setText("Select installed apps");form.addView(select);
+            select.setOnClickListener(v->{try{editApps(activity,draft);}catch(Exception error){Toast.makeText(activity,safe(error),Toast.LENGTH_LONG).show();}});
+            form.addView(label(activity,"Per-app routing requires Android 10+, the kill switch Off and Android Block connections without VPN disabled. A strict entry keeps its independent protection. Router VPN stays in the tunnel for connection checks."));
+        }
+        void apply(JSONObject target,boolean strict)throws Exception{
+            target.put("split_tunnel_mode",MODES[mode.getSelectedItemPosition()]);
+            if(draft.has("split_tunnel_apps"))target.put("split_tunnel_apps",new org.json.JSONArray(draft.getJSONArray("split_tunnel_apps").toString()));
+            java.util.List<String> selected=AndroidNativeProfilePolicy.splitPackages(target);
+            if(selected.contains(activity.getPackageName()))throw new IllegalArgumentException("Router VPN owns its tunnel and connection checks; choose other apps.");
+            if(!selected.isEmpty()&&(android.os.Build.VERSION.SDK_INT<29||strict))
+                throw new IllegalArgumentException("Per-app routing requires Android 10+ and the kill switch Off. Disable Android Block connections without VPN before connecting.");
+        }
     }
 
     private static void editApps(Activity activity,JSONObject profile)throws Exception{

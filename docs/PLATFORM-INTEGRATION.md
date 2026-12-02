@@ -417,11 +417,11 @@ canceled after the original event barrier cannot publish a receipt from a
 different read lifetime. The native MTU gate ends each candidate's construction
 operation before reading its adopted adapter with the retained test operation.
 
-Ordinary no-context projection callers still read under the Box lifetime. That
-does not supply a per-request bound and can delay Stop while a native read owns
-the retirement mutex. Threading their original caller operation through those
-projection paths remains required; the explicit transaction and startup reads
-above do not establish that behavior for every existing caller.
+Ordinary desktop projections carry their existing startup, MTU or bounded
+heartbeat operation through the native receipt reader. Legacy-only readers
+cannot satisfy these requests. Context-aware lock acquisition and inventories
+preserve cancellation separately from the Box lifetime; installed Stop timing
+remains part of native acceptance.
 
 Installed service Auto/Retest/Cancel uses the authenticated child exchange,
 coordinated service/controller Trackers, selected-path measurement and

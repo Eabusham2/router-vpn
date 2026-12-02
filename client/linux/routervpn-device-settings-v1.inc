@@ -1,3 +1,4 @@
+static GtkWidget *linux_policy_app_rows(GtkWidget *box, JsonObject *settings, gboolean editable, GtkWidget **choice);
 static GtkWidget *linux_policy_resolver_rows(GtkWidget *box, JsonObject *settings, gboolean dns_supported);
 static char **linux_policy_read_lines(GtkWidget *view);
 static gboolean linux_policy_write_upstreams(JsonBuilder *builder, char **lines);
@@ -7,7 +8,7 @@ static gboolean linux_policy_write_upstreams(JsonBuilder *builder, char **lines)
 typedef struct {
     App *app;
     GtkWidget *dialog, *message, *lan, *kill, *ipv6, *mtu, *manual, *jumbo, *startup, *automatic;
-    GtkWidget *cover, *cover_rate, *parallel_dns, *dns_rows;
+    GtkWidget *cover, *cover_rate, *parallel_dns, *dns_rows, *split, *app_rows;
     char *profile, *token, *initial_startup, *original_startup;
     gboolean supported, idle, initial_automatic;
     gboolean jumbo_known, jumbo_supported, initial_jumbo;
@@ -223,6 +224,17 @@ static char *linux_device_payload_v1(LinuxDeviceSettingsV1 *s) {
         json_object_set_member(o, "dns_upstreams", json_node_copy(json_object_get_member(json_node_get_object(root), "dns_upstreams")));
         json_object_set_boolean_member(o, "dns_parallel", gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(s->parallel_dns)));
     }
+    if (s->app_rows != NULL) {
+        const char *mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(s->split));
+        if (g_strcmp0(mode, "off") && g_strcmp0(mode, "include") && g_strcmp0(mode, "exclude")) {
+            json_object_unref(o); linux_device_message_v1(s, "Choose a valid per-app mode."); return NULL;
+        }
+        json_object_set_string_member(o, "split_tunnel_mode", mode);
+        JsonArray *apps = json_array_new();
+        g_auto(GStrv) lines = linux_policy_read_lines(s->app_rows);
+        for (guint i = 0; lines[i]; i++) if (*g_strstrip(lines[i])) json_array_add_string_element(apps, lines[i]);
+        json_object_set_array_member(o, "split_tunnel_apps", apps);
+    }
     if (jumbo_changed) json_object_set_boolean_member(o, "jumbo_tun", jumbo);
     if (cover_changed) {
         json_object_set_boolean_member(o, "daita_enabled", cover);
@@ -268,6 +280,11 @@ static gboolean linux_device_confirm_v1(LinuxDeviceSettingsV1 *s, const char *bo
             (!linux_device_bool_v1(saved, "jumbo_tun", &jumbo) || !linux_device_bool_v1(saved, "jumbo_tun_supported", &jumbo_supported)))) valid = FALSE;
         if (s->jumbo_known && (!has_jumbo || (!json_object_has_member(request, "jumbo_tun") && jumbo != s->initial_jumbo))) valid = FALSE;
         if (json_object_has_member(request, "jumbo_tun") && !jumbo_supported) valid = FALSE;
+        if (json_object_has_member(request, "split_tunnel_mode") &&
+            g_strcmp0(linux_device_string_v1(request, "split_tunnel_mode"), "off")) {
+            gboolean split_supported = FALSE;
+            if (!linux_device_bool_v1(saved, "split_tunnel_supported", &split_supported) || !split_supported) valid = FALSE;
+        }
         gboolean cover_known = FALSE, cover = FALSE, cover_supported = FALSE;
         gint64 cover_rate = 0;
         if (!linux_device_cover_capture_v1(saved, &cover_known, &cover, &cover_rate, &cover_supported)) valid = FALSE;
@@ -331,6 +348,20 @@ static gboolean linux_device_build_v1(LinuxDeviceSettingsV1 *s, App *app, JsonOb
         has_jumbo != has_jumbo_support || (has_jumbo &&
         (!linux_device_bool_v1(captured, "jumbo_tun", &jumbo) || !linux_device_bool_v1(captured, "jumbo_tun_supported", &jumbo_supported))) ||
         !linux_device_cover_capture_v1(captured, &cover_known, &cover, &cover_rate, &cover_supported)) return FALSE;
+    gboolean split_supported = FALSE;
+    const char *split_mode = linux_device_string_v1(captured, "split_tunnel_mode");
+    gboolean has_split = json_object_has_member(captured, "split_tunnel_mode") ||
+        json_object_has_member(captured, "split_tunnel_apps") || json_object_has_member(captured, "split_tunnel_supported");
+    if (has_split) {
+        JsonNode *apps = json_object_get_member(captured, "split_tunnel_apps");
+        if ((!split_mode || (strcmp(split_mode, "off") && strcmp(split_mode, "include") && strcmp(split_mode, "exclude"))) ||
+            !apps || !JSON_NODE_HOLDS_ARRAY(apps) || !linux_device_bool_v1(captured, "split_tunnel_supported", &split_supported)) return FALSE;
+        JsonArray *values = json_node_get_array(apps);
+        for (guint i = 0; i < json_array_get_length(values); i++) {
+            JsonNode *value = json_array_get_element(values, i);
+            if (!value || !JSON_NODE_HOLDS_VALUE(value) || json_node_get_value_type(value) != G_TYPE_STRING) return FALSE;
+        }
+    }
     s->app = app; s->profile = g_strdup(profile); s->token = g_strdup(token);
     s->initial_startup = g_strdup(startup); s->initial_automatic = automatic;
     s->original_startup = g_strdup(original_startup);
@@ -342,7 +373,12 @@ static gboolean linux_device_build_v1(LinuxDeviceSettingsV1 *s, App *app, JsonOb
         "Save for next connection", GTK_RESPONSE_OK, NULL);
     g_object_ref_sink(s->dialog);
     gtk_window_set_default_size(GTK_WINDOW(s->dialog), 620, 520);
-    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(s->dialog));
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(s->dialog));
+    GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_container_add(GTK_CONTAINER(scroll), box);
+    gtk_box_pack_start(GTK_BOX(content), scroll, TRUE, TRUE, 0);
     linux_device_wide_mtu_button_v1(app, box);
     gtk_container_set_border_width(GTK_CONTAINER(box), 18);
     gtk_box_set_spacing(GTK_BOX(box), 12);
@@ -376,6 +412,17 @@ static gboolean linux_device_build_v1(LinuxDeviceSettingsV1 *s, App *app, JsonOb
         gtk_widget_set_sensitive(s->parallel_dns, supported && s->idle);
         gtk_box_pack_start(GTK_BOX(box), s->parallel_dns, FALSE, FALSE, 0);
         s->dns_rows = linux_policy_resolver_rows(box, captured, supported && s->idle);
+    }
+    if (has_split) {
+        s->app_rows = linux_policy_app_rows(box, captured, supported && s->idle && split_supported, &s->split);
+        if (!supported || !s->idle) gtk_widget_set_sensitive(s->split, FALSE);
+        const char *reason = linux_device_string_v1(captured, "split_tunnel_reason");
+        if (reason && *reason) {
+            GtkWidget *label = gtk_label_new(reason);
+            gtk_label_set_xalign(GTK_LABEL(label), 0); gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+            gtk_label_set_max_width_chars(GTK_LABEL(label), 65);
+            gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+        }
     }
     s->jumbo = gtk_check_button_new_with_label("Jumbo virtual interface (9000)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(s->jumbo), jumbo);

@@ -271,6 +271,7 @@ public final class StandardExitActivity extends Activity {
         form.addView(text("Adds outgoing Tor link cells at the selected bounded rate. It uses the captured Tor path and stops if its path or DNS proof expires.",13,false));
         final ExternalStartupControls startup=new ExternalStartupControls(form,saved);
         final ExternalProtectionControls protection=new ExternalProtectionControls(form,policy);
+        final AndroidProfileSettingsDialog.AppRoutingControls apps=new AndroidProfileSettingsDialog.AppRoutingControls(this,form,policy);
         final JSONObject initialEditor;
         try{initialEditor=readTorEditorPolicy(dns,homeDNS,dnsHost,dnsPort,dnsName,dnsPath,ipv6,blockLAN,lan,mtu,jumbo,padding,paddingRate);}
         catch(Exception invalid){toast("The saved Tor settings could not be restored safely.");return;}
@@ -290,9 +291,10 @@ public final class StandardExitActivity extends Activity {
                 if (parallel.isChecked()) AndroidProfileSettingsDialog.applyDNSResolvers(entry.torPolicy, true);
                 else entry.torPolicy.remove("dns_parallel");
                 entry.torPolicy=protection.apply(entry.torPolicy);
+                apps.apply(entry.torPolicy,AndroidExternalProtection.requested(entry.torPolicy,true));
                 startup.apply(entry);
                 if(saved==null)exitStore.save(entry);else exitStore.saveIfUnchanged(entry,storedSource);refresh();toast("Saved "+entry.name);dialog.dismiss();
-            }catch(Exception invalid){error.setText("Save failed. Check the complete bridge lines, selected DNS endpoint, private LAN ranges, MTU and padding rate. The saved profile was not changed.");}
+            }catch(Exception invalid){error.setText("Save failed. Check the complete bridge lines, selected DNS endpoint, private LAN ranges, MTU, padding and app selection. Per-app routing requires Android 10+ and the exit kill switch Off. The saved profile was not changed.");}
         }));
         dialog.setOnDismissListener(ignored->bridges.setText(""));dialog.show();
     }
@@ -570,6 +572,7 @@ public final class StandardExitActivity extends Activity {
         EditText mtu=field("Fixed MTU 1280–9000 (blank: Auto baseline)",false);mtu.setInputType(InputType.TYPE_CLASS_NUMBER);if(!"auto".equals(policy.optString("mtu_policy","auto")))mtu.setText(Integer.toString(policy.optInt("manual_mtu",0)));form.addView(mtu);
         final ExternalStartupControls startup=new ExternalStartupControls(form,captured);
         final ExternalProtectionControls protection=new ExternalProtectionControls(form,policy);
+        final AndroidProfileSettingsDialog.AppRoutingControls apps=new AndroidProfileSettingsDialog.AppRoutingControls(this,form,policy);
         Spinner exitLayer=choice(new String[]{"Off","AES-256-GCM","AES-256-GCM + XOR whitening"});
         String layerMode=policy.optString("start_layer","off");exitLayer.setSelection("aes-256-gcm".equals(layerMode)?1:"aes-256-gcm+xor-whitening".equals(layerMode)?2:0);
         EditText layerAPI=field("Provisioned private service API URL",false),layerPort=field("Provisioned AES port",false),layerKey=field("Provisioned AES-256-GCM key",true);layerPort.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -667,6 +670,7 @@ public final class StandardExitActivity extends Activity {
                 // native transport, DNS shape and saved device policy stay required.
                 startup.apply(next);
                 next.policy=protection.apply(next.policy);
+                apps.apply(next.policy,AndroidExternalProtection.requested(next.policy,true));
                 AndroidExternalPolicy.validateDraft(next);
                 exitStore.saveIfUnchanged(next,storedSource);dialog.dismiss();refresh();toast("Saved "+next.name+" connection settings");
             }catch(Exception invalid){error.setText("Save failed: "+safe(invalid));}

@@ -401,12 +401,12 @@ extension ProductWindowController {
             let data: Data? = displayedNodeKind == "router-vpn" ? (try? self.api.request("/api/profile/settings", timeout: 5)) : nil
             let decoded = data.flatMap { try? JSONDecoder().decode(RouterVPNProfileSettingsPayloadV2.self, from: $0) }
             let capabilities = data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
-            let supportsSplit = capabilities?["split_tunnel_supported"] as? Bool == true
             let supportsNodeSettings = !displayedProfileID.isEmpty && decoded?.profileID == displayedProfileID &&
                 MacProfileDeviceSettings.validToken(decoded?.profileToken ?? "")
             let deviceData: Data? = displayedNodeKind == "external" ? (try? self.api.request("/api/profile/device", timeout: 5)) : nil
             let capturedDevice = deviceData.flatMap { try? MacProfileDeviceSettings.capture($0, displayedProfileID: displayedProfileID) }
             let supportsDeviceSettings = capturedDevice?.devicePolicySupported == true
+            let supportsSplit = capabilities?["split_tunnel_supported"] as? Bool == true || capturedDevice?.splitSupported == true
             let supportsDNS = capabilities?["dns_parallel_supported"] as? Bool == true || capturedDevice?.dnsParallelSupported == true
             let supportsCommonSettings = supportsNodeSettings || supportsDeviceSettings
             // Unsupported protocols retain their separate startup transaction.
@@ -428,6 +428,8 @@ extension ProductWindowController {
                 settings.manualMTU = capturedDevice.manualMTU
                 settings.dnsParallel = capturedDevice.dnsParallel
                 settings.dnsUpstreams = capturedDevice.dnsUpstreams
+                settings.splitMode = capturedDevice.splitMode
+                settings.splitApps = capturedDevice.splitApps
                 settings.jumboTUN = capturedDevice.jumboTUN ?? false
                 settings.daitaEnabled = capturedDevice.daitaEnabled ?? false
                 settings.effectiveMTU = capturedDevice.effectiveMTU
@@ -509,10 +511,13 @@ extension ProductWindowController {
                 let apps = listEditor("Application bundles, one path per line", rows: settings.splitApps ?? [], editable: supportsSplit)
                 let appPicker = MacSplitAppPicker(apps)
                 let chooseApps = NSButton(title: "Choose applications…", target: appPicker, action: #selector(MacSplitAppPicker.choose))
-                chooseApps.isEnabled = supportsNodeSettings && !settingsMutationBusy && supportsSplit
+                chooseApps.isEnabled = supportsCommonSettings && !settingsMutationBusy && supportsSplit
                 form.addArrangedSubview(chooseApps)
                 parallel.isEnabled = supportsCommonSettings && !settingsMutationBusy && (supportsDNS || settings.dnsParallel == true)
-                split.isEnabled = supportsNodeSettings && !settingsMutationBusy && (supportsSplit || settings.splitMode.map { $0 != "off" } == true)
+                split.isEnabled = supportsCommonSettings && !settingsMutationBusy && (supportsSplit || settings.splitMode.map { $0 != "off" } == true)
+                if let reason = capturedDevice?.splitReason, !reason.isEmpty {
+                    form.addArrangedSubview(NSTextField(wrappingLabelWithString: reason))
+                }
                 for key in ["dns_parallel_reason", "split_tunnel_reason"] {
                     if let reason = capabilities?[key] as? String, !reason.isEmpty { form.addArrangedSubview(NSTextField(wrappingLabelWithString: reason)) }
                 }
@@ -585,11 +590,11 @@ extension ProductWindowController {
                         do { settings.dnsUpstreams = try resolvers.string.split(whereSeparator: \.isNewline).map { try MacDNSUpstream.parse(String($0)) } }
                         catch { validationError = error.localizedDescription; return }
                     }
-                    if supportsNodeSettings {
-                        settings.autoRequirePQ = pq.state == .on
+                    if supportsCommonSettings {
                         settings.splitMode = split.selectedItem?.representedObject as? String ?? "off"
                         settings.splitApps = apps.string.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
                     }
+                    if supportsNodeSettings { settings.autoRequirePQ = pq.state == .on }
                     settings.startLayer = (startLayer.selectedItem?.representedObject as? String) ?? "off"
                     settings.mtuPolicy = (mtu.selectedItem?.representedObject as? String) ?? "auto"
                     let manualValue = Int(manual.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
@@ -606,6 +611,8 @@ extension ProductWindowController {
                             mtuPolicy: settings.mtuPolicy, manualMTUText: manual.stringValue,
                             startupMode: settings.startupMode, autoConnect: settings.autoConnect,
                             dnsParallel: supportsDNS ? settings.dnsParallel : nil, dnsUpstreams: supportsDNS ? settings.dnsUpstreams : nil,
+                            splitMode: capturedDevice.splitMode == nil ? nil : settings.splitMode,
+                            splitApps: capturedDevice.splitApps == nil ? nil : settings.splitApps,
                             jumboTUN: capturedDevice.jumboTUN == nil ? nil : settings.jumboTUN,
                             daitaEnabled: torCoverKnown ? settings.daitaEnabled : nil,
                             daitaRateKbpsText: torCoverKnown ? torCoverRate.stringValue : nil)

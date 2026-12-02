@@ -24,6 +24,10 @@ type profileDeviceSettings struct {
 	DNSParallelSupported bool                 `json:"dns_parallel_supported"`
 	DNSParallel          bool                 `json:"dns_parallel"`
 	DNSUpstreams         []common.DNSUpstream `json:"dns_upstreams"`
+	SplitTunnelMode      string               `json:"split_tunnel_mode"`
+	SplitTunnelApps      []string             `json:"split_tunnel_apps"`
+	SplitTunnelSupported bool                 `json:"split_tunnel_supported"`
+	SplitTunnelReason    string               `json:"split_tunnel_reason"`
 
 	ProfileID             string `json:"profile_id"`
 	ProfileToken          string `json:"profile_token"`
@@ -50,8 +54,10 @@ type profileDeviceSettings struct {
 }
 
 type profileDeviceRequest struct {
-	DNSParallel  *bool                 `json:"dns_parallel,omitempty"`
-	DNSUpstreams *[]common.DNSUpstream `json:"dns_upstreams,omitempty"`
+	DNSParallel     *bool                 `json:"dns_parallel,omitempty"`
+	DNSUpstreams    *[]common.DNSUpstream `json:"dns_upstreams,omitempty"`
+	SplitTunnelMode *string               `json:"split_tunnel_mode,omitempty"`
+	SplitTunnelApps *[]string             `json:"split_tunnel_apps,omitempty"`
 
 	ProfileID        string  `json:"profile_id"`
 	ProfileToken     string  `json:"profile_token"`
@@ -184,6 +190,15 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 		note += " Parallel DNS accepts two to four TCP, DoT or DoH resolvers through the Tor exit. Direct Tor uses the first listed resolver for its separate transport bootstrap."
 	}
 	coverSupported := profileDeviceTorCoverSupported(profile, entry)
+	splitMode := profile.SplitTunnelMode
+	if splitMode == "" {
+		splitMode = "off"
+	}
+	splitSupported := supported && desktopAppPolicySupported(profile)
+	splitReason := "App selection requires a supported native desktop transport and protection policy."
+	if splitSupported {
+		splitReason = "App selection applies to identified public TCP and UDP flows while connected, including with the kill switch active. DNS and unidentified flows use the VPN. LAN destinations follow the saved LAN policy."
+	}
 	coverNote := "Outgoing Tor cover traffic requires a captured Local path or a private Router Server path. Saved cover preferences are preserved while unavailable."
 	if coverSupported {
 		if profile.MultihopExecution == "auto" {
@@ -201,6 +216,8 @@ func writeProfileDeviceSettings(w http.ResponseWriter, profile, entry common.Rou
 		NodeKind: profile.NodeKind, Protocol: protocol,
 		DNSParallelSupported: supported && (desktopExternalNativeProtocol(protocol) || desktopTorProtocol(protocol)),
 		DNSParallel:          profile.DNSParallel, DNSUpstreams: append([]common.DNSUpstream{}, profile.DNSUpstreams...),
+		SplitTunnelMode: splitMode, SplitTunnelApps: append([]string{}, profile.SplitTunnelApps...),
+		SplitTunnelSupported: splitSupported, SplitTunnelReason: splitReason,
 		DevicePolicySupported: supported, DevicePolicyReason: reason,
 		HomeLANAccess: profile.HomeLANAccess, KillSwitchPolicy: kill,
 		IPv6Mode: ipv6, MTUPolicy: mtu, ManualMTU: manual,
@@ -219,6 +236,13 @@ func applyProfileDeviceSettings(profile common.RouterProfile, request profileDev
 		return profile, errors.New("home_lan_access, kill_switch_policy, ipv6_mode, mtu_policy and manual_mtu are all required")
 	}
 	updated := cloneRouterProfile(profile)
+	if request.SplitTunnelMode != nil || request.SplitTunnelApps != nil {
+		if request.SplitTunnelMode == nil || request.SplitTunnelApps == nil {
+			return profile, errors.New("split_tunnel_mode and split_tunnel_apps must be supplied together")
+		}
+		updated.SplitTunnelMode = *request.SplitTunnelMode
+		updated.SplitTunnelApps = append([]string(nil), (*request.SplitTunnelApps)...)
+	}
 	if request.DNSParallel != nil || request.DNSUpstreams != nil {
 		if request.DNSParallel == nil || request.DNSUpstreams == nil || profile.External == nil ||
 			!desktopExternalNativeProtocol(profile.External.Protocol) && !desktopTorProtocol(profile.External.Protocol) {
@@ -226,6 +250,8 @@ func applyProfileDeviceSettings(profile common.RouterProfile, request profileDev
 		}
 		updated.DNSParallel = *request.DNSParallel
 		updated.DNSUpstreams = append([]common.DNSUpstream(nil), (*request.DNSUpstreams)...)
+	}
+	if request.SplitTunnelMode != nil || request.DNSParallel != nil {
 		if err := common.NormalizeConnectionOptions(&updated); err != nil {
 			return profile, err
 		}
@@ -295,6 +321,14 @@ func applyProfileDeviceSettings(profile common.RouterProfile, request profileDev
 			return profile, errors.New("Manual startup must remain disconnected")
 		}
 	}
+	if desktopHasAppRouting(updated) {
+		if !desktopAppPolicySupported(updated) {
+			return profile, errors.New("per-app routing requires a supported native desktop transport and protection policy")
+		}
+		if err := mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, updated.SplitTunnelMode, updated.SplitTunnelApps); err != nil {
+			return profile, err
+		}
+	}
 	if err := validateExternalDeviceSettings(updated); err != nil {
 		return profile, err
 	}
@@ -333,6 +367,7 @@ func validateExternalDeviceSettings(profile common.RouterProfile) error {
 			DNSMode: profile.DNSMode, DNSProtocol: profile.DNSProtocol, DNSHost: profile.DNSHost,
 			DNSPort: profile.DNSPort, DNSServerName: profile.DNSServerName, DNSPath: profile.DNSPath,
 			DNSParallel: profile.DNSParallel, DNSUpstreams: append([]common.DNSUpstream(nil), profile.DNSUpstreams...),
+			SplitTunnelMode: profile.SplitTunnelMode, SplitTunnelApps: append([]string(nil), profile.SplitTunnelApps...),
 			MultihopEnabled: profile.MultihopEnabled, MultihopEntryID: profile.MultihopEntryID,
 			MultihopExitID: profile.MultihopExitID, MultihopEntryMode: profile.MultihopEntryMode,
 			MultihopExecution: profile.MultihopExecution,
@@ -496,6 +531,18 @@ func (a *app) profileDeviceSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	splitMode, hasSplitMode := fields["split_tunnel_mode"]
+	splitApps, hasSplitApps := fields["split_tunnel_apps"]
+	if hasSplitMode || hasSplitApps {
+		if _, text := splitMode.(string); !text {
+			http.Error(w, "app selection requires a string split_tunnel_mode", http.StatusBadRequest)
+			return
+		}
+		if _, list := splitApps.([]any); !list {
+			http.Error(w, "app selection requires an explicit split_tunnel_apps array", http.StatusBadRequest)
+			return
+		}
+	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&request); err != nil {
@@ -543,6 +590,10 @@ func (a *app) profileDeviceSettings(w http.ResponseWriter, r *http.Request) {
 	updated.MTUPolicy, updated.ManualMTU = validated.MTUPolicy, validated.ManualMTU
 	if request.DNSParallel != nil {
 		copyDNSPolicy(&updated, validated)
+	}
+	if request.SplitTunnelMode != nil {
+		updated.SplitTunnelMode = validated.SplitTunnelMode
+		updated.SplitTunnelApps = append([]string(nil), validated.SplitTunnelApps...)
 	}
 	updated.JumboTUN = validated.JumboTUN
 	if request.DAITAEnabled != nil {
