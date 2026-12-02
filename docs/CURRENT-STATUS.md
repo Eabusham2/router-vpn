@@ -50,6 +50,8 @@ new regular release while required source functionality remains open.
   kill-switch protection, and managed Apple per-app VPN where supported.
   Personal iOS cannot promise arbitrary per-app interception. Preserve DNS,
   IPv6, LAN-Off and fail-closed enforcement throughout.
+- [ ] Restore the explicitly requested V2Ray TLS carrier alongside Shadowsocks
+  in MAX/ALL, including matching generators, server wiring and native graphs.
 - [ ] Close remaining strict desktop Tor bridge paths, OverTLS interoperability
   and any legacy-to-native SMART transition defects; retain the agreed stacks,
   WG-first fallback, quantum filter and bounded padding.
@@ -66,6 +68,10 @@ new regular release while required source functionality remains open.
   two workflows, approximately 20 small behavioral test files and no redundant
   source/docs. Commit working changes. Only after all source requirements are
   satisfied and same-SHA CI passes, dispatch the regular release workflow.
+
+The working copy also contains unfinished integration for the items above.
+Review, complete and commit those source edits; their presence is not acceptance.
+The preceding `d553ac6c8` push CI passed, but does not validate these pending edits.
 
 Physical VPN, signing/provisioning, off-LAN interoperability, live AI providers,
 performance targets, production deployment and ASUS regression require real
