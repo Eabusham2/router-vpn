@@ -258,7 +258,7 @@ def extract_bundle(target, archive, destination):
             if BUILD.reuse(destination, target) != incoming:
                 raise ValueError('Existing native artifact is a different payload')
             return
-        os.replace(stage, destination)
+        BUILD.publish_native_bundle(stage, destination)
 
 
 def stage_artifacts(source, destination, targets):
@@ -294,7 +294,7 @@ def package(target, package_root):
         stage = Path(temporary).resolve()/'bundle'
         shutil.copytree(source, stage, symlinks=True)
         BUILD.reuse(stage, target)
-        os.replace(stage, destination)
+        BUILD.publish_native_bundle(stage, destination)
     print('Packaged complete native runtime '+target, flush=True)
 
 

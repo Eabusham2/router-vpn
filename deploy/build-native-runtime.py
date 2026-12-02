@@ -619,6 +619,26 @@ def smoke_engine(binary, policy, env):
             smoke_wireguard_proxy_wireguard(binary, env, protocol)
 
 
+
+def publish_native_bundle(stage, destination):
+    original = stage.lstat()
+    if stage.is_symlink() or not stage.is_dir():
+        raise ValueError('Native staging bundle is not an owned directory')
+    deadline = time.monotonic() + 20
+    while True:
+        if not os.path.samestat(original, stage.lstat()) or destination.exists() or destination.is_symlink():
+            raise ValueError('Native bundle publication source or destination changed')
+        try:
+            os.replace(stage, destination)
+            return
+        except PermissionError as error:
+            # Windows can retain a short-lived image/scanner handle after the
+            # captured smoke process has exited. Preserve the same verified
+            # directory and never replace an existing destination on retry.
+            if os.name != 'nt' or getattr(error, 'winerror', None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.2)
+
 def build(target, destination, *, source=None, xray=None, pq=None, cache=None, tor_compiled=None, dnssec_compiled=None):
     env, policy = environment(target, compiler=True), digest()
     host = ('darwin' if platform.system() == 'Darwin' else platform.system().lower())+'/'+{
@@ -705,7 +725,7 @@ def build(target, destination, *, source=None, xray=None, pq=None, cache=None, t
             smoke_engine(binary, policy, env)
         if destination.exists():
             destination.rmdir()
-        os.replace(stage, destination)
+        publish_native_bundle(stage, destination)
     print('Built complete pinned native runtime '+target+' '+policy, flush=True)
     return destination
 
@@ -861,6 +881,8 @@ class AndroidConnectionQualification:
         self.emulator = self.adb_server = None
         self.traffic_uid = None
         self.traffic_pending = False
+        self.root_observation = False
+        self.private_shell = ['shell', 'run-as', self.package, 'sh']
         self.result['android_traffic_probes'] = []
 
     def adb(self, *args, timeout=20, input_data=None, inspection=None):
@@ -911,8 +933,13 @@ class AndroidConnectionQualification:
         manifest = ET.fromstring(raw)
         ns = '{http://schemas.android.com/apk/res/android}'
         app = manifest.find('application')
-        if manifest.get('package') != self.package or app is None or app.get(ns+'debuggable') != 'true':
-            raise ValueError('The exact APK does not expose debug-only private observation; no substitute APK is allowed')
+        if manifest.get('package') != self.package or app is None:
+            raise ValueError('The exact APK has no original application identity')
+        debuggable = app.get(ns+'debuggable') == 'true'
+        if debuggable != (receipt['variant'] == 'debug'):
+            raise ValueError('The delivered variant and actual application debug flag disagree')
+        self.root_observation = not debuggable
+        self.result['android_private_observation'] = 'owned-rootable-emulator' if self.root_observation else 'debug-run-as'
         services = [s for s in app.findall('service') if any(a.get(ns+'name') == 'android.net.VpnService'
                     for f in s.findall('intent-filter') for a in f.findall('action'))]
         names = [s.get(ns+'name', '') for s in services]
@@ -953,6 +980,15 @@ class AndroidConnectionQualification:
             time.sleep(1)
         if self.adb('shell', 'getprop', 'ro.build.version.sdk') != '35':
             raise ValueError('The actual emulator API differs from the captured fixture')
+        if self.root_observation:
+            for name, expected in (('ro.boot.qemu', '1'), ('ro.debuggable', '1'),
+                                   ('ro.build.type', 'userdebug'), ('ro.hardware', 'ranchu')):
+                if self.adb('shell', 'getprop', name) != expected:
+                    raise ValueError('Release observation requires the original rootable emulator image')
+            self.adb('root', timeout=30)
+            self.adb('wait-for-device', timeout=30)
+            if self.adb('shell', 'id', '-u') != '0':
+                raise ValueError('The owned emulator did not admit root private observation')
         self.adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
         self.adb('shell', 'wm', 'dismiss-keyguard')
         display=self.adb('shell','wm','size')
@@ -1106,8 +1142,22 @@ class AndroidConnectionQualification:
             raise ValueError('The original emulator already has a TUN')
         self.adb('install', '--no-streaming', '-r', self.apk, timeout=90)
         self.installed = True
-        uid = self.adb('exec-out', 'run-as', self.package, 'id', '-u')
-        if not re.fullmatch(r'[0-9]+', uid):
+        if self.root_observation:
+            packages = self.adb('shell', 'cmd', 'package', 'list', 'packages', '-U', '--user', '0', self.package)
+            identity = re.fullmatch(r'package:' + re.escape(self.package) + r' uid:([0-9]+)', packages)
+            if identity is None:
+                raise ValueError('The installed release APK has no exact package UID')
+            uid = identity[1]
+            if not 10000 <= int(uid) < 20000:
+                raise ValueError('The installed release package UID is outside the app range')
+            if self.adb('shell', 'toybox', 'stat', '-c', '%u:%g', '/data/user/0/' + self.package) != uid + ':' + uid:
+                raise ValueError('The installed release private directory differs from its package UID')
+            self.private_shell = ['shell', 'su', uid + ',' + uid + ',' + uid, 'sh']
+            if self.adb(*self.private_shell[:-1], 'id', '-u') != uid:
+                raise ValueError('Private observation did not drop to the installed app UID')
+        else:
+            uid = self.adb('exec-out', 'run-as', self.package, 'id', '-u')
+        if not uid.isascii() or not uid.isdecimal() or not 10000 <= int(uid) < 20000:
             raise ValueError('The exact installed APK has no private observation owner')
         self.result['android_app_uid'] = int(uid)
         self.install_traffic_probe()
@@ -1502,7 +1552,8 @@ class AndroidConnectionQualification:
 
     def private_script(self, script, *, publication=None):
         inspection=(publication,'phase-publication') if publication is not None else None
-        return self.adb('shell','run-as',self.package,'sh',input_data=('set -eu\n'+script+'\n').encode(),
+        directory = 'cd /data/user/0/' + self.package + '\n' if self.root_observation else ''
+        return self.adb(*self.private_shell, input_data=('set -eu\n'+directory+script+'\n').encode(),
                         inspection=inspection)
 
     def private_phase_paths(self, phase):
@@ -1553,9 +1604,21 @@ rv_android_check_ready() {
                  'rv_android_hash=$(toybox sha256sum "$rv_android_json")\n'
                  'test "${rv_android_hash%% *}" = '+hashlib.sha256(payload).hexdigest()+'\n'
                  'test "$rv_android_payload" = "$(toybox stat -c \'%d:%i:%f:%u:%h:%s\' "$rv_android_json")"\n'
-                 'test "$rv_android_directory" = "$(toybox stat -c \'%d:%i:%f:%u\' "$rv_android_dir")"\n'
-                 ': > "$rv_android_ready"\nrv_android_check_ready\n'
                  'test "$rv_android_directory" = "$(toybox stat -c \'%d:%i:%f:%u\' "$rv_android_dir")"\n')
+        if self.root_observation:
+            # Keep the marker unpublished while root restores standard app
+            # SELinux labels. Files are created under the actual app UID.
+            script += ': > "$rv_android_ready.pending"\n'
+            self.private_script(script, publication=phase)
+            self.adb('shell', 'restorecon', '-RF', '/data/user/0/' + self.package + '/files')
+            script = self.private_phase_paths(phase)
+            script += ('test ! -e "$rv_android_ready"\ntest ! -L "$rv_android_ready"\n'
+                       'rv_android_pending=$(toybox stat -c \'%d:%i:%f:%u:%h:%s\' "$rv_android_ready.pending")\n'
+                       'case "$rv_android_pending" in *:8180:' + str(self.result['android_app_uid']) + ':1:0) ;; *) exit 1 ;; esac\n'
+                       'mv -n "$rv_android_ready.pending" "$rv_android_ready"\n'
+                       'test ! -e "$rv_android_ready.pending"\nrv_android_check_payload\nrv_android_check_ready\n')
+        else:
+            script += ': > "$rv_android_ready"\nrv_android_check_ready\n'
         self.private_script(script,publication=phase)
 
     def phase(self, phase):
@@ -2006,7 +2069,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 'routes6': ['shell', 'ip', '-6', 'route', 'show', 'table', 'all'],
                 'mobile-data': ['shell', 'settings', 'get', 'global', 'mobile_data'],
                 'airplane-mode': ['shell', 'settings', 'get', 'global', 'airplane_mode_on'],
-                'phase-publication': ['shell', 'run-as', AndroidConnectionQualification.package, 'sh'],
+                'phase-publication': android_session.private_shell if android_session is not None else [],
             }
             if (not android or inspection is not None or android_session is None or
                     not isinstance(android_inspection, tuple) or len(android_inspection) != 2):
@@ -2454,30 +2517,29 @@ def desktop_connect(package, family, evidence, android_apk=None):
                   'network': transport, 'action': 'route', 'outbound': 'local',
                   'override_address': '127.0.0.1', 'override_port': server.server_address[1]}
                  for protocol, transport, server in (('http', 'tcp', http_server), ('dns', 'udp', udp_dns), ('dns', 'tcp', tcp_dns))]
-        if android:
-            # The fixture only forwards the public proof destination through its
-            # WG peer. The APK still performs the production authenticated TLS
-            # exchange. The independent host lookup pins this peer's expected exit.
-            stage = 'android-public-exit-witness'
-            witness = http.client.HTTPSConnection('1.1.1.1', timeout=5)
-            try:
-                witness.request('GET', '/cdn-cgi/trace?routervpn_gate='+run_id,
-                                headers={'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'})
-                response = witness.getresponse()
-                trace = response.read(8193)
-                if response.status != 200 or len(trace) > 8192:
-                    raise ValueError('The Android peer could not establish its public exit')
-                observed = [line[3:] for line in trace.decode('ascii').splitlines() if line.startswith('ip=')]
-                if len(observed) != 1:
-                    raise ValueError('The Android peer received no unique public exit')
-                expected_exit = ipaddress.IPv4Address(observed[0])
-                if not expected_exit.is_global or expected_exit.is_multicast:
-                    raise ValueError('The Android peer has no public IPv4 exit')
-            finally:
-                witness.close()
-            rules.append({'inbound': ['peer'], 'source_ip_cidr': [client_address+'/32'],
-                          'ip_cidr': ['1.1.1.1/32'], 'network': 'tcp', 'port': [443],
-                          'action': 'route', 'outbound': 'local'})
+        # The fixture only forwards the public proof destination through its
+        # WG peer. The app still performs the production authenticated TLS
+        # exchange. The independent host lookup pins this peer's expected exit.
+        stage = 'public-exit-witness'
+        witness = http.client.HTTPSConnection('1.1.1.1', timeout=5)
+        try:
+            witness.request('GET', '/cdn-cgi/trace?routervpn_gate='+run_id,
+                            headers={'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'})
+            response = witness.getresponse()
+            trace = response.read(8193)
+            if response.status != 200 or len(trace) > 8192:
+                raise ValueError('The selected peer could not establish its public exit')
+            observed = [line[3:] for line in trace.decode('ascii').splitlines() if line.startswith('ip=')]
+            if len(observed) != 1:
+                raise ValueError('The selected peer received no unique public exit')
+            expected_exit = ipaddress.IPv4Address(observed[0])
+            if not expected_exit.is_global or expected_exit.is_multicast:
+                raise ValueError('The selected peer has no public IPv4 exit')
+        finally:
+            witness.close()
+        rules.append({'inbound': ['peer'], 'source_ip_cidr': [client_address+'/32'],
+                      'ip_cidr': ['1.1.1.1/32'], 'network': 'tcp', 'port': [443],
+                      'action': 'route', 'outbound': 'local'})
         config = {'log': {'level': 'info'}, 'endpoints': [{'type': 'wireguard', 'tag': 'peer',
                   'system': False, 'mtu': 1280, 'address': [private+'/32'], 'private_key': server_key['PrivateKey'],
                   'listen_port': port, 'peers': [{'public_key': client_key['PublicKey'],
@@ -2508,18 +2570,20 @@ def desktop_connect(package, family, evidence, android_apk=None):
         wg = ('[Interface]\nPrivateKey = '+client_key['PrivateKey']+'\nAddress = '+client_address+
               '/32\nDNS = '+private+'\nMTU = 1280\n[Peer]\nPublicKey = '+server_key['PublicKey']+
               '\nEndpoint = '+outer+':'+str(port)+'\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 15\n')
+        result['expected_public_exit_sha256'] = hashlib.sha256(str(expected_exit).encode('ascii')).hexdigest()
         profile = {'id': 'desktop-connect', 'name': 'Desktop private connection', 'node_kind': 'router-vpn',
                    'endpoint': outer, 'node_proof_id': node_id, 'api_token': os.urandom(32).hex(),
                    'router_api': 'http://'+private+':8787', 'path_probe_url': 'http://'+private+':8787/health',
                    'adguard_ipv4': private, 'dns_mode': 'home', 'dns_protocol': 'udp', 'start_layer': 'off',
                    'ipv6_mode': 'off', 'kill_switch': True, 'kill_switch_policy': 'on-connect',
-                   'home_lan_access': False, 'mtu_policy': 'manual', 'manual_mtu': 1280, 'base_tunnel': 'wg'}
+                   'home_lan_access': False, 'mtu_policy': 'manual', 'manual_mtu': 1280, 'base_tunnel': 'wg',
+                   'public_ip': str(expected_exit)}
         bundle = {'endpoint': outer, 'nodeProofId': node_id, 'apiToken': profile['api_token'],
                   'routerAPI': profile['router_api'], 'adGuardIPv4': private, 'selectedRouterID': profile['id'],
                   'routerProfiles': [profile], 'profiles': {'wg': {'wg.conf': base64.b64encode(wg.encode()).decode()}}}
         if android:
             stage='android-app-connect'
-            profile.update(name='Android private connection',base_fallback=False,auto_connect=False,public_ip=str(expected_exit))
+            profile.update(name='Android private connection',base_fallback=False,auto_connect=False)
             bundle['modes']=[row for row in json.loads((ROOT/'configs/client/modes.json').read_text()) if row['id']=='wg']
             bundle['logicalModes']=[row for row in json.loads((ROOT/'configs/client/logical-modes.json').read_text()) if row['id']=='base-raw']
             if len(bundle['modes'])!=1 or len(bundle['logicalModes'])!=1:

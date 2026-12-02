@@ -1259,7 +1259,7 @@ def remove_namespace(name):
 
 
 @contextmanager
-def paired_namespaces():
+def paired_namespaces(*, public_witness=True):
     suffix = secrets.token_hex(4)
     client, peer = "rvsmart-c-" + suffix, "rvsmart-p-" + suffix
     with ExitStack() as cleanup:
@@ -1273,6 +1273,46 @@ def paired_namespaces():
             run("ip", "-n", ns, "link", "set", link, "up")
         run("ip", "-n", peer, "addr", "add", DECOY[0] + "/32", "dev", "smartpeer")
         run("ip", "-n", client, "route", "add", "default", "via", OUTER)
+        if public_witness:
+            # The peer can forward only the production HTTPS witness. Kernel
+            # WG traffic and locally decrypted proxy streams share this route;
+            # the client's ordinary physical interface receives no forwarding.
+            uplink = ordered_private_subnets()[0]
+            host_ip, peer_ip = map(str, uplink.hosts())
+            host_link = "rvw" + suffix
+            owner = "routervpn-witness:" + suffix
+            run("ip", "-n", peer, "link", "add", "smartpublic", "type", "veth", "peer", "name", host_link)
+            run("ip", "-n", peer, "link", "set", host_link, "alias", owner)
+            run("ip", "-n", peer, "link", "set", host_link, "netns", str(os.getpid()))
+            original = ordered_json(["ip", "-j", "link", "show", "dev", host_link])[0]
+            def remove_public_link():
+                current = ordered_json(["ip", "-j", "link", "show", "dev", host_link])[0]
+                if current.get("ifindex") != original["ifindex"] or current.get("ifalias") != owner:
+                    raise RuntimeError("The original witness uplink was replaced before retirement")
+                run("ip", "link", "delete", "dev", host_link)
+            cleanup.callback(remove_public_link)
+            run("ip", "addr", "add", host_ip+"/30", "dev", host_link)
+            run("ip", "link", "set", host_link, "up")
+            run("ip", "-n", peer, "addr", "add", peer_ip+"/30", "dev", "smartpublic")
+            run("ip", "-n", peer, "link", "set", "smartpublic", "up")
+            relay = OrderedPublicRelay(host_ip, peer_ip, time.monotonic()+900)
+            cleanup.callback(relay.close)
+            relay.open()
+            run("ip", "-n", peer, "route", "add", "1.1.1.1/32", "via", host_ip, "dev", "smartpublic")
+            run("ip", "netns", "exec", peer, "sysctl", "-q", "-w", "net.ipv4.ip_forward=1")
+            destination = host_ip+":"+str(relay.port)
+            rules = ('table ip smart_public {\n'
+                     ' chain prerouting { type nat hook prerouting priority dstnat; policy accept;\n'
+                     '  iifname { "wgplain", "wgpq" } ip daddr 1.1.1.1 tcp dport 443 counter dnat to '+destination+';\n }\n'
+                     ' chain output { type nat hook output priority dstnat; policy accept;\n'
+                     '  ip daddr 1.1.1.1 tcp dport 443 counter dnat to '+destination+';\n }\n'
+                     ' chain postrouting { type nat hook postrouting priority srcnat; policy accept;\n'
+                     '  oifname "smartpublic" ip daddr '+host_ip+' tcp dport '+str(relay.port)+' snat to '+peer_ip+';\n }\n'
+                     ' chain forward { type filter hook forward priority -25; policy drop;\n'
+                     '  iifname { "wgplain", "wgpq" } oifname "smartpublic" ip daddr '+host_ip+' tcp dport '+str(relay.port)+' ct state new,established accept;\n'
+                     '  iifname "smartpublic" oifname { "wgplain", "wgpq" } ip saddr '+host_ip+' tcp sport '+str(relay.port)+' ct state established accept;\n }\n}\n')
+            run("ip", "netns", "exec", peer, "nft", "-f", "-", input=rules.encode())
+            relay.start()
         yield client, peer
 
 
@@ -1813,7 +1853,7 @@ def ordered_namespaces(work):
     host_attempted=False
     cleanup_errors=[]
     try:
-        with paired_namespaces() as (client,peer), ExitStack() as cleanup:
+        with paired_namespaces(public_witness=False) as (client,peer), ExitStack() as cleanup:
             records.update(client=client,peer=peer)
             try:
                 run('ip','netns','add',final)

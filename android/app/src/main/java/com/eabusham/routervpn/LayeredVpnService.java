@@ -86,7 +86,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     }
 
 
-    /** Debug-delivery qualification observes the real service; it never grants
+    /** Qualification observes the real service; it never grants
      * permission, changes lockdown, substitutes a server, or writes readiness. */
     private static volatile ServiceQualification serviceQualification;
     private volatile QualificationAttempt qualificationAttempt;
@@ -234,8 +234,13 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             } }
         }
     }
+    static boolean permitsServiceQualification(Context context) {
+        return (context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)!=0
+                || ("userdebug".equals(Build.TYPE) && "ranchu".equals(Build.HARDWARE)
+                    && java.util.Arrays.asList(Build.SUPPORTED_ABIS).contains("x86_64"));
+    }
     static synchronized ServiceQualification armServiceQualification(Context context, String run) {
-        if ((context.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)==0
+        if (!permitsServiceQualification(context)
                 || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !run.matches("[0-9a-f]{32}")
                 || serviceQualification!=null || currentService.get()!=null)
             throw new IllegalStateException("Actual service qualification prerequisites are unavailable.");

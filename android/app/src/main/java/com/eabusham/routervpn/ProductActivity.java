@@ -102,7 +102,7 @@ public final class ProductActivity extends Activity {
 
     private static volatile ConnectionQualification retainedConnectionQualification;
     private ConnectionQualification connectionQualification;
-    /** Only a debug delivery with an original app-private manifest can arm this
+    /** A debug delivery or the owned rootable emulator with an original app-private manifest can arm this
      * observer. All import, selection, permission, Connect and Disconnect actions
      * still come through the normal Android controls and OS Settings screens. */
     private static final class ConnectionQualification {
@@ -157,7 +157,7 @@ public final class ProductActivity extends Activity {
         static ConnectionQualification arm(ProductActivity activity) throws Exception {
             java.io.File directory=new java.io.File(activity.getFilesDir().getCanonicalFile(),"android-connect");
             if(!directory.exists())return null;
-            if((activity.getApplicationInfo().flags&android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE)==0
+            if(!LayeredVpnService.permitsServiceQualification(activity)
                     ||android.os.Build.VERSION.SDK_INT<30||retainedConnectionQualification!=null)
                 throw new IllegalStateException("Actual Android connection qualification is unavailable.");
             ConnectionQualification value=new ConnectionQualification(activity,directory);
