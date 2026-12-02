@@ -36,10 +36,11 @@ Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
 release while required source functionality remains open.
 
-- [ ] Preserve exact ASUS firewall ownership during cleanup. Comment and legacy
-  chain prefix matches can select unrelated rules such as `ROUTER_VPN_OTHER`.
-  Match the complete owned tokens and verify foreign-prefix preservation in the
-  existing forwarding check before release.
+- [x] Preserve exact ASUS firewall ownership during cleanup, conflict detection
+  and verification. Complete quoted/unquoted comment and jump fields identify
+  owned rules; foreign prefixes and option-like comment text remain untouched.
+  Exact port matching keeps 4430 distinct from 443. The existing forwarding
+  simulation passes for both fresh 24443 and legacy 443 deployments.
 - [x] Complete the explicit Jumbo setting for ordinary imported proxy nodes.
   Windows, macOS, Linux, Android and iOS reuse the existing settings and native
   owners for a compatible 9000-byte virtual interface. Android whole profiles

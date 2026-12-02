@@ -205,6 +205,24 @@ require_health(){
   return 1
 }
 
+# Match complete fields without interpreting quoted comment text as options.
+rule_field(){
+  awk -v field="$1" -v value="$2" -v invert="${3:-0}" '
+    {
+      rest=$0; previous=""; found=0
+      while (match(rest, /"([^"\\]|\\.)*"|[^[:space:]"]+/)) {
+        token=substr(rest,RSTART,RLENGTH)
+        if (previous==field && (token==value || token=="\"" value "\"")) found=1
+        previous=token; rest=substr(rest,RSTART+RLENGTH)
+      }
+      if (found != invert) {
+        if (found) sub(field "[[:space:]]+\"" value "\"", field " " value)
+        print; selected=1
+      }
+    }
+    END { exit !selected }'
+}
+
 preflight_port_conflicts(){
   WAN=$1
   RULES=$("$IPTABLES" -t nat -S PREROUTING 2>/dev/null || true)
@@ -216,7 +234,7 @@ preflight_port_conflicts(){
     "tcp:$SSR_PORT" "udp:$SSR_PORT" "udp:$WG_PORT" "udp:$ROSENPASS_PORT"
   do
     PROTO=${SPEC%%:*}; PORT=${SPEC#*:}
-    if printf '%s\n' "$RULES" | grep -F -- "-i $WAN" | grep -F -- "-p $PROTO" | grep -F -- "--dport $PORT" | grep -F -- '-j DNAT' | grep -v -F -- "--comment $TAG" >/dev/null 2>&1; then
+    if printf '%s\n' "$RULES" | rule_field -i "$WAN" | rule_field -p "$PROTO" | rule_field --dport "$PORT" | rule_field -j DNAT | rule_field --comment "$TAG" 1 >/dev/null 2>&1; then
       warn "Existing non-Router-VPN DNAT owns $PROTO/$PORT; refusing to compete with or reorder that ASUS/add-on forward."
       return 1
     fi
@@ -240,7 +258,7 @@ ensure_fwd(){
 
 remove_owned_from_chain(){
   TABLE=$1 CHAIN=$2
-  "$IPTABLES" -t "$TABLE" -S "$CHAIN" 2>/dev/null | grep -F -- "--comment $TAG" | while IFS= read -r RULE; do
+  "$IPTABLES" -t "$TABLE" -S "$CHAIN" 2>/dev/null | rule_field --comment "$TAG" | while IFS= read -r RULE; do
     [ -n "$RULE" ] || continue
     case "$RULE" in
       "-A $CHAIN "*) SPEC=$(printf '%s\n' "$RULE" | sed "s/^-A $CHAIN //") ;;
@@ -251,11 +269,11 @@ remove_owned_from_chain(){
 }
 
 remove_legacy_chains(){
-  "$IPTABLES" -t nat -S PREROUTING 2>/dev/null | grep -F -- '-j ROUTER_VPN_DNAT' | while IFS= read -r RULE; do
+  "$IPTABLES" -t nat -S PREROUTING 2>/dev/null | rule_field -j ROUTER_VPN_DNAT | while IFS= read -r RULE; do
     SPEC=${RULE#-A PREROUTING }
     "$IPTABLES" -t nat -D PREROUTING $SPEC >/dev/null 2>&1 || true
   done
-  "$IPTABLES" -S FORWARD 2>/dev/null | grep -F -- '-j ROUTER_VPN_FWD' | while IFS= read -r RULE; do
+  "$IPTABLES" -S FORWARD 2>/dev/null | rule_field -j ROUTER_VPN_FWD | while IFS= read -r RULE; do
     SPEC=${RULE#-A FORWARD }
     "$IPTABLES" -D FORWARD $SPEC >/dev/null 2>&1 || true
   done
@@ -526,9 +544,9 @@ status(){
   say 'Never exposed by this script: 22/53, 1080, 3000, 8786-8793, 9443, 14444, 45999, SSH, Portainer, AdGuard admin.'
   [ ! -f "$CONFIG" ] || say "Persistent settings: $CONFIG"
   say '--- Router-VPN-owned NAT rules ---'
-  "$IPTABLES" -t nat -S PREROUTING 2>/dev/null | grep -F -- "--comment $TAG" || say 'No Router VPN NAT rules installed.'
+  "$IPTABLES" -t nat -S PREROUTING 2>/dev/null | rule_field --comment "$TAG" || say 'No Router VPN NAT rules installed.'
   say '--- Router-VPN-owned FORWARD rules ---'
-  "$IPTABLES" -S FORWARD 2>/dev/null | grep -F -- "--comment $TAG" || say 'No Router VPN FORWARD rules installed.'
+  "$IPTABLES" -S FORWARD 2>/dev/null | rule_field --comment "$TAG" || say 'No Router VPN FORWARD rules installed.'
 }
 
 verify(){
@@ -538,10 +556,10 @@ verify(){
   ERR=0
   NAT_RULES=$($IPTABLES -t nat -S PREROUTING 2>/dev/null || true)
   FWD_RULES=$($IPTABLES -S FORWARD 2>/dev/null || true)
-  if printf '%s\n' "$NAT_RULES" | grep -F -- '-j ROUTER_VPN_DNAT' >/dev/null 2>&1; then warn 'broad legacy PREROUTING -> ROUTER_VPN_DNAT catch-all still exists'; ERR=1; fi
-  if printf '%s\n' "$FWD_RULES" | grep -F -- '-j ROUTER_VPN_FWD' >/dev/null 2>&1; then warn 'broad legacy FORWARD -> ROUTER_VPN_FWD catch-all still exists'; ERR=1; fi
-  NAT_OWNED=$(printf '%s\n' "$NAT_RULES" | grep -F -- "--comment $TAG" || true)
-  FWD_OWNED=$(printf '%s\n' "$FWD_RULES" | grep -F -- "--comment $TAG" || true)
+  if printf '%s\n' "$NAT_RULES" | rule_field -j ROUTER_VPN_DNAT >/dev/null 2>&1; then warn 'broad legacy PREROUTING -> ROUTER_VPN_DNAT catch-all still exists'; ERR=1; fi
+  if printf '%s\n' "$FWD_RULES" | rule_field -j ROUTER_VPN_FWD >/dev/null 2>&1; then warn 'broad legacy FORWARD -> ROUTER_VPN_FWD catch-all still exists'; ERR=1; fi
+  NAT_OWNED=$(printf '%s\n' "$NAT_RULES" | rule_field --comment "$TAG" || true)
+  FWD_OWNED=$(printf '%s\n' "$FWD_RULES" | rule_field --comment "$TAG" || true)
   if printf '%s\n%s\n' "$NAT_OWNED" "$FWD_OWNED" | grep -E -- ' -j (DROP|REJECT)( |$)|(^| )-P( |$)| -s 192\.168\.50\.| -o ' >/dev/null 2>&1; then warn 'Router VPN-owned rule escaped narrow inbound-only scope'; ERR=1; fi
   if printf '%s\n' "$NAT_OWNED" | grep -v '^$' | grep -v -F -- "-i $WAN" >/dev/null 2>&1; then warn 'Router VPN NAT rule lost WAN-interface scope'; ERR=1; fi
   if printf '%s\n' "$FWD_OWNED" | grep -v '^$' | grep -v -F -- "-i $WAN -d $DST" >/dev/null 2>&1; then warn 'Router VPN FORWARD rule lost WAN/destination scope'; ERR=1; fi
@@ -557,7 +575,7 @@ verify(){
   done || { warn 'Router VPN NAT contains a public port outside the approved allowlist'; ERR=1; }
   if [ -n "$NAT_OWNED" ] && [ "$(printf '%s\n' "$NAT_OWNED" | sort | uniq -d | wc -l | tr -d ' ')" != 0 ]; then warn 'duplicate Router VPN NAT rules detected'; ERR=1; fi
   if [ -n "$FWD_OWNED" ] && [ "$(printf '%s\n' "$FWD_OWNED" | sort | uniq -d | wc -l | tr -d ' ')" != 0 ]; then warn 'duplicate Router VPN FORWARD rules detected'; ERR=1; fi
-  if command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | grep -F "$TAG" >/dev/null 2>&1; then warn 'Router VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
+  if command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | rule_field --comment "$TAG" >/dev/null 2>&1; then warn 'Router VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
   [ "$ERR" -eq 0 ] || return 1
   say 'VERIFY OK: only narrow Router-VPN-owned IPv4 WAN rules are present; no legacy catch-all, forbidden port, duplicate, LAN->WAN mutation, or Router-VPN IPv6 rule was found.'
 }

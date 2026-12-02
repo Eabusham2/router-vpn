@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import os, subprocess, tempfile
+import os, shlex, subprocess, tempfile
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -15,12 +15,14 @@ def run(cmd,env,ok=True):
 
 def lines(state,table,chain):
     p=state/f'{table}.{chain}'; return p.read_text().splitlines() if p.exists() else []
+def has_field(rule, field, value):
+    words=shlex.split(rule); return any(words[i:i+2]==[field,value] for i in range(len(words)-1))
 def owned(state):
-    return ([x for x in lines(state,'nat','PREROUTING') if '--comment ROUTER_VPN' in x],
-            [x for x in lines(state,'filter','FORWARD') if '--comment ROUTER_VPN' in x])
+    return ([x for x in lines(state,'nat','PREROUTING') if has_field(x,'--comment','ROUTER_VPN')],
+            [x for x in lines(state,'filter','FORWARD') if has_field(x,'--comment','ROUTER_VPN')])
 def unrelated(state):
-    return ([x for x in lines(state,'nat','PREROUTING') if 'ROUTER_VPN' not in x],
-            [x for x in lines(state,'filter','FORWARD') if 'ROUTER_VPN' not in x])
+    return ([x for x in lines(state,'nat','PREROUTING') if not has_field(x,'--comment','ROUTER_VPN') and not has_field(x,'-j','ROUTER_VPN_DNAT')],
+            [x for x in lines(state,'filter','FORWARD') if not has_field(x,'--comment','ROUTER_VPN') and not has_field(x,'-j','ROUTER_VPN_FWD')])
 def snap(state): return {p.name:p.read_text() for p in sorted(state.iterdir()) if p.is_file()}
 
 def simulate(reality_port):
@@ -30,12 +32,17 @@ def simulate(reality_port):
     (state/'nat.ROUTER_VPN_DNAT').write_text('-A ROUTER_VPN_DNAT -p tcp --dport 443 -j DNAT --to-destination 192.168.50.133:443\n')
     (state/'filter.FORWARD').write_text('-A FORWARD -s 192.168.50.0/24 -o eth0 -j ACCEPT\n-A FORWARD -i eth0 -d 192.168.50.99 -p tcp --dport 5555 -j ACCEPT\n-A FORWARD -i eth0 -d 192.168.50.133 -j ROUTER_VPN_FWD\n')
     (state/'filter.ROUTER_VPN_FWD').write_text('-A ROUTER_VPN_FWD -p tcp --dport 443 -j ACCEPT\n')
+    with (state/'nat.PREROUTING').open('a') as rules: rules.write('-A PREROUTING -i eth0 -p tcp --dport 4430 -j DNAT --to-destination 192.168.50.99:4430\n')
+    # Similar names and option-like text inside another comment are foreign.
+    for table,chain,jump in [('nat','PREROUTING','ROUTER_VPN_DNAT_OTHER'),('filter','FORWARD','ROUTER_VPN_FWD_OTHER')]:
+        path=state/f'{table}.{chain}'
+        path.write_text(path.read_text()+f'-A {chain} -i eth0 -m comment --comment ROUTER_VPN_OTHER -j ACCEPT\n-A {chain} -i eth0 -j {jump}\n-A {chain} -m comment --comment "foreign --comment ROUTER_VPN -j ROUTER_VPN_DNAT" -j ACCEPT\n')
     baseline=unrelated(state)
     exe(bin/'iptables',r'''#!/bin/sh
 STATE=${ROUTER_VPN_TEST_STATE:?}; TABLE=filter
 if [ "${1:-}" = -m ] && { [ "${2:-}" = comment ] || [ "${2:-}" = state ]; } && [ "${3:-}" = -h ]; then exit 0; fi
 if [ "${1:-}" = -t ]; then TABLE=$2; shift 2; fi
-OP=${1:-}; [ "$OP" = -S ] && { C=${2:-}; [ -n "$C" ] && { [ ! -f "$STATE/$TABLE.$C" ] || cat "$STATE/$TABLE.$C"; } || cat "$STATE/$TABLE."* 2>/dev/null || true; exit 0; }
+OP=${1:-}; [ "$OP" = -S ] && { C=${2:-}; [ -n "$C" ] && { [ ! -f "$STATE/$TABLE.$C" ] || sed '/--comment "/!s/--comment ROUTER_VPN /--comment "ROUTER_VPN" /' "$STATE/$TABLE.$C"; } || cat "$STATE/$TABLE."* 2>/dev/null || true; exit 0; }
 [ $# -ge 2 ] || exit 2; C=$2; shift 2; F="$STATE/$TABLE.$C"; R="-A $C"; [ $# -eq 0 ] || R="$R $*"
 case "$OP" in
  -C) [ -f "$F" ] && grep -Fqx -- "$R" "$F" ;;
@@ -50,7 +57,7 @@ esac
 C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || N=$(cat "$C"); printf '%s\n' $((N+1)) >"$C"; fi
 [ "${ROUTER_VPN_TEST_HEALTH:-up}" = up ]
 ''')
-    exe(bin/'ip6tables-save',"#!/bin/sh\nprintf '%s\\n' '*filter' 'COMMIT'\n")
+    exe(bin/'ip6tables-save',"#!/bin/sh\nprintf '%s\\n' '*filter' '-A FORWARD -m comment --comment ROUTER_VPN_OTHER -j ACCEPT' 'COMMIT'\n")
     nat=jffs/'nat-start'; fw=jffs/'firewall-start'
     nat.write_text('#!/bin/sh\necho unrelated-nat-hook >/dev/null\n/jffs/scripts/router-vpn-forward.sh apply-nat\n')
     fw.write_text('#!/bin/sh\n/jffs/scripts/cod-na-block.sh &\n/jffs/scripts/rogue-dhcp-ra-guard.sh\n/jffs/scripts/att-bgw-guard.sh\n/jffs/scripts/router-vpn-forward.sh apply-filter\n')
@@ -75,7 +82,7 @@ C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || 
     down=env|{'ROUTER_VPN_TEST_HEALTH':'down'}; run(['/bin/sh',str(rt),'apply'],down,False); run(['/bin/sh',str(nat)],down); run(['/bin/sh',str(fw)],down); assert unrelated(state)==baseline and owned(state)==([],[])
     run(['/bin/sh',str(rt),'apply'],env)
 
-    foreign=f'-A PREROUTING -i eth0 -p tcp --dport {reality_port} -j DNAT --to-destination 192.168.50.77:{reality_port}'; nf=state/'nat.PREROUTING'; nf.write_text(nf.read_text()+foreign+'\n'); ub=unrelated(state)
+    foreign=f'-A PREROUTING -i eth0 -p tcp --dport {reality_port} -m comment --comment ROUTER_VPN_OTHER -j DNAT --to-destination 192.168.50.77:{reality_port}'; nf=state/'nat.PREROUTING'; nf.write_text(nf.read_text()+foreign+'\n'); ub=unrelated(state)
     run(['/bin/sh',str(rt),'apply'],env,False); assert unrelated(state)==ub and foreign in lines(state,'nat','PREROUTING') and owned(state)==([],[])
     nf.write_text('\n'.join(x for x in lines(state,'nat','PREROUTING') if x!=foreign)+'\n'); assert unrelated(state)==baseline; run(['/bin/sh',str(rt),'apply'],env)
 
