@@ -907,6 +907,12 @@ public final class ProductActivity extends Activity {
             String details=multihop?multihopHint.getText()+"\n\n"+total:total;
             AndroidOrderedPathPresentation presentation="node-chain".equals(home.logicalMode)?currentOrderedPresentation():null;
             if(multihop&&presentation!=null&&presentation.live&&!presentation.comparisonDetails.isEmpty())details+="\n\n"+presentation.comparisonDetails;
+            if(multihop&&"multihop".equals(home.logicalMode)&&currentPathReceipt!=null)try{
+                currentPathReceipt.requireCurrent();
+                Double first=currentPathReceipt.hopMilliseconds.get("router-vpn:"+home.activeEntryId);
+                if(first!=null)details+=String.format(Locale.US,"\nEntry prefix • %.1f ms HTTP",first);
+                else details+="\nEntry prefix response unavailable";
+            }catch(Exception stale){/* Do not display a previous session's measurement. */}
             liveRouteDetails.setText(details);
         }
     }
@@ -1188,7 +1194,7 @@ public final class ProductActivity extends Activity {
             }
             List<RouterVpnNodeMapView.Marker> markers=new ArrayList<>();AndroidUnifiedNodeCatalog.Item chosen=null;
             java.util.Map<String,Double> liveHops=java.util.Collections.emptyMap();
-            if(liveOrdered&&currentPathReceipt!=null)try{currentPathReceipt.requireCurrent();liveHops=currentPathReceipt.hopMilliseconds;}catch(Exception stale){clearCurrentTelemetry();}
+            if(live&&currentPathReceipt!=null)try{currentPathReceipt.requireCurrent();liveHops=currentPathReceipt.hopMilliseconds;}catch(Exception stale){clearCurrentTelemetry();}
             for(AndroidUnifiedNodeCatalog.Item item:items) {
                 if(item.kind.equals(selectedKind)&&item.id.equals(selectedId))chosen=item;
                 if(!item.hasCoordinates())continue;
@@ -1211,6 +1217,10 @@ public final class ProductActivity extends Activity {
                         ms=presentation.members.get(position).httpResponseMs;
                         metric=item.isRouterVpn()?"HTTP proof at startup":"public-path proof at startup";
                     }
+                } else if(routedPair&&item.isRouterVpn()) {
+                    Double measured=liveHops.get(item.kind+":"+item.id);
+                    if(measured!=null)ms=measured;
+                    metric="live prefix HTTP";
                 } else if(item.isRouterVpn()) {
                     if(!routedPair) {
                         ms=telemetry==null?0:telemetry.cachedMedian(item.id);

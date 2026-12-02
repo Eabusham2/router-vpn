@@ -48,8 +48,12 @@ final class AndroidTelemetryIO {
         if(System.nanoTime()>=deadline)throw new IllegalStateException("The bounded telemetry deadline expired.");
         current.run();
     }
-    Socket open()throws Exception{
-        check();Socket socket=factory.createSocket();
+    Socket open()throws Exception{return open(factory);}
+    // Reserved local proof proxies belong to the captured native multihop
+    // engine, not the ordinary system VPN network's remote socket factory.
+    Socket openLoopback()throws Exception{return open(SocketFactory.getDefault());}
+    private Socket open(SocketFactory socketsFactory)throws Exception{
+        check();Socket socket=socketsFactory.createSocket();
         synchronized(this){sockets.put(socket,new Owned(socket));}
         // A cancelled/late create remains owned even if its first Close fails.
         try{check();return socket;}catch(Exception error){release(socket);throw error;}
