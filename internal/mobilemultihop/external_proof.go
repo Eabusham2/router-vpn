@@ -401,9 +401,17 @@ func (r *ExternalProofRequest) provePublic(ctx context.Context, tag, expected st
 }
 
 func externalTraceAddress(data []byte, expected string) error {
-	failure := errors.New("the actual external public address differs from the selected exit")
-	if len(data) == 0 || len(data) > 8192 || !externalPublicIP(expected) {
-		return failure
+	address, err := publicTraceAddress(data)
+	if err != nil || !externalPublicIP(expected) || address.String() != expected {
+		return errors.New("the actual external public address differs from the selected exit")
+	}
+	return nil
+}
+
+func publicTraceAddress(data []byte) (netip.Addr, error) {
+	failure := errors.New("the public exit service did not return a single public address")
+	if len(data) == 0 || len(data) > 8192 {
+		return netip.Addr{}, failure
 	}
 	count, actual := 0, ""
 	for _, line := range strings.Split(string(data), "\n") {
@@ -412,12 +420,11 @@ func externalTraceAddress(data []byte, expected string) error {
 			actual = strings.TrimSpace(strings.TrimPrefix(line, "ip="))
 		}
 	}
-	want, _ := netip.ParseAddr(expected)
 	got, err := netip.ParseAddr(actual)
-	if count != 1 || err != nil || !externalPublicIP(actual) || got != want {
-		return failure
+	if count != 1 || err != nil || !externalPublicIP(actual) {
+		return netip.Addr{}, failure
 	}
-	return nil
+	return got, nil
 }
 
 // Synchronous bounded HTTP retains late dial/close completion. Cancellation

@@ -167,6 +167,8 @@ for header in headers:
     assert 'LibboxRouterXrayRevision' in header.read_text(), str(header)
     assert 'LibboxRouterResolveXrayProfile' in header.read_text(), str(header)
     assert 'LibboxRouterStrategyDNSProof' in header.read_text(), str(header)
+    for symbol in ('LibboxRouterVerifyPairedLibboxSession', 'LibboxRouterVerifyWireGuardSession'):
+        assert 'FOUNDATION_EXPORT NSString* _Nonnull '+symbol+'(' in content, 'Missing paired public exit observation: '+symbol
     assert 'LibboxRouterStrategyStartService' in header.read_text(), str(header)
     assert 'LibboxRouterStrategyCloseService' in header.read_text(), str(header)
     for symbol in ('LibboxNewRouterNodeChainExecution', 'LibboxRouterNodeChainExecutionFromLaunch', 'LibboxNewRouterNodeChainExecutionLaunch', 'LibboxNewRouterNodeChainExecutionRestore'):

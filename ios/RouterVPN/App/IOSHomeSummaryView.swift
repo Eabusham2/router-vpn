@@ -44,7 +44,7 @@ struct IOSHomeSummaryView: View {
 
     private var warnings: [String] {
         var values: [String] = []
-        if let p = profile, (p.dnsMode ?? "").isEmpty == false {
+        if model.activePairedExitIP == nil, let p = profile, (p.dnsMode ?? "").isEmpty == false {
             values.append("DNS RTT shown here is a home-node query measurement; active PacketTunnel DNS still needs runtime/device proof")
         }
         if profile?.baseFallback == true {
@@ -62,9 +62,10 @@ struct IOSHomeSummaryView: View {
     }
 
     private var actualExitText: String {
-        if model.iosCandidateTesting { return "Testing temporary path" }
-        if let actualExitIP, let exitOwner, exitIsCurrent(exitOwner) { return actualExitIP }
-        return model.connected ? "Not checked for this connection" : "Not connected"
+        if model.iosCandidateTesting { return "Public exit: Testing temporary path" }
+        if model.connected, let address = model.activePairedExitIP { return "Verified VPN public exit: \(address)" }
+        if let actualExitIP, let exitOwner, exitIsCurrent(exitOwner) { return "Public IP reported by ipify: \(actualExitIP)" }
+        return model.connected ? "Public IP lookup available for this connection" : "Public exit: Not connected"
     }
 
     private var rawProfileText: String {
@@ -139,8 +140,11 @@ struct IOSHomeSummaryView: View {
     @ViewBuilder private var summaryLines: some View {
         Text("Node: \(profile?.name ?? model.routerName) • \(locationText)")
         Text("Public endpoint: \(profile?.endpoint ?? model.endpoint)")
-        Text("Public IP reported by ipify: \(actualExitText)")
-        Text("Phase/path proof: \(model.iosCandidateTesting ? "Testing" : model.connected ? "connected • selected-node proof passed" : "off / not proven")")
+        Text(actualExitText)
+        if model.connected, model.activePairedExitIP != nil, let actualExitIP, let exitOwner, exitIsCurrent(exitOwner) {
+            Text("Public IP reported by ipify: \(actualExitIP)")
+        }
+        Text("Phase/path proof: \(model.iosCandidateTesting ? "Testing" : model.connected ? (model.activePairedExitIP == nil ? "connected • selected-node proof passed" : "connected • node, DNS and public exit verified") : "off / not proven")")
         Text("Logical/runtime/base: \(model.selectedLogicalMode) • \(rawProfileText) • \(actualBase)")
         Text("Fallback: \(fallbackText)")
         Text(dnsText)

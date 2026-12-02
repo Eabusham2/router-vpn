@@ -9,6 +9,7 @@ struct RouterVPNStrategyAttempt: Sendable, Equatable {
 struct RouterVPNStrategyProof: Sendable {
     let nodeID: String
     let dns: Bool
+    let publicExit: String
 }
 
 /// The native driver serializes close/start operations. Every callback carries
@@ -40,6 +41,7 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
     private var message = "Preparing a protected native strategy session."
     private var current: RouterVPNStrategyCandidate?
     private var proven: RouterVPNStrategyCandidate?
+    private var exitObservation: (epoch: String, address: String)?
     private var lastGood: RouterVPNStrategyCandidate?
     private var previousGood: RouterVPNStrategyCandidate?
     private var purpose: Purpose = .initial
@@ -187,7 +189,7 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
     private func nextInitialLocked() -> Action? {
         guard !remaining.isEmpty else {
             if let saved = previousGood { return attemptLocked(saved, purpose: .previous) }
-            return blockLocked("No captured candidate passed selected-node and DNS proof. Traffic remains protected.")
+            return blockLocked("No captured candidate passed the node, DNS and public exit checks. Traffic remains protected.")
         }
         let candidate = remaining.removeFirst()
         visited.insert(candidate.raw)
@@ -260,9 +262,10 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
         switch result {
         case .failure: action = failedLocked()
         case .success(let proof):
-            if proof.nodeID != nodeID || !proof.dns {
+            if proof.nodeID != nodeID || !proof.dns || !IOSPairedExit.accepts(proof.publicExit, expected: policy.expectedPublicExit) {
                 action = failedLocked()
             } else {
+                exitObservation = (attempt.epoch, proof.publicExit)
                 lastGood = attempt.candidate
                 if cancelling || [.recovery, .cancellation, .previous].contains(purpose) {
                     action = activationLocked(attempt.candidate)
@@ -281,15 +284,15 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
         lock.lock()
         guard epoch == attempt.epoch, current == attempt.candidate, activating else { lock.unlock(); return }
         let action: Action?
-        if error != nil {
+        if error != nil || exitObservation?.epoch != attempt.epoch {
             action = failedLocked()
         } else {
             activating = false; proven = attempt.candidate; lastGood = attempt.candidate
             phase = cancelling ? "cancelled" : "connected"
             outcome = cancelling ? "cancelled" : (purpose == .previous ? "restored" : "success")
-            message = cancelling ? "Strategy cancelled; the captured last good runtime passed fresh node and DNS proof."
-                : (purpose == .previous ? "The requested candidates failed; the previous runtime passed fresh node and DNS proof."
-                    : "The selected native runtime passed exact node and DNS proof.")
+            message = cancelling ? "Strategy cancelled. The restored runtime passed the node, DNS and public exit checks."
+                : (purpose == .previous ? "The requested candidates failed. The previous runtime passed fresh node, DNS and public exit checks."
+                    : "The selected runtime verified the paired node, DNS and public exit.")
             action = nil
         }
         lock.unlock()
@@ -304,7 +307,7 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
                 self.lock.lock(); defer { self.lock.unlock() }
                 guard self.epoch == attempt.epoch, self.current == attempt.candidate, self.busyLocked, !self.activating else { return }
                 if !attempt.restoring { self.phase = "proving" }
-                self.message = "Proving the exact selected node and captured DNS policy through this native runtime."
+                self.message = "Checking the paired node, selected DNS and public exit through this runtime."
             }, completion: { [weak self] result in self?.proved(attempt, result) })
         case .activate(let attempt): driver.activate(attempt) { [weak self] error in self?.activated(attempt, error: error) }
         case .protect(let epoch): driver.protect(epoch: epoch)
@@ -319,6 +322,7 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
             "phase": phase, "outcome": outcome, "current_raw": current?.raw ?? "", "current_logical": current?.logical ?? "",
             "proven_raw": proven?.raw ?? "", "proven_logical": proven?.logical ?? "", "engine": "libbox",
             "node_proven": proven != nil, "dns_proven": proven != nil,
+            "public_exit_ip": proven != nil && exitObservation?.epoch == epoch ? exitObservation?.address ?? "" : "",
             "attempt": attempts, "candidate_count": plan.candidates.count, "message": String(message.prefix(512))
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: status, options: [.sortedKeys]), data.count <= 4096 else { return nil }

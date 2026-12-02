@@ -1422,19 +1422,19 @@ final class RouterVPNLibboxEngine {
         }
     }
 
-    func proveStrategyDNS() throws {
+    func provePairedSession(expectedExit: String) throws -> String {
         ownershipLock.lock()
         let owned = server, generation = ownershipGeneration
         ownershipLock.unlock()
-        guard strategyOwned, let owned else { throw error("Strategy DNS proof has no owned native runtime") }
+        guard let owned else { throw error("Paired proof has no owned native runtime") }
         var failure: NSError?
-        let proved = LibboxRouterStrategyDNSProof(owned, &failure)
+        let address: String? = LibboxRouterVerifyPairedLibboxSession(owned, platform.mtu, expectedExit, &failure)
         if let failure { throw failure }
-        guard proved else { throw error("The selected native DNS route did not pass proof") }
         ownershipLock.lock()
         let current = server === owned && ownershipGeneration == generation
         ownershipLock.unlock()
-        guard current else { throw error("Strategy DNS proof belongs to a replaced native runtime") }
+        guard current, let address, !address.isEmpty else { throw error("The native runtime did not retain its DNS and public exit proof") }
+        return address
     }
     /// Activate only after the final selected path is proved. The services
     /// remain owned by this native instance and are closed with it.
@@ -2517,6 +2517,21 @@ final class RouterVPNLibboxEngine {
         guard let plan else { return external?.progress() }
         let data = Data(plan.progressJSON().utf8)
         return data.count <= 16384 ? data : nil
+    }
+
+    func verifiedMultihopExit() -> String? {
+        ownershipLock.lock()
+        let plan = multihop, owned = server, generation = ownershipGeneration
+        ownershipLock.unlock()
+        guard let owned, plan?.healthy() != false, let data = multihopProgress(),
+              let status = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              status["stage"] as? String == "selected", status["complete"] as? Bool == true,
+              status["dns_proven"] as? Bool == true,
+              (plan != nil || status["ready"] as? Bool == true && status["public_proven"] as? Bool == true),
+              let address = status["public_exit_ip"] as? String, IOSPairedExit.accepts(address),
+              plan?.healthy() != false else { return nil }
+        ownershipLock.lock(); defer { ownershipLock.unlock() }
+        return server === owned && generation == ownershipGeneration && !permanentlyStopped ? address : nil
     }
     /// Bound only after both native node proofs, performance and MTU adoption.
     /// The receipt's source is the original pre-resolution bundle; metadata

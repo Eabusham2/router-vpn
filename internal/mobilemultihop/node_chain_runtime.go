@@ -2,9 +2,7 @@ package mobilemultihop
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"net"
 	"router-vpn/internal/nativeopenvpn"
@@ -58,6 +56,7 @@ type NodeChainProgress struct {
 	Prefixes     []NodeChainPrefixProgress `json:"prefixes"`
 	DNSProven    bool                      `json:"dns_proven"`
 	PublicProven bool                      `json:"public_proven"`
+	PublicExitIP string                    `json:"public_exit_ip,omitempty"`
 	Failure      string                    `json:"failure,omitempty"`
 }
 
@@ -86,6 +85,7 @@ func (c *NodeChain) Progress() NodeChainProgress {
 	if c.runtime.generation.Load() != 1 || c.runtime.closed ||
 		time.Since(c.runtime.checkedAt) > time.Duration(15+5*min(len(c.nodes), NodeChainMaximumNodes))*time.Second {
 		result.Ready = false
+		result.PublicExitIP = ""
 	}
 	return result
 }
@@ -271,34 +271,29 @@ func (c *NodeChain) proveDNS(parent context.Context) error {
 	return c.currentContext(ctx, true)
 }
 
-func (c *NodeChain) provePublic(parent context.Context) error {
+func (c *NodeChain) finalExitPin() (string, error) {
+	last := len(c.nodes) - 1
+	if expected, imported := c.importedPublicIPAt(last); imported {
+		if !externalPublicIP(expected) {
+			return "", nodeChainError
+		}
+		return expected, nil
+	}
+	return nodeExitPin(c.nodes[last])
+}
+
+func (c *NodeChain) provePublic(parent context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	if expected, public := c.importedPublicIPAt(len(c.proofs) - 1); public {
-		if err := proveExternalPublicIP(ctx, c.dial, c.FinalTag(), expected, c.runtime.testTLS); err != nil {
-			return err
-		}
-		return c.currentContext(ctx, true)
-	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return errors.New("ordered chain public proof nonce unavailable")
-	}
-	data, err := externalProofHTTP(ctx, c.dial, c.FinalTag(),
-		"https://1.1.1.1/cdn-cgi/trace?routervpn_proof="+hex.EncodeToString(nonce[:]), "", c.runtime.testTLS)
+	expected, err := c.finalExitPin()
 	if err != nil {
-		return errors.Join(ctx.Err(), err)
+		return "", err
 	}
-	address, count := "", 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "ip=") {
-			address, count = strings.TrimSpace(strings.TrimPrefix(line, "ip=")), count+1
-		}
+	address, err := observePairedPublicIP(ctx, c.dial, c.FinalTag(), expected, c.runtime.testTLS)
+	if err != nil {
+		return "", err
 	}
-	if count != 1 || !externalPublicIP(address) {
-		return errors.New("ordered chain final public response has no valid address")
-	}
-	return c.currentContext(ctx, true)
+	return address, c.currentContext(ctx, true)
 }
 
 func (c *NodeChain) retire(message string) {
@@ -382,7 +377,8 @@ func (c *NodeChain) Run(parent context.Context, engine NodeChainEngine) (failure
 	if err := c.proveDNS(ctx); err != nil {
 		return err
 	}
-	if err := c.provePublic(ctx); err != nil {
+	publicExit, err := c.provePublic(ctx)
+	if err != nil {
 		return err
 	}
 	if err := c.provePrefixes(ctx, false); err != nil {
@@ -400,6 +396,7 @@ func (c *NodeChain) Run(parent context.Context, engine NodeChainEngine) (failure
 	}
 	c.runtime.progress.Stage, c.runtime.progress.Complete, c.runtime.progress.Ready = "selected", true, true
 	c.runtime.progress.DNSProven, c.runtime.progress.PublicProven = true, true
+	c.runtime.progress.PublicExitIP = publicExit
 	c.runtime.checkedAt = time.Now()
 	c.runtime.observeDone = make(chan struct{})
 	done := c.runtime.observeDone
@@ -418,8 +415,12 @@ func (c *NodeChain) observe(lifetime context.Context, done chan struct{}) {
 		case <-lifetime.Done():
 			failure = lifetime.Err()
 		case <-ticker.C:
+			var publicExit string
 			if failure = c.provePrefixes(lifetime, false); failure == nil {
 				failure = c.proveDNS(lifetime)
+			}
+			if failure == nil {
+				publicExit, failure = c.provePublic(lifetime)
 			}
 			if failure == nil {
 				failure = c.currentContext(lifetime, true)
@@ -428,6 +429,7 @@ func (c *NodeChain) observe(lifetime context.Context, done chan struct{}) {
 				c.runtime.mu.Lock()
 				if c.runtime.generation.Load() == 1 {
 					c.runtime.checkedAt = time.Now()
+					c.runtime.progress.PublicExitIP = publicExit
 				}
 				c.runtime.mu.Unlock()
 			}

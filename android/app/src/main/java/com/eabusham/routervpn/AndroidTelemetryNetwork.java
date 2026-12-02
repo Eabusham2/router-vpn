@@ -40,6 +40,44 @@ final class AndroidTelemetryNetwork {
         check();
     }
 
+    static AndroidTelemetryNetwork currentVpn(Context context) throws Exception {
+        AndroidRuntimeRegistry engines=AndroidRuntimeRegistry.get(context);
+        ArrayList<AndroidTelemetryNetwork> candidates=new ArrayList<>();
+        if("UP".equals(engines.singBox.getState()))candidates.add(LayeredVpnService.captureTelemetryNetwork());
+        if("UP".equals(engines.xray.getState()))candidates.add(XrayVpnService.captureTelemetryNetwork());
+        if(engines.wireGuard.getState()==com.wireguard.android.backend.Tunnel.State.UP)candidates.add(engines.wireGuard.captureTelemetryNetwork());
+        if(engines.amneziaWG.getState()==org.amnezia.awg.backend.Tunnel.State.UP)candidates.add(engines.amneziaWG.captureTelemetryNetwork());
+        if(candidates.size()!=1||candidates.get(0)==null)throw new IllegalStateException("The current path does not have one unambiguous retained native VPN owner.");
+        return candidates.get(0);
+    }
+
+    static Network ownedVpn(Context context) {
+        ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        Network active=cm==null?null:cm.getActiveNetwork();
+        NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
+        if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return null;
+        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)return caps.getOwnerUid()==Process.myUid()?active:null;
+        // API 24–29 has no owner UID. The live backend and its interface must
+        // agree with the OS before this network can carry a private operation.
+        try{return active.equals(currentVpn(context).network)?active:null;}
+        catch(Exception unavailable){return null;}
+    }
+
+    static boolean vpnRemovalVerified(Context context) {
+        ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if(cm==null)return false;
+        for(Network network:cm.getAllNetworks()){
+            NetworkCapabilities caps=cm.getNetworkCapabilities(network);
+            if(caps==null)return false;
+            if(!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))continue;
+            // Once an engine has stopped we cannot recover its interface from
+            // it. On older Android, an unidentified VPN is still inconclusive.
+            if(Build.VERSION.SDK_INT<Build.VERSION_CODES.R||caps.getOwnerUid()<0||
+                    caps.getOwnerUid()==Process.myUid())return false;
+        }
+        return true;
+    }
+
     static AndroidTelemetryNetwork direct(Context context) throws Exception {
         ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
         Network active=cm==null?null:cm.getActiveNetwork();
@@ -119,6 +157,15 @@ final class AndroidTelemetryNetwork {
             if(actual==null||!actual.isUp())throw new IllegalStateException("The retained native VPN interface is no longer up.");
         }
         owner.run();
+    }
+
+    void requirePlainDNS(String expected) throws Exception {
+        check();
+        LinkProperties properties = connectivity.getLinkProperties(network);
+        if (properties == null || !properties.getDnsServers().equals(
+                Collections.singletonList(AndroidNumericAddress.parse(expected))))
+            throw new IllegalStateException("The captured Android VPN did not install its selected resolver.");
+        check();
     }
 
     void requireInterfaceMTU(int requested) throws Exception {

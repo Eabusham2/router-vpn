@@ -465,7 +465,8 @@ func (r *NodeChainExecutionRuntime) Run(parent context.Context) (failure error) 
 		return nodeChainExecutionError
 	}
 	r.checkedAt = checkedAt
-	r.progress = NodeChainExecutionProgress{NodeChainProgress: NodeChainProgress{Stage: "selected", Complete: true, Ready: true, Execution: s.execution, Prefixes: prefixes, DNSProven: true, PublicProven: true}, Comparison: cloneNodeChainExecutionResult(result), ExitIP: exitIP}
+	r.progress = NodeChainExecutionProgress{NodeChainProgress: NodeChainProgress{Stage: "selected", Complete: true, Ready: true, Execution: s.execution, Prefixes: prefixes, DNSProven: true, PublicProven: true}, Comparison: cloneNodeChainExecutionResult(result)}
+	r.recordExitLocked(exitIP)
 	r.watchDone = make(chan struct{})
 	watch := r.watchDone
 	r.mu.Unlock()
@@ -523,8 +524,16 @@ func (r *NodeChainExecutionRuntime) Progress() NodeChainExecutionProgress {
 	}
 	if !result.Ready {
 		result.ExitIP = ""
+		result.PublicExitIP = ""
 	}
 	return result
+}
+
+func (r *NodeChainExecutionRuntime) recordExitLocked(address string) {
+	r.progress.PublicExitIP = address
+	if r.projection.policy.externalFinal != nil {
+		r.progress.ExitIP = address
+	}
 }
 func (r *NodeChainExecutionRuntime) proofLifetime() time.Duration {
 	return time.Duration(15+5*min(len(r.projection.policy.local.nodes), NodeChainMaximumNodes)) * time.Second
@@ -570,7 +579,7 @@ func (r *NodeChainExecutionRuntime) watch(s *nodeChainExecutionTrial, lifetime c
 				if !r.retired.Load() && r.active == s {
 					r.checkedAt = at
 					r.progress.Prefixes = prefixes
-					r.progress.ExitIP = exitIP
+					r.recordExitLocked(exitIP)
 				}
 				r.mu.Unlock()
 			}

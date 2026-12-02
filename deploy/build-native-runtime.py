@@ -2454,6 +2454,30 @@ def desktop_connect(package, family, evidence, android_apk=None):
                   'network': transport, 'action': 'route', 'outbound': 'local',
                   'override_address': '127.0.0.1', 'override_port': server.server_address[1]}
                  for protocol, transport, server in (('http', 'tcp', http_server), ('dns', 'udp', udp_dns), ('dns', 'tcp', tcp_dns))]
+        if android:
+            # The fixture only forwards the public proof destination through its
+            # WG peer. The APK still performs the production authenticated TLS
+            # exchange. The independent host lookup pins this peer's expected exit.
+            stage = 'android-public-exit-witness'
+            witness = http.client.HTTPSConnection('1.1.1.1', timeout=5)
+            try:
+                witness.request('GET', '/cdn-cgi/trace?routervpn_gate='+run_id,
+                                headers={'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'})
+                response = witness.getresponse()
+                trace = response.read(8193)
+                if response.status != 200 or len(trace) > 8192:
+                    raise ValueError('The Android peer could not establish its public exit')
+                observed = [line[3:] for line in trace.decode('ascii').splitlines() if line.startswith('ip=')]
+                if len(observed) != 1:
+                    raise ValueError('The Android peer received no unique public exit')
+                expected_exit = ipaddress.IPv4Address(observed[0])
+                if not expected_exit.is_global or expected_exit.is_multicast:
+                    raise ValueError('The Android peer has no public IPv4 exit')
+            finally:
+                witness.close()
+            rules.append({'inbound': ['peer'], 'source_ip_cidr': [client_address+'/32'],
+                          'ip_cidr': ['1.1.1.1/32'], 'network': 'tcp', 'port': [443],
+                          'action': 'route', 'outbound': 'local'})
         config = {'log': {'level': 'info'}, 'endpoints': [{'type': 'wireguard', 'tag': 'peer',
                   'system': False, 'mtu': 1280, 'address': [private+'/32'], 'private_key': server_key['PrivateKey'],
                   'listen_port': port, 'peers': [{'public_key': client_key['PublicKey'],
@@ -2495,7 +2519,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
                   'routerProfiles': [profile], 'profiles': {'wg': {'wg.conf': base64.b64encode(wg.encode()).decode()}}}
         if android:
             stage='android-app-connect'
-            profile.update(name='Android private connection',base_fallback=False,auto_connect=False)
+            profile.update(name='Android private connection',base_fallback=False,auto_connect=False,public_ip=str(expected_exit))
             bundle['modes']=[row for row in json.loads((ROOT/'configs/client/modes.json').read_text()) if row['id']=='wg']
             bundle['logicalModes']=[row for row in json.loads((ROOT/'configs/client/logical-modes.json').read_text()) if row['id']=='base-raw']
             if len(bundle['modes'])!=1 or len(bundle['logicalModes'])!=1:
@@ -2505,6 +2529,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 raise ValueError('Actual Android connected evidence changed')
             during=android_session.snapshot('during');result['during']=during
             vpn=connected.get('vpn',{})
+            if vpn.get('public_exit_sha256') != hashlib.sha256(str(expected_exit).encode('ascii')).hexdigest():
+                raise ValueError('The Android app did not observe its original peer\'s public exit on the VPN Network')
             validate_android_native_tun(connected,before,during,result['android_app_uid'],client_address,private)
             if (during['settings']!={'package':android_session.package,'lockdown':True,'allowlist':''}
                     or during['mobile_data']!=before['mobile_data'] or during['airplane_mode']!='1'):
@@ -2514,6 +2540,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
             with lock:
                 first_counts=dict(counts)
             if (first_counts.get('health',0)<1 or first_counts.get('payload',0)!=2 or first_counts.get('dns_nonce',0)<1
+                    or first_counts.get('dns_readiness',0)<1
                     or first_counts.get('dns_application_nonce',0)<1 or first_counts.get('control',0)!=4):
                 raise ValueError('The original peer did not observe the exact Android private/control traffic')
             if first_counts.get('control_tcp_accepted',0)!=4:

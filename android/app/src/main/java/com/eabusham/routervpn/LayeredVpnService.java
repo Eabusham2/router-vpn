@@ -428,6 +428,21 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 throw new IllegalStateException("The complete ordered VPN path no longer owns this response.");
         });
     }
+    static String provePairedExit(AndroidTelemetryNetwork route, String expected) throws Exception {
+        LayeredVpnService service = currentService.get();
+        if (service == null) throw new IllegalStateException("The paired Libbox owner is unavailable.");
+        CommandServer core = service.commandServer;
+        AndroidMTUSession tun = service.mtuSession;
+        route.check();
+        if (core == null || tun == null || !route.network.equals(tun.captureTelemetryNetwork().network))
+            throw new IllegalStateException("The selected Libbox TUN changed before proof.");
+        String address = Libbox.routerVerifyPairedLibboxSession(core, tun, expected);
+        route.check();
+        if (currentService.get() != service || core != service.commandServer || tun != service.mtuSession)
+            throw new IllegalStateException("The selected Libbox owner changed during proof.");
+        return address;
+    }
+
     /** One native startup owner, retained while Android publishes the final
      * Network after its unread lockdown admission is retired. */
     static final class StartupProof {
@@ -774,16 +789,23 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         return capturedMultihop(currentService.get(),homeSession);
     }
     private static CapturedMultihop capturedMultihop(LayeredVpnService service,String homeSession) throws Exception {
+        return capturedMultihop(service, homeSession, false);
+    }
+    private static boolean multihopHomePhase(AndroidHomeStateStore.Snapshot home, boolean pending) {
+        return pending ? !home.connected && "connecting".equals(home.phase) && "pending".equals(home.pathProof)
+                : home.connected && "connected".equals(home.phase) && "passed".equals(home.pathProof);
+    }
+    private static CapturedMultihop capturedMultihop(LayeredVpnService service,String homeSession, boolean pending) throws Exception {
         if(service==null||homeSession==null||homeSession.isEmpty())throw new IllegalStateException("The original multihop service is unavailable.");
         synchronized(service.lock){
             long generation=service.lifecycle.get();CommandServer server=service.commandServer;
             AndroidMTUSession mtu=service.mtuSession;String mtuMetadata=service.mtuMetadata;
             File nativeSession=service.activeSession;String config=service.activeConfig,metadataSource=service.multihopMetadata;
             AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(service),owner=service.multihopHomeOwner;
-            if(owner==null||!homeSession.equals(home.sessionId)||!homeSession.equals(owner.sessionId)||owner.pathGeneration!=home.pathGeneration
+            if(owner==null||!homeSession.equals(home.sessionId)||!homeSession.equals(owner.sessionId)||owner.pathGeneration>home.pathGeneration
                     ||!owner.activeEntryId.equals(home.activeEntryId)||!owner.activeExitId.equals(home.activeExitId)
                     ||!owner.activeEntryMode.equals(home.activeEntryMode)||!owner.runtimeMode.equals(home.runtimeMode)
-                    ||!home.connected||!"connected".equals(home.phase)||!"passed".equals(home.pathProof)||!"multihop".equals(home.logicalMode)
+                    ||!multihopHomePhase(home,pending)||!"multihop".equals(home.logicalMode)
                     ||AndroidHomeStateStore.emergencyDisconnectPending(service)||service.explicitStop||!"UP".equals(service.state)
                     ||!service.executionProved||service.commandServer==null||service.activeSession==null||service.hopMeasurement==null
                     ||service.executionNetwork.isEmpty()||"[]".equals(service.executionNetwork)||!service.executionNetwork.equals(service.executionNetworkIdentity())
@@ -809,13 +831,35 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                     ||server!=service.commandServer||owner!=service.multihopHomeOwner||plan!=service.executionController
                     ||mtu!=service.mtuSession||!java.util.Objects.equals(mtuMetadata,service.mtuMetadata)
                     ||nativeSession!=service.activeSession||!config.equals(service.activeConfig)||!metadataSource.equals(service.multihopMetadata)
-                    ||!after.connected||!home.sessionId.equals(after.sessionId)||home.pathGeneration!=after.pathGeneration
+                    ||!multihopHomePhase(after,pending)||!home.sessionId.equals(after.sessionId)||home.pathGeneration!=after.pathGeneration
                     ||!home.activeEntryId.equals(after.activeEntryId)||!home.activeExitId.equals(after.activeExitId)
                     ||!home.activeEntryMode.equals(after.activeEntryMode)||!home.runtimeMode.equals(after.runtimeMode)
-                    ||!"connected".equals(after.phase)||!"passed".equals(after.pathProof)||!"multihop".equals(after.logicalMode)
+                    ||!"multihop".equals(after.logicalMode)
                     ||!service.executionNetwork.equals(service.executionNetworkIdentity())||plan!=null&&!plan.healthy())throw new IllegalStateException("Multihop changed during route capture.");
             return new CapturedMultihop(service,home,server,plan,nativeSession,generation,config,metadataSource,mtu,mtuMetadata,selected,pins);
         }
+    }
+
+    static AndroidPathProbe.PairedExit multihopExit(AndroidHomeStateStore.Snapshot home, String preparedSession,
+                                                     File finalBundle, boolean fresh) throws Exception {
+        LayeredVpnService service = currentService.get();
+        boolean pending = !home.connected;
+        CapturedMultihop original = capturedMultihop(service, home.sessionId, pending);
+        if (original.pathGeneration != home.pathGeneration || !original.exitId.equals(home.activeExitId)
+                || preparedSession != null && !preparedSession.equals(original.session.getName()))
+            throw new IllegalStateException("The selected final graph changed before exit proof.");
+        AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(LayeredVpnService::captureTelemetryNetwork);
+        AndroidPathProbe.PairedExit proof;
+        if (fresh || original.plan == null) {
+            proof = AndroidPathProbe.pairedExit(finalBundle, network, true);
+        } else {
+            AndroidPathProbe.privateOnNetwork(finalBundle, network);
+            String expected = AndroidPathProbe.expectedPublicIP(AndroidProfileSelection.selectedRouterProfile(AndroidPathProbe.load(finalBundle)));
+            proof = AndroidPathProbe.graphExit(original.plan.progressJSON(), expected, network, false, 65536);
+        }
+        if (!original.sameOwner(capturedMultihop(service, home.sessionId, pending)))
+            throw new IllegalStateException("The selected final graph changed during exit proof.");
+        return proof;
     }
     static String hopMeasurementRequest(String operation,String id) throws Exception {
         LayeredVpnService service=currentService.get();

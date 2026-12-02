@@ -58,6 +58,7 @@ struct IOSStrategyStatus: Decodable, Equatable, Sendable {
     let outcome: Outcome
     let nodeProven: Bool
     let dnsProven: Bool
+    let publicExitIP: String
     let currentRaw: String
     let currentLogical: String
     let provenRaw: String
@@ -70,12 +71,13 @@ struct IOSStrategyStatus: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, kind, phase, outcome, engine, attempt, message
         case nodeProven = "node_proven", dnsProven = "dns_proven"
+        case publicExitIP = "public_exit_ip"
         case providerSession = "provider_session", runtimeEpoch = "runtime_epoch", requestID = "request_id"
         case bundleDigest = "bundle_digest", currentRaw = "current_raw", currentLogical = "current_logical"
         case provenRaw = "proven_raw", provenLogical = "proven_logical", candidateCount = "candidate_count"
     }
 
-    var isProven: Bool { nodeProven && dnsProven && [.connected, .cancelled].contains(phase) }
+    var isProven: Bool { nodeProven && dnsProven && IOSPairedExit.accepts(publicExitIP) && [.connected, .cancelled].contains(phase) }
     var isRunning: Bool { [.starting, .trying, .proving, .restoring].contains(phase) }
 }
 
@@ -106,7 +108,7 @@ enum IOSStrategyWire {
         guard !data.isEmpty, data.count <= 8192,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == Set(["version", "provider_session", "runtime_epoch", "request_id", "bundle_digest",
-                                      "kind", "phase", "outcome", "node_proven", "dns_proven", "current_raw", "current_logical", "proven_raw", "proven_logical",
+                                      "kind", "phase", "outcome", "node_proven", "dns_proven", "public_exit_ip", "current_raw", "current_logical", "proven_raw", "proven_logical",
                                       "engine", "attempt", "candidate_count", "message"]) else {
             throw failure("The owned VPN returned an invalid strategy status.")
         }
@@ -134,7 +136,7 @@ enum IOSStrategyWire {
                   contains(value.provenRaw, value.provenLogical) else {
                 throw failure("Connected strategy status did not prove its current runtime.")
             }
-        } else if !value.provenRaw.isEmpty || !value.provenLogical.isEmpty || value.phase == .connected || value.nodeProven || value.dnsProven {
+        } else if !value.provenRaw.isEmpty || !value.provenLogical.isEmpty || value.phase == .connected || value.nodeProven || value.dnsProven || !value.publicExitIP.isEmpty {
             throw failure("An unfinished strategy cannot publish a proven runtime.")
         }
         if value.isRunning && value.outcome != .pending { throw failure("An active strategy cannot report a final outcome.") }

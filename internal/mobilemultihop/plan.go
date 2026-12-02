@@ -60,6 +60,7 @@ type Metadata struct {
 	ExitID                  string `json:"exit_id"`
 	EntryNodeID             string `json:"entry_node_id"`
 	ExitNodeID              string `json:"exit_node_id"`
+	ExitPublicIP            string `json:"exit_public_ip,omitempty"`
 	EntryAPI                string `json:"entry_api"`
 	ExitAPI                 string `json:"exit_api"`
 	EntryToken              string `json:"entry_token"`
@@ -86,6 +87,8 @@ type Engine interface {
 }
 
 type Progress struct {
+	DNSProven           bool                      `json:"dns_proven,omitempty"`
+	PublicExitIP        string                    `json:"public_exit_ip,omitempty"`
 	Stage               string                    `json:"stage"`
 	Complete            bool                      `json:"complete"`
 	Execution           string                    `json:"execution,omitempty"`
@@ -220,6 +223,11 @@ func New(config, metadata string) (*Controller, error) {
 	if exactJSON([]byte(metadata), &meta, 16384) != nil {
 		return nil, errors.New("invalid frozen multihop metadata")
 	}
+	pin, pinErr := canonicalPairedExitPin(meta.ExitPublicIP)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+	meta.ExitPublicIP = pin
 	if meta.EntryKind != "" {
 		return nil, errors.New("imported entry requires its complete captured source constructor")
 	}
@@ -496,7 +504,11 @@ func (c *Controller) Config() string { return c.config }
 func (c *Controller) ProgressJSON() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b, _ := json.Marshal(c.progress)
+	progress := c.progress
+	if c.generation.Load() != 1 || !progress.Complete || progress.Stage != "selected" {
+		progress.DNSProven, progress.PublicExitIP = false, ""
+	}
+	b, _ := json.Marshal(progress)
 	return string(b)
 }
 func (c *Controller) invalidate() {

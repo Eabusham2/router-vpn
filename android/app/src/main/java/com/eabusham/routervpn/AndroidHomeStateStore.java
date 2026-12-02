@@ -2,6 +2,8 @@ package com.eabusham.routervpn;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
 
 import java.io.File;
 import java.util.UUID;
@@ -37,7 +39,9 @@ final class AndroidHomeStateStore {
                 activeExternalProtocol = p.getString("active_external_protocol", "");
                 expectedExternalIp = p.getString("expected_external_ip", "");
                 pathGeneration = p.getLong("path_generation", 0L);
-                connected = connectedValue(p);
+                boolean pairedReceipt = !sessionId.isEmpty() && sessionId.equals(p.getString("actual_exit_session", ""))
+                        && p.getLong("actual_exit_network", 0L) != 0L && !p.getString("actual_exit_ip", "").isEmpty();
+                connected = connectedValue(p) && ("external".equals(logicalMode) || pairedReceipt);
             }
         }
         private static boolean connectedValue(SharedPreferences p) { return p.getBoolean("connected", false); }
@@ -66,6 +70,11 @@ final class AndroidHomeStateStore {
         SharedPreferences.Editor e = clearGraphAndExternal(baseSession(context, session, logicalMode, runtimeMode, base));
         e.putString("active_node_id", clean(activeNodeId)).apply();
         return session;
+    }
+
+    static synchronized Snapshot beginPaired(Context context, String logicalMode, String runtimeMode, String base, String activeNodeId) {
+        begin(context, logicalMode, runtimeMode, base, activeNodeId);
+        return snapshot(context);
     }
 
     static synchronized String beginMultihop(Context context, String entryId, String exitId, String runtimeMode) {
@@ -98,19 +107,12 @@ final class AndroidHomeStateStore {
                 || ("connected".equals(now.phase) && "passed".equals(now.pathProof) && now.connected));
     }
 
-    static synchronized boolean connectedNodeChain(Context context, Snapshot captured) {
-        Snapshot now = snapshot(context);
-        if (!ownsNodeChain(context, captured) || !"connecting".equals(now.phase)) return false;
-        prefs(context).edit().putString("phase", "connected").putString("path_proof", "passed")
-                .putString("warning", "").putBoolean("connected", true).apply();
-        return true;
-    }
-
     static synchronized boolean failedNodeChain(Context context, Snapshot captured, String message, boolean released) {
         Snapshot now = snapshot(context);
         if (!sameNodeChainOwner(captured, now)) return false;
         SharedPreferences.Editor edit = prefs(context).edit().putString("phase", "failed")
                 .putString("path_proof", "failed").putBoolean("connected", false)
+                .remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network")
                 .putString("warning", emergencyDisconnectPending(context) ? now.warning : clean(message));
         if (released) clearAllIdentity(edit);
         edit.apply();
@@ -166,7 +168,7 @@ final class AndroidHomeStateStore {
                 .putString("path_proof", "failed")
                 .putBoolean("connected", false)
                 .remove("actual_exit_ip")
-                .remove("actual_exit_session");
+                .remove("actual_exit_session").remove("actual_exit_network");
         if (released) clearAllIdentity(e);
         e.apply();
         return true;
@@ -218,7 +220,7 @@ final class AndroidHomeStateStore {
                 .putString("path_proof", "failed")
                 .putBoolean("connected", false)
                 .remove("actual_exit_ip")
-                .remove("actual_exit_session");
+                .remove("actual_exit_session").remove("actual_exit_network");
         if (released) clearAllIdentity(e);
         e.apply();
         return true;
@@ -235,21 +237,17 @@ final class AndroidHomeStateStore {
                 && captured.activeExitId.equals(now.activeExitId);
     }
 
-    static synchronized void connected(Context context, String logicalMode, String runtimeMode, String base, String fallback) { connected(context, logicalMode, runtimeMode, base, fallback, ""); }
-    static synchronized void connected(Context context, String logicalMode, String runtimeMode, String base, String fallback, String activeNodeId) {
-        SharedPreferences p = prefs(context); String session = existingOrNewSession(p);
-        SharedPreferences.Editor e = clearGraphAndExternal(p.edit());
-        e.putString("session_id", session).putString("phase", "connected").putString("logical_mode", clean(logicalMode)).putString("runtime_mode", clean(runtimeMode)).putString("actual_base", clean(base)).putString("active_node_id", clean(activeNodeId)).putString("fallback", clean(fallback)).putString("warning", "").putString("path_proof", "passed").putBoolean("connected", true).apply();
-    }
-
-    static synchronized void connectedMultihop(Context context, String entryId, String exitId, String runtimeMode) {
-        connectedMultihop(context,entryId,exitId,runtimeMode,"wg");
-    }
-    static synchronized void connectedMultihop(Context context, String entryId, String exitId, String runtimeMode, String entryMode) {
-        if (!NativeSingBoxController.nativeMultihopEntry(entryMode) && !AndroidImportedRouterPath.supports(entryMode,runtimeMode)) throw new IllegalArgumentException("Invalid live entry transport.");
-        SharedPreferences p = prefs(context); String session = existingOrNewSession(p);
-        SharedPreferences.Editor e = clearExternal(p.edit());
-        e.putString("session_id", session).putString("phase", "connected").putString("logical_mode", "multihop").putString("runtime_mode", clean(runtimeMode)).putString("actual_base", multihopBase(entryMode)).putString("active_node_id", clean(exitId)).putString("fallback", "").putString("warning", "").putString("path_proof", "passed").putString("active_entry_id", clean(entryId)).putString("active_entry_mode",entryMode).putString("active_exit_id", clean(exitId)).putBoolean("connected", true).apply();
+    static synchronized void connectedPaired(Context context, Snapshot pending, String runtime, String base,
+                                             String fallback, AndroidPathProbe.PairedExit proof) throws Exception {
+        Snapshot now = snapshot(context);
+        if (proof == null || !sameExitOwner(pending, now) || pending.pathGeneration != now.pathGeneration
+                || !"connecting".equals(now.phase) || !"pending".equals(now.pathProof) || now.connected || emergencyDisconnectPending(context))
+            throw new IllegalStateException("The original paired Android session changed before proof adoption.");
+        proof.network.check();
+        prefs(context).edit().putString("phase", "connected").putString("runtime_mode", clean(runtime))
+                .putString("actual_base", clean(base)).putString("fallback", clean(fallback)).putString("warning", "")
+                .putString("path_proof", "passed").putBoolean("connected", true).putString("actual_exit_session", now.sessionId)
+                .putLong("actual_exit_network", proof.network.network.getNetworkHandle()).putString("actual_exit_ip", proof.address).apply();
     }
 
     private static String multihopBase(String entryMode) {
@@ -266,10 +264,10 @@ final class AndroidHomeStateStore {
 
     static synchronized void warning(Context context, String warning) { if(warning!=null&&warning.startsWith(EMERGENCY_PREFIX))advancePathGeneration(context);prefs(context).edit().putString("warning", clean(warning)).apply(); }
     static synchronized boolean emergencyDisconnectPending(Context context) { String warning=prefs(context).getString("warning","");return warning!=null&&warning.startsWith(EMERGENCY_PREFIX); }
-    static synchronized void clearActualExit(Context context) { prefs(context).edit().remove("actual_exit_ip").remove("actual_exit_session").apply(); }
+    static synchronized void clearActualExit(Context context) { prefs(context).edit().remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network").apply(); }
     static synchronized long advancePathGeneration(Context context) {
         SharedPreferences p = prefs(context); long next = p.getLong("path_generation", 0L) + 1L;
-        p.edit().putLong("path_generation", next).remove("actual_exit_ip").remove("actual_exit_session").apply();
+        p.edit().putLong("path_generation", next).remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network").apply();
         return next;
     }
 
@@ -290,7 +288,7 @@ final class AndroidHomeStateStore {
                 .putBoolean("connected", false)
                 .putLong("path_generation", next)
                 .remove("actual_exit_ip")
-                .remove("actual_exit_session")
+                .remove("actual_exit_session").remove("actual_exit_network")
                 .apply();
         return before;
     }
@@ -332,18 +330,26 @@ final class AndroidHomeStateStore {
     }
 
     /** Re-adopts proof only if the same session and exact next path generation still own the state. */
-    static synchronized boolean completePathRevalidation(Context context, Snapshot before) {
-        return completePathRevalidation(context, before, null);
+    static synchronized boolean completePairedRevalidation(Context context, Snapshot before, AndroidPathProbe.PairedExit proof) throws Exception {
+        if (proof == null) return false;
+        proof.network.check();
+        return completePathRevalidation(context, before, proof.address, proof.network.network);
     }
 
     static synchronized boolean completePathRevalidation(Context context, Snapshot before, String observedExit) {
+        if (!"external".equals(before.logicalMode) || observedExit == null) return false;
+        return completePathRevalidation(context, before, observedExit, null);
+    }
+
+    private static boolean completePathRevalidation(Context context, Snapshot before, String observedExit, Network network) {
         SharedPreferences p = prefs(context);
         if (!pendingRevalidation(context, before)) return false;
         SharedPreferences.Editor edit = p.edit().putString("phase", "connected").putString("warning", "")
                 .putString("path_proof", "passed").putBoolean("connected", true);
         if (observedExit != null) {
-            if (!"external".equals(before.logicalMode) || clean(observedExit).isEmpty()) return false;
+            if (clean(observedExit).isEmpty()) return false;
             edit.putString("actual_exit_session", before.sessionId).putString("actual_exit_ip", clean(observedExit));
+            if (network != null) edit.putLong("actual_exit_network", network.getNetworkHandle());
         }
         edit.apply();
         return true;
@@ -358,7 +364,7 @@ final class AndroidHomeStateStore {
                 .putString("path_proof", "failed")
                 .putBoolean("connected", false)
                 .remove("actual_exit_ip")
-                .remove("actual_exit_session");
+                .remove("actual_exit_session").remove("actual_exit_network");
         if (!retainOwnership) clearAllIdentity(e);
         e.apply();
     }
@@ -371,8 +377,14 @@ final class AndroidHomeStateStore {
                 .putString("path_proof", "failed")
                 .putBoolean("connected", false)
                 .remove("actual_exit_ip")
-                .remove("actual_exit_session")
+                .remove("actual_exit_session").remove("actual_exit_network")
                 .apply();
+    }
+
+    static synchronized void failPairedOwner(Context context, String session, String warning, boolean released) {
+        if (session.isEmpty() || !session.equals(snapshot(context).sessionId) || emergencyDisconnectPending(context)) return;
+        if (released) failed(context, warning);
+        else failedPreservingOwnership(context, warning);
     }
 
     static synchronized void disconnected(Context context) {
@@ -402,10 +414,14 @@ final class AndroidHomeStateStore {
                 && "passed".equals(captured.pathProof) && "passed".equals(now.pathProof) && !emergencyDisconnectPending(context);
     }
 
-    static synchronized boolean saveActualExit(Context context, Snapshot captured, String ip) {
+    static synchronized boolean saveActualExit(Context context, Snapshot captured, String ip, Network network) {
         SharedPreferences p = prefs(context);
-        if (clean(ip).isEmpty() || !ownsProvedExit(context, captured, new Snapshot(p))) return false;
-        p.edit().putString("actual_exit_session", captured.sessionId).putString("actual_exit_ip", clean(ip)).apply();
+        long previousNetwork = p.getLong("actual_exit_network", 0L);
+        if (clean(ip).isEmpty() || network == null || !network.equals(activeNetwork(context))
+                || captured != null && !"external".equals(captured.logicalMode) && previousNetwork != 0L && previousNetwork != network.getNetworkHandle()
+                || !ownsProvedExit(context, captured, new Snapshot(p))) return false;
+        p.edit().putString("actual_exit_session", captured.sessionId).putLong("actual_exit_network", network.getNetworkHandle())
+                .putString("actual_exit_ip", clean(ip)).apply();
         return true;
     }
 
@@ -414,19 +430,29 @@ final class AndroidHomeStateStore {
     }
 
     static synchronized String actualExitForCurrentSession(Context context, Snapshot captured) {
+        return actualExitForCurrentSession(context, captured, activeNetwork(context));
+    }
+
+    static synchronized String actualExitForCurrentSession(Context context, Snapshot captured, Network network) {
         SharedPreferences p = prefs(context);
-        if (!ownsProvedExit(context, captured, new Snapshot(p)) || !captured.sessionId.equals(p.getString("actual_exit_session", ""))) return "";
+        if (network == null || !network.equals(activeNetwork(context)) || !ownsProvedExit(context, captured, new Snapshot(p)) || !captured.sessionId.equals(p.getString("actual_exit_session", ""))) return "";
+        if (!"external".equals(captured.logicalMode) && p.getLong("actual_exit_network", 0L) != network.getNetworkHandle()) return "";
         return p.getString("actual_exit_ip", "");
+    }
+
+    private static Network activeNetwork(Context context) {
+        ConnectivityManager connectivity = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        return connectivity == null ? null : connectivity.getActiveNetwork();
     }
 
     static String nodeIdFromBundleFile(File file) { if(file==null)return"";String name=file.getName();return name!=null&&name.matches("[0-9a-f]{32}\\.json")?name.substring(0,32):""; }
 
-    private static synchronized SharedPreferences.Editor baseSession(Context context,String session,String logical,String runtime,String base){SharedPreferences p=prefs(context);long generation=p.getLong("path_generation",0L)+1L;return p.edit().putString("session_id",session).putString("phase","connecting").putString("logical_mode",clean(logical)).putString("runtime_mode",clean(runtime)).putString("actual_base",clean(base)).putString("fallback","").putString("warning","").putString("path_proof","pending").putBoolean("connected",false).putLong("path_generation",generation).remove("actual_exit_ip").remove("actual_exit_session");}
+    private static synchronized SharedPreferences.Editor baseSession(Context context,String session,String logical,String runtime,String base){SharedPreferences p=prefs(context);long generation=p.getLong("path_generation",0L)+1L;return p.edit().putString("session_id",session).putString("phase","connecting").putString("logical_mode",clean(logical)).putString("runtime_mode",clean(runtime)).putString("actual_base",clean(base)).putString("fallback","").putString("warning","").putString("path_proof","pending").putBoolean("connected",false).putLong("path_generation",generation).remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network");}
     private static synchronized String existingOrNewSession(SharedPreferences p){String session=p.getString("session_id","");return session==null||session.isEmpty()?UUID.randomUUID().toString():session;}
     private static SharedPreferences.Editor clearRouterGraph(SharedPreferences.Editor e){return e.remove("active_node_id").remove("active_entry_id").remove("active_entry_mode").remove("active_exit_id").remove("active_chain");}
     private static SharedPreferences.Editor clearExternal(SharedPreferences.Editor e){return e.remove("active_external_id").remove("active_external_name").remove("active_external_protocol").remove("expected_external_ip");}
     private static SharedPreferences.Editor clearGraphAndExternal(SharedPreferences.Editor e){return clearExternal(clearRouterGraph(e));}
-    private static SharedPreferences.Editor clearAllIdentity(SharedPreferences.Editor e){return clearGraphAndExternal(e).remove("actual_exit_ip").remove("actual_exit_session");}
+    private static SharedPreferences.Editor clearAllIdentity(SharedPreferences.Editor e){return clearGraphAndExternal(e).remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network");}
     private static String clean(String value){return value==null?"":value.replace('\n',' ').replace('\r',' ').trim();}
     private AndroidHomeStateStore(){}
 }

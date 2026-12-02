@@ -52,7 +52,7 @@ func (s *Service) sampleWithClock(parent context.Context, endpoint Endpoint, sta
 		}
 		return s.finishProbe(ctx, interval)
 	}
-	query, err := newQuery()
+	query, err := NewUsableDNSQuery()
 	if err != nil {
 		return 0, err
 	}

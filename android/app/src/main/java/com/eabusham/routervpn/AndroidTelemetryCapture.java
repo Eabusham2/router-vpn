@@ -4,7 +4,6 @@ import android.content.Context;
 import org.json.JSONObject;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -31,14 +30,7 @@ final class AndroidTelemetryCapture {
         proofId=AndroidNodeStore.stableNodeIdentity(bundle);
         api=profile.optString("router_api",bundle.optString("routerAPI","")).trim();
         token=profile.optString("api_token",bundle.optString("apiToken","")).trim();
-        AndroidRuntimeRegistry engines=AndroidRuntimeRegistry.get(context);
-        ArrayList<AndroidTelemetryNetwork> candidates=new ArrayList<>();
-        if("UP".equals(engines.singBox.getState()))candidates.add(LayeredVpnService.captureTelemetryNetwork());
-        if("UP".equals(engines.xray.getState()))candidates.add(XrayVpnService.captureTelemetryNetwork());
-        if(engines.wireGuard.getState()==com.wireguard.android.backend.Tunnel.State.UP)candidates.add(engines.wireGuard.captureTelemetryNetwork());
-        if(engines.amneziaWG.getState()==org.amnezia.awg.backend.Tunnel.State.UP)candidates.add(engines.amneziaWG.captureTelemetryNetwork());
-        if(candidates.size()!=1||candidates.get(0)==null)throw new IllegalStateException("The current path does not have one unambiguous retained native VPN owner.");
-        route=candidates.get(0);requireCurrent();
+        route=AndroidTelemetryNetwork.currentVpn(context);requireCurrent();
     }
     static AndroidTelemetryCapture current(Context context,AndroidNodeStore store)throws Exception{return new AndroidTelemetryCapture(context,store);}
     private byte[] capture(String id)throws Exception{

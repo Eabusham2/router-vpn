@@ -3,11 +3,7 @@ package com.eabusham.routervpn;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.os.Build;
-import android.os.Process;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -15,7 +11,6 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -52,19 +47,17 @@ final class AndroidHomeSummary {
             if (proof.owner.sessionId.equals(runtime.sessionId) && proof.owner.pathGeneration == runtime.pathGeneration) return "";
             proof = null;
         }
-        boolean external = "external".equals(runtime.logical);
-        if (vpn == null || (proof == null && !external)) return "";
-        String stored = AndroidHomeStateStore.actualExitForCurrentSession(activity, runtime.owner);
-        if (external) return stored;
-        return proof.address.equals(stored) ? stored : "";
+        if (vpn == null) return "";
+        String stored = AndroidHomeStateStore.actualExitForCurrentSession(activity, runtime.owner, vpn);
+        return proof == null || proof.address.equals(stored) ? stored : "";
     }
 
-    private static void publishExit(Activity activity, AndroidHomeStateStore.Snapshot owner, String signature, String ip) {
+    private static void publishExit(Activity activity, AndroidHomeStateStore.Snapshot owner, Network vpn, String signature, String ip) {
         RuntimeState current = runtimeState(activity);
-        if (!signature.equals(signature(ownedVpnNetwork(activity), current)))
+        if (!vpn.equals(AndroidTelemetryNetwork.ownedVpn(activity)) || !signature.equals(signature(vpn, current)))
             throw new IllegalStateException("The VPN network changed before its public exit could be saved.");
         synchronized (AndroidHomeStateStore.class) {
-            if (!AndroidHomeStateStore.saveActualExit(activity, owner, ip))
+            if (!AndroidHomeStateStore.saveActualExit(activity, owner, ip, vpn))
                 throw new IllegalStateException("The VPN session or path changed before its public exit could be saved.");
             publicExit.set(new ExitProof(owner, signature, ip));
         }
@@ -73,7 +66,7 @@ final class AndroidHomeSummary {
     static String status(Activity activity, AndroidNodeStore nodeStore, boolean externalSelected) {
         try {
             RuntimeState runtime = runtimeState(activity);
-            Network vpn = ownedVpnNetwork(activity);
+            Network vpn = AndroidTelemetryNetwork.ownedVpn(activity);
             String provedExit = currentExit(activity, vpn, runtime);
             if (runtime.logical.startsWith("external-untracked")) return "Unverified custom exit · reconnect";
             if (!runtime.connected || vpn == null) {
@@ -93,8 +86,8 @@ final class AndroidHomeSummary {
                 if ("multihop".equals(runtime.logical) && runtime.activeEntryId.isEmpty()) return "Entry identity unavailable · reconnect";
                 proofProfile(nodeStore, runtime);
             }
-            return "Connected · public exit " + (provedExit.isEmpty() ? "unproven" : "proved")
-                    + (runtime.warning.isEmpty() ? "" : " · warning in Details");
+            if (provedExit.isEmpty()) return "Tunnel active · public exit unverified";
+            return "Connected · public exit proved" + (runtime.warning.isEmpty() ? "" : " · warning in Details");
         } catch (Exception error) {
             return "Node or session unavailable · see Details";
         }
@@ -104,7 +97,7 @@ final class AndroidHomeSummary {
         RuntimeState runtime = null;
         try {
             runtime = runtimeState(activity);
-            Network vpn = ownedVpnNetwork(activity);
+            Network vpn = AndroidTelemetryNetwork.ownedVpn(activity);
             String provedExit = currentExit(activity, vpn, runtime);
             boolean osConnected = vpn != null;
             boolean connected = runtime.connected && osConnected;
@@ -119,7 +112,6 @@ final class AndroidHomeSummary {
             if (runtime.connected && !"multihop".equals(runtime.logical) && runtime.activeNodeId.isEmpty()) warnings.add("Connected session node identity is unavailable; reconnect before trusting node-specific proof");
             if ("multihop".equals(runtime.logical) && (runtime.activeEntryId.isEmpty() || runtime.activeExitId.isEmpty())) warnings.add("Multihop runtime identity is incomplete; exit proof is unavailable until the exact active graph is known");
             if (!runtime.warning.isEmpty()) warnings.add(runtime.warning);
-            warnings.add("DNS RTT is a home-node A/AAAA query measurement; active Android tunnel DNS still needs runtime/device proof");
 
             String dnsHost = profile.optString("dns_host", profile.optString("adguard_ipv4", ""));
             String dnsMode = profile.optString("dns_mode", "home");
@@ -145,10 +137,13 @@ final class AndroidHomeSummary {
                     : nodeLabel;
             String proofLabel = "multihop".equals(runtime.logical) ? "active exit-node path proof" : "session node path proof";
 
+            String connectionState = runtime.phase;
+            if (connected) connectionState = provedExit.isEmpty() ? "tunnel active • public exit unverified"
+                    : "connected • " + proofLabel + " and public exit verified";
             return "Node/path: " + graphLabel + " • " + location +
                     "\nPublic endpoint: " + profile.optString("endpoint", "—") +
                     "\nActual public VPN exit: " + exit +
-                    "\nConnection: " + (connected ? "connected • " + proofLabel + " passed by the active engine" : runtime.phase) +
+                    "\nConnection: " + connectionState +
                     "\nLogical/runtime/base: " + empty(logical) + " • " + empty(runtime.runtime) + " • " + empty(base) +
                     "\nFallback: " + fallback +
                     "\nDNS: " + dnsMode + " • " + empty(dnsHost) + (dnsRtt > 0 ? String.format(Locale.US," • home-node UDP/53 query RTT %.2f ms",dnsRtt) : " • query RTT not measured") +
@@ -168,11 +163,13 @@ final class AndroidHomeSummary {
         if(runtime.expectedExternalIp.isEmpty()&&!AndroidTorProfile.isTor(runtime.activeExternalProtocol))warnings.add("Expected custom-exit public IP is missing; reconnect before trusting proof");
         if(connected&&actual.isEmpty())warnings.add("Current external-session public exit is unproven");
         if(!runtime.warning.isEmpty())warnings.add(runtime.warning);
+        String connectionState=runtime.phase;
+        if(connected)connectionState=actual.isEmpty()?"tunnel active • public exit unverified":"connected • current public exit verified";
         return "Node/path: Custom external • "+empty(runtime.activeExternalName)+
                 "\nProtocol: "+empty(runtime.activeExternalProtocol)+" • path base: "+empty(runtime.base)+
                 "\nExpected public VPN exit: "+empty(runtime.expectedExternalIp)+
                 "\nActual public VPN exit: "+(connected?(actual.isEmpty()?"Unproven — tap Prove actual exit":actual):"Not connected")+
-                "\nConnection: "+(connected?"connected • expected-exit proof passed before Connected":runtime.phase)+
+                "\nConnection: "+connectionState+
                 "\nWarnings: "+(warnings.isEmpty()?"None":String.join(" | ",warnings));
     }
 
@@ -182,14 +179,22 @@ final class AndroidHomeSummary {
             try {
                 RuntimeState runtime=runtimeState(activity);
                 if("external".equals(runtime.logical)){proveExternalExit(activity,runtime,callback);return;}
-                FileProof proof = proofInputs(activity, nodeStore);
-                if (!AndroidPathProbe.prove(proof.bundle, 8000)) throw new IllegalStateException(proof.multihop ? "Active multihop exit-node private path proof failed before public-exit test." : "Active session node private path proof failed before public-exit test.");
-                String ip = fetchIP(proof.network);
-                FileProof after = proofInputs(activity, nodeStore);
-                if (!proof.signature.equals(after.signature)) throw new IllegalStateException("Android VPN network/session/runtime or underlying path generation changed while proving public exit; result discarded.");
-                if (!AndroidPathProbe.prove(after.bundle, 8000)) throw new IllegalStateException(after.multihop ? "Active multihop exit-node private path proof failed after public-exit test." : "Active session node private path proof failed after public-exit test.");
-                publishExit(activity, proof.owner, proof.signature, ip);
-                callback.done("Actual public VPN exit proved for this live Router VPN network: " + ip, null);
+                if(!runtime.connected)throw new IllegalStateException("Connect a VPN path before checking its public exit.");
+                AndroidRuntimeRegistry engines=AndroidRuntimeRegistry.get(activity);
+                AndroidPathProbe.PairedExit proof;
+                if("node-chain".equals(runtime.logical)){
+                    proof=engines.nodeChain.currentExitProof(runtime.owner);
+                }else if("multihop".equals(runtime.logical)){
+                    proof=engines.multihop.reproveExit(runtime.owner);
+                }else{
+                    if(runtime.activeNodeId.isEmpty())throw new IllegalStateException("The active paired node is unavailable.");
+                    java.io.File bundle=nodeStore.file(runtime.activeNodeId);
+                    proof=AndroidPathProbe.pairedExit(bundle,AndroidTelemetryNetwork.currentVpn(activity),"UP".equals(engines.singBox.getState()));
+                }
+                proof.network.check();
+                Network vpn=proof.network.network;
+                publishExit(activity,runtime.owner,vpn,signature(vpn,runtime),proof.address);
+                callback.done("Public VPN exit verified for this session: "+proof.address,null);
             } catch (Throwable error) { publicExit.compareAndSet(previous, null); callback.done("Actual exit proof failed: " + safe(error), error); }
         }, "routervpn-home-exit-proof").start();
     }
@@ -197,11 +202,11 @@ final class AndroidHomeSummary {
     private static void proveExternalExit(Activity activity,RuntimeState before,Callback callback)throws Exception{
         if(!before.connected)throw new IllegalStateException("Custom external exit is not in a proven connected state.");
         if(before.expectedExternalIp.isEmpty())throw new IllegalStateException("Custom external exit has no expected public IP proof target.");
-        Network network=ownedVpnNetwork(activity);if(network==null)throw new IllegalStateException("No active Android VPN network owned by Router VPN.");
-        String beforeSignature=signature(network,before);String ip=fetchIP(network);
-        if(!InetAddress.getByName(ip).equals(InetAddress.getByName(before.expectedExternalIp)))throw new IllegalStateException("Custom exit reached "+ip+", expected "+before.expectedExternalIp+".");
-        RuntimeState after=runtimeState(activity);Network afterNetwork=ownedVpnNetwork(activity);if(afterNetwork==null||!beforeSignature.equals(signature(afterNetwork,after)))throw new IllegalStateException("External VPN network/session/path generation changed while proving public exit; result discarded.");
-        publishExit(activity,before.owner,beforeSignature,ip);callback.done("Actual custom public VPN exit re-proved for this live session: "+ip,null);
+        Network network=AndroidTelemetryNetwork.ownedVpn(activity);if(network==null)throw new IllegalStateException("No active Android VPN network owned by Router VPN.");
+        String beforeSignature=signature(network,before);String ip=fetchIP(network,before.expectedExternalIp);
+        if(!AndroidNumericAddress.parse(ip).equals(AndroidNumericAddress.parse(before.expectedExternalIp)))throw new IllegalStateException("Custom exit reached "+ip+", expected "+before.expectedExternalIp+".");
+        RuntimeState after=runtimeState(activity);Network afterNetwork=AndroidTelemetryNetwork.ownedVpn(activity);if(afterNetwork==null||!beforeSignature.equals(signature(afterNetwork,after)))throw new IllegalStateException("External VPN network/session/path generation changed while proving public exit; result discarded.");
+        publishExit(activity,before.owner,network,beforeSignature,ip);callback.done("Actual custom public VPN exit re-proved for this live session: "+ip,null);
     }
 
     static void emergencyDisconnect(Activity activity, Callback callback) {
@@ -229,11 +234,11 @@ final class AndroidHomeSummary {
                 if(!orderedStopped)throw new IllegalStateException("The original ordered native path still owns unfinished cleanup after Emergency Disconnect.");
                 long deadline=System.currentTimeMillis()+5000L;
                 while(System.currentTimeMillis()<deadline){
-                    boolean clean=ownedVpnNetwork(activity)==null&&terminalEngineState(runtime.singBox.getState())&&terminalEngineState(runtime.xray.getState())&&!runtime.multihop.isActiveOrTransitioning()&&!runtime.standardExit.isActiveOrTransitioning()&&!runtime.nodeChain.isActiveOrTransitioning();
+                    boolean clean=AndroidTelemetryNetwork.vpnRemovalVerified(activity)&&terminalEngineState(runtime.singBox.getState())&&terminalEngineState(runtime.xray.getState())&&!runtime.multihop.isActiveOrTransitioning()&&!runtime.standardExit.isActiveOrTransitioning()&&!runtime.nodeChain.isActiveOrTransitioning();
                     if(clean)break;
                     Thread.sleep(150L);
                 }
-                if(ownedVpnNetwork(activity)!=null)throw new IllegalStateException("A Router VPN-owned Android VPN network is still active after emergency-stop requests.");
+                if(!AndroidTelemetryNetwork.vpnRemovalVerified(activity))throw new IllegalStateException("Android could not confirm removal of the VPN network after the emergency-stop requests.");
                 if(!terminalEngineState(runtime.singBox.getState()))throw new IllegalStateException("Libbox did not reach DOWN/FAILED/REVOKED during Emergency Disconnect.");
                 if(!terminalEngineState(runtime.xray.getState()))throw new IllegalStateException("Xray did not reach DOWN/FAILED/REVOKED during Emergency Disconnect.");
                 if(runtime.multihop.isActiveOrTransitioning())throw new IllegalStateException("Multihop runtime still owns an active/transitioning graph after Emergency Disconnect.");
@@ -243,30 +248,6 @@ final class AndroidHomeSummary {
                 callback.done("Emergency Disconnect completed; all Router VPN engines proved terminal and no Router VPN-owned VPN network remains.", null);
             } catch(Throwable error) { AndroidHomeStateStore.failed(activity, safe(error)); callback.done("Emergency Disconnect incomplete: "+safe(error), error); }
         }, "routervpn-emergency-verify").start();
-    }
-
-    private static final class FileProof {
-        final java.io.File bundle;
-        final Network network;
-        final String signature;
-        final boolean multihop;
-        final AndroidHomeStateStore.Snapshot owner;
-        FileProof(java.io.File bundle, Network network, RuntimeState runtime, boolean multihop) {
-            this.bundle = bundle; this.network = network; this.multihop = multihop;
-            this.signature = signature(network, runtime); this.owner = runtime.owner;
-        }
-    }
-    private static FileProof proofInputs(Activity activity,AndroidNodeStore store)throws Exception{
-        RuntimeState runtime=runtimeState(activity); if(!runtime.connected)throw new IllegalStateException("Router VPN runtime is not in a proven connected state.");
-        boolean multihop="multihop".equals(runtime.logical);String id=multihop?runtime.activeExitId:runtime.activeNodeId;
-        if(id==null||id.isEmpty())throw new IllegalStateException(multihop?"Active multihop exit identity is unavailable.":"Active Router VPN session node identity is unavailable; reconnect before proving exit.");
-        java.io.File bundle=store.file(id); if(!bundle.isFile())throw new IllegalStateException(multihop?"Active multihop exit bundle is missing.":"Active session node bundle is missing.");
-        Network network=ownedVpnNetwork(activity); if(network==null)throw new IllegalStateException("No active Android VPN network owned by Router VPN.");
-        return new FileProof(bundle,network,runtime,multihop);
-    }
-
-    private static Network ownedVpnNetwork(Context context) {
-        ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE); if(cm==null)return null;Network network=cm.getActiveNetwork();if(network==null)return null;NetworkCapabilities caps=cm.getNetworkCapabilities(network);if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return null;if(Build.VERSION.SDK_INT<Build.VERSION_CODES.R)return null;return caps.getOwnerUid()==Process.myUid()?network:null;
     }
 
     private static RuntimeState runtimeState(Context context){
@@ -282,7 +263,17 @@ final class AndroidHomeSummary {
     private static boolean terminalEngineState(String state){if(state==null)return false;String normalized=state.trim().toUpperCase(Locale.ROOT);return "DOWN".equals(normalized)||"FAILED".equals(normalized)||"REVOKED".equals(normalized);}
     private static String combineWarnings(String... values){List<String>parts=new ArrayList<>();if(values!=null)for(String value:values){String cleaned=value==null?"":value.replace('\n',' ').replace('\r',' ').trim();if(!cleaned.isEmpty())parts.add(cleaned);}return String.join(" | ",parts);}
     private static String signature(Network network,RuntimeState runtime){return network==null?"":network.getNetworkHandle()+"|session="+runtime.sessionId+"|"+runtime.logical+"|"+runtime.runtime+"|"+runtime.base+"|"+runtime.activeNodeId+"|"+runtime.activeEntryId+"|"+runtime.activeExitId+"|"+runtime.activeExternalId+"|"+runtime.expectedExternalIp+"|path="+runtime.pathGeneration;}
-    private static String fetchIP(Network network)throws Exception{for(String raw:new String[]{"https://api64.ipify.org","https://api.ipify.org"}){HttpURLConnection c=null;try{c=(HttpURLConnection)network.openConnection(new URL(raw));c.setConnectTimeout(6000);c.setReadTimeout(6000);c.setUseCaches(false);if(c.getResponseCode()/100!=2)continue;byte[]data=readLimited(c.getInputStream(),128);String value=new String(data,StandardCharsets.UTF_8).trim();if(value.matches("[0-9A-Fa-f:.]+")){InetAddress.getByName(value);return value;}}catch(Throwable ignored){}finally{if(c!=null)c.disconnect();}}throw new IllegalStateException("Could not determine public VPN exit through the active Router VPN network.");}
+    private static String fetchIP(Network network,String expected)throws Exception{
+        String endpoint=expected.contains(":")?"https://api64.ipify.org":"https://api.ipify.org";
+        HttpURLConnection request=(HttpURLConnection)network.openConnection(new URL(endpoint));
+        try{
+            request.setConnectTimeout(6000);request.setReadTimeout(6000);request.setUseCaches(false);
+            request.setInstanceFollowRedirects(false);request.setRequestProperty("Cache-Control","no-store");
+            if(request.getResponseCode()!=200)throw new IllegalStateException("Public exit observation failed.");
+            String address=new String(readLimited(request.getInputStream(),128),StandardCharsets.US_ASCII).trim();
+            return AndroidNumericAddress.canonical(address);
+        }finally{request.disconnect();}
+    }
     private static JSONObject proofProfile(AndroidNodeStore store,RuntimeState runtime)throws Exception{String id;if(runtime.connected){id="multihop".equals(runtime.logical)?runtime.activeExitId:runtime.activeNodeId;}else{id=store.activeId();}if(id==null||id.isEmpty())throw new IllegalStateException(runtime.connected?"Active session node identity is unavailable.":"Pair/import and select a Router VPN node first.");return AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));}
     private static String nodeName(AndroidNodeStore store,String id){try{JSONObject p=AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));String name=p.optString("name",id).trim();return name.isEmpty()?id:name;}catch(Throwable ignored){return id==null||id.isEmpty()?"unknown":id;}}
     private static String inferredBase(String runtime){if(runtime==null)return"";if(runtime.startsWith("awg"))return"awg";if("wg".equals(runtime)||runtime.contains("-wg"))return"wg";if(!runtime.isEmpty())return"embedded";return"";}

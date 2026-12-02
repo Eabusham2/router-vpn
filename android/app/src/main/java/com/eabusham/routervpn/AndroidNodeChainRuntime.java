@@ -197,14 +197,18 @@ final class AndroidNodeChainRuntime implements AutoCloseable {
         if(captured==null)return null;
         try {
             String selected=captured.provedExecution(),progress=captured.progressJSON();
-            int originalLimit=0;
-            if(captured.candidatePrefix==null && captured.capture.plan!=null) {
-                originalLimit=captured.execution==null ? captured.capture.plan.extendedLocalStatusLimit() : captured.execution.plan.extendedOriginalStatusLimit();
-            }
-            if(progress==null||progress.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>Math.max(65536,originalLimit)
+            if(progress==null||progress.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>captured.statusLimit()
                     ||!selected.equals(captured.provedExecution())||connectedOwner()!=captured)return null;
             return new ActiveCapture(captured,progress,selected);
         } catch(Exception retired) { return null; }
+    }
+    AndroidPathProbe.PairedExit currentExitProof(AndroidHomeStateStore.Snapshot home) throws Exception {
+        AndroidNodeChainSession original = connectedOwner();
+        if (original == null || !original.home.sessionId.equals(home.sessionId) || original.home.pathGeneration != home.pathGeneration)
+            throw new IllegalStateException("The original ordered Home owner changed.");
+        AndroidPathProbe.PairedExit proof = original.exitProof();
+        if (original != connectedOwner()) throw new IllegalStateException("The selected ordered graph was replaced.");
+        return proof;
     }
     List<AndroidNodeStore.ChainSource> activeSources() {
         AndroidNodeChainSession captured = connectedOwner();
@@ -343,9 +347,10 @@ final class AndroidNodeChainRuntime implements AutoCloseable {
                 return;
             }
             if (!LayeredVpnService.nodeChainReady(session)) throw new IllegalStateException("The complete ordered path did not finish its native proof before timeout.");
+            AndroidPathProbe.PairedExit finalExit = session.exitProof();
             synchronized(context.getSharedPreferences("router-vpn-unified",Context.MODE_PRIVATE)) {
                 AndroidNodeChainSession.requireSelection(context,source,selected);
-                if (!AndroidHomeStateStore.connectedNodeChain(context, home)) throw new IllegalStateException("The original ordered Home selection changed during proof.");
+                AndroidHomeStateStore.connectedPaired(context, home, home.runtimeMode, home.actualBase, "", finalExit);
             }
             if (!LayeredVpnService.nodeChainReady(session)) throw new IllegalStateException("The complete native proof expired before Connected delivery.");
             synchronized (this) {

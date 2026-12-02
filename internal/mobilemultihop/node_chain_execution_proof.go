@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strings"
 	"time"
 
 	"router-vpn/internal/hopmeasure"
@@ -42,7 +41,7 @@ func (s *nodeChainExecutionTrial) retainDial(operation *leaseStopIO, ctx context
 		api, err := privateAPI(predecessorText(s.runtime.projection.policy.local.nodes[i].profile, "router_api"))
 		allowed = allowed || err == nil && tag == proof.Tag && address == api.Host
 	}
-	if tag == s.tag && (address == "1.1.1.1:443" || address == "1.0.0.1:443") {
+	if tag == s.tag && (PublicExitWitnessSocket(address) || address == "1.0.0.1:443" || address == "[2606:4700:4700::1001]:443") {
 		allowed = true
 	}
 	if !allowed {
@@ -139,7 +138,7 @@ func (s *nodeChainExecutionTrial) proveExternalAddress(parent context.Context, t
 	}
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	nonce, err := randomHex(16)
+	expected, err := s.runtime.projection.policy.local.finalExitPin()
 	if err != nil {
 		return 0, "", err
 	}
@@ -152,21 +151,11 @@ func (s *nodeChainExecutionTrial) proveExternalAddress(parent context.Context, t
 		return 0, "", err
 	}
 	observed, err := s.proofIO.run(ctx, func(call context.Context, operation *leaseStopIO) ([]byte, error) {
-		data, err := externalProofHTTP(call, func(dialCtx context.Context, tag, address string) (net.Conn, error) {
+		address, err := observeComparisonPublicIP(call, func(dialCtx context.Context, tag, address string) (net.Conn, error) {
 			return s.retainDial(operation, dialCtx, tag, address)
-		}, s.tag, target+"?routervpn_proof="+nonce, "", s.runtime.testTLS)
+		}, s.tag, target, expected, s.runtime.testTLS)
 		if err != nil {
 			return nil, err
-		}
-		address, count := "", 0
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.HasPrefix(line, "ip=") {
-				address, count = strings.TrimSpace(strings.TrimPrefix(line, "ip=")), count+1
-			}
-		}
-		policy := s.runtime.projection.policy
-		if count != 1 || !externalPublicIP(address) || policy.externalFinal != nil && address != policy.importedExpectedPublicIPAt(len(policy.local.nodes)-1) {
-			return nil, nodeChainExecutionError
 		}
 		return []byte(address), nil
 	})
@@ -229,8 +218,8 @@ func (s *nodeChainExecutionTrial) proveComplete(ctx context.Context) error {
 				return nodeChainExecutionError
 			}
 		}
-		s.exitIP = exit
 	}
+	s.exitIP = exit
 	s.prefixes = rows
 	s.checkedAt = time.Now()
 	return nil

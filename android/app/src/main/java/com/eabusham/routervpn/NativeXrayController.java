@@ -125,6 +125,8 @@ final class NativeXrayController {
             }
             JSONObject meta = new JSONObject()
                     .put("modeId", modeId)
+                    .put("source_node", AndroidHomeStateStore.nodeIdFromBundleFile(privateBundle))
+                    .put("source_digest", AndroidPathProbe.digest(root))
                     .put("dns", AndroidNativeProfilePolicy.selectedPlainUdpDns(root))
                     .put("mtu",mtu).put(AndroidDeviceMTU.KEY,deviceMTU.source);
             deviceMTU.requireCurrent(context);

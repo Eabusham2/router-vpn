@@ -2,6 +2,7 @@ package com.eabusham.routervpn;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -57,10 +58,14 @@ final class AndroidSpeedLab {
 
     static final class Result {
         final DurationPolicy timing; final Latency idle; final Direction download,upload; final long startedAt,finishedAt; final String pathIdentity;
-        Result(DurationPolicy timing,Latency idle,Direction download,Direction upload,long started,long finished,String pathIdentity){this.timing=timing;this.idle=idle;this.download=download;this.upload=upload;this.startedAt=started;this.finishedAt=finished;this.pathIdentity=pathIdentity;}
+        final AndroidHomeStateStore.Snapshot pathOwner;
+        String hopSummary="";
+        private String hopRows;
+        void includeRoutedHops(String rows,String summary){hopRows=rows;hopSummary=summary;}
+        Result(DurationPolicy timing,Latency idle,Direction download,Direction upload,long started,long finished,String pathIdentity,AndroidHomeStateStore.Snapshot owner){pathOwner=owner;this.timing=timing;this.idle=idle;this.download=download;this.upload=upload;this.startedAt=started;this.finishedAt=finished;this.pathIdentity=pathIdentity;}
         String summary(){return String.format(Locale.US,"↓ %.1f Mbps • ↑ %.1f Mbps\nIdle %.1f ms • ↓ loaded %.1f ms (+%.1f) • ↑ loaded %.1f ms (+%.1f)",download.mbps,upload.mbps,idle.medianMs,download.loadedLatency.medianMs,download.bufferbloatMs,upload.loadedLatency.medianMs,upload.bufferbloatMs);}
         JSONObject json()throws Exception{
-            JSONObject root=new JSONObject();root.put("provider","Cloudflare Speed Test edge (built-in Router VPN Speed Lab)");root.put("path_identity",pathIdentity);root.put("started_at",startedAt);root.put("finished_at",finishedAt);root.put("timing",new JSONObject().put("mode",timing.mode).put("min_seconds",timing.minSeconds).put("max_seconds",timing.maxSeconds));root.put("idle_latency",latencyJson(idle));root.put("download",directionJson(download));root.put("upload",directionJson(upload));return root;
+            JSONObject root=new JSONObject();root.put("provider","Cloudflare Speed Test edge (built-in Router VPN Speed Lab)");root.put("path_identity",pathIdentity);root.put("started_at",startedAt);root.put("finished_at",finishedAt);root.put("timing",new JSONObject().put("mode",timing.mode).put("min_seconds",timing.minSeconds).put("max_seconds",timing.maxSeconds));root.put("idle_latency",latencyJson(idle));root.put("download",directionJson(download));root.put("upload",directionJson(upload));if(hopRows!=null)root.put("routed_hops",new JSONArray(hopRows));return root;
         }
         private static JSONObject latencyJson(Latency v)throws Exception{return new JSONObject().put("samples",v.samples).put("failed",v.failed).put("min_ms",v.minMs).put("median_ms",v.medianMs).put("average_ms",v.averageMs).put("p90_ms",v.p90Ms).put("max_ms",v.maxMs).put("jitter_ms",v.jitterMs);}
         private static JSONObject directionJson(Direction v)throws Exception{return new JSONObject().put("direction",v.direction).put("mbps",v.mbps).put("bytes",v.bytes).put("seconds",v.seconds).put("rounds",v.rounds).put("loaded_latency",latencyJson(v.loadedLatency)).put("bufferbloat_ms",v.bufferbloatMs).put("stopped_stable",v.stoppedStable);}
@@ -172,7 +177,7 @@ final class AndroidSpeedLab {
         synchronized(this){if(active!=null){callback.finished(null,new IllegalStateException("Another Speed Lab measurement is still running or draining."));return;}active=work;}
         Thread runner=new Thread(()->{
             callingWork.set(work);Result result=null;Throwable failure=null;
-            try{AndroidHomeStateStore.Snapshot before=AndroidHomeStateStore.snapshot(context);requireFresh(before);String identity=identity(before);long started=System.currentTimeMillis();Latency idle=idleLatency(before);requireFresh(before);Direction down=direction("download",policy,idle.medianMs,before);requireFresh(before);Direction up=direction("upload",policy,idle.medianMs,before);requireFresh(before);result=new Result(policy,idle,down,up,started,System.currentTimeMillis(),identity);}
+            try{AndroidHomeStateStore.Snapshot before=AndroidHomeStateStore.snapshot(context);requireFresh(before);String identity=identity(before);long started=System.currentTimeMillis();Latency idle=idleLatency(before);requireFresh(before);Direction down=direction("download",policy,idle.medianMs,before);requireFresh(before);Direction up=direction("upload",policy,idle.medianMs,before);requireFresh(before);result=new Result(policy,idle,down,up,started,System.currentTimeMillis(),identity,before);}
             catch(Throwable error){failure=error;}
             finally{work.drain();callingWork.remove();}
             if(work.cancelled){result=null;if(failure==null)failure=new InterruptedException("Speed Lab cancelled; all captured HTTP work has drained.");}
@@ -255,8 +260,27 @@ final class AndroidSpeedLab {
         }finally{owned.close();}
     }
 
-    private void requireFresh(AndroidHomeStateStore.Snapshot before){Work work=callingWork.get();if(work!=null&&work.cancelled)throw new StalePathException("Speed Lab cancelled; captured HTTP workers are draining.");AndroidHomeStateStore.Snapshot now=AndroidHomeStateStore.snapshot(context);if(before.connected!=now.connected||!same(before.sessionId,now.sessionId)||before.pathGeneration!=now.pathGeneration||!same(before.phase,now.phase)||!same(before.pathProof,now.pathProof)||!same(before.activeNodeId,now.activeNodeId)||!same(before.activeEntryId,now.activeEntryId)||!same(before.activeExitId,now.activeExitId)||!same(before.activeExternalId,now.activeExternalId)||!same(before.activeExternalProtocol,now.activeExternalProtocol)||!same(before.expectedExternalIp,now.expectedExternalIp)||!same(before.runtimeMode,now.runtimeMode)||!same(before.actualBase,now.actualBase)||!same(before.logicalMode,now.logicalMode))throw new StalePathException("Speed Lab result became stale because the Android VPN path changed during measurement.");if(now.connected&&(!"connected".equals(now.phase)||!"passed".equals(now.pathProof)))throw new StalePathException("Android current path is connected but not path-proved; Speed Lab refuses to label it.");if(!now.connected&&!"off".equals(now.phase))throw new StalePathException("Android disconnected path entered a transition during Speed Lab measurement.");}
-    private static String identity(AndroidHomeStateStore.Snapshot s){if(!s.connected)return"system-direct:g"+s.pathGeneration;if(!"connected".equals(s.phase)||!"passed".equals(s.pathProof))throw new StalePathException("Android current VPN path is not proven.");if("multihop".equals(s.logicalMode))return"multihop:"+safe(s.activeEntryId)+"->"+safe(s.activeExitId)+":"+safe(s.runtimeMode)+":"+safe(s.actualBase)+":g"+s.pathGeneration;if("external".equals(s.logicalMode))return"external:"+safe(s.activeExternalId)+":"+safe(s.activeExternalProtocol)+":"+safe(s.actualBase)+":g"+s.pathGeneration;return"vpn:"+safe(s.activeNodeId)+":"+safe(s.runtimeMode)+":"+safe(s.actualBase)+":g"+s.pathGeneration;}
+    void requireFresh(AndroidHomeStateStore.Snapshot before){Work work=callingWork.get();if(work!=null&&work.cancelled)throw new StalePathException("Speed Lab cancelled; captured HTTP workers are draining.");AndroidHomeStateStore.Snapshot now=AndroidHomeStateStore.snapshot(context);if(before.connected!=now.connected||!same(before.sessionId,now.sessionId)||before.pathGeneration!=now.pathGeneration||!same(before.phase,now.phase)||!same(before.pathProof,now.pathProof)||!same(before.activeNodeId,now.activeNodeId)||!same(before.activeChain,now.activeChain)||!same(before.activeEntryId,now.activeEntryId)||!same(before.activeExitId,now.activeExitId)||!same(before.activeExternalId,now.activeExternalId)||!same(before.activeExternalProtocol,now.activeExternalProtocol)||!same(before.expectedExternalIp,now.expectedExternalIp)||!same(before.runtimeMode,now.runtimeMode)||!same(before.actualBase,now.actualBase)||!same(before.logicalMode,now.logicalMode))throw new StalePathException("Speed Lab result became stale because the Android VPN path changed during measurement.");if(now.connected&&(!"connected".equals(now.phase)||!"passed".equals(now.pathProof)))throw new StalePathException("Android current path is connected but not path-proved; Speed Lab refuses to label it.");if(!now.connected&&!"off".equals(now.phase))throw new StalePathException("Android disconnected path entered a transition during Speed Lab measurement.");}
+    private static String identity(AndroidHomeStateStore.Snapshot s) throws org.json.JSONException {
+        if(!s.connected)return "system-direct:g"+s.pathGeneration;
+        if(!"connected".equals(s.phase)||!"passed".equals(s.pathProof))
+            throw new StalePathException("Android current VPN path is not proven.");
+        String generation=":"+safe(s.actualBase)+":g"+s.pathGeneration;
+        if("node-chain".equals(s.logicalMode)){
+            JSONArray nodes=new JSONArray(s.activeChain);
+            if(nodes.length()<2)throw new StalePathException("The running ordered path has no captured nodes.");
+            StringBuilder path=new StringBuilder("node-chain:");
+            for(int i=0;i<nodes.length();i++){
+                JSONObject member=nodes.getJSONObject(i);
+                if(i>0)path.append(" → ");
+                path.append(member.getString("id")).append(" (").append(member.getString("mode")).append(')');
+            }
+            return path.append(generation).toString();
+        }
+        if("multihop".equals(s.logicalMode))return "multihop:"+safe(s.activeEntryId)+"->"+safe(s.activeExitId)+":"+safe(s.runtimeMode)+generation;
+        if("external".equals(s.logicalMode))return "external:"+safe(s.activeExternalId)+":"+safe(s.activeExternalProtocol)+generation;
+        return "vpn:"+safe(s.activeNodeId)+":"+safe(s.runtimeMode)+generation;
+    }
     private static int roundBytes(double previousMbps){if(previousMbps<=0)return 8<<20;long v=(long)(previousMbps*1_000_000d/8d*.70);return(int)Math.max(1<<20,Math.min(32<<20,v));}
     private static int streamCount(double previousMbps){if(previousMbps>=250)return 4;if(previousMbps>=80)return 2;return 1;}
     private static boolean stable(List<Double>rates){if(rates.size()<3)return false;int n=rates.size();double a=rates.get(n-3),b=rates.get(n-2),c=rates.get(n-1),min=Math.min(a,Math.min(b,c)),max=Math.max(a,Math.max(b,c)),mean=(a+b+c)/3d;return mean>0&&(max-min)/mean<=.04;}

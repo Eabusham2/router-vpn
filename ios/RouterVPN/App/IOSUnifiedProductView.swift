@@ -122,7 +122,10 @@ extension RouterVPNModel {
 private final class IOSUnifiedMapAnnotation: MKPointAnnotation {
     let profileID: String
     let role: String
-    init(profileID: String, role: String) { self.profileID = profileID; self.role = role; super.init() }
+    let bridge: Bool
+    init(profileID: String, role: String, bridge: Bool = false) {
+        self.profileID = profileID; self.role = role; self.bridge = bridge; super.init()
+    }
 }
 
 struct IOSUnifiedMap: UIViewRepresentable {
@@ -186,7 +189,11 @@ struct IOSUnifiedMap: UIViewRepresentable {
             else if profile.id == selectedID { role = "selected" }
             else if profile.kind == "external" { role = "external" }
             else { role = "normal" }
-            let annotation = IOSUnifiedMapAnnotation(profileID: profile.id, role: role)
+            let predecessor = profile.id == entryID || middleIDs.contains(profile.id)
+            let transport = profile.externalTransport ?? ""
+            let bridge = profile.kind == "external" && (transport == "tor-bridge" ||
+                predecessor && ["socks5", "http-connect", "https-connect", "shadowsocks", "hysteria2"].contains(transport))
+            let annotation = IOSUnifiedMapAnnotation(profileID: profile.id, role: role, bridge: bridge)
             annotation.coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
             annotation.title = profile.name.isEmpty ? profile.id : profile.name
             let kind = profile.kind == "external" ? "Custom / external" : "Router node"
@@ -204,7 +211,7 @@ struct IOSUnifiedMap: UIViewRepresentable {
                       let ms = latencyByID[profile.id] ?? profile.savedLatency, ms.isFinite, ms > 0 {
                 detail.append(String(format: "Direct TCP %.1f ms", ms))
             }
-            detail.append(kind)
+            detail.append(bridge ? "Bridge • " + kind : kind)
             annotation.subtitle = detail.joined(separator: " • ")
             if let phase = IOSNodeChainPresentation.candidateLabel(id: profile.id, path: ordered, testing: model.iosCandidateTestingNodeIDs) {
                 annotation.subtitle = phase + " • " + (annotation.subtitle ?? kind)
@@ -320,13 +327,15 @@ struct IOSUnifiedMap: UIViewRepresentable {
             }
             let view = (mapView.dequeueReusableAnnotationView(withIdentifier: "node") as? MKMarkerAnnotationView) ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: "node")
             view.annotation = annotation; view.canShowCallout = true
+            view.glyphImage = node.bridge ? UIImage(systemName: "link") : nil
+            view.glyphTintColor = node.bridge && node.role != "external" ? .systemYellow : nil
             switch node.role {
             case "device": view.markerTintColor = .systemGreen
             case "entry": view.markerTintColor = .systemBlue
             case "hop": view.markerTintColor = .systemCyan
             case "exit": view.markerTintColor = .systemOrange
             case "selected": view.markerTintColor = .systemPurple
-            case "external": view.markerTintColor = .systemPink
+            case "external": view.markerTintColor = node.bridge ? .systemYellow : .systemPink
             default: view.markerTintColor = .systemTeal
             }
             return view

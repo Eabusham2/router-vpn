@@ -6,13 +6,73 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/dnsmeasure"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 	xray "github.com/xtls/libxray"
 )
+
+// BindVPN must bind the unopened socket to the captured Android VPN Network.
+// ProtectFd has the opposite routing semantics and cannot satisfy this interface.
+type RouterAndroidVPNBinder interface {
+	BindVPN(fd int64) error
+}
+
+// RouterAndroidRawPairedExit verifies the configured plain-UDP resolver and
+// observes the public exit using sockets bound to the same captured raw TUN.
+func RouterAndroidRawPairedExit(binder RouterAndroidVPNBinder, resolver, expected string) (string, error) {
+	ip, err := netip.ParseAddr(resolver)
+	if binder == nil || err != nil || ip.Zone() != "" || ip.Is4In6() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return "", errors.New("the selected Android VPN resolver is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dialer := &net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {
+		var binding error
+		if err := raw.Control(func(fd uintptr) { binding = binder.BindVPN(int64(fd)) }); err != nil {
+			return err
+		}
+		return binding
+	}}
+	if err := routerAndroidDNSProof(ctx, dialer.DialContext, ip); err != nil {
+		return "", err
+	}
+	return mobilemultihop.ObservePairedPublicIP(ctx, func(ctx context.Context, _ string, address string) (net.Conn, error) {
+		return dialer.DialContext(ctx, "tcp", address)
+	}, "proxy", expected)
+}
+
+func routerAndroidDNSProof(parent context.Context, dial func(context.Context, string, string) (net.Conn, error), resolver netip.Addr) (failure error) {
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	defer cancel()
+	query, err := dnsmeasure.NewUsableDNSQuery()
+	if err != nil {
+		return err
+	}
+	socket, err := dial(ctx, "udp", netip.AddrPortFrom(resolver, 53).String())
+	if err != nil {
+		return err
+	}
+	defer func() { failure = errors.Join(failure, socket.Close()) }()
+	deadline, _ := ctx.Deadline()
+	if err := socket.SetDeadline(deadline); err != nil {
+		return err
+	}
+	if n, err := socket.Write(query); err != nil || n != len(query) {
+		return errors.New("the selected Android VPN DNS query could not be sent")
+	}
+	response := make([]byte, 16*1024+1)
+	n, err := socket.Read(response)
+	if err != nil {
+		return err
+	}
+	return errors.Join(ctx.Err(), dnsmeasure.ValidateUsableDNSResponse(query, response[:n]))
+}
 
 // RouterXrayDialerController is deliberately defined in libbox so gomobile
 // generates the controller interface in the same AAR/Go runtime as sing-box.

@@ -2,12 +2,9 @@ package mobilemultihop
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"net"
-	"strings"
 	"time"
 
 	"router-vpn/internal/multihoprelay"
@@ -115,7 +112,7 @@ func (p *NodeChainServerPolicy) prove(parent context.Context, original multihopr
 	}
 	final := targets[len(targets)-1].Proof.Tag
 	dial := func(dialCtx context.Context, tag, address string) (net.Conn, error) {
-		allowed := tag == final && address == "1.1.1.1:443"
+		allowed := tag == final && PublicExitWitnessSocket(address)
 		for _, target := range targets {
 			allowed = allowed || target.Proof.Tag == tag && target.Network == "tcp" && target.Address == address
 		}
@@ -173,24 +170,22 @@ func (p *NodeChainServerPolicy) prove(parent context.Context, original multihopr
 		return fail()
 	}
 	result.DNSProven = true
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return fail()
+	last := len(targets) - 1
+	expected := targets[last].ExpectedPublicIP
+	if expected == "" {
+		expected, err = nodeExitPin(p.nodes[last])
+		if err != nil {
+			return fail()
+		}
 	}
 	publicCtx, publicDone := context.WithTimeout(ctx, 8*time.Second)
-	data, err := externalProofHTTP(publicCtx, dial, final, "https://1.1.1.1/cdn-cgi/trace?routervpn_proof="+hex.EncodeToString(nonce[:]), "", testTLS)
+	address, err := observePairedPublicIP(publicCtx, dial, final, expected, testTLS)
 	valid := err == nil && current(publicCtx) == nil
 	publicDone()
 	if !valid {
 		return fail()
 	}
-	address, count := "", 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "ip=") {
-			address, count = strings.TrimSpace(strings.TrimPrefix(line, "ip=")), count+1
-		}
-	}
-	if count != 1 || !externalPublicIP(address) || current(ctx) != nil || (p.externalFinal != nil || p.registered != nil && targets[len(targets)-1].ExpectedPublicIP != "") && address != targets[len(targets)-1].ExpectedPublicIP {
+	if current(ctx) != nil {
 		return fail()
 	}
 	result.PublicProven, result.ExitIP, result.ProvenAt = true, address, time.Now().UTC()

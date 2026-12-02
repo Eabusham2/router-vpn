@@ -370,7 +370,7 @@ import Libbox
             try requireIOSStrategyPreparation(generation, source: source, manager: manager, disconnected: false)
             if [.connecting, .reasserting, .connected].contains(connection.status) { sawTransition = true }
             if connection.status == .disconnecting || (sawTransition && [.disconnected, .invalid].contains(connection.status)) {
-                throw IOSStrategyWire.failure("The owned VPN stopped before both strategy proofs completed.")
+                throw IOSStrategyWire.failure("The VPN stopped before the node, DNS and public exit checks completed.")
             }
             if connection.status == .connected {
                 do {

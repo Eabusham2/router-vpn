@@ -29,6 +29,7 @@ final class AndroidUnderlyingNetworkMonitor {
             @Override public void onAvailable(Network network) {
                 boolean changed;
                 synchronized (AndroidUnderlyingNetworkMonitor.this) {
+                    if (callback != this) return;
                     changed = initialized && (current == null || !current.equals(network));
                     current = network;
                     initialized = true;
@@ -37,8 +38,10 @@ final class AndroidUnderlyingNetworkMonitor {
             }
             @Override public void onLost(Network network) {
                 synchronized (AndroidUnderlyingNetworkMonitor.this) {
-                    if (current != null && current.equals(network)) current = null;
+                    if (callback != this || current == null || !current.equals(network)) return;
+                    current = null;
                 }
+                listener.changed();
             }
         };
         connectivity.registerNetworkCallback(request, callback);

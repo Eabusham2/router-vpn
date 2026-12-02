@@ -10,9 +10,7 @@ import com.wireguard.config.Config;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,6 +45,8 @@ final class NativeWireGuardController implements Tunnel {
     private volatile AndroidDeviceMTU activeMTU;
     private volatile Config activeConfig;
     private volatile File activeBundle;
+    private volatile String activeDigest = "";
+    private volatile String activeHomeSession = "";
     private volatile String lastError = "";
     private volatile boolean homeStateOwner;
     private final AtomicLong sessionGeneration = new AtomicLong();
@@ -71,7 +71,7 @@ final class NativeWireGuardController implements Tunnel {
     /** Temporary measurements retain this exact child, never whichever child is current later. */
     void connectManagedCaptured(File privateBundle, CapturedCallback callback) {
         long owner=beginGeneration();
-        connectInternal(privateBundle, false, owner, (state,message,error) ->
+        connectInternal(privateBundle, false, true, owner, (state,message,error) ->
                 callback.done(new CapturedSession(this,owner,pathGeneration.get()),state,message,error));
     }
 
@@ -95,12 +95,14 @@ final class NativeWireGuardController implements Tunnel {
     private long beginGeneration() { pathGeneration.incrementAndGet(); return sessionGeneration.incrementAndGet(); }
 
     private void connectInternal(File privateBundle, boolean publishHomeState, Callback callback) {
-        connectInternal(privateBundle,publishHomeState,beginGeneration(),callback);
+        connectInternal(privateBundle,publishHomeState,false,beginGeneration(),callback);
     }
 
-    private void connectInternal(File privateBundle, boolean publishHomeState, long owner, Callback callback) {
+    private void connectInternal(File privateBundle, boolean publishHomeState, boolean temporary, long owner, Callback callback) {
         String activeNodeId = AndroidHomeStateStore.nodeIdFromBundleFile(privateBundle);
-        if (publishHomeState) AndroidHomeStateStore.begin(appContext, "raw-tunnel", "wg", "wg", activeNodeId);
+        AndroidHomeStateStore.Snapshot home = publishHomeState
+                ? AndroidHomeStateStore.beginPaired(appContext, "raw-tunnel", "wg", "wg", activeNodeId)
+                : AndroidHomeStateStore.snapshot(appContext);
         executor.execute(() -> {
             if (sessionGeneration.get()!=owner) { callback.done(state,"WireGuard startup was replaced.",new SessionReplaced()); return; }
             try {
@@ -109,24 +111,26 @@ final class NativeWireGuardController implements Tunnel {
                 clearActive();
                 if (AndroidKillSwitchPolicy.strictRequested(privateBundle)) throw new IllegalStateException(AndroidKillSwitchPolicy.requirementMessage());
                 AndroidDeviceMTU deviceMTU=AndroidDeviceMTU.capture(appContext);
-                Config config = loadWireGuardConfig(deviceMTU,privateBundle);
+                JSONObject source = AndroidPathProbe.load(privateBundle);
+                Config config = loadWireGuardConfig(deviceMTU,source);
                 State result = backend.setState(this, State.UP, config);
                 state = result;
                 if (result != State.UP) throw new IllegalStateException("WireGuard backend did not enter UP state.");
-                if (!AndroidPathProbe.prove(privateBundle, 8000)) {
-                    State down = backend.setState(this, State.DOWN, null);
-                    state = down;
-                    if (down != State.DOWN) throw new IllegalStateException("WireGuard path proof failed and teardown did not prove DOWN.");
-                    throw new IllegalStateException("Native WireGuard failed selected-node private path proof.");
-                }
                 if (sessionGeneration.get()!=owner) throw new SessionReplaced();
                 activeConfig = config;
                 activeBundle = privateBundle;
+                activeDigest = AndroidPathProbe.digest(source);
+                activeHomeSession = temporary ? "" : home.sessionId;
                 activeMTU = deviceMTU;
-                if(deviceMTU.value!=0)captureTelemetryNetwork().requireInterfaceMTU(deviceMTU.value);
+                AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(this::captureTelemetryNetwork);
+                if(deviceMTU.value!=0)network.requireInterfaceMTU(deviceMTU.value);
+                AndroidPathProbe.PairedExit proof = null;
+                if (publishHomeState) proof = AndroidPathProbe.pairedExit(privateBundle, network, false);
+                else AndroidPathProbe.privateOnNetwork(privateBundle, network);
+                if (!activeDigest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(privateBundle)))) throw new IllegalStateException("The WireGuard node source changed.");
                 deviceMTU.requireCurrent(appContext);
                 lastError = "";
-                if (publishHomeState) AndroidHomeStateStore.connected(appContext, "raw-tunnel", "wg", "wg", "", activeNodeId);
+                if (publishHomeState) AndroidHomeStateStore.connectedPaired(appContext, home, "wg", "wg", "", proof);
                 networkMonitor.start(() -> {
                     if (sessionGeneration.get()!=owner) return;
                     pathGeneration.incrementAndGet();
@@ -134,7 +138,7 @@ final class NativeWireGuardController implements Tunnel {
                 });
                 callback.done(State.UP, "Native Android WireGuard is active with selected DNS/MTU and selected-node private path proof.", null);
             } catch (Throwable error) {
-                failClosed(error, publishHomeState && sessionGeneration.get()==owner);
+                failClosed(error, publishHomeState && sessionGeneration.get()==owner ? home.sessionId : "");
                 callback.done(state, "Native WireGuard failed: " + lastError, error);
             }
         });
@@ -145,8 +149,10 @@ final class NativeWireGuardController implements Tunnel {
         File bundle = activeBundle;
         if (state != State.UP || config == null || bundle == null) return;
         String reason = "Underlying network changed; WireGuard is re-establishing and revalidating the selected node.";
-        AndroidHomeStateStore.Snapshot revalidation = AndroidHomeStateStore.beginPathRevalidation(appContext, reason);
-        boolean failSharedState = homeStateOwner || revalidation != null;
+        final String session = activeHomeSession;
+        AndroidHomeStateStore.Snapshot before = AndroidHomeStateStore.snapshot(appContext);
+        AndroidHomeStateStore.Snapshot revalidation = session.equals(before.sessionId) && !session.isEmpty()
+                ? AndroidHomeStateStore.beginPathRevalidation(appContext, before, reason) : null;
         try {
             lastError = reason;
             State down = backend.setState(this, State.DOWN, null);
@@ -154,19 +160,22 @@ final class NativeWireGuardController implements Tunnel {
             if (down != State.DOWN) throw new IllegalStateException("WireGuard network-transition teardown did not prove DOWN.");
             State result = backend.setState(this, State.UP, config);
             state = result;
-            if (result != State.UP || !AndroidPathProbe.prove(bundle, 10000)) {
-                throw new IllegalStateException("WireGuard did not recover a proven selected-node path after the underlying network changed.");
-            }
+            if (result != State.UP || !activeDigest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(bundle))))
+                throw new IllegalStateException("WireGuard did not recover its original paired source.");
+            AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(this::captureTelemetryNetwork);
+            AndroidPathProbe.PairedExit proof = null;
+            if (revalidation != null) proof = AndroidPathProbe.pairedExit(bundle, network, false);
+            else AndroidPathProbe.privateOnNetwork(bundle, network);
             AndroidDeviceMTU deviceMTU=activeMTU;
             if(deviceMTU==null)throw new IllegalStateException("The original client MTU request was lost.");
             deviceMTU.requireCurrent(appContext);
-            if(deviceMTU.value!=0)captureTelemetryNetwork().requireInterfaceMTU(deviceMTU.value);
-            if (revalidation != null && !AndroidHomeStateStore.completePathRevalidation(appContext, revalidation)) {
+            if(deviceMTU.value!=0)network.requireInterfaceMTU(deviceMTU.value);
+            if (revalidation != null && !AndroidHomeStateStore.completePairedRevalidation(appContext, revalidation, proof)) {
                 throw new IllegalStateException("WireGuard path proof completed for a stale Android session/generation; refusing to re-adopt Connected.");
             }
             lastError = "";
         } catch (Throwable error) {
-            failClosed(new IllegalStateException("WireGuard network-transition recovery failed closed: " + safeMessage(error), error), failSharedState);
+            failClosed(new IllegalStateException("WireGuard network-transition recovery failed closed: " + safeMessage(error), error), session);
         }
     }
 
@@ -228,7 +237,7 @@ final class NativeWireGuardController implements Tunnel {
         executor.shutdown();
     }
 
-    private void failClosed(Throwable error, boolean publishHomeFailure) {
+    private void failClosed(Throwable error, String session) {
         networkMonitor.stop();
         String primary = safeMessage(error);
         Throwable teardownError = null;
@@ -241,22 +250,18 @@ final class NativeWireGuardController implements Tunnel {
         }
         if (teardownError == null) {
             lastError = primary;
-            if (publishHomeFailure) AndroidHomeStateStore.failed(appContext, lastError);
+            AndroidHomeStateStore.failPairedOwner(appContext, session, lastError, true);
             clearActive();
             homeStateOwner = false;
             return;
         }
         lastError = primary + " Teardown incomplete; runtime ownership retained: " + safeMessage(teardownError);
-        if (publishHomeFailure) AndroidHomeStateStore.warning(appContext, lastError);
+        AndroidHomeStateStore.failPairedOwner(appContext, session, lastError, false);
     }
 
-    private void clearActive() { activeMTU=null; activeConfig = null; activeBundle = null; }
+    private void clearActive() { activeMTU=null; activeConfig = null; activeBundle = null; activeDigest = ""; activeHomeSession = ""; }
 
-    private static Config loadWireGuardConfig(AndroidDeviceMTU request,File privateBundle) throws Exception {
-        if (!privateBundle.isFile()) throw new IllegalStateException("Import/link a Router VPN node first.");
-        if (privateBundle.length() <= 0 || privateBundle.length() > 64L * 1024L * 1024L) throw new IllegalStateException("Private node bundle size is invalid.");
-        byte[] bundleBytes = readLimited(privateBundle, 64 * 1024 * 1024);
-        JSONObject root = new JSONObject(new String(bundleBytes, StandardCharsets.UTF_8));
+    private static Config loadWireGuardConfig(AndroidDeviceMTU request,JSONObject root) throws Exception {
         JSONObject profiles = root.optJSONObject("profiles");
         if (profiles == null) throw new IllegalStateException("Node bundle has no generated profiles.");
         JSONObject wg = profiles.optJSONObject("wg");
@@ -270,14 +275,6 @@ final class NativeWireGuardController implements Tunnel {
         int interfaceMTU=request.interfaceValue(profileMTU,jumbo);
         String patched=AndroidNativeProfilePolicy.patchWireGuardInterface(root,new String(decoded,StandardCharsets.UTF_8),interfaceMTU);
         return Config.parse(new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    private static byte[] readLimited(File file, int maxBytes) throws Exception {
-        try (FileInputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192]; int total = 0, read;
-            while ((read = input.read(buffer)) != -1) { total += read; if (total > maxBytes) throw new IllegalStateException("Private node bundle exceeds safety limit."); output.write(buffer, 0, read); }
-            return output.toByteArray();
-        }
     }
 
     private static String safeMessage(Throwable error) {

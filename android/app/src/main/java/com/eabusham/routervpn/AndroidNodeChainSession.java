@@ -375,6 +375,24 @@ final class AndroidNodeChainSession {
         return raw;
     }
     String progressJSON() throws Exception { requireCurrent(); String result = candidatePrefix!=null?candidatePrefix.plan.progressJSON():execution==null&&capture.connect!=null?capture.connect.plan.progressJSON():execution==null&&capture.socks!=null?capture.socks.plan.progressJSON():execution == null ? capture.plan.progressJSON() : execution.progressJSON(); requireCurrent(); return result; }
+    int statusLimit() {
+        if (candidatePrefix != null || capture.plan == null) return 65536;
+        int nativeLimit = execution == null ? capture.plan.extendedLocalStatusLimit() : execution.plan.extendedOriginalStatusLimit();
+        return Math.max(65536, nativeLimit);
+    }
+
+    AndroidPathProbe.PairedExit exitProof() throws Exception {
+        if (candidatePrefix != null || !LayeredVpnService.nodeChainReady(this))
+            throw new IllegalStateException("The original complete ordered exit is unavailable.");
+        String selected = provedExecution();
+        AndroidNodeStore.ChainSource last = source.members.get(source.members.size() - 1);
+        String expected = last.imported ? last.external().expectedPublicIp : AndroidPathProbe.expectedPublicIP(last.profile());
+        AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(LayeredVpnService::captureTelemetryNetwork);
+        AndroidPathProbe.PairedExit proof = AndroidPathProbe.graphExit(progressJSON(), expected, network, true, statusLimit());
+        if (!selected.equals(provedExecution()) || !LayeredVpnService.nodeChainReady(this))
+            throw new IllegalStateException("The selected ordered graph changed during exit proof.");
+        return proof;
+    }
     RouterMTU newMTU(RouterMTUPlatform platform) throws Exception {
         requireCurrent();
         if (!nativeHealthy()) throw new IllegalStateException("MTU requires the original complete ordered proof.");

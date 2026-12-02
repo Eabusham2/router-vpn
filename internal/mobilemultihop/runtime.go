@@ -408,6 +408,38 @@ func (s *trial) Verify(ctx context.Context) error {
 	}
 	return s.checkOpenVPNRemote(ctx)
 }
+
+func (s *trial) observePairedWinner(ctx context.Context) (string, error) {
+	c := s.owner
+	current := func() error {
+		if err := c.requireValidContext(ctx); err != nil {
+			return err
+		}
+		selected, err := c.selectionContext(ctx)
+		if err != nil || selected != s.tag {
+			return errors.New("paired winner changed during final proof")
+		}
+		return s.checkOpenVPNRemote(ctx)
+	}
+	dns, ok := c.engine.(importedDNSEngine)
+	if !ok || current() != nil {
+		return "", errors.New("paired winner has no owned DNS route")
+	}
+	dnsCtx, finishDNS := context.WithTimeout(ctx, 5*time.Second)
+	err := dns.DNSProof(dnsCtx)
+	finishDNS()
+	if err != nil {
+		return "", err
+	}
+	if err := current(); err != nil {
+		return "", err
+	}
+	address, err := observePairedPublicIP(ctx, c.engine.Dial, s.tag, c.meta.ExitPublicIP, c.externalResponseTLS)
+	if err != nil {
+		return "", err
+	}
+	return address, current()
+}
 func (s *trial) ProbeLast(ctx context.Context) (time.Duration, error) {
 	c := s.owner
 	if c.external != nil {
@@ -445,7 +477,20 @@ func (s *trial) ProbeExternal(ctx context.Context, target string) (time.Duration
 	if err := s.checkOpenVPNRemote(ctx); err != nil {
 		return 0, err
 	}
-	_, elapsed, e := s.owner.exchange(ctx, s.tag, "GET", target, "", nil)
+	var elapsed time.Duration
+	var e error
+	if s.owner.external == nil {
+		interval, err := hopmeasure.StartInterval()
+		if err != nil {
+			return 0, err
+		}
+		_, e = observeComparisonPublicIP(ctx, s.owner.engine.Dial, s.tag, target, s.owner.meta.ExitPublicIP, s.owner.externalResponseTLS)
+		if e == nil {
+			elapsed, e = interval.Duration()
+		}
+	} else {
+		_, elapsed, e = s.owner.exchange(ctx, s.tag, "GET", target, "", nil)
+	}
 	if e != nil {
 		return 0, e
 	}
@@ -630,6 +675,7 @@ func (c *Controller) runCaptured(parent context.Context, engine Engine, expected
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
+	var pairedExit string
 	if err == nil && result.Winner != nil {
 		tag := LocalTag
 		if result.Winner.Execution == routechoice.Server {
@@ -653,6 +699,17 @@ func (c *Controller) runCaptured(parent context.Context, engine Engine, expected
 		}
 		if err == nil && result.Winner.Execution == routechoice.Server && !c.leaseFresh() {
 			err = errors.New("proved server lease expired before activation")
+		}
+		if err == nil && c.external == nil {
+			selected, ok := active.(*trial)
+			if !ok || selected.tag != tag {
+				err = errors.New("paired winner lost its original trial")
+			} else {
+				pairedExit, err = selected.observePairedWinner(ctx)
+				if err == nil && result.Winner.Execution == routechoice.Server && !c.leaseFresh() {
+					err = errors.New("server lease expired during final exit proof")
+				}
+			}
 		}
 		if err == nil && c.requiresOpenVPNRemote() {
 			selected, ok := active.(*trial)
@@ -683,6 +740,7 @@ func (c *Controller) runCaptured(parent context.Context, engine Engine, expected
 	c.progress.Stage = "selected"
 	c.progress.Complete = true
 	c.progress.Execution = string(result.Winner.Execution)
+	c.progress.DNSProven, c.progress.PublicExitIP = pairedExit != "", pairedExit
 	c.mu.Unlock()
 	if result.Winner.Execution == routechoice.Server {
 		c.renew()

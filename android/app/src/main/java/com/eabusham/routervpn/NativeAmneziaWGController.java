@@ -9,12 +9,11 @@ import org.amnezia.awg.config.Config;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Native Android AmneziaWG 2 runtime using Amnezia's Apache-2.0 GoBackend. */
 final class NativeAmneziaWGController implements Tunnel {
@@ -27,8 +26,9 @@ final class NativeAmneziaWGController implements Tunnel {
     private volatile AndroidDeviceMTU activeMTU;
     private volatile Config activeConfig;
     private volatile File activeBundle;
+    private volatile String activeDigest = "", activeHomeSession = "";
+    private final AtomicLong generation = new AtomicLong();
     private volatile String lastError = "";
-    private volatile boolean homeStateOwner;
 
     NativeAmneziaWGController(Context context) {
         appContext = context.getApplicationContext();
@@ -41,17 +41,17 @@ final class NativeAmneziaWGController implements Tunnel {
     String getError() { return lastError; }
 
     AndroidTelemetryNetwork captureTelemetryNetwork() throws Exception {
-        Config config=activeConfig;File source=activeBundle;
+        Config config=activeConfig;File source=activeBundle;long owner=generation.get();
         if(config==null||source==null)throw new IllegalStateException("AmneziaWG has no retained native configuration.");
         java.util.ArrayList<String> addresses=new java.util.ArrayList<>();
         for(org.amnezia.awg.config.InetNetwork address:config.getInterface().getAddresses())addresses.add(address.toString());
         return AndroidTelemetryNetwork.addressed(appContext,addresses,()->{
-            if(activeConfig!=config||activeBundle!=source||state!=State.UP||backend.getState(this)!=State.UP)
+            if(owner!=generation.get()||activeConfig!=config||activeBundle!=source||state!=State.UP||backend.getState(this)!=State.UP)
                 throw new IllegalStateException("The retained AmneziaWG session changed.");
             java.util.Set<org.amnezia.awg.crypto.Key> expected=new java.util.HashSet<>();for(org.amnezia.awg.config.Peer peer:config.getPeers())expected.add(peer.getPublicKey());
             java.util.Set<org.amnezia.awg.crypto.Key> actual=new java.util.HashSet<>(java.util.Arrays.asList(backend.getStatistics(this).peers()));
             if(expected.isEmpty()||!actual.equals(expected))throw new IllegalStateException("Native AmneziaWG peer readback does not match the retained configuration.");
-            if(activeConfig!=config||activeBundle!=source||state!=State.UP)throw new IllegalStateException("AmneziaWG changed during native readback.");
+            if(owner!=generation.get()||activeConfig!=config||activeBundle!=source||state!=State.UP)throw new IllegalStateException("AmneziaWG changed during native readback.");
         });
     }
 
@@ -77,35 +77,41 @@ final class NativeAmneziaWGController implements Tunnel {
             return;
         }
         String activeNodeId = AndroidHomeStateStore.nodeIdFromBundleFile(privateBundle);
-        homeStateOwner = publishHomeState;
-        if (publishHomeState) AndroidHomeStateStore.begin(appContext, "raw-tunnel", rawProfileID, "awg", activeNodeId);
+        final long owner = generation.incrementAndGet();
+        AndroidHomeStateStore.Snapshot home = publishHomeState
+                ? AndroidHomeStateStore.beginPaired(appContext, "raw-tunnel", rawProfileID, "awg", activeNodeId)
+                : AndroidHomeStateStore.snapshot(appContext);
         executor.execute(() -> {
             try {
+                if (generation.get() != owner) throw new IllegalStateException("AmneziaWG startup was replaced.");
                 networkMonitor.stop();
                 clearActive();
                 if (AndroidKillSwitchPolicy.strictRequested(privateBundle)) throw new IllegalStateException(AndroidKillSwitchPolicy.requirementMessage());
                 AndroidDeviceMTU deviceMTU=AndroidDeviceMTU.capture(appContext);
-                Config config = loadConfig(deviceMTU,privateBundle, rawProfileID);
+                JSONObject source = AndroidPathProbe.load(privateBundle);
+                Config config = loadConfig(deviceMTU,source, rawProfileID);
                 State result = backend.setState(this, State.UP, config);
                 state = result;
                 if (result != State.UP) throw new IllegalStateException("AmneziaWG backend did not enter UP state.");
-                if (!AndroidPathProbe.prove(privateBundle, 8000)) {
-                    State down = backend.setState(this, State.DOWN, null);
-                    state = down;
-                    if (down != State.DOWN) throw new IllegalStateException("AmneziaWG path proof failed and teardown did not prove DOWN.");
-                    throw new IllegalStateException("Native AmneziaWG failed selected-node private path proof.");
-                }
                 activeConfig = config;
                 activeBundle = privateBundle;
+                activeDigest = AndroidPathProbe.digest(source);
+                activeHomeSession = home.sessionId;
                 activeMTU = deviceMTU;
-                if(deviceMTU.value!=0)captureTelemetryNetwork().requireInterfaceMTU(deviceMTU.value);
+                AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(this::captureTelemetryNetwork);
+                if(deviceMTU.value!=0)network.requireInterfaceMTU(deviceMTU.value);
+                AndroidPathProbe.PairedExit proof = null;
+                if (publishHomeState) proof = AndroidPathProbe.pairedExit(privateBundle, network, false);
+                else AndroidPathProbe.privateOnNetwork(privateBundle, network);
+                if (generation.get()!=owner || !activeDigest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(privateBundle))))
+                    throw new IllegalStateException("The AmneziaWG node source or owner changed.");
                 deviceMTU.requireCurrent(appContext);
                 lastError = "";
-                if (publishHomeState) AndroidHomeStateStore.connected(appContext, "raw-tunnel", rawProfileID, "awg", "", activeNodeId);
-                networkMonitor.start(() -> executor.execute(this::recoverAfterNetworkChange));
+                if (publishHomeState) AndroidHomeStateStore.connectedPaired(appContext, home, rawProfileID, "awg", "", proof);
+                networkMonitor.start(() -> executor.execute(() -> { if(generation.get()==owner) recoverAfterNetworkChange(); }));
                 callback.done(State.UP, "Native Android " + rawProfileID + " is active with selected DNS/MTU and selected-node private path proof.", null);
             } catch (Throwable error) {
-                failClosed(error, publishHomeState);
+                failClosed(error, publishHomeState && generation.get()==owner ? home.sessionId : "");
                 callback.done(state, "Native AmneziaWG failed: " + lastError, error);
             }
         });
@@ -116,8 +122,10 @@ final class NativeAmneziaWGController implements Tunnel {
         File bundle = activeBundle;
         if (state != State.UP || config == null || bundle == null) return;
         String reason = "Underlying network changed; AmneziaWG is re-establishing and revalidating the selected node.";
-        AndroidHomeStateStore.Snapshot revalidation = AndroidHomeStateStore.beginPathRevalidation(appContext, reason);
-        boolean failSharedState = homeStateOwner || revalidation != null;
+        final String session = activeHomeSession;
+        AndroidHomeStateStore.Snapshot before = AndroidHomeStateStore.snapshot(appContext);
+        AndroidHomeStateStore.Snapshot revalidation = session.equals(before.sessionId) && !session.isEmpty()
+                ? AndroidHomeStateStore.beginPathRevalidation(appContext, before, reason) : null;
         try {
             lastError = reason;
             State down = backend.setState(this, State.DOWN, null);
@@ -125,19 +133,22 @@ final class NativeAmneziaWGController implements Tunnel {
             if (down != State.DOWN) throw new IllegalStateException("AmneziaWG network-transition teardown did not prove DOWN.");
             State result = backend.setState(this, State.UP, config);
             state = result;
-            if (result != State.UP || !AndroidPathProbe.prove(bundle, 10000)) {
-                throw new IllegalStateException("AmneziaWG did not recover a proven selected-node path after the underlying network changed.");
-            }
+            if (result != State.UP || !activeDigest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(bundle))))
+                throw new IllegalStateException("AmneziaWG did not recover its original paired source.");
+            AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(this::captureTelemetryNetwork);
+            AndroidPathProbe.PairedExit proof = null;
+            if (revalidation != null) proof = AndroidPathProbe.pairedExit(bundle, network, false);
+            else AndroidPathProbe.privateOnNetwork(bundle, network);
             AndroidDeviceMTU deviceMTU=activeMTU;
             if(deviceMTU==null)throw new IllegalStateException("The original client MTU request was lost.");
             deviceMTU.requireCurrent(appContext);
-            if(deviceMTU.value!=0)captureTelemetryNetwork().requireInterfaceMTU(deviceMTU.value);
-            if (revalidation != null && !AndroidHomeStateStore.completePathRevalidation(appContext, revalidation)) {
+            if(deviceMTU.value!=0)network.requireInterfaceMTU(deviceMTU.value);
+            if (revalidation != null && !AndroidHomeStateStore.completePairedRevalidation(appContext, revalidation, proof)) {
                 throw new IllegalStateException("AmneziaWG path proof completed for a stale Android session/generation; refusing to re-adopt Connected.");
             }
             lastError = "";
         } catch (Throwable error) {
-            failClosed(new IllegalStateException("AmneziaWG network-transition recovery failed closed: " + safeMessage(error), error), failSharedState);
+            failClosed(new IllegalStateException("AmneziaWG network-transition recovery failed closed: " + safeMessage(error), error), session);
         }
     }
 
@@ -148,7 +159,9 @@ final class NativeAmneziaWGController implements Tunnel {
     void disconnectManaged(Callback callback) { disconnectInternal(false, callback); }
 
     private void disconnectInternal(boolean publishHomeState, Callback callback) {
+        final long owner = generation.incrementAndGet();
         executor.execute(() -> {
+            if (generation.get() != owner) { callback.done(state,"AmneziaWG stop was replaced.",new IllegalStateException("AmneziaWG stop was replaced.")); return; }
             networkMonitor.stop();
             boolean emergency = publishHomeState && AndroidHomeStateStore.emergencyDisconnectPending(appContext);
             if (publishHomeState && !emergency) {
@@ -160,8 +173,7 @@ final class NativeAmneziaWGController implements Tunnel {
                 if (result != State.DOWN) throw new IllegalStateException("AmneziaWG teardown did not prove DOWN.");
                 clearActive();
                 lastError = "";
-                if (publishHomeState && !emergency) AndroidHomeStateStore.disconnected(appContext);
-                homeStateOwner = false;
+                if (publishHomeState && !emergency && generation.get()==owner) AndroidHomeStateStore.disconnected(appContext);
                 callback.done(State.DOWN, "Native Android AmneziaWG disconnected.", null);
             } catch (Throwable error) {
                 lastError = safeMessage(error);
@@ -178,13 +190,13 @@ final class NativeAmneziaWGController implements Tunnel {
     }
 
     void close() {
+        generation.incrementAndGet();
         networkMonitor.stop();
         clearActive();
-        homeStateOwner = false;
         executor.shutdown();
     }
 
-    private void failClosed(Throwable error, boolean publishHomeFailure) {
+    private void failClosed(Throwable error, String session) {
         networkMonitor.stop();
         String primary = safeMessage(error);
         Throwable teardownError = null;
@@ -197,26 +209,22 @@ final class NativeAmneziaWGController implements Tunnel {
         }
         if (teardownError == null) {
             lastError = primary;
-            if (publishHomeFailure) AndroidHomeStateStore.failed(appContext, lastError);
+            AndroidHomeStateStore.failPairedOwner(appContext, session, lastError, true);
             clearActive();
-            homeStateOwner = false;
             return;
         }
         lastError = primary + " Teardown incomplete; runtime ownership retained: " + safeMessage(teardownError);
-        if (publishHomeFailure) AndroidHomeStateStore.warning(appContext, lastError);
+        AndroidHomeStateStore.failPairedOwner(appContext, session, lastError, false);
     }
 
-    private void clearActive() { activeMTU=null; activeConfig = null; activeBundle = null; }
+    private void clearActive() { activeMTU=null; activeConfig = null; activeBundle = null; activeDigest = ""; activeHomeSession = ""; }
 
     static boolean supportedRawProfile(String rawProfileID) {
         return "awg2-fast".equals(rawProfileID) || "awg2-strong".equals(rawProfileID);
     }
 
-    private static Config loadConfig(AndroidDeviceMTU request,File privateBundle, String rawProfileID) throws Exception {
+    private static Config loadConfig(AndroidDeviceMTU request,JSONObject root, String rawProfileID) throws Exception {
         if (!supportedRawProfile(rawProfileID)) throw new IllegalArgumentException("Unknown native AmneziaWG raw profile.");
-        if (!privateBundle.isFile()) throw new IllegalStateException("Import/link a Router VPN node first.");
-        if (privateBundle.length() <= 0 || privateBundle.length() > 64L * 1024L * 1024L) throw new IllegalStateException("Private node bundle size is invalid.");
-        JSONObject root = new JSONObject(new String(readLimited(privateBundle, 64 * 1024 * 1024), StandardCharsets.UTF_8));
         JSONObject profiles = root.optJSONObject("profiles"); if (profiles == null) throw new IllegalStateException("Node bundle has no generated profiles.");
         JSONObject awg = profiles.optJSONObject(rawProfileID);
         int fallbackMtu = "awg2-strong".equals(rawProfileID) ? 1360 : 1400;
@@ -230,12 +238,5 @@ final class NativeAmneziaWGController implements Tunnel {
         return Config.parse(new ByteArrayInputStream(patched.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static byte[] readLimited(File file, int maxBytes) throws Exception {
-        try (FileInputStream input = new FileInputStream(file); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[8192]; int total = 0, read;
-            while ((read = input.read(buffer)) != -1) { total += read; if (total > maxBytes) throw new IllegalStateException("Private node bundle exceeds safety limit."); output.write(buffer, 0, read); }
-            return output.toByteArray();
-        }
-    }
     private static String safeMessage(Throwable error) { String value = error == null ? "unknown error" : error.getMessage(); if (value == null || value.trim().isEmpty()) value = error == null ? "unknown error" : error.getClass().getSimpleName(); return value.replace('\n',' ').replace('\r',' ').trim(); }
 }

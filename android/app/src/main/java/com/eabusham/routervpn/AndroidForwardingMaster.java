@@ -1,11 +1,7 @@
 package com.eabusham.routervpn;
 
 import android.content.Context;
-import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.os.Build;
-import android.os.Process;
 
 import org.json.JSONObject;
 
@@ -61,7 +57,7 @@ final class AndroidForwardingMaster {
     }
 
     boolean isCurrent(Verified verified) {
-        return isCurrent(verified.session) && verified.vpn.equals(ownedVpnNetwork());
+        return isCurrent(verified.session) && verified.vpn.equals(AndroidTelemetryNetwork.ownedVpn(context));
     }
 
     void get(AndroidHomeStateStore.Snapshot session, Callback callback) { run(session, null, "GET", "/api/forwarding/master", null, callback); }
@@ -109,7 +105,7 @@ final class AndroidForwardingMaster {
         try{address=AndroidNumericAddress.parse(host);}catch(Exception e){throw new IllegalStateException("Forwarding master requires a literal private Router API address; hostnames are refused before any DNS lookup.",e);}
         if(!isPrivate(address))throw new IllegalStateException("Forwarding master refuses to send the node token to a non-private Router API host.");
         String base=api.endsWith("/")?api.substring(0,api.length()-1):api;
-        Network vpn=ownedVpnNetwork();
+        Network vpn=AndroidTelemetryNetwork.ownedVpn(context);
         if(vpn==null)throw new IllegalStateException("Android has no active VPN network owned by Router VPN.");
         if (!isCurrent(state) || displayed != null && !displayed.vpn.equals(vpn)) throw changed();
         JSONObject reply;
@@ -153,7 +149,6 @@ final class AndroidForwardingMaster {
         return result;
     }
 
-    private Network ownedVpnNetwork(){ConnectivityManager cm=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);if(cm==null)return null;Network n=cm.getActiveNetwork();if(n==null)return null;NetworkCapabilities caps=cm.getNetworkCapabilities(n);if(caps==null||!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return null;if(Build.VERSION.SDK_INT<Build.VERSION_CODES.R)return null;return caps.getOwnerUid()==Process.myUid()?n:null;}
     private static boolean isPrivate(InetAddress a){if(a.isAnyLocalAddress())return false;if(a.isLoopbackAddress()||a.isLinkLocalAddress()||a.isSiteLocalAddress())return true;byte[]b=a.getAddress();return b.length==16&&(b[0]&0xfe)==0xfc;}
     private static JSONObject readBundle(File file)throws Exception{if(file==null||!file.isFile()||file.length()<=0||file.length()>AndroidNodeStore.MAX_BUNDLE)throw new IllegalStateException("Active node bundle is invalid.");try(FileInputStream in=new FileInputStream(file);ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[]buf=new byte[8192];int total=0,n;while((n=in.read(buf))!=-1){total+=n;if(total>AndroidNodeStore.MAX_BUNDLE)throw new IllegalStateException("Active node bundle exceeds safety limit.");out.write(buf,0,n);}return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));}}
 }

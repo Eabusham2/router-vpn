@@ -190,7 +190,10 @@ def build(go: str, target: str, output: Path) -> None:
     expected = {entry["path"]: (entry["version"], entry["sum"]) for entry in payload["modules"] if entry["path"] in compiled}
     actual = {name: value for name, value in deps.items() if name != "router-vpn"}
     system, arch = target.split("/")
-    if not metadata.splitlines()[0].endswith(": " + TOOLCHAIN) or actual != expected or not {"CGO_ENABLED=0", "GOOS=" + system, "GOARCH=" + arch}.issubset(settings):
+    required_settings = {"CGO_ENABLED=0", "GOOS=" + system, "GOARCH=" + arch}
+    if arch == "arm":
+        required_settings.add("GOARM=7")
+    if not metadata.splitlines()[0].endswith(": " + TOOLCHAIN) or actual != expected or not required_settings.issubset(settings):
         output.unlink(missing_ok=True)
         raise RuntimeError("built DNS proxy does not match its pinned target/dependencies/toolchain")
     stage_notices(output.parent / NOTICE)

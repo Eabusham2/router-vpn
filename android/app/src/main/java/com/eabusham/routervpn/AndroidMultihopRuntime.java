@@ -21,7 +21,6 @@ final class AndroidMultihopRuntime implements AutoCloseable {
     private static final long EXECUTION_TIMEOUT_MS = 120000L;
     private static final long PQ_START_TIMEOUT_MS = 30000L;
     private static final long STOP_TIMEOUT_MS = 8000L;
-    private static final int PROBE_TIMEOUT_MS = 5000;
     private final Context context;
     private final NativeSingBoxController singBox;
     private final AndroidMultihopController builder;
@@ -147,6 +146,26 @@ final class AndroidMultihopRuntime implements AutoCloseable {
     }
 
     synchronized String activeExecution() { reconcileRuntimeLocked(); return connected ? activeExecution : ""; }
+
+    AndroidPathProbe.PairedExit reproveExit(AndroidHomeStateStore.Snapshot owner) throws Exception {
+        final AndroidMultihopController.Source first, last;
+        synchronized (this) {
+            if (closed.get() || disconnectRequested || !activeHomeSession.equals(owner.sessionId)
+                    || !activeEntryId.equals(owner.activeEntryId) || !activeExitId.equals(owner.activeExitId))
+                throw new IllegalStateException("The original two-node path is unavailable.");
+            first = activeEntrySource;
+            last = activeExitSource;
+        }
+        if (first == null || last == null) throw new IllegalStateException("The original multihop sources are unavailable.");
+        first.require(first.file); last.require(last.file);
+        AndroidPathProbe.PairedExit proof = LayeredVpnService.multihopExit(owner, null, last.file, true);
+        first.require(first.file); last.require(last.file);
+        synchronized (this) {
+            if (closed.get() || disconnectRequested || !activeHomeSession.equals(owner.sessionId) || first != activeEntrySource || last != activeExitSource)
+                throw new IllegalStateException("The original multihop path changed during exit proof.");
+        }
+        return proof;
+    }
     synchronized String activeSelectedExecution() throws Exception {
         reconcileRuntimeLocked();
         if(!connected||disconnectRequested||closed.get())throw new IllegalStateException("The original multihop owner is unavailable.");
@@ -351,8 +370,10 @@ final class AndroidMultihopRuntime implements AutoCloseable {
             // UP is published only after the service owns this directory and
             // native graph. Before that handoff, this worker retains cleanup.
             synchronized(this){if(pendingPreparedSession.equals(prepared.session.sessionId))pendingPreparedSession="";}
-            callback.progress("Tunnel is UP; proving the selected exit node before Connected…");
-            if (!AndroidPathProbe.prove(prepared.exitBundle, PROBE_TIMEOUT_MS)) throw new IllegalStateException("Exit-node private path proof failed; multihop was disconnected.");
+            callback.progress("Verifying the final node, selected DNS and public exit…");
+            AndroidHomeStateStore.Snapshot pending = AndroidHomeStateStore.snapshot(context);
+            if (!homeSession.equals(pending.sessionId) || pending.connected) throw new IllegalStateException("The original multihop session changed.");
+            AndroidPathProbe.PairedExit exitProof = LayeredVpnService.multihopExit(pending, prepared.session.sessionId, prepared.exitBundle, false);
             prepared.entrySource.require(entryFile);prepared.exitSource.require(exit.file);
             AndroidStartupPolicy.MultihopLast last=remember&&!imported?AndroidStartupPolicy.prepareMultihopExecution(
                     context,entry,exit,entryMode,exitMode,policy,prepared.entrySource,prepared.exitSource):null;
@@ -368,7 +389,7 @@ final class AndroidMultihopRuntime implements AutoCloseable {
                 activeExecution = policy;
                 activeHomeSession = homeSession;
                 activeEntrySource = prepared.entrySource; activeExitSource = prepared.exitSource;
-                AndroidHomeStateStore.connectedMultihop(context, entryId, exit.id, prepared.exitMode, entryMode);
+                AndroidHomeStateStore.connectedPaired(context, pending, prepared.exitMode, pending.actualBase, "", exitProof);
                 AndroidHomeStateStore.Snapshot adopted=AndroidHomeStateStore.snapshot(context);
                 try{
                     LayeredVpnService.CapturedMultihop proved=LayeredVpnService.capturedMultihop(homeSession);

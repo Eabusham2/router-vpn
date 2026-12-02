@@ -44,6 +44,9 @@ public final class XrayVpnService extends VpnService {
     private File activeSession;
     private String activeMode = "";
     private String activeDns = "";
+    private File activeBundle;
+    private String activeDigest = "";
+    private volatile long coreGeneration;
     private JSONObject activeConfig;
     private volatile String state = "DOWN";
     private volatile boolean explicitStop;
@@ -70,14 +73,24 @@ public final class XrayVpnService extends VpnService {
     }
 
     static AndroidTelemetryNetwork captureTelemetryNetwork() throws Exception {
+        return captureTelemetryNetwork(null);
+    }
+
+    static AndroidTelemetryNetwork captureTelemetryNetwork(String sessionID) throws Exception {
+        return captureTelemetryNetwork(sessionID, false);
+    }
+
+    private static AndroidTelemetryNetwork captureTelemetryNetwork(String sessionID, boolean starting) throws Exception {
         XrayVpnService service=currentService.get();
         if(service==null)throw new IllegalStateException("The native Xray VPN service is not retained.");
         final ParcelFileDescriptor descriptor;final File session;final JSONObject config;
-        synchronized(service.lock){descriptor=service.tun;session=service.activeSession;config=service.activeConfig;}
-        if(descriptor==null||session==null||config==null)throw new IllegalStateException("Xray has no retained TUN/session.");
+        final long generation;
+        synchronized(service.lock){descriptor=service.tun;session=service.activeSession;config=service.activeConfig;generation=service.coreGeneration;}
+        if(descriptor==null||session==null||config==null||sessionID!=null&&!sessionID.equals(session.getName()))throw new IllegalStateException("Xray has no matching retained TUN/session.");
         return AndroidTelemetryNetwork.addressed(service,java.util.Arrays.asList("198.18.0.1/30","fd00:5256:504e::1/126"),()->{
             synchronized(service.lock){
-                if(currentService.get()!=service||service.explicitStop||!"UP".equals(service.state)||service.tun!=descriptor||service.activeSession!=session||service.activeConfig!=config||!descriptor.getFileDescriptor().valid())
+                if(currentService.get()!=service||service.explicitStop||!("UP".equals(service.state)||starting&&"STARTING".equals(service.state))
+                        ||generation!=service.coreGeneration||service.tun!=descriptor||service.activeSession!=session||service.activeConfig!=config||!descriptor.getFileDescriptor().valid())
                     throw new IllegalStateException("The captured Xray native TUN or session changed.");
                 JSONObject response=requireInvokeSuccess(Libbox.routerXrayInvoke(new JSONObject().put("apiVersion",1).put("method","getXrayState").toString()),"read captured Xray state");
                 JSONObject data=response.optJSONObject("data");
@@ -131,6 +144,9 @@ public final class XrayVpnService extends VpnService {
             if (mtu < 1200 || mtu > 9000) throw new IllegalStateException("Xray session MTU is invalid.");
             String dns = meta.optString("dns", "").trim();
             if (dns.isEmpty()) throw new IllegalStateException("Xray session DNS is missing.");
+            String sourceNode = meta.getString("source_node"), digest = meta.getString("source_digest");
+            File bundle = sourceNode.isEmpty() ? getFileStreamPath(AndroidNodeStore.ACTIVE_BUNDLE) : new AndroidNodeStore(this).file(sourceNode);
+            if (!digest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(bundle)))) throw new IllegalStateException("The prepared Xray node source changed.");
 
             Builder builder = new Builder()
                     .setSession("Router VPN — Xray " + modeId)
@@ -150,6 +166,8 @@ public final class XrayVpnService extends VpnService {
                 activeSession = session;
                 activeMode = modeId;
                 activeDns = dns;
+                activeBundle = bundle;
+                activeDigest = digest;
                 activeConfig = config;
                 activeDeviceMTU=deviceMTU;
                 strictLockdown=strictRequested;
@@ -187,13 +205,16 @@ public final class XrayVpnService extends VpnService {
     private void runCoreAndProve() throws Exception {
         JSONObject config;
         ParcelFileDescriptor descriptor;
+        final File session;
         String dns;
         synchronized (lock) {
+            coreGeneration++;
+            session = activeSession;
             config = activeConfig == null ? null : new JSONObject(activeConfig.toString());
             descriptor = tun;
             dns = activeDns;
         }
-        if (config == null || descriptor == null || descriptor.getFileDescriptor() == null || !descriptor.getFileDescriptor().valid()) throw new IllegalStateException("Xray runtime has no valid Android TUN.");
+        if (config == null || session == null || descriptor == null || descriptor.getFileDescriptor() == null || !descriptor.getFileDescriptor().valid()) throw new IllegalStateException("Xray runtime has no valid Android TUN.");
         // The retained native TUN is still unread here. Android's policy APIs
         // require this established owner; no DNS or Xray work starts before them.
         verifyStrictLockdown();
@@ -222,8 +243,10 @@ public final class XrayVpnService extends VpnService {
             });
             owned.requireInterfaceMTU(mtuRequest.value);
         }
-        File activeBundle = getFileStreamPath(AndroidNodeStore.ACTIVE_BUNDLE);
-        if (!AndroidPathProbe.prove(activeBundle, 8000)) throw new IllegalStateException("Native Xray did not pass selected-node private path proof.");
+        AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(() -> captureTelemetryNetwork(session.getName(), true));
+        AndroidPathProbe.privateOnNetwork(activeBundle, network);
+        if (!activeDigest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(activeBundle))))
+            throw new IllegalStateException("The original Xray node source changed during proof.");
         mtuRequest.requireCurrent(this);
     }
 

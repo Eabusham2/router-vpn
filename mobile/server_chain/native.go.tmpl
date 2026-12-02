@@ -647,7 +647,7 @@ func (n *routerVPNServerChain) DialServerContext(ctx context.Context, tag, netwo
 	if network != "tcp" || !n.nativeCurrent(ctx) {
 		return nil, errServerChainFront
 	}
-	allowed := tag == n.dnsCapture.FinalTag && address == "1.1.1.1:443"
+	allowed := tag == n.dnsCapture.FinalTag && mobilemultihop.PublicExitWitnessSocket(address)
 	targets, err := n.policy.ProofTargets(n.capture)
 	if err != nil {
 		return nil, errServerChainFront

@@ -11,6 +11,7 @@ struct IOSNodePathPoint: Equatable {
     let longitude: Double?
     let kind: String
     let mode: String?
+    let externalTransport: String?
     let savedLatency: Double?
 
     init(_ profile: RouterProfile, mode: String? = nil) {
@@ -18,6 +19,7 @@ struct IOSNodePathPoint: Equatable {
         location = profile.location ?? profile.endpoint
         latitude = profile.latitude; longitude = profile.longitude
         kind = profile.normalizedNodeKind; self.mode = mode
+        externalTransport = profile.external?.protocolName
         savedLatency = profile.latencyMedianMs
     }
 

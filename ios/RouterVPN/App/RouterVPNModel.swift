@@ -29,8 +29,10 @@ final class RouterVPNModel: ObservableObject {
     var multihopProgressDeadline: TimeInterval = 0
     @Published var activeEngine = "none"
     @Published var activeRawProfile = ""
+    private(set) var activePairedExitIP: String?
     private(set) var activeSessionIdentity: IOSSessionIdentity? {
         didSet {
+            if activeSessionIdentity == nil || activeSessionIdentity != oldValue { activePairedExitIP = nil }
             if activeSessionIdentity != orderedExecutionObservation?.identity { orderedExecutionObservation = nil }
         }
     }
@@ -457,11 +459,12 @@ final class RouterVPNModel: ObservableObject {
             let success = try await start(manager: manager, bundle: bundle, selection: selection)
             guard iosConnectGeneration == generation, !userDisconnectInProgress else { return }
             if success {
-                connected = true; activeEngine = selection.engine.rawValue; activeRawProfile = selection.rawProfileID
-                selectedLogicalMode = selection.logicalModeID; selectedMode = selection.rawProfileID
-                message = "Connected • \(engineName(selection)) • selected-node proof passed"
                 let usageIdentity = captureIOSNodeUsageOwner(manager)
                 await refreshTunnelStatus()
+                guard iosConnectGeneration == generation, !userDisconnectInProgress, connected else { return }
+                selectedLogicalMode = selection.logicalModeID; selectedMode = selection.rawProfileID
+                let checks = activePairedExitIP == nil ? "selected-node proof passed" : "node, DNS and public exit verified"
+                message = "Connected • \(engineName(selection)) • \(checks)"
                 if connected, selection.engine == .multihop, IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes == nil,
                    IOSSpeedLabContext.owner == nil, !iosSpeedLabOwnership.active {
                     do {
@@ -724,7 +727,7 @@ final class RouterVPNModel: ObservableObject {
             startupTimeout = try IOSMultihopExecution.startupTimeout(
                 execution: IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopExecution ?? "local",
                 entryMode: selection.multihopEntryMode ?? "wg", exitMode: selection.rawProfileID)
-        } else { startupTimeout = 10 }
+        } else { startupTimeout = 30 }
         try IOSSpeedLabContext.candidateAdmission?()
         try deviceMTU.require((manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
         try manager.connection.startVPNTunnel(options: options)
@@ -765,17 +768,22 @@ final class RouterVPNModel: ObservableObject {
     func iosAdoptStrategyStatus(_ status: IOSStrategyStatus, manager: NETunnelProviderManager, bundleData: Data) throws {
         guard !userDisconnectInProgress, manager.connection.status == .connected,
               let connectedAt = manager.connection.connectedDate else { throw CancellationError() }
+        let identity: IOSSessionIdentity?
+        if status.isProven {
+            try requirePairedExit(status.publicExitIP, bundleData: bundleData)
+            identity = try IOSSessionIdentity(connectedAt: connectedAt, engine: "libbox", rawProfile: status.provenRaw,
+                bundleData: bundleData, entryBundleData: nil, providerSession: status.providerSession, runtimeEpoch: status.runtimeEpoch,
+                deviceMTU: IOSDeviceMTUPreference.decode((manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?[IOSDeviceMTUPreference.key]))
+        } else { identity = nil }
         iosStrategyStatus = status
-        connected = status.isProven
-        tunnelTransitioning = !status.isProven
-        activeSessionIdentity = nil
-        activeEngine = status.isProven ? "libbox" : "none"
+        activeSessionIdentity = identity
+        activePairedExitIP = identity == nil ? nil : status.publicExitIP
+        activeEngine = identity == nil ? "none" : "libbox"
         activeRawProfile = status.currentRaw
         message = status.message
-        if status.isProven {
-            let identity = try IOSSessionIdentity(connectedAt: connectedAt, engine: "libbox", rawProfile: status.provenRaw,
-                bundleData: bundleData, entryBundleData: nil, providerSession: status.providerSession, runtimeEpoch: status.runtimeEpoch, deviceMTU: IOSDeviceMTUPreference.decode((manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?[IOSDeviceMTUPreference.key]))
-            activeSessionIdentity = identity
+        connected = identity != nil
+        tunnelTransitioning = identity == nil
+        if identity != nil {
             selectedMode = status.provenRaw
             selectedLogicalMode = status.kind == .all ? "all" : status.provenLogical
         }
@@ -784,6 +792,17 @@ final class RouterVPNModel: ObservableObject {
     private func modeName(_ id: String) -> String { logicalModes.first(where: { $0.id == id })?.name ?? id }
     private func engineName(_ selection: IOSRuntimeSelection) -> String {
         selection.displayName
+    }
+
+    private func requirePairedExit(_ address: String, bundleData: Data) throws {
+        let frozen = try JSONDecoder().decode(ClientBundle.self, from: bundleData)
+        guard let profile = IOSDNSRuntimePolicy.selectedProfile(in: frozen) else { throw CancellationError() }
+        // A captured ordered route can use its first paired node as control
+        // while the native final owns a separate imported address pin.
+        let controlIsFinal = profile.multihopNodes?.last.map { $0.id == profile.id } ?? true
+        guard IOSPairedExit.accepts(address, expected: controlIsFinal ? profile.publicIP : nil) else {
+            throw IOSStrategyWire.failure("The running tunnel did not verify the selected node's public exit.")
+        }
     }
 
     func refreshTunnelStatus() async {
@@ -801,9 +820,7 @@ final class RouterVPNModel: ObservableObject {
             }
             let status = manager.connection.status
             tunnelTransitioning = status == .connecting || status == .disconnecting || status == .reasserting
-            connected = status == .connected
-            activeSessionIdentity = nil
-            if connected {
+            if status == .connected {
                 guard let proto = manager.protocolConfiguration as? NETunnelProviderProtocol,
                       let configuration = proto.providerConfiguration,
                       let data = configuration["bundle"] as? Data,
@@ -813,7 +830,7 @@ final class RouterVPNModel: ObservableObject {
                 if configuration[IOSNodeCandidatePrefixProviderCapture.key] != nil || configuration["engine"] as? String == IOSNodeCandidatePrefixProviderCapture.engine {
                     // NE connected means only the isolated prefix worker is
                     // prepared. No ordinary identity, telemetry or Last exists.
-                    connected = false; activeEngine = IOSNodeCandidatePrefixProviderCapture.engine; activeRawProfile = ""
+                    connected = false; activeSessionIdentity = nil; activeEngine = IOSNodeCandidatePrefixProviderCapture.engine; activeRawProfile = ""
                     iosStrategyStatus = nil
                     if !iosSpeedLabOwnership.active {
                         tunnelTransitioning = true
@@ -823,6 +840,7 @@ final class RouterVPNModel: ObservableObject {
                 }
                 if configuration["strategy_catalog"] != nil {
                     connected = false
+                    activeSessionIdentity = nil
                     guard let session = manager.connection as? NETunnelProviderSession else {
                         throw IOSStrategyWire.failure("The strategy tunnel has no owned provider session.")
                     }
@@ -841,6 +859,24 @@ final class RouterVPNModel: ObservableObject {
                 let raw = configuration["rawProfileID"] as? String ?? configuration["mode"] as? String ?? "wg"
                 let identity = try IOSSessionIdentity(connectedAt: connectedAt, engine: engine, rawProfile: raw,
                     bundleData: data, configuration: configuration)
+                if activeSessionIdentity != identity { activeSessionIdentity = nil; connected = false }
+                var publicExit: String?
+                if ["wireguard", "libbox", "multihop-libbox"].contains(engine) {
+                    guard let session = manager.connection as? NETunnelProviderSession else { throw CancellationError() }
+                    let request = ["operation": "paired-exit-status", "request_id": UUID().uuidString,
+                                   "bundle_digest": Self.iosStrategyDigest(data), "raw_profile": raw]
+                    let reply = try await IOSStrategyTransport.send(session, request: request)
+                    guard iosConnectGeneration == generation, !userDisconnectInProgress,
+                          session.status == .connected, session.connectedDate == connectedAt,
+                          let now = (manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
+                          NSDictionary(dictionary: now).isEqual(to: configuration) else { throw CancellationError() }
+                    guard var fields = try JSONSerialization.jsonObject(with: reply) as? [String: String],
+                          let address = fields.removeValue(forKey: "public_exit_ip"), fields == request else {
+                        throw IOSStrategyWire.failure("The running tunnel did not return its current public exit.")
+                    }
+                    try requirePairedExit(address, bundleData: data)
+                    publicExit = address
+                }
                 if identity.nodeChainExecutionSource != nil {
                     guard let connection = manager.connection as? NETunnelProviderSession else { throw CancellationError() }
                     let source = try IOSNodeChainExecutionSession.Source.capture(identity)
@@ -857,6 +893,9 @@ final class RouterVPNModel: ObservableObject {
                     orderedExecutionObservation = (identity, source.requested, observed.selected)
                 }
                 activeEngine = engine; activeRawProfile = raw; activeSessionIdentity = identity
+                activePairedExitIP = publicExit; connected = true
+            } else {
+                connected = false; activeSessionIdentity = nil
             }
         } catch {
             guard !userDisconnectInProgress else { return }

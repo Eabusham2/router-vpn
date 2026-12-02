@@ -8,7 +8,8 @@ import (
 	"net/netip"
 )
 
-func newQuery() ([]byte, error) {
+// NewUsableDNSQuery creates the fresh IN A question checked by ValidateUsableDNSResponse.
+func NewUsableDNSQuery() ([]byte, error) {
 	query := []byte{0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
 	_, err := rand.Read(query[:2])
 	return query, err

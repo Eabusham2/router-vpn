@@ -35,9 +35,9 @@ final class AndroidSessionRevalidator {
             // An ordered graph owns every dependency on the original physical network.
             engines.nodeChain.networkChanged(observed);return;
         }
-        if("wg".equals(observed.actualBase)||"awg".equals(observed.actualBase)){
-            if(!"multihop".equals(observed.logicalMode)&&!"external".equals(observed.logicalMode))return;
-        }
+        // Libbox can own a logical WG/AWG base. Only the original raw backend
+        // performs its own teardown, restart and private/DNS/public revalidation.
+        if ("raw-tunnel".equals(observed.logicalMode) || engines.orchestrator.rawRevalidates(observed)) return;
         AndroidHomeStateStore.Snapshot token=AndroidHomeStateStore.beginPathRevalidation(
                 context, observed,
                 "Underlying network changed; re-proving the frozen Router VPN session before keeping Connected.");
@@ -51,11 +51,22 @@ final class AndroidSessionRevalidator {
                 current = AndroidHomeStateStore.snapshot(context);
                 revision = networkRevision;
             }
-            String observedExit = prove(current);
+            boolean externalGraph = "external".equals(current.logicalMode);
+            AndroidPathProbe.PairedExit paired = null;
+            String external = null;
+            if (externalGraph) external = proveExternal(current);
+            else if ("multihop".equals(current.logicalMode)) paired = engines.multihop.reproveExit(current);
+            else {
+                File bundle = current.activeNodeId.isEmpty() ? context.getFileStreamPath(AndroidNodeStore.ACTIVE_BUNDLE)
+                        : new AndroidNodeStore(context).file(current.activeNodeId);
+                paired = engines.orchestrator.reproveEmbedded(bundle, current);
+            }
             synchronized (AndroidHomeStateStore.class) {
                 if (revision != networkRevision)
                     throw new IllegalStateException("The physical network changed during its selected-path proof.");
-                if (!AndroidHomeStateStore.completePathRevalidation(context, token, observedExit))
+                boolean adopted = externalGraph ? AndroidHomeStateStore.completePathRevalidation(context, token, external)
+                        : AndroidHomeStateStore.completePairedRevalidation(context, token, paired);
+                if (!adopted)
                     throw new IllegalStateException("The selected path or observed exit changed before proof adoption.");
             }
         } catch (InterruptedException interrupted) {
@@ -66,20 +77,12 @@ final class AndroidSessionRevalidator {
         }
     }
 
-    private String prove(AndroidHomeStateStore.Snapshot current) throws Exception {
-        if ("external".equals(current.logicalMode)) {
-            if (AndroidTorProfile.isTor(current.activeExternalProtocol))
-                return engines.standardExit.capturedTorExit(current);
-            if (current.expectedExternalIp.isEmpty() || !AndroidExternalPolicy.supports(current.activeExternalProtocol))
-                throw new IllegalStateException("External session has no captured native proof target.");
-            return engines.standardExit.capturedExternalExit(current);
-        }
-        String nodeId = "multihop".equals(current.logicalMode) ? current.activeExitId : current.activeNodeId;
-        if (nodeId.isEmpty()) throw new IllegalStateException("Active session node identity is missing after network change.");
-        File bundle = new AndroidNodeStore(context).file(nodeId);
-        if (!AndroidPathProbe.prove(bundle, 10000))
-            throw new IllegalStateException("Frozen node private path proof failed after network change.");
-        return null;
+    private String proveExternal(AndroidHomeStateStore.Snapshot current) throws Exception {
+        if (AndroidTorProfile.isTor(current.activeExternalProtocol))
+            return engines.standardExit.capturedTorExit(current);
+        if (current.expectedExternalIp.isEmpty() || !AndroidExternalPolicy.supports(current.activeExternalProtocol))
+            throw new IllegalStateException("External session has no captured native proof target.");
+        return engines.standardExit.capturedExternalExit(current);
     }
 
     private void failClosedOwnedRuntime(AndroidHomeStateStore.Snapshot token, Throwable error) {

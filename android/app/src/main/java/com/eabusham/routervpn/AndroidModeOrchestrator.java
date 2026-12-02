@@ -32,6 +32,7 @@ final class AndroidModeOrchestrator {
     private enum Kind { WG, AWG, LIBBOX, XRAY }
     private static final class Candidate {
         final Kind kind; final String id,name; final List<String> layers,simplify; final int order;
+        AndroidPathProbe.PairedExit exitProof;
         Candidate(Kind kind,String id,String name,List<String>layers,List<String>simplify,int order){this.kind=kind;this.id=id;this.name=name;this.layers=layers;this.simplify=simplify;this.order=order;}
     }
 
@@ -51,6 +52,7 @@ final class AndroidModeOrchestrator {
     private volatile Candidate current;
     private AndroidDeviceMTU selectionDeviceMTU;
     private String selectionSessionId="", selectionNodeId="", selectionSource;
+    private AndroidHomeStateStore.Snapshot selectionOwner;
     private long selectionPathGeneration;
 
     private static final class SelectionAbortedException extends Exception {
@@ -101,13 +103,13 @@ final class AndroidModeOrchestrator {
 
     /** Network revalidation only owns the original selected embedded transport. */
     boolean failClosedForRevalidation(AndroidHomeStateStore.Snapshot token) throws Exception {
-        final boolean layered = "libbox".equals(token.actualBase);
+        final boolean layered;
         final long command;
         synchronized (this) {
             if (stopping || !selectionSessionId.equals(token.sessionId) || current == null
-                    || !token.runtimeMode.equals(current.id) || !layered && !"xray".equals(token.actualBase)
-                    || current.kind != (layered ? Kind.LIBBOX : Kind.XRAY))
+                    || !token.runtimeMode.equals(current.id) || current.kind != Kind.LIBBOX && current.kind != Kind.XRAY)
                 throw new IllegalStateException("The original selected transport is unavailable for cleanup.");
+            layered = current.kind == Kind.LIBBOX;
             String channel = layered ? NativeSingBoxController.STATE_KEY : NativeXrayController.STATE_KEY;
             command = AndroidHomeStateStore.reserveRevalidationStop(context, token, channel);
             if (command == 0L) return false;
@@ -127,6 +129,33 @@ final class AndroidModeOrchestrator {
             synchronized (this) { revalidationStopping = false; stopping = false; }
         }
         return true;
+    }
+
+    synchronized boolean rawRevalidates(AndroidHomeStateStore.Snapshot owner) {
+        return selectionSessionId.equals(owner.sessionId) && current != null && current.id.equals(owner.runtimeMode)
+                && (current.kind == Kind.WG || current.kind == Kind.AWG);
+    }
+
+    AndroidPathProbe.PairedExit reproveEmbedded(File bundle, AndroidHomeStateStore.Snapshot owner) throws Exception {
+        final Candidate original;
+        final String source;
+        synchronized (this) {
+            original = current;
+            source = activeSource;
+            if (original == null || source == null || !selectionSessionId.equals(owner.sessionId) || !original.id.equals(owner.runtimeMode)
+                    || original.kind != Kind.LIBBOX && original.kind != Kind.XRAY)
+                throw new IllegalStateException("The original paired native transport is unavailable.");
+        }
+        if (!source.equals(load(bundle).toString())) throw new IllegalStateException("The paired node source changed.");
+        AndroidTelemetryNetwork nativeNetwork = original.kind == Kind.LIBBOX
+                ? LayeredVpnService.captureTelemetryNetwork() : XrayVpnService.captureTelemetryNetwork();
+        AndroidTelemetryNetwork network = nativeNetwork.retaining(() -> {
+            if (current != original || activeSource != source || !transportUp(original))
+                throw new IllegalStateException("The original paired native transport was replaced.");
+        });
+        AndroidPathProbe.PairedExit proof = AndroidPathProbe.pairedExit(bundle, network, original.kind == Kind.LIBBOX);
+        if (!source.equals(load(bundle).toString())) throw new IllegalStateException("The paired node source changed during revalidation.");
+        return proof;
     }
 
     /** Capture only a currently proved runtime; its exact selected source is
@@ -161,7 +190,7 @@ final class AndroidModeOrchestrator {
                 synchronized(AndroidModeOrchestrator.this){
                 synchronized(AndroidHomeStateStore.class){
                 checkedBundle(bundle);current=captured;activeSource=selectionSource;
-                AndroidHomeStateStore.connected(context,logical,captured.id,baseFor(captured),fallback,selectionNodeId);
+                AndroidHomeStateStore.connectedPaired(context,selectionOwner,captured.id,baseFor(captured),fallback,captured.exitProof);
                 reportProved(captured,cb);
                 }
                 if(captured.kind==Kind.LIBBOX)LayeredVpnService.startAutomaticMTU();
@@ -251,7 +280,7 @@ final class AndroidModeOrchestrator {
                 synchronized(AndroidHomeStateStore.class){
                 checkedBundle(bundle);current=best;activeSource=selectionSource;
                 String transition=smart&&!initial.id.equals(best.id)?initial.id+" -> "+best.id:lastRaw!=null&&!lastRaw.isEmpty()&&!lastRaw.equals(best.id)?lastRaw+" -> "+best.id:"";
-                AndroidHomeStateStore.connected(context,requested,best.id,baseFor(best),transition,activeNodeId);
+                AndroidHomeStateStore.connectedPaired(context,selectionOwner,best.id,baseFor(best),transition,best.exitProof);
                 reportProved(best,cb);
                 }
                 if(best.kind==Kind.LIBBOX)LayeredVpnService.startAutomaticMTU();
@@ -297,7 +326,7 @@ final class AndroidModeOrchestrator {
                 synchronized(AndroidHomeStateStore.class){
                 checkedBundle(bundle);current=winner;activeSource=selectionSource;
                 String transition=candidateIds.get(0).equals(winner.id)?"":candidateIds.get(0)+" -> "+winner.id;
-                AndroidHomeStateStore.connected(context,logicalId,winner.id,baseFor(winner),transition,activeNodeId);
+                AndroidHomeStateStore.connectedPaired(context,selectionOwner,winner.id,baseFor(winner),transition,winner.exitProof);
                 reportProved(winner,cb);
                 }
                 if(winner.kind==Kind.LIBBOX)LayeredVpnService.startAutomaticMTU();
@@ -327,7 +356,7 @@ final class AndroidModeOrchestrator {
                 String preferred="max-tls-"+bases.get(0),transition=preferred.equals(best.id)?"":preferred+" -> "+best.id;
                 synchronized(AndroidHomeStateStore.class){
                 checkedBundle(bundle);current=best;activeSource=selectionSource;
-                AndroidHomeStateStore.connected(context,"ALL",best.id,baseFor(best),transition,activeNodeId);
+                AndroidHomeStateStore.connectedPaired(context,selectionOwner,best.id,baseFor(best),transition,best.exitProof);
                 reportProved(best,cb);
                 }
                 if(best.kind==Kind.LIBBOX)LayeredVpnService.startAutomaticMTU();
@@ -373,7 +402,7 @@ final class AndroidModeOrchestrator {
         // as an ordinary bad candidate and followed by another live engine.
         stopCurrent(false);checkSelection();boolean up;AndroidTelemetryNetwork capturedNetwork=null;
         try{
-            if(c.kind==Kind.WG)up=startWg(bundle);else if(c.kind==Kind.AWG)up=startAwg(bundle,c.id);else if(c.kind==Kind.XRAY)up=startXray(bundle,c.id);
+            if(c.kind==Kind.WG)up=startWg(bundle);else if(c.kind==Kind.AWG)up=startAwg(bundle,c.id);else if(c.kind==Kind.XRAY){capturedNetwork=startXray(bundle,c.id);up=capturedNetwork!=null;}
             else{capturedNetwork=startLibbox(bundle,c.id);up=capturedNetwork!=null;}
         }catch(Exception error){
             rethrowCancellation(error);checkedBundle(bundle);
@@ -385,31 +414,29 @@ final class AndroidModeOrchestrator {
         checkedBundle(bundle);
         if(revoked(c))throw new SelectionAbortedException("Android VPN permission was revoked; mode selection stopped.");
         if(!up){cb.progress(c.name+" failed to establish a native VPN TUN.");stopCurrent(false);return false;}
-        boolean proof;String proofFailure="response identity did not match";
+        c.exitProof=null;
+        String proofFailure="transport stopped";
         try{
-            if(capturedNetwork==null)proof=AndroidPathProbe.prove(bundle,8000);
-            else{
-                final AndroidTelemetryNetwork retained=capturedNetwork;
-                AndroidViaEntryProbeIO route=new AndroidViaEntryProbeIO(()->{
-                    checkSelection();retained.check();
-                    if(!transportUp(c))throw new IllegalStateException("The original proof transport stopped.");
-                },retained.network::getAllByName,retained.network.getSocketFactory());
-                route.attach();selectionProof=route;
-                try{route.check();proof=AndroidPathProbe.prove(bundle,8000,route);}
-                finally{
-                    boolean interrupted=Thread.currentThread().isInterrupted();
-                    try{
-                        route.drain();
-                        if(selectionProof==route)selectionProof=null;
-                        if(route.failure()!=null)throw route.failure();
-                    }finally{if(interrupted)Thread.currentThread().interrupt();}
-                }
+            final AndroidTelemetryNetwork retained=capturedNetwork!=null?capturedNetwork:
+                    c.kind==Kind.WG?wg.captureTelemetryNetwork():awg.captureTelemetryNetwork();
+            AndroidViaEntryProbeIO route=new AndroidViaEntryProbeIO(()->{
+                checkSelection();retained.check();
+                if(!transportUp(c))throw new IllegalStateException("The original proof transport stopped.");
+            },retained.network::getAllByName,retained.network.getSocketFactory());
+            route.attach();selectionProof=route;
+            try{c.exitProof=AndroidPathProbe.pairedExit(bundle,retained,route,c.kind==Kind.LIBBOX);}
+            finally{
+                boolean interrupted=Thread.currentThread().isInterrupted();
+                try{
+                    route.drain();
+                    if(selectionProof==route)selectionProof=null;
+                    if(route.failure()!=null)throw route.failure();
+                }finally{if(interrupted)Thread.currentThread().interrupt();}
             }
-        }catch(Exception error){rethrowCancellation(error);checkedBundle(bundle);proofFailure=AndroidPathProbe.failureSummary(error);proof=false;}
+        }catch(Exception error){rethrowCancellation(error);checkedBundle(bundle);proofFailure=AndroidPathProbe.failureSummary(error);c.exitProof=null;}
         checkedBundle(bundle);
         if(revoked(c))throw new SelectionAbortedException("Android VPN permission was revoked; mode selection stopped.");
-        if(!transportUp(c))proof=false;
-        if(!proof){cb.progress(c.name+" did not prove the selected Router VPN health path ("+proofFailure+"); rejecting it.");stopCurrent(false);return false;}current=c;return true;
+        if(c.exitProof==null||!transportUp(c)){cb.progress(c.name+" failed its selected node, DNS or public exit proof ("+proofFailure+"); rejecting it.");stopCurrent(false);return false;}current=c;return true;
     }
     private boolean startWg(File bundle)throws Exception{CountDownLatch latch=new CountDownLatch(1);final Tunnel.State[]state={Tunnel.State.DOWN};final Throwable[]error={null};wg.connectManaged(bundle,(s,m,e)->{state[0]=s;error[0]=e;latch.countDown();});boolean completed=latch.await(20,TimeUnit.SECONDS);if(error[0]!=null)rethrowCancellation(error[0]);return completed&&error[0]==null&&state[0]==Tunnel.State.UP;}
     private boolean startAwg(File bundle,String rawProfileID)throws Exception{CountDownLatch latch=new CountDownLatch(1);final org.amnezia.awg.backend.Tunnel.State[]state={org.amnezia.awg.backend.Tunnel.State.DOWN};final Throwable[]error={null};awg.connectManaged(bundle,rawProfileID,(s,m,e)->{state[0]=s;error[0]=e;latch.countDown();});boolean completed=latch.await(20,TimeUnit.SECONDS);if(error[0]!=null)rethrowCancellation(error[0]);return completed&&error[0]==null&&state[0]==org.amnezia.awg.backend.Tunnel.State.UP;}
@@ -447,7 +474,7 @@ final class AndroidModeOrchestrator {
         }
         throw new java.util.concurrent.TimeoutException("The original VPN Network was not ready within the native startup bound.");
     }
-    private boolean startXray(File bundle,String id)throws Exception{NativeXrayController.SessionInfo session=xray.prepareSession(bundle,id);checkedBundle(bundle);xray.start(session);long end=System.currentTimeMillis()+25000L;while(System.currentTimeMillis()<end){checkSelection();String s=xray.getState();if("UP".equals(s))return true;if("FAILED".equals(s)||"REVOKED".equals(s))return false;Thread.sleep(200);}return false;}
+    private AndroidTelemetryNetwork startXray(File bundle,String id)throws Exception{NativeXrayController.SessionInfo session=xray.prepareSession(bundle,id);checkedBundle(bundle);xray.start(session);long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);while(System.nanoTime()<end){checkSelection();String s=xray.getState();if("UP".equals(s))return XrayVpnService.captureTelemetryNetwork(session.sessionId);if("FAILED".equals(s)||"REVOKED".equals(s))return null;Thread.sleep(200);}return null;}
 
     private boolean revoked(Candidate c){return(c.kind==Kind.LIBBOX&&"REVOKED".equals(sing.getState()))||(c.kind==Kind.XRAY&&"REVOKED".equals(xray.getState()));}
     private boolean transportUp(Candidate c){if(c.kind==Kind.WG)return wg.getState()==Tunnel.State.UP;if(c.kind==Kind.AWG)return awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP;return"UP".equals(c.kind==Kind.XRAY?xray.getState():sing.getState());}
@@ -462,8 +489,9 @@ final class AndroidModeOrchestrator {
     private void beginSelection(String logical,String node){
         synchronized(AndroidHomeStateStore.class){
             try{selectionDeviceMTU=AndroidDeviceMTU.capture(context);}catch(RuntimeException invalid){selectionDeviceMTU=null;}
-            selectionSessionId=AndroidHomeStateStore.begin(context,logical,"","auto",node);
-            selectionPathGeneration=AndroidHomeStateStore.snapshot(context).pathGeneration;
+            selectionOwner=AndroidHomeStateStore.beginPaired(context,logical,"","auto",node);
+            selectionSessionId=selectionOwner.sessionId;
+            selectionPathGeneration=selectionOwner.pathGeneration;
         }
     }
     private boolean ownsSelection(){return ownsSelection(AndroidHomeStateStore.snapshot(context));}

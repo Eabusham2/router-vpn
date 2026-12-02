@@ -12,9 +12,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
-
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemtu"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 )
 
 // The successful native proof supplies the graph and policy. Host booleans,
@@ -63,19 +63,84 @@ func NewRouterExternalMTU(server *CommandServer, platform RouterMTUPlatform, pro
 	return &RouterMTU{controller: controller, owner: owner}, nil
 }
 
-// Verify the node and its configured resolver through the same raw utun used
-// for data. No system resolver, HTTP proxy, redirect, or ambient socket is used.
-func RouterVerifyWireGuardSession(platform RouterMTUPlatform, mutation RouterWireGuardMTUMutation, proofURL, proofID, dns, publicIP string) error {
-	if platform == nil || mutation == nil {
-		return errors.New("raw WireGuard proof has no owned interface")
+func routerPairedPublicExit(ctx context.Context, owner *routerMTUOwner, state mobilemtu.State, publicIP string) (string, error) {
+	address, err := mobilemultihop.ObservePairedPublicIP(ctx, func(ctx context.Context, _ string, address string) (net.Conn, error) {
+		return owner.dialBoundSocket(ctx, state, "tcp", address)
+	}, "proxy", publicIP)
+	if err != nil {
+		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	if after, err := owner.CaptureContext(ctx); err != nil || after != state {
+		return "", errors.New("the paired tunnel changed during public exit proof")
+	}
+	return address, nil
+}
+
+// Verify the captured resolver in its original Box, then observe the exit
+// through a socket bound to the same live full-device TUN.
+func RouterVerifyPairedLibboxSession(server *CommandServer, platform RouterMTUPlatform, publicIP string) (string, error) {
+	if server == nil || server.StartedService == nil || platform == nil {
+		return "", errors.New("paired proof requires a running native service and interface")
+	}
+	ctx, cancel := context.WithTimeout(server.ctx, 16*time.Second)
+	defer cancel()
+	instance, err := server.StartedService.RouterVPNInstanceContext(ctx)
+	if err != nil || instance == nil || instance.Box() == nil {
+		return "", errors.New("paired proof could not capture the native instance")
+	}
+	state, err := routerMTUState(platform.CaptureMTU())
+	if err != nil {
+		return "", err
+	}
+	inbounds, err := adapter.RouterVPNInboundsContext(ctx, instance.Box().Inbound())
+	if err != nil {
+		return "", err
+	}
+	var tun adapter.Inbound
+	for _, inbound := range inbounds {
+		if inbound.Type() == "tun" {
+			if tun != nil {
+				return "", errors.New("paired proof requires one owned TUN")
+			}
+			tun = inbound
+		}
+	}
+	if tun == nil || tun.Tag() == "" {
+		return "", errors.New("paired proof lost the native TUN")
+	}
+	owner := &routerMTUOwner{platform: platform, server: server, instance: instance, inbound: tun, session: state.Session, path: state.Path}
+	dnsCtx, finishDNS := context.WithTimeout(ctx, 5*time.Second)
+	err = instance.Box().RouterVPNStrategyDNSProofContext(dnsCtx)
+	finishDNS()
+	if err != nil {
+		return "", err
+	}
+	return routerPairedPublicExit(ctx, owner, state, publicIP)
+}
+
+// Verify the node, configured resolver and public address through the same raw
+// utun used for data. No system resolver or ambient socket is used.
+func RouterVerifyWireGuardSession(platform RouterMTUPlatform, mutation RouterWireGuardMTUMutation, proofURL, proofID, dns, publicIP string) (string, error) {
+	if platform == nil || mutation == nil {
+		return "", errors.New("raw WireGuard proof has no owned interface")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 	defer cancel()
 	state, err := routerMTUState(platform.CaptureMTU())
 	if err != nil {
-		return err
+		return "", err
 	}
 	owner := &routerMTUOwner{platform: platform, wireGuard: mutation, session: state.Session, path: state.Path}
+	private, finishPrivate := context.WithTimeout(ctx, 6*time.Second)
+	err = routerWireGuardNodeDNS(private, owner, state, proofURL, proofID, dns)
+	finishPrivate()
+	if err != nil {
+		return "", err
+	}
+	return routerPairedPublicExit(ctx, owner, state, publicIP)
+}
+
+func routerWireGuardNodeDNS(ctx context.Context, owner *routerMTUOwner, state mobilemtu.State, proofURL, proofID, dns string) error {
 	target, err := url.Parse(proofURL)
 	if err != nil || target.Scheme != "http" || target.User != nil || target.Fragment != "" || target.Hostname() == "" {
 		return errors.New("invalid paired WireGuard proof URL")
@@ -137,14 +202,6 @@ func RouterVerifyWireGuardSession(platform RouterMTUPlatform, mutation RouterWir
 	}}
 	if ips, err := capturedDNS.LookupNetIP(ctx, "ip4", "example.com."); err != nil || len(ips) == 0 {
 		return errors.New("WireGuard's captured DNS server did not answer through the tunnel")
-	}
-	if publicIP != "" {
-		err = mobilemultihop.ProveExternalPublicIP(ctx, func(ctx context.Context, _ string, address string) (net.Conn, error) {
-			return owner.dialBoundSocket(ctx, state, "tcp", address)
-		}, "proxy", publicIP)
-		if err != nil {
-			return err
-		}
 	}
 	if after, err := owner.CaptureContext(ctx); err != nil || after != state {
 		return errors.New("WireGuard changed during startup proof")

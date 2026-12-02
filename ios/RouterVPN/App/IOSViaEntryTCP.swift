@@ -64,19 +64,7 @@ enum IOSViaEntryTCP {
     }
 
     static func publicHost(_ value: String) -> Bool {
-        if let ip = IPv4Address(value) {
-            let b = [UInt8](ip.rawValue)
-            return b[0] != 0 && b[0] != 10 && b[0] != 127 && b[0] < 224 &&
-                !(b[0] == 169 && b[1] == 254) && !(b[0] == 172 && (16...31).contains(b[1])) &&
-                !(b[0] == 192 && b[1] == 168) && !(b[0] == 100 && (64...127).contains(b[1]))
-        }
-        if let ip = IPv6Address(value) {
-            let b = [UInt8](ip.rawValue)
-            // Only global unicast; reject mapped/local/multicast addresses
-            // that might follow a saved LAN or native-endpoint exclusion.
-            return b[0] & 0xe0 == 0x20
-        }
-        return false
+        IOSPairedExit.accepts(value)
     }
 
     static func measure(_ target: IOSViaEntryTCPTarget, excluding excluded: Set<String>, allowIPv6: Bool = true, network: UInt64? = nil, deadline: TimeInterval = .infinity) async throws -> IOSViaEntryValue {

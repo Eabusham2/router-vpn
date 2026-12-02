@@ -42,7 +42,7 @@ final class RouterVpnNodeMapView extends View {
     static final class Marker {
         final String id, name, role, measurement;
         final double latitude, longitude, latencyMs;
-        final boolean selected, explicitCoordinates;
+        final boolean selected, explicitCoordinates, bridge;
         Marker(String id,String name,double latitude,double longitude,boolean selected){this(id,name,latitude,longitude,selected?ROLE_SELECTED:ROLE_NORMAL,0);}
         Marker(String id,String name,double latitude,double longitude,String role){this(id,name,latitude,longitude,role,0);}
         Marker(String id,String name,double latitude,double longitude,String role,double latencyMs){this(id,name,latitude,longitude,role,latencyMs,false);}
@@ -52,6 +52,10 @@ final class RouterVpnNodeMapView extends View {
             this(id,name,latitude,longitude,role,latencyMs,explicitCoordinates,"");
         }
         Marker(String id,String name,double latitude,double longitude,String role,double latencyMs,boolean explicitCoordinates,String measurement){
+            this(id,name,latitude,longitude,role,latencyMs,explicitCoordinates,measurement,false);
+        }
+        Marker(String id,String name,double latitude,double longitude,String role,double latencyMs,boolean explicitCoordinates,String measurement,boolean bridge){
+            this.bridge=bridge;
             this.id=id;this.name=name;this.latitude=latitude;this.longitude=longitude;this.role=role==null?ROLE_NORMAL:role;
             this.selected=ROLE_SELECTED.equals(this.role);this.latencyMs=Double.isFinite(latencyMs)&&latencyMs>0?latencyMs:0;
             this.explicitCoordinates=explicitCoordinates;this.measurement=measurement;
@@ -59,6 +63,7 @@ final class RouterVpnNodeMapView extends View {
         String label(){
             String label=name==null||name.trim().isEmpty()?"Router VPN node":name.trim();
             if(label.length()>18)label=label.substring(0,17)+"…";
+            if(bridge)label="Bridge • "+label;
             if(latencyMs>0)label+="  "+String.format(Locale.US,"%.1f ms",latencyMs);
             if(latencyMs>0&&!measurement.isEmpty())label+=" "+measurement;
             return label;
@@ -75,6 +80,7 @@ final class RouterVpnNodeMapView extends View {
     private final Paint hopPin=paint(Color.rgb(55,207,183),1f);
     private final Paint exitPin=paint(Color.rgb(255,154,50),1f);
     private final Paint externalPin=paint(Color.rgb(242,91,172),1f);
+    private final Paint bridgePin=paint(Color.rgb(255,214,64),1f);
     private final Paint userPin=paint(Color.rgb(78,214,132),1f);
     private final Paint locationButton=paint(Color.rgb(30,55,82),1f);
     private final Paint path=paint(Color.rgb(83,166,255),4f);
@@ -154,8 +160,9 @@ final class RouterVpnNodeMapView extends View {
             if(!valid(marker))continue;float x=xFor(marker.longitude,world),y=yFor(marker.latitude,world);float r=dp(ROLE_SELECTED.equals(marker.role)||ROLE_ENTRY.equals(marker.role)||ROLE_HOP.equals(marker.role)||ROLE_EXIT.equals(marker.role)?8:6);
             int position=orderedPath.indexOf(marker.id);
             if(position>0&&ROLE_HOP.equals(marker.role))hopPin.setColor(routeColor(position,orderedPath.size()));
-            if(marker.id.startsWith("external:")&&!ROLE_EXTERNAL.equals(marker.role))canvas.drawCircle(x,y,r+dp(2),externalPin);
-            canvas.drawCircle(x,y,r,paintFor(marker.role));
+            if(marker.bridge)canvas.drawCircle(x,y,r+dp(3),bridgePin);
+            else if(marker.id.startsWith("external:")&&!ROLE_EXTERNAL.equals(marker.role))canvas.drawCircle(x,y,r+dp(2),externalPin);
+            canvas.drawCircle(x,y,r,marker.bridge&&ROLE_EXTERNAL.equals(marker.role)?bridgePin:paintFor(marker.role));
             drawMarkerLabel(canvas,marker.label(),x,y,r,world);
         }
         if(validUserLocation()){

@@ -222,7 +222,7 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, Libb
     func activateWireGuard(interface: String, physical: (name: String, signature: String), original: Int32,
                            digest: String, profile: String, adaptive: Bool, proofURL: URL, proofID: String, dns: String, publicIP: String,
                            current: @escaping () -> Bool, setMTU: @escaping (UInt16, DispatchTime) throws -> Void,
-                           onAbort: @escaping @Sendable (String) -> Void) throws {
+                           onAbort: @escaping @Sendable (String) -> Void) throws -> String {
         _ = observePhysicalPath(name: physical.name, signature: physical.signature)
         let opening = try beforeOpen(mtu: original)
         registerInterface(interface)
@@ -239,19 +239,20 @@ final class RouterVPNMTUSession: NSObject, LibboxRouterMTUPlatformProtocol, Libb
         provingWireGuard = true; stateLock.unlock()
         defer { stateLock.lock(); provingWireGuard = false; stateLock.unlock() }
         var proofError: NSError?
-        guard LibboxRouterVerifyWireGuardSession(self, self, proofURL.absoluteString, proofID, dns, publicIP, &proofError),
-              proofError == nil, captureMTU() != nil else { throw proofError ?? failure("WireGuard startup proof expired.") }
+        let address: String? = LibboxRouterVerifyWireGuardSession(self, self, proofURL.absoluteString, proofID, dns, publicIP, &proofError)
+        guard proofError == nil, let address, !address.isEmpty, captureMTU() != nil else { throw proofError ?? failure("WireGuard startup proof expired.") }
         if configured {
             guard fixed.value == 0 || fixed.value == Int(original) else { throw failure("WireGuard fixed MTU readback differs from the requested size.") }
             try requireDeviceFixed(fixed)
             stateLock.lock(); defer { stateLock.unlock() }
             guard !stopped, !invalid, current() else { throw CancellationError() }
             activated = true; abortHandler = onAbort
-            return
+            return address
         }
         guard activateOwned(profile: profile, onAbort: onAbort, create: { error in
             LibboxNewRouterWireGuardMTU(self, self, digest, profile, &error)
         }) else { throw failure("Raw WireGuard could not bind the paired MTU probes to its proved interface.") }
+        return address
     }
 
     func applyWireGuardMTU(_ expected: LibboxRouterMTUState?, mtu: Int32, timeoutMillis: Int32) throws {

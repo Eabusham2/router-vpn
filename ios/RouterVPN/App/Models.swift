@@ -8,6 +8,39 @@ import Darwin
 import Glibc
 #endif
 
+enum IOSPairedExit {
+    static func expected(in profile: [String: Any]) throws -> String {
+        guard let value = profile["public_ip"], !(value is NSNull) else { return "" }
+        if let text = value as? String {
+            let pin = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if pin.isEmpty || accepts(pin) { return pin }
+        }
+        throw NSError(domain: "RouterVPN.PairedExit", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Invalid paired public exit address."])
+    }
+
+    /// Compare literal addresses by bytes so equivalent IPv6 spellings match.
+    static func accepts(_ address: String, expected: String? = nil) -> Bool {
+        let pin = (expected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty, address.utf8.count <= 45, !address.utf8.contains(0),
+              pin.utf8.count <= 45, !pin.utf8.contains(0) else { return false }
+        let ipv6 = address.contains(":")
+        let family = ipv6 ? AF_INET6 : AF_INET
+        var bytes = [UInt8](repeating: 0, count: ipv6 ? 16 : 4)
+        guard inet_pton(family, address, &bytes) == 1 else { return false }
+        if ipv6 {
+            guard bytes[0] & 0xe0 == 0x20 else { return false }
+        } else {
+            guard bytes[0] != 0, bytes[0] != 10, bytes[0] != 127, bytes[0] < 224,
+                  !(bytes[0] == 169 && bytes[1] == 254), !(bytes[0] == 172 && (16...31).contains(bytes[1])),
+                  !(bytes[0] == 192 && bytes[1] == 168), !(bytes[0] == 100 && (64...127).contains(bytes[1])) else { return false }
+        }
+        if pin.isEmpty { return true }
+        var wanted = [UInt8](repeating: 0, count: bytes.count)
+        return inet_pton(family, pin, &wanted) == 1 && wanted == bytes
+    }
+}
+
 enum IOSOrderedLastBounds {
     static let ordinary = 16 * 1024
     static let maximum = 512 * 1024
