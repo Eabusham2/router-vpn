@@ -46,6 +46,7 @@ type desktopExternalRuntime struct {
 	networkIdentity                        func() string
 	expected                               mobilemultihop.ExternalProofResult
 	profile, entry                         common.RouterProfile
+	standard                               *desktopStandardExternalSelection
 	physicalEndpoints                      []string
 	physicalEgress                         []nativeopenvpn.LayerEgress
 	physical                               *mobilemultihop.DesktopExternalPolicy
@@ -316,6 +317,10 @@ func compileDesktopExternalGraphCapturedExecution(graph map[string]any, profile,
 }
 
 func prepareDesktopExternalLaunch(a *app, profile, entry common.RouterProfile, exit standardExit, direct bool, restored string) (*desktopNodeLaunch, error) {
+	return prepareDesktopExternalLaunchWithStandard(a, profile, entry, exit, direct, restored, nil)
+}
+
+func prepareDesktopExternalLaunchWithStandard(a *app, profile, entry common.RouterProfile, exit standardExit, direct bool, restored string, standard *desktopStandardExternalSelection) (*desktopNodeLaunch, error) {
 	if host := a.desktopNodeConnectionHost(); host != nil && (desktopExternalProtectionPolicy(profile, entry, direct) != "off" || desktopWindowsExternalGraphEligible(profile, entry, direct, restored)) {
 		if !desktopWindowsExternalGraphEligible(profile, entry, direct, restored) {
 			return nil, errors.New("this protected Windows external graph has no captured native controller successor; the previous path is retained")
@@ -367,6 +372,26 @@ func prepareDesktopExternalLaunch(a *app, profile, entry common.RouterProfile, e
 	}
 	ctx, cancel := context.WithTimeout(a.connectionOperationContextOrBackground(), 10*time.Second)
 	launch, err := compileDesktopExternalCaptured(ctx, profile, entry, exit, direct, restored, files, start, func(ctx context.Context, host string) ([]netip.Addr, error) {
+		selected, mode, source := profile, "external-"+exit.Protocol, standard
+		if !direct && host == entry.Endpoint {
+			selected, source = entry, nil
+			if entry.External != nil {
+				mode = "external-" + entry.External.Protocol
+			} else {
+				var err error
+				mode, err = desktopExternalEntryMode(profile, entry, "", "")
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if source != nil {
+			selected = source.control
+		}
+		answers, handled, err := lookupDesktopLinuxBootEndpoint(ctx, a, selected, mode, host, source)
+		if handled || err != nil {
+			return answers, err
+		}
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	})
 	cancel()

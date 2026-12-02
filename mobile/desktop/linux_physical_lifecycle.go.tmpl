@@ -19,6 +19,7 @@ import (
 type linuxPhysicalPolicy struct {
 	node     mobilemultihop.DesktopPhysicalPolicy
 	external *mobilemultihop.DesktopExternalPolicy
+	tor      *mobiletor.DesktopBridgePolicy
 }
 
 type linuxPhysicalPolicyIdentity struct {
@@ -29,18 +30,25 @@ func (p linuxPhysicalPolicy) identity() (linuxPhysicalPolicyIdentity, error) {
 	var identity linuxPhysicalPolicyIdentity
 	target := ""
 	switch {
-	case p.node != nil && p.external == nil:
+	case p.node != nil && p.external == nil && p.tor == nil:
 		_, m, _, err := mobilemultihop.ReadDesktopPhysicalPolicy(p.node)
 		if err != nil {
 			return identity, err
 		}
 		target = m.TargetOS
 		identity = linuxPhysicalPolicyIdentity{m.SessionID, m.SourceSHA256, m.KillSwitchPolicy}
-	case p.external != nil && p.node == nil:
+	case p.external != nil && p.node == nil && p.tor == nil:
 		if err := p.external.Validate(); err != nil {
 			return identity, err
 		}
 		m := p.external.Metadata()
+		target = m.TargetOS
+		identity = linuxPhysicalPolicyIdentity{m.SessionID, m.SourceSHA256, m.KillSwitchPolicy}
+	case p.tor != nil && p.node == nil && p.external == nil:
+		if err := p.tor.ValidateLinuxControlledAdmission(); err != nil {
+			return identity, err
+		}
+		m := p.tor.Metadata()
 		target = m.TargetOS
 		identity = linuxPhysicalPolicyIdentity{m.SessionID, m.SourceSHA256, m.KillSwitchPolicy}
 	default:

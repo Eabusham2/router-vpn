@@ -30,10 +30,13 @@ func TestDesktopTorCapturedDirectProtection(t *testing.T) {
 					t.Fatal(err)
 				}
 				meta := policy.Metadata()
-				if policy.PhysicalBroker() != (protection != "off") || meta.TargetOS != target || meta.KillSwitchPolicy != protection || meta.DNS.Address != profile.DNSHost || meta.DNS.Port != profile.DNSPort {
+				if policy.PhysicalBroker() != (target == "linux" || protection != "off") || meta.TargetOS != target || meta.KillSwitchPolicy != protection || meta.DNS.Address != profile.DNSHost || meta.DNS.Port != profile.DNSPort {
 					t.Fatal("native policy changed protection, target or selected resolver")
 				}
-				if protection != "off" {
+				if (policy.ValidateLinuxControlledAdmission() == nil) != (target == "linux") {
+					t.Fatal("retained Linux admission borrowed another native platform")
+				}
+				if policy.PhysicalBroker() {
 					destinations, err := policy.PhysicalDestinations()
 					if err != nil || len(destinations) != 1 || destinations[0].Host != profile.DNSHost || destinations[0].Port != profile.DNSPort || destinations[0].Network != "tcp" {
 						t.Fatal("physical bootstrap acquired a different resolver or transport", destinations, err)

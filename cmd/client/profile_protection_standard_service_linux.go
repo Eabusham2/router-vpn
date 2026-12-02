@@ -121,6 +121,13 @@ func (c *desktopPlatformProtectionCapture) standardSettings(value profileProtect
 		}
 		if s.ProfileID != value.ProfileID {
 			value.Message = "Protection still belongs to another node. Select that node to turn its kill switch off."
+			if s.BootPolicy != nil {
+				for _, member := range s.BootPolicy.Profiles {
+					if member.ID == value.ProfileID {
+						value.Message = "This member's Off preference can be saved while the original boot guard stays closed. Release that guard from its controlling node after the other members no longer require Always."
+					}
+				}
+			}
 		}
 	default:
 		value.ProtectionStatus, value.EffectivePolicy = "pending", "unknown"
@@ -131,11 +138,29 @@ func (c *desktopPlatformProtectionCapture) standardSettings(value profileProtect
 
 func (a *app) handleStandardServiceProfileProtection(w http.ResponseWriter, r *http.Request, profile common.RouterProfile, capture profileProtectionCapture, current *desktopPlatformProtectionCapture, policy string) bool {
 	s := current.standard
+	if current.failure == nil && s != nil && s.Available && s.Failure == nil && s.Owned && !s.Active && !s.Pending &&
+		s.BootPolicy != nil && s.ProfileID != profile.ID && policy == "off" {
+		for _, member := range s.BootPolicy.Profiles {
+			if member.ID == profile.ID {
+				if _, err := member.original(profile); err == nil {
+					return false // Save only this explicit member preference; retain native protection.
+				}
+			}
+		}
+	}
 	if current.failure != nil || s == nil || !s.Available || s.Failure != nil || s.Active || s.ProfileID != profile.ID || s.Pending && policy != "off" {
 		http.Error(w, "select the original disconnected standard-service node and finish its pending protection change", http.StatusConflict)
 		return true
 	}
 	if policy != "off" {
+		if s.BootPolicy != nil {
+			if policy != desktopOwnedNodeProtectionPolicy(profile) {
+				http.Error(w, "turn the original boot protection off before changing its captured policy", http.StatusConflict)
+			} else {
+				writeProfileProtectionValue(w, http.StatusOK, protectionSettingsWithCapture(profile, capture))
+			}
+			return true // An unchanged preference must not rewrite the original revision.
+		}
 		return false
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)

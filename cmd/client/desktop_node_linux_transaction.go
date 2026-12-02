@@ -24,35 +24,38 @@ import (
 // The application owns the connection-operation lock around construction and
 // succession; a superseded/cancelled request cannot create or admit a source.
 type desktopLinuxNodeTransaction struct {
-	stopRequested   atomic.Bool
-	gate            chan struct{}
-	parent          *desktopLinuxNodeParentCapture
-	journal         *desktopLinuxNodeJournal
-	process         *desktopLinuxNodeProcess
-	bootstrap       *linuxprocess.Bootstrap
-	control         *linuxprotection.NodeControl
-	policy          *mobilemultihop.DesktopNodePolicy
-	external        *mobilemultihop.DesktopExternalPolicy
-	imported        *mobilemultihop.DesktopImportedPolicy
-	importedSources *desktopLinuxImportedSources
-	chain           *mobilemultihop.DesktopNodeChainPolicy
-	socksChain      *mobilemultihop.DesktopNodeChainSOCKSPolicy
-	connectChain    *mobilemultihop.DesktopNodeChainCONNECTPolicy
-	execution       *desktopNodeChainExecutionLaunch
-	candidatePrefix *mobilemultihop.DesktopNodeCandidatePreparationPolicy
-	prefixSources   *desktopNodeChainSources
-	chainSources    *desktopNodeChainSources
-	mode            string
-	operation       context.Context
-	startup         context.Context // original startup budget; operation remains request identity
-	selection       linuxprotection.NodeSelection
-	engine          linuxprocess.Observation
-	engineState     linuxprotection.ProcessRecord
-	profileID       string
-	revision        string
-	network         string
-	options         [3]bool
-	savedOptions    [3]bool
+	stopRequested     atomic.Bool
+	gate              chan struct{}
+	parent            *desktopLinuxNodeParentCapture
+	journal           *desktopLinuxNodeJournal
+	process           *desktopLinuxNodeProcess
+	bootstrap         *linuxprocess.Bootstrap
+	endpointBootstrap *desktopLinuxNodeBootstrap
+	control           *linuxprotection.NodeControl
+	policy            *mobilemultihop.DesktopNodePolicy
+	external          *mobilemultihop.DesktopExternalPolicy
+	tor               *mobiletor.DesktopBridgePolicy
+	torHost           *desktopLinuxNodeHost
+	imported          *mobilemultihop.DesktopImportedPolicy
+	importedSources   *desktopLinuxImportedSources
+	chain             *mobilemultihop.DesktopNodeChainPolicy
+	socksChain        *mobilemultihop.DesktopNodeChainSOCKSPolicy
+	connectChain      *mobilemultihop.DesktopNodeChainCONNECTPolicy
+	execution         *desktopNodeChainExecutionLaunch
+	candidatePrefix   *mobilemultihop.DesktopNodeCandidatePreparationPolicy
+	prefixSources     *desktopNodeChainSources
+	chainSources      *desktopNodeChainSources
+	mode              string
+	operation         context.Context
+	startup           context.Context // original startup budget; operation remains request identity
+	selection         linuxprotection.NodeSelection
+	engine            linuxprocess.Observation
+	engineState       linuxprotection.ProcessRecord
+	profileID         string
+	revision          string
+	network           string
+	options           [3]bool
+	savedOptions      [3]bool
 
 	standardTransfer       *linuxStandardServiceNodeTransfer
 	predecessor, successor *desktopLinuxNodeTransaction
@@ -248,6 +251,10 @@ func (t *desktopLinuxNodeTransaction) enter(ctx context.Context) error {
 			t.gate <- struct{}{}
 			return ctx.Err()
 		}
+		if err := t.cleanupEndpointBootstrapLocked(ctx); err != nil {
+			t.gate <- struct{}{}
+			return err
+		}
 		return nil
 	}
 }
@@ -295,10 +302,13 @@ func (t *desktopLinuxNodeTransaction) accepted(ctx context.Context) error {
 			return errors.New("Linux imported admission lost its applied independent sources")
 		}
 	}
+	if t.tor != nil && (t.torHost == nil || t.torHost.torSourcesLocked(a) != nil) {
+		return errors.New("Linux Tor admission lost its captured private sources")
+	}
 	profile, exists := a.profileByIDLocked(t.profileID)
 	if err := a.checkCapturedConnectionOperationLocked(t.operation); err != nil || a.connectionCancelIntent == t.operation || !exists || a.cmd != t.process.command ||
 		a.state.RouterID != t.profileID || a.state.RuntimeMode != t.runtimeMode() ||
-		desktopOwnedNodeProfileToken(profile) != t.revision ||
+		t.tor == nil && desktopOwnedNodeProfileToken(profile) != t.revision ||
 		[3]bool{profile.DAITAEnabled, profile.JumboTUN, profile.SocksEnabled} != t.savedOptions ||
 		[3]bool{a.state.DAITA, a.state.Jumbo, a.state.Socks} != t.options {
 		return errors.Join(err, errors.New("Linux Node preparation belongs to another saved profile, request or command"))
@@ -384,6 +394,9 @@ func (t *desktopLinuxNodeTransaction) createBaseline(ctx context.Context, captur
 	if t.baseline != nil || t.created != nil || capture.SessionID != t.selection.SessionID || capture.SourceSHA256 != t.selection.SourceSHA256 ||
 		t.head.Record.Phase != "settled" || !reflect.DeepEqual(t.head.Record.Committed, t.previous) {
 		return mobiletor.DesktopLinuxNodeCreationRecord{}, errors.New("Linux Node creation lost its unused original captured intent")
+	}
+	if t.torHost != nil && t.torHost.torUnentered != nil {
+		t.torHost.torUnentered.entered.Store(true)
 	}
 	next := t.nextRecord()
 	next.Phase = "intent"

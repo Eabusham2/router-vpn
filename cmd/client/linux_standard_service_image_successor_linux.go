@@ -60,7 +60,7 @@ func captureLinuxStandardImageSuccessor(ctx context.Context, root string, old *l
 	if err = reply.Envelope.validate(); err != nil {
 		return fail(err)
 	}
-	if reply.Envelope.NewGeneration != next.selection || reply.Envelope.OldGeneration != old.selection || reply.Source == nil || reply.Source.Validate() != nil || linuxStandardImageDigest(*reply.Source) != reply.Envelope.SourceSHA256 || reply.CoordinatorPeer == nil {
+	if reply.Envelope.NewGeneration != next.selection || reply.Envelope.OldGeneration != old.selection || reply.Source == nil || reply.Source.Validate() != nil || !reply.Envelope.matchesNativePolicy(*reply.Source) || linuxStandardImageDigest(*reply.Source) != reply.Envelope.SourceSHA256 || reply.CoordinatorPeer == nil {
 		return fail(errors.New("candidate join changed immutable transfer scope"))
 	}
 	actual, err := owner.Stat()
@@ -118,20 +118,30 @@ func (s *linuxStandardService) prepareImageSuccessor(ctx context.Context) error 
 			expected.Close()
 			return e
 		}
-		// Current public saved policy has one literal endpoint; native DTO supports
-		// canonical multiple endpoints without allowing an invented state layout.
 		var saved legacyExitProtectionState
 		if e = decodeRelayControlJSON(expected.body, &saved); e != nil {
 			expected.Close()
 			return e
 		}
-		t.slot = &legacyExitProtectionSlot{app: s.app, root: s.root, namespace: s.namespace, policy: "always", profileID: t.envelope.ProfileID, endpoint: saved.Endpoint, homeLAN: t.envelope.HomeLAN, boot: boot, expected: expected}
+		selection, e := linuxStandardRestartSavedSlot(saved, [32]byte{})
+		if e != nil || selection.Policy != "always" || selection.ProfileID != t.envelope.ProfileID || !reflect.DeepEqual(selection.BootPolicy, t.envelope.BootPolicy) || selection.validateNative(t.source.BootClosed, t.source.Endpoints, t.source.HomeLAN) != nil || saved.Owner.Receipt.Session != t.source.Capture.SessionID || saved.Owner.Receipt.ConfigSHA256 != t.source.Capture.SourceSHA256 {
+			expected.Close()
+			return errors.Join(e, errors.New("candidate changed its original saved policy"))
+		}
+		t.slot = &legacyExitProtectionSlot{app: s.app, root: s.root, namespace: s.namespace, policy: "always", profileID: t.envelope.ProfileID, endpoint: saved.Endpoint, homeLAN: t.envelope.HomeLAN, bootPolicy: t.envelope.BootPolicy.clone(), boot: boot, expected: expected}
 	}
 	if t.slot.kernel == nil {
+		if err = s.publishRestartImage(ctx, t); err != nil {
+			return err
+		}
 		if err = mobiletor.ReadDesktopLinuxClosedTransferExclusive(ctx, t.source); err != nil {
 			return err
 		}
-		t.slot.kernel, err = createLegacyExitNativeProtection(ctx, t.envelope.DestinationSession, t.envelope.DestinationSHA256, t.envelope.Endpoints, t.envelope.HomeLAN, lease.lock)
+		create := createLegacyExitNativeProtection
+		if t.envelope.BootPolicy != nil {
+			create = createLegacyExitBootProtection
+		}
+		t.slot.kernel, err = create(linuxStandardProtectionRestartContext(ctx, t.slot), t.envelope.DestinationSession, t.envelope.DestinationSHA256, t.envelope.Endpoints, t.envelope.HomeLAN, lease.lock)
 		if err != nil {
 			return err
 		}
@@ -153,12 +163,15 @@ func (s *linuxStandardService) prepareImageSuccessor(ctx context.Context) error 
 	if err != nil {
 		return err
 	}
+	if !t.envelope.matchesNativePolicy(snapshot) {
+		return errors.New("candidate changed its original boot or endpoint policy")
+	}
 	if t.destination != nil && !reflect.DeepEqual(*t.destination, snapshot) {
 		return errors.New("candidate receipt changed original acknowledgement")
 	}
 	t.destination = &snapshot
 	t.phase = "successor-prepared"
-	return nil
+	return s.publishRestartImage(ctx, t)
 }
 func (s *linuxStandardService) imageCandidateRequest(ctx context.Context, q linuxStandardServiceRequest) (*linuxStandardServiceImageUpgradeResponse, *os.File, error) {
 	t := s.imageUpgrade
@@ -217,10 +230,14 @@ func (s *linuxStandardService) imageCandidateRequest(ctx context.Context, q linu
 			break
 		}
 		profile, exists := s.app.profileByIDLocked(t.envelope.ProfileID)
+		policy, lan := profile.KillSwitchPolicy, profile.HomeLANAccess
+		if t.envelope.BootPolicy != nil {
+			policy, lan, err = t.envelope.BootPolicy.selection(s.app.profiles, t.envelope.ProfileID)
+		}
 		s.app.mu.Unlock()
 		revision, e := linuxStandardProfileDigest(profile)
-		if e != nil || !exists || revision != t.envelope.ProfileRevision {
-			err = errors.Join(e, errors.New("candidate READY changed original selected profile"))
+		if err != nil || e != nil || !exists || revision != t.envelope.ProfileRevision || policy != "always" || lan != t.envelope.HomeLAN {
+			err = errors.Join(err, e, errors.New("candidate READY changed original selected profile"))
 			break
 		}
 		if !t.removed || !t.slot.persisted {
@@ -339,5 +356,5 @@ func (s *linuxStandardService) imageCandidateRequest(ctx context.Context, q linu
 	default:
 		err = errors.New("candidate image action unavailable")
 	}
-	return t.view(), nil, err
+	return t.view(), nil, errors.Join(err, s.publishRestartImage(ctx, t))
 }

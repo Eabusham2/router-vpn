@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,108 @@ import (
 
 	"router-vpn/internal/common"
 )
+
+// The legacy standard store remains the original credential source. This
+// private selection only supplies the compiler's in-memory external view;
+// the control profile is never rewritten or saved as an imported node.
+type desktopStandardExternalSelection struct {
+	control, entry common.RouterProfile
+	exit           standardExit
+	request        standardExitConnectRequest
+	raw            []byte
+}
+
+func captureDesktopStandardExternalSelection(control, entry common.RouterProfile, exit standardExit, request standardExitConnectRequest) (*desktopStandardExternalSelection, error) {
+	raw, err := json.Marshal(exit)
+	if err != nil {
+		return nil, err
+	}
+	selection := &desktopStandardExternalSelection{control: cloneRouterProfile(control), entry: cloneRouterProfile(entry), request: request, raw: raw}
+	if err := json.Unmarshal(raw, &selection.exit); err != nil {
+		return nil, err
+	}
+	if _, err := selection.source(control, entry); err != nil {
+		return nil, err
+	}
+	return selection, nil
+}
+
+func (s *desktopStandardExternalSelection) clone() *desktopStandardExternalSelection {
+	if s == nil {
+		return nil
+	}
+	cloned := &desktopStandardExternalSelection{control: cloneRouterProfile(s.control), entry: cloneRouterProfile(s.entry), request: s.request, raw: append([]byte(nil), s.raw...)}
+	_ = json.Unmarshal(cloned.raw, &cloned.exit)
+	return cloned
+}
+
+func (s *desktopStandardExternalSelection) sourceIdentity() string {
+	if s == nil {
+		return ""
+	}
+	raw, err := json.Marshal(struct {
+		Control, Entry common.RouterProfile
+		Request        standardExitConnectRequest
+		Exit           []byte
+	}{s.control, s.entry, s.request, s.raw})
+	if err != nil {
+		return ""
+	}
+	defer clear(raw)
+	return desktopComparisonDigest(raw)
+}
+
+func (s *desktopStandardExternalSelection) source(control, entry common.RouterProfile) (common.RouterProfile, error) {
+	bad := errors.New("standard exit changed its original saved credentials, policy or entry")
+	unchanged := func(a, b common.RouterProfile) bool {
+		return desktopOwnedNodeProfileToken(a) == desktopOwnedNodeProfileToken(b) &&
+			[3]bool{a.DAITAEnabled, a.JumboTUN, a.SocksEnabled} == [3]bool{b.DAITAEnabled, b.JumboTUN, b.SocksEnabled}
+	}
+	if s == nil || s.control.ID == "" || control.ID != s.control.ID || !unchanged(control, s.control) ||
+		strings.TrimSpace(s.request.StandardExitID) != s.exit.ID || s.request.Direct != (entry.ID == "") ||
+		entry.ID != s.entry.ID || entry.ID != "" && !unchanged(entry, s.entry) {
+		return common.RouterProfile{}, bad
+	}
+	current, err := standardExitByID(s.exit.ID)
+	if err != nil {
+		return common.RouterProfile{}, errors.Join(err, bad)
+	}
+	raw, err := json.Marshal(current)
+	if err != nil || !bytes.Equal(raw, s.raw) {
+		clear(raw)
+		return common.RouterProfile{}, bad
+	}
+	clear(raw)
+	profile, err := desktopExternalCapture(control, current)
+	if err == nil {
+		profile, err = externalRuntimePolicy(profile)
+	}
+	if err == nil {
+		profile, err = externalDNSPolicyForPath(profile, entry, s.request.Direct)
+	}
+	if err != nil {
+		return common.RouterProfile{}, err
+	}
+	profile.MultihopExecution, profile.MultihopEntryMode = "local", ""
+	profile.MultihopEnabled = !s.request.Direct
+	profile.MultihopEntryID, profile.MultihopExitID = "", ""
+	if !s.request.Direct {
+		profile.MultihopEntryID, profile.MultihopExitID = entry.ID, current.ID
+		if entry.NodeKind == "" || entry.NodeKind == "router-vpn" {
+			profile.MultihopEntryMode = "wg"
+		}
+	}
+	return profile, nil
+}
+
+func validateDesktopStandardExternalSource(profile, entry common.RouterProfile, launch *desktopNodeLaunch) (common.RouterProfile, error) {
+	if launch == nil || launch.external == nil || launch.external.standard == nil ||
+		launch.policyProfileID != launch.external.standard.exit.ID || launch.external.profile.ID != launch.external.standard.exit.ID ||
+		launch.external.direct != launch.external.standard.request.Direct || launch.external.selection != "local" {
+		return common.RouterProfile{}, errors.New("standard exit lost its original native selection")
+	}
+	return launch.external.standard.source(profile, entry)
+}
 
 func registerPlatformStandardExitRoutes(h *http.ServeMux, a *app) {
 	h.HandleFunc("/api/standard-exits/capabilities", platformStandardExitCapabilitiesHandler)
@@ -27,7 +130,11 @@ func platformStandardExitCapabilitiesHandler(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("content-type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"schema_version": standardExitStoreVersion, "capabilities": externalProfileProtocolCapabilities(), "external_entry_hop": true, "external_entry_protocols": []string{"wireguard", "amneziawg", "socks5", "http-connect", "https-connect", "shadowsocks", "hysteria2"}, "openvpn_entry_hop": false})
+	entries := []string{"wireguard", "amneziawg", "socks5", "http-connect", "https-connect", "shadowsocks", "hysteria2"}
+	if runtime.GOOS == "linux" {
+		entries = append(entries, "openvpn")
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"schema_version": standardExitStoreVersion, "capabilities": externalProfileProtocolCapabilities(), "external_entry_hop": true, "external_entry_protocols": entries, "openvpn_entry_hop": runtime.GOOS == "linux"})
 }
 
 func standardExitEntry(profiles []common.RouterProfile, control common.RouterProfile, q standardExitConnectRequest) (common.RouterProfile, string, error) {
@@ -63,7 +170,7 @@ func standardExitEntry(profiles []common.RouterProfile, control common.RouterPro
 		if err != nil {
 			return common.RouterProfile{}, "", errors.New("invalid external entry: " + err.Error())
 		}
-		if externalEntry.Protocol == "openvpn" {
+		if externalEntry.Protocol == "openvpn" && runtime.GOOS != "linux" {
 			return common.RouterProfile{}, "", errors.New("external OpenVPN is supported as a direct/final exit but not yet as an upstream hop; refusing competing default tunnels")
 		}
 	default:
@@ -144,6 +251,23 @@ func (a *app) platformStandardExitConnectCaptured(w http.ResponseWriter, r *http
 	entry, entryKind, err := standardExitEntry(profiles, control, q)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// Keep the existing installed stock-service adapter for its direct shape.
+	// All other Linux graphs use the same retained native lifecycle as imported
+	// nodes, with the original standard store captured independently above it.
+	if runtime.GOOS == "linux" && (!q.Direct || exit.Protocol == "openvpn" || exit.Protocol == "amneziawg" || exit.StartLayer != nil) {
+		selection, captureErr := captureDesktopStandardExternalSelection(control, entry, exit, q)
+		if captureErr != nil {
+			http.Error(w, captureErr.Error(), http.StatusBadRequest)
+			return
+		}
+		direct := q.Direct
+		request := externalProfileConnectRequest{ProfileID: control.ID, EntryID: entry.ID, Direct: &direct, Execution: "local"}
+		if !direct && entryKind == "router-vpn" {
+			request.EntryMode, request.Base = "wg", "wg"
+		}
+		a.externalProfileConnectOwned(w, request, "", nil, externalConnectRuntime{standard: selection, tor: desktopTorConnectRuntime{operation: operation, requestContext: r.Context()}})
 		return
 	}
 	if exit.Protocol == "openvpn" {

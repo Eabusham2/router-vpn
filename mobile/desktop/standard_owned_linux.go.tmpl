@@ -91,8 +91,16 @@ func routerVPNRunStandard(lifetime context.Context, expected string) (failure er
 		return err
 	}
 	cleanup := &routerVPNStandardCleanup{result: result, capture: expected}
-	ready := false
+	ready, admitted := false, false
 	defer func() {
+		if !admitted {
+			// Before the original parent handshake this process owns only its
+			// inherited descriptions. It cannot create a TUN or gain admission
+			// after that parent dies. Close once and exit, even if startup has
+			// expired; never orphan an unadmitted child in the native retry loop.
+			failure = standardengine.RetireUnadmitted(result, expected, cleanup.retire)
+			return
+		}
 		failure = routerVPNStandardRetire(result, expected, time.Unix(0, capture.DeadlineNS), ready, failure, cleanup.retire)
 	}()
 	operations, err := standardengine.CaptureOperationFile(os.NewFile(standardengine.OperationFD, "original-standard-operations"), capture.OperationDevice, capture.OperationInode, capture.OperationSize, capture.OperationLayout, expected)
@@ -127,6 +135,7 @@ func routerVPNRunStandard(lifetime context.Context, expected string) (failure er
 	if err != nil {
 		return err
 	}
+	admitted = true
 	raw, err = standardengine.ReadSealed(configFile, standardengine.MaxConfig)
 	if err != nil || standardengine.SHA256(raw) != capture.ConfigSHA256 {
 		return errors.New("standard command lost its original sealed configuration")
@@ -140,6 +149,9 @@ func routerVPNRunStandard(lifetime context.Context, expected string) (failure er
 		return err
 	}
 	options.Log = &option.LogOptions{Disabled: true}
+	if err := result.MarkConstruction(expected, capture.DeadlineNS); err != nil {
+		return err
+	}
 	owned, stop := context.WithCancel(service.ContextWithDefaultRegistry(service.ExtendContext(globalCtx)))
 	cleanup.cancel = stop
 	instance, err := box.New(box.Options{Context: owned, Options: options})

@@ -279,6 +279,7 @@ func stageDesktopTorInputsWithPredecessorContext(ctx context.Context, root strin
 			return result, err
 		}
 	}
+	launch.tor.policy = inputs.Policy()
 	launch.tor.expected, launch.tor.digests = inputs.Policy().Metadata(), inputs.Digests()
 	if inputs.Policy().PhysicalBroker() {
 		// Fixed bridge addresses and dynamic PT placeholders both belong to
@@ -410,7 +411,8 @@ func desktopTorCapturedPhysicalEgressContext(ctx context.Context, launch *deskto
 		return entry.native.PhysicalEgress(plan)
 	}
 	if launch.tor.expected.PhysicalBroker {
-		if launch.tor.expected.TargetOS != runtime.GOOS || launch.tor.expected.EntryID != "" || launch.tor.expected.KillSwitchPolicy == "off" {
+		controlled := runtime.GOOS == "linux" && launch.tor.policy != nil && launch.tor.policy.ValidateLinuxControlledAdmission() == nil
+		if launch.tor.expected.TargetOS != runtime.GOOS || launch.tor.expected.EntryID != "" || launch.tor.expected.KillSwitchPolicy == "off" && !controlled {
 			return nil, errors.New("Tor socket broker lost its exact protected Direct source")
 		}
 		// The complete fixed plan is still covered by the profile digest and
@@ -468,8 +470,9 @@ func desktopTorLaunchEnvironmentContext(ctx context.Context, base []string, root
 		return nil, err
 	}
 	if owner.expected.PhysicalBroker {
-		if owner.expected.TargetOS != runtime.GOOS || owner.expected.KillSwitchPolicy == "off" ||
-			owner.predecessor != nil && (!owner.expected.AppTCP || len(egress) == 0) {
+		controlled := owner.expected.TargetOS == "linux" && owner.policy != nil && owner.policy.ValidateLinuxControlledAdmission() == nil
+		if owner.expected.TargetOS != runtime.GOOS || !controlled && (owner.expected.KillSwitchPolicy == "off" ||
+			owner.predecessor != nil && (!owner.expected.AppTCP || len(egress) == 0)) {
 			return nil, errors.New("Tor socket broker has no exact protected native source")
 		}
 		// The original typed predecessor and its complete projection stay in
@@ -513,6 +516,7 @@ func prepareTorBridgeCommandWithRuntimeContext(ctx context.Context, a *app, poli
 	if err := desktopTorPreparationCallerCurrent(ctx, a, driver); err != nil {
 		return nil, nil, err
 	}
+	retainedCommand := driver.command == nil
 	if driver.runtimeContext == nil && driver.runtime == nil {
 		driver.runtimeContext = prepareTorBridgeRuntimeWithPredecessorContext
 	}
@@ -590,7 +594,16 @@ func prepareTorBridgeCommandWithRuntimeContext(ctx context.Context, a *app, poli
 	if err := desktopTorPreparationCallerCurrent(ctx, a, driver); err != nil {
 		return nil, nil, err
 	}
-	owner.command, launch.command = cmd, cmd
+	owner.command = cmd
+	if retainedCommand {
+		launch.tor.retained, err = prepareDesktopRetainedTor(ctx, a, prepared)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if launch.tor.retained == nil {
+		launch.command = cmd
+	}
 	return cmd, owner, nil
 }
 

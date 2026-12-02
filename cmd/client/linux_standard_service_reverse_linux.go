@@ -25,14 +25,17 @@ type linuxStandardReversePin interface {
 }
 
 type linuxStandardServiceReverse struct {
-	peer                *linuxStandardServicePeer
-	request             linuxStandardServiceReverseRequest
-	launch              linuxStandardServiceRequest
-	session             *linuxStandardServiceSession
-	pin                 linuxStandardReversePin
-	destination         *mobiletor.DesktopLinuxClosedTransferSnapshot
-	phase               string
-	committed, resolved bool
+	recovery             *linuxStandardRestartFrame
+	recoveryGuard        *linuxStandardRestartGuard
+	recoveryAcknowledged bool
+	peer                 *linuxStandardServicePeer
+	request              linuxStandardServiceReverseRequest
+	launch               linuxStandardServiceRequest
+	session              *linuxStandardServiceSession
+	pin                  linuxStandardReversePin
+	destination          *mobiletor.DesktopLinuxClosedTransferSnapshot
+	phase                string
+	committed, resolved  bool
 }
 
 func (s *linuxStandardService) reversePending() bool {
@@ -114,6 +117,9 @@ func (s *linuxStandardService) reverseRequest(ctx context.Context, peer *linuxSt
 	case <-s.gate:
 	}
 	defer func() { s.gate <- struct{}{} }()
+	if err := s.publishRestartRequest(ctx, peer, request); err != nil {
+		return nil, err
+	}
 	if s.bootstrapPending() || s.imageUpgrade != nil && s.imageUpgrade.phase != "aborted" && s.imageUpgrade.phase != "settled" {
 		return nil, errors.New("original image handoff freezes ordinary service requests")
 	}
@@ -170,7 +176,10 @@ func (s *linuxStandardService) reverseRequest(ctx context.Context, peer *linuxSt
 		s.reverseHistory[q.Intent.ID] = t
 		s.reverse = t
 	}
-	defer func() { out = t.response() }()
+	if err := s.publishRestartReverse(ctx, t); err != nil {
+		return nil, err
+	}
+	defer func() { out = t.response(); failure = errors.Join(failure, s.publishRestartReverse(ctx, t)) }()
 	if t.phase == "aborted" {
 		if request.Action == "reverse-abort" || request.Action == "reverse-current" {
 			return nil, nil

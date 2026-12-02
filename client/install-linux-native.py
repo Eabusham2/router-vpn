@@ -70,6 +70,7 @@ Type=notify
 NotifyAccess=main
 Restart=on-failure
 FileDescriptorStoreMax=2
+KillMode=process
 TimeoutStartSec=infinity
 ExecStart=/opt/router-vpn-client/router-vpn-client --linux-standard-owner-service
 
@@ -590,13 +591,18 @@ class ActiveCodeJournal:
 
 class ActiveProcessPin:
     """A transferred original pidfd, checked against actual native readback."""
-    def __init__(self, descriptor, observation, arguments, proc=Path('/proc')):
+    def __init__(self, descriptor, observation, arguments, proc=Path('/proc'), *, retired=False):
         self.descriptor, self.observation, self.arguments, self.proc = descriptor, observation, arguments, proc
+        self.pidfd_identity = os.fstat(descriptor)
         self.directory = None
         pid = observation.get('proc_process_id')
         if type(pid) is not int or pid < 1:
             raise ValueError('Image upgrade omitted original process identity')
         self.path = proc / str(pid)
+        if retired:
+            if self.current(allow_exit=True):
+                raise RuntimeError('Cleanup peer has not retired its actual native pidfd')
+            return
         self.directory = os.open(self.path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         self.identity = image_object(os.fstat(self.directory))
         try:
@@ -619,6 +625,9 @@ class ActiveProcessPin:
     def current(self, *, allow_exit=False):
         if self.descriptor is None:
             raise RuntimeError('Original process pin was closed')
+        native = os.fstat(self.descriptor)
+        if (native.st_dev, native.st_ino) != (self.pidfd_identity.st_dev, self.pidfd_identity.st_ino) or os.readlink('/proc/self/fd/' + str(self.descriptor)) != 'anon_inode:[pidfd]':
+            raise RuntimeError('Image upgrade replaced its original native pidfd')
         poll = select.poll()
         poll.register(self.descriptor, select.POLLIN)
         ended = bool(poll.poll(0))
@@ -626,8 +635,8 @@ class ActiveProcessPin:
             if allow_exit:
                 return False
             raise RuntimeError('Original upgrade process already exited')
-        if os.readlink('/proc/self/fd/' + str(self.descriptor)) != 'anon_inode:[pidfd]':
-            raise RuntimeError('Image upgrade did not transfer a native pidfd')
+        if self.directory is None:
+            raise RuntimeError('Retired cleanup peer cannot become live authority')
         fields = {}
         for line in bounded_generation_read(Path('/proc/self/fdinfo') / str(self.descriptor), 4096).decode().splitlines():
             key, separator, value = line.partition(':')
@@ -722,6 +731,8 @@ class ActiveImageCoordinator:
         self.sequence, self.pending, self.envelope, self.upgrade = 0, None, None, None
         self.awaiting = None
         self.pins, self.leases = [], []
+        self.pin_originals, self.retired_pins = [], []
+        self.cleanup_only = False
         self.process = None
         self.pid = None
         self.channel = None
@@ -773,22 +784,92 @@ class ActiveImageCoordinator:
             self.proposed_cleanup_ns = time.time_ns() + IMAGE_CLEANUP_NS
         return self.cleanup_deadline_ns or self.proposed_cleanup_ns
 
+    def _accept_recovery_pins(self, update, descriptors, requested):
+        entries = update['recovery_peers']
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 2 or requested.get('retained_pins') is not True or len(self.pins) != 3 or len(self.pin_originals) != 3 or requested['action'] not in ('status', 'abort', 'code-restored', 'commit', 'activation-published', 'settle'):
+            raise RuntimeError('Cleanup handoff lost its original frozen process pins')
+        if update['phase'] not in ('aborting', 'aborted', 'source-removed', 'successor-published', 'successor-ready', 'settled') or requested['action'] != 'status' and not requested.get('cleanup_deadline_ns'):
+            raise RuntimeError('Replacement process pins cannot admit forward installation work')
+        self.process.current()
+        if update.get('coordinator_peer') != self.process.observation:
+            raise RuntimeError('Cleanup handoff replaced its original installer coordinator')
+        candidates = []
+        previous = -1
+        try:
+            for entry in entries:
+                if not isinstance(entry, dict) or list(entry) != ['role', 'creator', 'pidfd_inode', 'retired'] or entry['role'] not in ('old', 'new') or type(entry['pidfd_inode']) is not int or entry['pidfd_inode'] < 1 or type(entry['retired']) is not bool:
+                    raise RuntimeError('Cleanup handoff changed its canonical native peer scope')
+                index = 0 if entry['role'] == 'old' else 1
+                if index <= previous or entry['creator'] != self.pin_originals[index]:
+                    raise RuntimeError('Cleanup handoff replaced the original creator anchor')
+                previous = index
+                retained = self.pins[index]
+                observed = update.get('old_peer' if index == 0 else 'new_peer')
+                args = [str(self.old_image if index == 0 else self.new_image), SERVICE_ARGUMENT]
+                if not isinstance(observed, dict) or observed.get('image') != image_object(ordinary(Path(args[0]), trusted=True)) or any(observed.get(key) != self.process.observation.get(key) for key in ('boot_id', 'network_namespace', 'pid_namespace')):
+                    raise RuntimeError('Cleanup handoff changed its immutable image or namespace')
+                same = observed == retained.observation
+                if not same and retained.current(allow_exit=True):
+                    raise RuntimeError('Cleanup handoff cannot replace a live original process')
+                if entry['retired'] and (index == 0 and not update['source_removed'] or index == 1 and update['phase'] != 'aborted'):
+                    raise RuntimeError('Cleanup peer exited before its original terminal role')
+                descriptor = descriptors.pop(0)
+                try:
+                    native = os.fstat(descriptor)
+                    if native.st_ino != entry['pidfd_inode'] or same and (native.st_dev, native.st_ino) != (retained.pidfd_identity.st_dev, retained.pidfd_identity.st_ino):
+                        raise RuntimeError('Cleanup handoff substituted its actual pidfd')
+                    pin = ActiveProcessPin(descriptor, observed, args, retired=entry['retired'])
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                candidates.append((index, pin, same))
+            for index, pin, same in candidates:
+                if same:
+                    pin.close()
+            for index, pin, same in candidates:
+                if not same:
+                    self.retired_pins.append(self.pins[index])
+                    self.pins[index] = pin
+            candidates = []
+            self.cleanup_only = True
+        finally:
+            for _, pin, _ in candidates:
+                pin.close()
+
     def _accept(self, reply, descriptors, requested):
         reply_order = ('schema', 'sequence', 'action', 'complete', 'error', 'upgrade')
         if list(reply) != [key for key in reply_order if key in reply] or type(reply.get('schema')) is not int or type(reply.get('sequence')) is not int or reply.get('schema') != 1 or reply.get('sequence') != requested['sequence'] or reply.get('action') != requested['action'] or type(reply.get('complete')) is not bool:
             raise RuntimeError('Coordinator changed original control sequence or role')
         update = reply.get('upgrade')
         if update is not None:
-            allowed = {'envelope', 'phase', 'cleanup_deadline_ns', 'source', 'destination', 'old_peer', 'new_peer', 'coordinator_peer', 'frozen', 'source_removed', 'ready', 'old_joined', 'rollback_allowed', 'activation_allowed'}
-            update_order = ('envelope', 'phase', 'cleanup_deadline_ns', 'source', 'destination', 'old_peer', 'new_peer', 'coordinator_peer', 'frozen', 'source_removed', 'ready', 'old_joined', 'rollback_allowed', 'activation_allowed')
+            allowed = {'envelope', 'phase', 'cleanup_deadline_ns', 'source', 'destination', 'old_peer', 'new_peer', 'coordinator_peer', 'frozen', 'source_removed', 'ready', 'old_joined', 'rollback_allowed', 'activation_allowed', 'unreserved', 'recovery_peers'}
+            update_order = ('envelope', 'phase', 'cleanup_deadline_ns', 'source', 'destination', 'old_peer', 'new_peer', 'coordinator_peer', 'frozen', 'source_removed', 'ready', 'old_joined', 'rollback_allowed', 'activation_allowed', 'unreserved', 'recovery_peers')
             if not isinstance(update, dict) or set(update) - allowed or list(update) != [key for key in update_order if key in update]:
                 raise RuntimeError('Coordinator changed image-upgrade response schema')
             envelope = update.get('envelope')
+            if update.get('unreserved') is True:
+                def vacant(value):
+                    return all(vacant(item) for item in value.values()) if isinstance(value, dict) else value in (None, False, 0, '')
+                flags = ('frozen', 'source_removed', 'ready', 'old_joined', 'rollback_allowed', 'activation_allowed')
+                if requested['action'] not in ('status', 'abort') or self.envelope is not None or self.pins or descriptors or not reply['complete'] or reply.get('error') or update.get('phase') != 'aborted' or any(update.get(key) is not False for key in flags) or any(key in update for key in ('source', 'destination', 'new_peer', 'cleanup_deadline_ns', 'recovery_peers')) or not isinstance(envelope, dict) or not vacant(envelope):
+                    raise RuntimeError('Unreserved image result supplied accepted native authority')
+                self.upgrade = update
+                return update
             if not isinstance(envelope, dict) or type(envelope.get('schema')) is not int or envelope.get('schema') != 1 or envelope.get('deadline_ns') != self.deadline_ns or envelope.get('old_generation') != self.old_selection or envelope.get('new_generation') != self.new_generation or envelope.get('activation_sha256') != hashlib.sha256(self.activation).hexdigest():
                 raise RuntimeError('Coordinator changed original immutable image scope')
-            envelope_order = ('schema', 'id', 'deadline_ns', 'old_generation', 'new_generation', 'activation_sha256', 'root', 'run', 'mutation_lock', 'saved_state', 'saved_state_sha256', 'profile_id', 'profile_revision', 'home_lan', 'endpoints', 'source_sha256', 'destination_session', 'destination_sha256')
-            if list(envelope) != list(envelope_order):
+            envelope_order = ('schema', 'id', 'deadline_ns', 'old_generation', 'new_generation', 'activation_sha256', 'root', 'run', 'mutation_lock', 'saved_state', 'saved_state_sha256', 'profile_id', 'profile_revision', 'boot_policy', 'home_lan', 'endpoints', 'source_sha256', 'destination_session', 'destination_sha256')
+            if list(envelope) != [key for key in envelope_order if key != 'boot_policy' or key in envelope]:
                 raise RuntimeError('Coordinator changed canonical immutable envelope schema')
+            if 'boot_policy' in envelope:
+                boot = envelope['boot_policy']
+                if not isinstance(boot, dict) or list(boot) != ['schema', 'runtime_profile_id', 'profiles'] or type(boot['schema']) is not int or boot['schema'] != 1 or not isinstance(boot['profiles'], list) or not 1 <= len(boot['profiles']) <= 97 or envelope['endpoints'] not in (None, []):
+                    raise RuntimeError('Coordinator changed captured closed boot policy')
+                members = boot['profiles']
+                if any(not isinstance(member, dict) or list(member) != ['id', 'revision'] or not isinstance(member['id'], str) or not 1 <= len(member['id']) <= 64 or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in member['id']) or not isinstance(member['revision'], str) or len(member['revision']) != 64 or any(c not in '0123456789abcdef' for c in member['revision']) for member in members):
+                    raise RuntimeError('Coordinator changed original boot profile revision')
+                ids = [member['id'] for member in members]
+                if ids[0] != envelope['profile_id'] or boot['runtime_profile_id'] not in ids or len(set(ids)) != len(ids):
+                    raise RuntimeError('Coordinator changed original boot profile selection')
             if self.envelope is not None and envelope != self.envelope:
                 raise RuntimeError('Coordinator replaced original native transaction')
             cleanup = update.get('cleanup_deadline_ns', 0)
@@ -801,9 +882,16 @@ class ActiveImageCoordinator:
                 if type(update.get(field)) is not bool:
                     raise RuntimeError('Coordinator omitted explicit native phase state')
         expected = 3 if requested['action'] == 'freeze' and reply.get('complete') and not reply.get('error') and update and update['frozen'] else 0
+        recovered = update is not None and 'recovery_peers' in update
+        if recovered:
+            if expected or not reply['complete'] or reply.get('error') or not isinstance(update['recovery_peers'], list):
+                raise RuntimeError('Cleanup pin handoff lost its successful original response')
+            expected = len(update['recovery_peers'])
         if len(descriptors) != expected:
             raise RuntimeError('Coordinator omitted or substituted original process descriptors')
-        if expected:
+        if recovered:
+            self._accept_recovery_pins(update, descriptors, requested)
+        elif expected:
             arguments = ([str(self.old_image), SERVICE_ARGUMENT], [str(self.new_image), SERVICE_ARGUMENT], [str(self.old_image), IMAGE_UPGRADE_ARGUMENT])
             keys = ('old_peer', 'new_peer', 'coordinator_peer')
             candidates = []
@@ -834,6 +922,7 @@ class ActiveImageCoordinator:
                     # original capabilities; close only these redundant copies.
                 else:
                     self.pins, candidates = candidates, []
+                    self.pin_originals = [image_decode(generation_json(pin.observation)) for pin in self.pins]
             finally:
                 for pin in candidates:
                     pin.close()
@@ -889,6 +978,8 @@ class ActiveImageCoordinator:
                 os.close(descriptor)
 
     def call(self, action, *, cleanup=False):
+        if self.cleanup_only and not cleanup and action != 'status':
+            raise RuntimeError('Recovered service pins permit only original installer cleanup')
         deadline = self.cleanup_clock() if cleanup else self.deadline_ns
         if self.pending is not None:
             previous = self.pending
@@ -900,16 +991,20 @@ class ActiveImageCoordinator:
             request['new_generation'] = self.new_generation
         elif self.envelope is not None:
             request['envelope'] = self.envelope
-        else:
+        elif action not in ('status', 'abort'):
             raise RuntimeError('Later phase omitted original native reservation')
         if cleanup:
             request['cleanup_deadline_ns'] = deadline
+        if self.pins and (cleanup or action == 'status'):
+            request['retained_pins'] = True
         self.pending = request
         return self._roundtrip(request, deadline)
 
-    def current_frozen(self):
+    def current_frozen(self, *, cleanup=False):
         if not self.upgrade or not self.upgrade['frozen'] or len(self.pins) != 3:
             raise RuntimeError('Source promotion omitted both frozen original services')
+        if self.cleanup_only and not cleanup or cleanup and (not self.upgrade['rollback_allowed'] or not self.cleanup_deadline_ns):
+            raise RuntimeError('Frozen cleanup pins cannot authorize new source promotion')
         for pin in self.pins:
             pin.current()
 
@@ -947,9 +1042,9 @@ class ActiveImageCoordinator:
         if self.channel is not None:
             self.channel.close()
             self.channel = None
-        for pin in self.pins:
+        for pin in self.pins + self.retired_pins:
             pin.close()
-        self.pins = []
+        self.pins, self.retired_pins, self.pin_originals = [], [], []
         if self.process is not None:
             self.process.close()
             self.process = None
@@ -1262,11 +1357,12 @@ def install_active_image(source, root, integration, verifier, proc):
                 journal.save('settled-after-failure')
                 shutil.rmtree(temporary)
             elif update['rollback_allowed']:
-                coordinator.current_frozen()
-                with installation_lock(root):
-                    coordinator.current_frozen()
-                    reject_running_previous(root, proc, original_pins=coordinator.pins)
-                    journal.restore(coordinator.cleanup_clock())
+                if journal.entries:
+                    coordinator.current_frozen(cleanup=True)
+                    with installation_lock(root):
+                        coordinator.current_frozen(cleanup=True)
+                        reject_running_previous(root, proc, original_pins=coordinator.pins)
+                        journal.restore(coordinator.cleanup_clock())
                 update = coordinator.call('code-restored', cleanup=True)
             if not update['source_removed']:
                 if update.get('phase') != 'aborted':

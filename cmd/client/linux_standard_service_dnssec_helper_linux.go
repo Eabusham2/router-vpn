@@ -126,21 +126,13 @@ func startLinuxDNSSECChild(ctx context.Context, root string, capture standardeng
 	if err = c.libraryCurrent(); err != nil {
 		return c, err
 	}
-	pidfd := -1
 	h.command = exec.Command("/proc/self/fd/3", "routervpn-dnssec-validate", "--capture-sha256", h.captureSHA)
 	h.command.Env = h.sources.environment([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"})
 	h.command.ExtraFiles = []*os.File{h.image, h.padding, h.padding, h.sources.library, h.childChannel, h.parentDirectory, h.capture, c.library}
 	h.command.Stdout, h.command.Stderr = io.Discard, io.Discard
-	h.command.SysProcAttr = &syscall.SysProcAttr{PidFD: &pidfd}
-	if err = h.command.Start(); err != nil {
+	if err = h.startReadOnly(); err != nil {
 		return c, err
 	}
-	h.joined = make(chan struct{})
-	go func() { h.waitErr = h.command.Wait(); close(h.joined) }()
-	if pidfd < 0 {
-		return c, errors.New("resolved child omitted original creation pidfd")
-	}
-	h.pidfd = os.NewFile(uintptr(pidfd), "resolved-original-creation-pidfd")
 	c.watchDone = make(chan struct{})
 	go c.watchOriginal()
 	duplicate, _, errno := syscall.Syscall(syscall.SYS_FCNTL, h.pidfd.Fd(), 1030, 0)

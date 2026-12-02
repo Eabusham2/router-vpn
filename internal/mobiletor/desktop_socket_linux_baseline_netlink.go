@@ -37,6 +37,7 @@ type desktopLinuxBaselineNetlink struct {
 	seq       uint32
 	uncertain error
 	bootstrap *desktopLinuxBootstrapGrant
+	recovery  *desktopLinuxNativeJournal
 }
 
 func desktopLinuxOpenBaselineNetlink() (_ *desktopLinuxBaselineNetlink, failure error) {
@@ -91,7 +92,7 @@ func desktopLinuxBaselineMessage(kind, flags uint16, seq, port uint32, family by
 
 func desktopLinuxBaselineReply(data []byte, source syscall.Sockaddr, flags int, port uint32, expected ...uint32) (*syscall.NetlinkMessage, error) {
 	kernel, ok := source.(*syscall.SockaddrNetlink)
-	if !ok || kernel.Family != syscall.AF_NETLINK || kernel.Pid != 0 || kernel.Groups != 0 || flags != 0 || len(data) < 16 || port == 0 || len(expected) == 0 || len(expected) > 4 {
+	if !ok || kernel.Family != syscall.AF_NETLINK || kernel.Pid != 0 || kernel.Groups != 0 || flags != 0 || len(data) < 16 || port == 0 || len(expected) == 0 || len(expected) > 64 {
 		return nil, errors.New("Linux baseline did not receive a complete kernel reply")
 	}
 	length := int(binary.NativeEndian.Uint32(data[:4]))
@@ -136,7 +137,7 @@ func (n *desktopLinuxBaselineNetlink) exchangeUntil(ctx context.Context, request
 // cancellation and uncertain-receipt behavior unchanged.
 func (n *desktopLinuxBaselineNetlink) exchangeUntilReceipt(ctx context.Context, request []byte, drainGeneration bool, receive func([]byte, syscall.Sockaddr, int) (bool, error)) (sent bool, failure error) {
 	var complete bool
-	if n.file == nil || n.port == 0 || n.uncertain != nil || n.bootstrap != nil || ctx == nil || ctx.Err() != nil || len(request) == 0 || len(request) > 4096 {
+	if n.file == nil || n.port == 0 || n.uncertain != nil || n.bootstrap != nil || ctx == nil || ctx.Err() != nil || len(request) == 0 || len(request) > 64<<10 {
 		return false, errors.Join(n.uncertain, errors.New("Linux baseline netlink operation lost its live original endpoint"))
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -172,6 +173,9 @@ func (n *desktopLinuxBaselineNetlink) exchangeUntilReceipt(ctx context.Context, 
 	if err != nil {
 		return false, err
 	}
+	if err = n.recoveryPrepare(request); err != nil {
+		return false, err
+	}
 	var nativeErr error
 	err = raw.Write(func(fd uintptr) bool {
 		if nativeErr = ctx.Err(); nativeErr != nil {
@@ -185,21 +189,24 @@ func (n *desktopLinuxBaselineNetlink) exchangeUntilReceipt(ctx context.Context, 
 		return true
 	})
 	if err != nil || nativeErr != nil {
+		if !sent {
+			err = errors.Join(err, n.recoveryUnsent())
+		}
 		return sent, errors.Join(err, nativeErr)
 	}
 	buffer := make([]byte, 64<<10)
-	for frames := 0; frames < 32; frames++ {
+	for frames := 0; frames < 64; frames++ {
 		var size, flags int
 		var source syscall.Sockaddr
-		err = raw.Read(func(fd uintptr) bool {
-			size, _, flags, source, nativeErr = syscall.Recvmsg(int(fd), buffer, nil, 0)
-			return !errors.Is(nativeErr, syscall.EAGAIN) && !errors.Is(nativeErr, syscall.EINTR)
-		})
-		if err != nil || nativeErr != nil || size < 0 || size > len(buffer) {
-			return sent, errors.Join(err, nativeErr, errors.New("Linux baseline has no complete native receipt"))
+		size, flags, source, err = n.receive(raw, buffer)
+		if err != nil || size < 0 || size > len(buffer) {
+			return sent, errors.Join(err, errors.New("Linux baseline has no complete native receipt"))
 		}
 		complete, err = receive(buffer[:size], source, flags)
 		if err != nil || complete {
+			if complete {
+				err = errors.Join(err, n.recoveryFinish())
+			}
 			return sent, err
 		}
 	}
@@ -392,12 +399,17 @@ func (n *desktopLinuxBaselineNetlink) close() error {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.file == nil {
-		return nil
+	if n.file != nil {
+		if err := n.file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			return err
+		}
+		n.file = nil
 	}
-	if err := n.file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
-		return err
+	if n.recovery != nil && n.recovery.file != nil {
+		if err := n.recovery.file.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			return err
+		}
+		n.recovery.file = nil
 	}
-	n.file = nil
 	return nil
 }

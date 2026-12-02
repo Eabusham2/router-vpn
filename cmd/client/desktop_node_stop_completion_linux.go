@@ -98,7 +98,7 @@ func (c *desktopNodeStopCapture) retainCompletion(ctx context.Context, command *
 		done.latency.mu.Unlock()
 	}
 	done.registries = nil
-	for _, registry := range []*sync.Map{&activeDNSRuntimeIdentities, &activeMultihopGraphs, &nativeMultihopOwners, &homeExitProofs.Map} {
+	for _, registry := range []*sync.Map{&activeDNSRuntimeIdentities, &activeMultihopGraphs, &nativeMultihopOwners, &homeExitProofs.Map, &desktopNodeOwners} {
 		value, present := registry.Load(a)
 		if present && (value == nil || !reflect.TypeOf(value).Comparable()) {
 			return errors.New("Linux Stop cannot capture an untyped runtime registry owner")
@@ -108,6 +108,9 @@ func (c *desktopNodeStopCapture) retainCompletion(ctx context.Context, command *
 			if !typed || owner == nil || c.host == nil || owner.launch != c.host.launch {
 				return errors.New("Linux Stop cannot capture another native graph's runtime owner")
 			}
+		}
+		if registry == &desktopNodeOwners && present && (c.torOwner() == nil || value != c.host.launch) {
+			return errors.New("Linux Stop cannot capture another indexed Tor process")
 		}
 		done.registries = append(done.registries, desktopLinuxStopRegistry{registry, value, present})
 	}

@@ -32,7 +32,11 @@ func captureDesktopLinuxNodeRunningPath(policy *mobilemultihop.DesktopNodePolicy
 }
 
 func captureDesktopLinuxRunningPath(roots []mobilemultihop.ExternalDesktopPhysicalRoot, ipv6 string) (mobiletor.DesktopLinuxNodeRunningSelection, error) {
-	var selected mobiletor.DesktopLinuxNodeRunningSelection
+	return captureDesktopLinuxRunningPathWithPublic(roots, ipv6, false)
+}
+
+func captureDesktopLinuxRunningPathWithPublic(roots []mobilemultihop.ExternalDesktopPhysicalRoot, ipv6 string, dynamic bool) (mobiletor.DesktopLinuxNodeRunningSelection, error) {
+	selected := mobiletor.DesktopLinuxNodeRunningSelection{DynamicPublic: dynamic}
 	seen := make(map[mobiletor.DesktopLinuxSocketDestination]bool)
 	controls := make(map[mobiletor.DesktopLinuxSocketDestination]bool)
 	for _, root := range roots {
@@ -101,7 +105,7 @@ func captureDesktopLinuxRunningPath(roots []mobilemultihop.ExternalDesktopPhysic
 			}
 		}
 	}
-	if len(selected.Interfaces) == 0 || len(selected.Interfaces) > 64 || len(selected.Destinations) == 0 || len(selected.Destinations) > 256 {
+	if len(selected.Interfaces) == 0 || len(selected.Interfaces) > 64 || len(selected.Destinations) == 0 && !dynamic || len(selected.Destinations) > 256 {
 		return mobiletor.DesktopLinuxNodeRunningSelection{}, errors.New("Linux running path exceeds its bounded original physical selection")
 	}
 	return selected, nil

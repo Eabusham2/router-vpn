@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -53,12 +54,20 @@ func (s *linuxStandardService) reassertDispatch(ctx context.Context, tunAbsent f
 	if standard {
 		return s.reassertWithObservers(ctx, tunAbsent, absence, create)
 	}
-	// The selected Home profile alone cannot select a standard exit. Preserve
-	// the existing legacy reassert semantics for every unmarked graph.
+	// An unmarked graph selects only a fresh closed boot guard. It never
+	// selects a standard engine or adopts an existing generic table.
 	return legacy(ctx)
 }
 
 func (s *linuxStandardService) reassertWithObservers(ctx context.Context, tunAbsent func() error, absence func(context.Context) error, create legacyExitProtectionFactory) error {
+	return s.reassertPolicyWithObservers(ctx, tunAbsent, absence, create, false)
+}
+
+func (s *linuxStandardService) reassertUnmarkedWithObservers(ctx context.Context, tunAbsent func() error, absence func(context.Context) error, create legacyExitProtectionFactory) error {
+	return s.reassertPolicyWithObservers(ctx, tunAbsent, absence, create, true)
+}
+
+func (s *linuxStandardService) reassertPolicyWithObservers(ctx context.Context, tunAbsent func() error, absence func(context.Context) error, create legacyExitProtectionFactory, unmarked bool) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	actual, err := os.Stat("/proc/thread-self/ns/net")
@@ -88,10 +97,10 @@ func (s *linuxStandardService) reassertWithObservers(ctx context.Context, tunAbs
 		return err
 	}
 	var saved legacyExitProtectionState
-	if expected.absent {
+	if expected.absent && !unmarked {
 		return errors.New("standard boot requires its explicit prior-boot policy marker")
 	}
-	{
+	if !unmarked {
 		marked, markerErr := linuxStandardServiceStandardMarker(expected.body)
 		if markerErr != nil || !marked {
 			return errors.Join(markerErr, errors.New("standard boot cannot infer standard ownership from a selected Home profile"))
@@ -102,14 +111,41 @@ func (s *linuxStandardService) reassertWithObservers(ctx context.Context, tunAbs
 		if saved.Owner.BootID == boot {
 			return errors.New("standard service restart has no transferred original creator; retain protection until authenticated live handoff")
 		}
-		if saved.Policy != "always" && saved.Policy != "on-connect" || !validProfileID(saved.PolicyProfileID) || saved.ProfileID != saved.PolicyProfileID || saved.Platform != "linux" || !saved.Enforced {
+		if saved.Policy != "always" && saved.Policy != "on-connect" || !validProfileID(saved.PolicyProfileID) || saved.Platform != "linux" || !saved.Enforced {
 			return errors.New("standard boot policy lost its captured original selection")
+		}
+		if saved.BootPolicy != nil {
+			if err := saved.BootPolicy.validate(saved.PolicyProfileID); err != nil || saved.Policy != "always" || saved.ProfileID != saved.BootPolicy.RuntimeProfileID || saved.Endpoint != "" || len(saved.EndpointIPs) != 0 {
+				return errors.Join(err, errors.New("closed boot marker changed its original policy selection"))
+			}
+		} else if saved.ProfileID != saved.PolicyProfileID {
+			return errors.New("standard boot policy changed its original physical profile")
+		}
+	} else if !expected.absent {
+		var fields map[string]json.RawMessage
+		if err = decodeRelayControlJSON(expected.body, &fields); err != nil {
+			return err
+		}
+		if _, exists := fields["linux_standard_owner"]; exists {
+			return errors.New("unmarked boot selection cannot replace a newly selected standard owner")
+		}
+		// Old generic state supplies policy selection only. In particular its
+		// endpoint tuples, table names and process text grant no native rights.
+		for name, value := range map[string]*string{"policy": &saved.Policy, "profile_id": &saved.ProfileID, "policy_profile_id": &saved.PolicyProfileID, "platform": &saved.Platform} {
+			if raw, exists := fields[name]; exists {
+				if err = json.Unmarshal(raw, value); err != nil {
+					return errors.New("unmarked boot policy has an invalid saved selection")
+				}
+			}
+		}
+		if saved.Policy != "off" && saved.Policy != "on-connect" && saved.Policy != "always" || saved.Platform != "linux" || saved.ProfileID != "" && !validProfileID(saved.ProfileID) || saved.PolicyProfileID != "" && !validProfileID(saved.PolicyProfileID) {
+			return errors.New("unmarked boot policy lost its saved Linux selection")
 		}
 	}
 	if err = absence(ctx); err != nil {
 		return err
 	}
-	if err = s.loadProfiles(); err != nil {
+	if err = s.loadProfilesContext(ctx); err != nil {
 		if expected.absent && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -121,6 +157,7 @@ func (s *linuxStandardService) reassertWithObservers(ctx context.Context, tunAbs
 		profileID = s.app.profiles.SelectedID
 	}
 	profile, exists := s.app.profileByIDLocked(profileID)
+	store := s.app.profiles
 	s.app.mu.Unlock()
 	if !exists {
 		if expected.absent {
@@ -128,32 +165,70 @@ func (s *linuxStandardService) reassertWithObservers(ctx context.Context, tunAbs
 		}
 		return errors.New("standard boot owner lost its saved policy profile")
 	}
-	if profile.KillSwitchPolicy != "always" {
+	closed := unmarked || saved.BootPolicy != nil
+	var bootPolicy *linuxStandardBootPolicy
+	policy, homeLAN := desktopOwnedNodeProtectionPolicy(profile), profile.HomeLANAccess
+	if closed {
+		bootPolicy, policy, homeLAN, err = captureLinuxStandardBootPolicy(store, profileID, saved.ProfileID)
+		if err != nil {
+			return err
+		}
+	}
+	if policy != "always" {
 		if expected.absent {
 			return nil
 		}
 		_, err = legacyExitRemoveState(ctx, lease, expected)
 		return err
 	}
-	endpoint := saved.Endpoint
-	remote, err := netip.ParseAddr(strings.Trim(endpoint, "[]"))
-	if err != nil || remote.Zone() != "" || remote.Is4In6() || remote.IsUnspecified() || remote.IsMulticast() || len(saved.EndpointIPs) != 1 || saved.EndpointIPs[0] != remote.String() {
-		return errors.New("standard boot policy has no captured literal physical endpoint")
+	endpoint := ""
+	var endpoints []netip.Addr
+	if !closed {
+		remote, parseErr := netip.ParseAddr(strings.Trim(saved.Endpoint, "[]"))
+		if parseErr != nil || remote.Zone() != "" || remote.Is4In6() || remote.IsUnspecified() || remote.IsMulticast() || len(saved.EndpointIPs) != 1 || saved.EndpointIPs[0] != remote.String() {
+			return errors.New("standard boot policy has no captured literal physical endpoint")
+		}
+		endpoint, endpoints = remote.String(), []netip.Addr{remote}
+	} else if !unmarked {
+		create = createLegacyExitBootProtection
 	}
 	session, err := randomHex(16)
 	if err != nil {
 		return err
 	}
-	policy, err := json.Marshal(struct {
+	selection, err := json.Marshal(struct {
 		BootID, ProfileID, Endpoint string
 		LAN                         bool
-	}{boot, profile.ID, remote.String(), profile.HomeLANAccess})
+		BootPolicy                  *linuxStandardBootPolicy
+	}{boot, profile.ID, endpoint, homeLAN, bootPolicy})
 	if err != nil {
 		return err
 	}
-	digest := sha256.Sum256(policy)
-	p := &legacyExitProtectionSlot{app: s.app, root: s.root, namespace: s.namespace, policy: "always", profileID: profile.ID, endpoint: remote.String(), homeLAN: profile.HomeLANAccess, boot: boot, expected: expected}
-	p.kernel, err = create(ctx, session, hex.EncodeToString(digest[:]), []netip.Addr{remote}, profile.HomeLANAccess, lease.lock)
+	digest := sha256.Sum256(selection)
+	validate := func() error {
+		if err := lease.Current(); err != nil {
+			return err
+		}
+		if err := s.loadProfilesContext(ctx); err != nil {
+			return err
+		}
+		s.app.mu.Lock()
+		defer s.app.mu.Unlock()
+		if bootPolicy != nil {
+			actual, actualPolicy, actualLAN, err := captureLinuxStandardBootPolicy(s.app.profiles, profileID, bootPolicy.RuntimeProfileID)
+			if err != nil || !reflect.DeepEqual(actual, bootPolicy) || actualPolicy != "always" || actualLAN != homeLAN {
+				return errors.Join(err, errors.New("boot policy changed during original native creation"))
+			}
+		} else if current, found := s.app.profileByIDLocked(profileID); !found || desktopOwnedNodeProfileToken(current) != desktopOwnedNodeProfileToken(profile) {
+			return errors.New("standard boot changed its selected source profile")
+		}
+		return ctx.Err()
+	}
+	if err = validate(); err != nil {
+		return err
+	}
+	p := &legacyExitProtectionSlot{app: s.app, root: s.root, namespace: s.namespace, policy: "always", profileID: profile.ID, endpoint: endpoint, homeLAN: homeLAN, boot: boot, expected: expected, bootPolicy: bootPolicy}
+	p.kernel, err = create(linuxStandardProtectionRestartContext(ctx, p), session, hex.EncodeToString(digest[:]), endpoints, homeLAN, lease.lock)
 	if p.kernel == nil {
 		return errors.Join(err, errors.New("standard boot protection has no original creator"))
 	}
@@ -164,7 +239,7 @@ func (s *linuxStandardService) reassertWithObservers(ctx context.Context, tunAbs
 	if err != nil {
 		return err
 	}
-	if err = p.publish(ctx, lease, lease.Current); err != nil {
+	if err = p.publish(ctx, lease, validate); err != nil {
 		return err
 	}
 	p.detached = true
@@ -381,13 +456,6 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 		if err != nil {
 			return true, err
 		}
-		defer func() {
-			for _, f := range files {
-				if f != nil {
-					f.Close()
-				}
-			}
-		}()
 		defer listener.Close()
 	} else if _, err = os.Lstat(socket); err == nil {
 		return true, errors.New("standard service listener already exists; original owner retirement has not been proved")
@@ -414,6 +482,7 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 	// This service separately retains its immutable generation image and lease.
 	service := newLinuxStandardService(linuxOwnedControllerRoot, installed, namespace)
 	service.restart = restart
+	startup = service.restartContext(startup)
 	service.readiness = readiness
 	service.imageAuthority, err = captureLinuxStandardImageAuthority(generation, install, owner, linuxOwnedInstallLock)
 	if err != nil {
@@ -440,6 +509,15 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 	}
 	if restart != nil {
 		restart.listener, restart.socket, restart.listenerInfo = listener, socket, originalSocket
+		if !inherited {
+			boot, bootErr := readDesktopLinuxNodeBootID()
+			if bootErr != nil {
+				return true, bootErr
+			}
+			if err = restart.sendRecord(startup, linuxStandardRestartRecord{Kind: "anchor", Boot: boot}, nil, ""); err != nil {
+				return true, err
+			}
+		}
 	}
 	// An ordinary service stop signal must not discard retained creation or
 	// engine authority. The authenticated idle-upgrade protocol proves actual
@@ -456,11 +534,11 @@ func runLinuxStandardServiceUtility(arguments []string, observe func(context.Con
 		if err = service.resumeRestart(startup, restartRecord, files); err != nil {
 			return true, err
 		}
-		for i, file := range files {
-			if file != nil {
-				file.Close()
-				files[i] = nil
-			}
+		if err = service.recoverRestartSessions(startup, restart.recovery); err != nil {
+			return true, err
+		}
+		if err = service.recoverRestartProtections(startup); err != nil {
+			return true, err
 		}
 	} else {
 		service.bootFailure = service.reassert(startup)

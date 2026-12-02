@@ -28,6 +28,13 @@ func (a *app) dnsPolicySelectionLocked() (common.RouterProfile, common.RouterPro
 		entry, _ = a.profileByIDLocked(p.MultihopEntryID)
 		entry = cloneRouterProfile(entry)
 	}
+	if raw, found := lookupDesktopNativeLaunch(a); found {
+		if launch, valid := raw.(*desktopNodeLaunch); valid && launch != nil && launch.external != nil && launch.external.standard != nil &&
+			launch.command == a.cmd && a.state.RouterID == p.ID && launch.external.standard.control.ID == p.ID {
+			entry, _ = a.profileByIDLocked(launch.external.standard.entry.ID)
+			entry = cloneRouterProfile(entry)
+		}
+	}
 	return p, entry, ok
 }
 

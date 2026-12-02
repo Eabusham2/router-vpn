@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"router-vpn/internal/linuxprocess"
 )
 
 const linuxStandardServiceArgument = "--linux-standard-owner-service"
@@ -57,10 +59,22 @@ type linuxStandardServiceResponse struct {
 	Action              string                                    `json:"action"`
 	Complete            bool                                      `json:"complete"`
 	Error               string                                    `json:"error,omitempty"`
+	Recovery            *linuxStandardServiceRecoveryProof        `json:"recovery,omitempty"`
 	Protection          *linuxStandardServiceProtectionData       `json:"protection,omitempty"`
 	Reverse             *linuxStandardServiceReverseResponse      `json:"reverse,omitempty"`
 	Transfer            *linuxStandardServiceTransferResponse     `json:"transfer,omitempty"`
 	MTU                 *linuxStandardServiceMTUResponse          `json:"mtu,omitempty"`
+}
+
+// A restarted installed service returns this only from the retained original
+// session and client descriptions after native cleanup/settlement. The client
+// still proves death of its old peer and authenticates the new connected peer.
+// Decoding this record cannot create process or native cleanup authority.
+type linuxStandardServiceRecoveryProof struct {
+	Schema          int                      `json:"schema"`
+	Session         string                   `json:"session"`
+	PreviousService linuxprocess.Observation `json:"previous_service"`
+	RequestSHA256   string                   `json:"request_sha256"`
 }
 
 func linuxStandardServiceDecode(body []byte, target any) error {
@@ -74,14 +88,14 @@ func linuxStandardServiceDecode(body []byte, target any) error {
 	}
 	switch v := target.(type) {
 	case *linuxStandardServiceRequest:
-		if v.Bootstrap != nil && v.Action != "boot-bootstrap" && v.Action != "boot-bootstrap-cleanup" {
+		if v.Bootstrap != nil && v.Action != "boot-bootstrap" && v.Action != "boot-bootstrap-cleanup" && v.Action != "boot-bootstrap-ack" {
 			return errors.New("ordinary request supplied bootstrap scope")
 		}
 		if v.ImageUpgrade != nil && !strings.HasPrefix(v.Action, "image-") {
 			return errors.New("ordinary request supplied image upgrade scope")
 		}
 	case *linuxStandardServiceResponse:
-		if v.Bootstrap != nil && v.Action != "boot-bootstrap" && v.Action != "boot-bootstrap-cleanup" {
+		if v.Bootstrap != nil && v.Action != "boot-bootstrap" && v.Action != "boot-bootstrap-cleanup" && v.Action != "boot-bootstrap-ack" {
 			return errors.New("ordinary response supplied bootstrap scope")
 		}
 		if v.ImageUpgrade != nil && !strings.HasPrefix(v.Action, "image-") {

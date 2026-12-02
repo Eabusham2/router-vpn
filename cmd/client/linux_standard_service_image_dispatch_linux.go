@@ -25,11 +25,17 @@ func (s *linuxStandardService) imageRequest(ctx context.Context, peer *linuxStan
 		if t == nil || t.coordinator == nil || t.coordinator.record != peer.record || r.Generation == nil || *r.Generation != t.envelope.NewGeneration || r.DeadlineNS != t.envelope.DeadlineNS || r.Envelope != nil || r.Source != nil || r.Destination != nil || r.CleanupDeadlineNS != 0 {
 			return nil, nil, errors.New("original image reservation is not retained for this peer")
 		}
+		if !t.reservationPublished {
+			if err := s.publishRestartImage(ctx, t); err != nil {
+				return nil, nil, err
+			}
+			t.reservationPublished = true
+		}
 		return t.view(), nil, nil
 	}
 	if q.Action == "image-prepare" && role == "coordinator" {
 		t, err := s.reserveImage(ctx, peer, q.ImageUpgrade)
-		if t == nil {
+		if t == nil || !t.reservationPublished {
 			return nil, nil, err
 		}
 		return t.view(), nil, err
@@ -72,6 +78,9 @@ func (s *linuxStandardService) imageRequest(ctx context.Context, peer *linuxStan
 		return t.view(), nil, err
 	}
 	defer cancel()
+	if err := s.publishRestartImage(call, t); err != nil {
+		return t.view(), nil, err
+	}
 	if t.candidate {
 		return s.imageCandidateRequest(call, q)
 	}
@@ -90,7 +99,7 @@ func (s *linuxStandardService) imageRequest(ctx context.Context, peer *linuxStan
 		if err = d.Validate(); err != nil {
 			break
 		}
-		if !d.Standard || d.Capture.SessionID != t.envelope.DestinationSession || d.Capture.SourceSHA256 != t.envelope.DestinationSHA256 || d.HomeLAN != t.envelope.HomeLAN || !reflect.DeepEqual(d.Endpoints, t.envelope.Endpoints) {
+		if !t.envelope.matchesNativePolicy(d) || d.Capture.SessionID != t.envelope.DestinationSession || d.Capture.SourceSHA256 != t.envelope.DestinationSHA256 {
 			err = errors.New("candidate inventory changed captured policy")
 			break
 		}
@@ -215,5 +224,5 @@ func (s *linuxStandardService) imageRequest(ctx context.Context, peer *linuxStan
 	default:
 		err = errors.New("image action is unavailable")
 	}
-	return t.view(), nil, err
+	return t.view(), nil, errors.Join(err, s.publishRestartImage(call, t))
 }

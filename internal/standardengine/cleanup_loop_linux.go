@@ -8,6 +8,27 @@ import (
 	"time"
 )
 
+// RetireUnadmitted is used only before the original parent handshake admits
+// native construction. It closes process-local descriptions once and exits;
+// an expired startup cannot strand a child waiting for a nonexistent owner.
+func RetireUnadmitted(file *CleanupFile, expected string, retire func(context.Context) (string, error)) error {
+	if file == nil || retire == nil || !digest(expected, 32) {
+		return errors.New("unadmitted cleanup lost its original process descriptions")
+	}
+	began := time.Now()
+	end := began.Add(4 * time.Second)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	ledger, failure := retire(ctx)
+	failure = errors.Join(failure, ctx.Err())
+	result := CleanupResult{Schema: 1, CaptureSHA256: expected, DeadlineNS: end.UnixNano(), StartedNS: began.UnixNano(),
+		Authority: "unadmitted", StartupFailed: true, Unadmitted: true, Complete: failure == nil, Ledger: ledger}
+	if failure != nil {
+		result.Error = "unadmitted process descriptions did not close cleanly"
+	}
+	return errors.Join(failure, file.WriteResult(result))
+}
+
 // RetireOriginal serializes cleanup of the already captured native owner. A
 // failed attempt remains in this exact child and waits for a fresh request on
 // its inherited object. It never creates a replacement owner or extends an

@@ -100,6 +100,17 @@ func captureDesktopLinuxNodePathWith(ctx context.Context, a *app, command *exec.
 		return nil, true, err
 	}
 	defer func() { h.gate <- struct{}{} }()
+	if h.tor != nil {
+		owner, ok := h.launch.tor.retained.(*desktopLinuxTorConnection)
+		indexed, present := desktopNodeOwners.Load(a)
+		if !ok || owner == nil || owner.host != h || owner.session != s || h.launch.command != command || !present || indexed != h.launch {
+			return nil, true, errors.New("Linux Tor Speed Lab lost its original indexed native process")
+		}
+		if err := h.runningPolicyLocked(ctx); err != nil {
+			return nil, true, err
+		}
+		return nil, false, nil // Preserve the typed dynamic Tor measurement owner below.
+	}
 	if h.chain != nil || h.socksChain != nil || h.connectChain != nil {
 		if h.activation == nil || h.launch == nil || h.launch.command != command || h.launch.chain == nil || h.launch.chain.platform == nil {
 			return nil, true, errors.New("Linux ordered Speed Lab path has no original activated command")

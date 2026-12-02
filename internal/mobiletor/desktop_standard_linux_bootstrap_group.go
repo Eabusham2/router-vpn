@@ -79,6 +79,9 @@ func (p *DesktopLinuxStandardProtection) beginBootstrapDNSGroup(original context
 	if p.bootstrap != nil || b.crossTransfer != "" || b.successor != nil || b.removed {
 		return nil, errors.New("bootstrap group original creator already reserved")
 	}
+	if err := p.bootstrapIdentityLocked(lease); err != nil {
+		return nil, err
+	}
 	if err := desktopLinuxStandardLease(lease); err != nil {
 		return nil, err
 	}
@@ -99,6 +102,11 @@ func (p *DesktopLinuxStandardProtection) beginBootstrapDNSGroup(original context
 		return nil, err
 	}
 	ctx, cancel := context.WithCancel(original)
+	if p.nodeBootstrapContext != nil {
+		stop := context.AfterFunc(p.nodeBootstrapContext, cancel)
+		originalCancel := cancel
+		cancel = func() { stop(); originalCancel() }
+	}
 	g := &DesktopLinuxBootstrapDNSGroup{owner: p, lease: lease, original: original, ctx: ctx, cancel: cancel, deadline: deadline, generation: generation, acknowledged: map[*desktopLinuxBootstrapGrant]bool{}, reserved: true, inventoryBytes: 2*len(raw) + 4096, initialDescriptors: len(descriptors)}
 	g.dnssec = dnssec
 	p.bootstrap = &desktopLinuxStandardBootstrap{group: g}
@@ -133,6 +141,9 @@ func (g *DesktopLinuxBootstrapDNSGroup) acknowledge(transaction *desktopLinuxBoo
 
 func (g *DesktopLinuxBootstrapDNSGroup) observe(ctx context.Context) (uint32, error) {
 	b := g.owner.baseline
+	if err := g.owner.bootstrapIdentityLocked(g.lease); err != nil {
+		return 0, err
+	}
 	if g.owner.bootstrap == nil || g.owner.bootstrap.group != g || b.crossTransfer != "bootstrap" {
 		return 0, errors.New("bootstrap group lost original reservation")
 	}
@@ -359,7 +370,13 @@ func (g *DesktopLinuxBootstrapDNSGroup) inventory(b *DesktopLinuxNodeBaseline, r
 	for handle, expression := range b.nft.Baseline {
 		baseline.Baseline[handle] = desktopLinuxSetNormalized(expression)
 	}
-	if err = desktopLinuxProtectionInventoryRows(&baseline, rows, false); err != nil {
+	// Node baselines may contain original anonymous sets. Normalize only
+	// their unordered representation even when this cohort has no live grant.
+	normalized := make([]map[string]any, len(rows))
+	for index, row := range rows {
+		normalized[index] = desktopLinuxSetNormalized(row).(map[string]any)
+	}
+	if err = desktopLinuxProtectionInventoryRows(&baseline, normalized, false); err != nil {
 		return err
 	}
 	return nil

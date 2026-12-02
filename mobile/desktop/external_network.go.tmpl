@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -128,13 +129,41 @@ func (n *ExternalNetworkOwner) PrepareExternalPhysicalBroker(policy *mobilemulti
 	if err != nil {
 		return err
 	}
-	var socks *ExternalSOCKSOutbound
-	if meta.SOCKSUDPAssociationRequired {
-		selected, exists := manager.Outbound(mobilemultihop.ExternalFinalTag)
-		socks, ok = selected.(*ExternalSOCKSOutbound)
-		if !exists || !ok || socks == nil || socks.options.ExternalCaptureOptions != n.capture {
-			return errors.New("ordinary SOCKS5 preparation has no captured per-association native root")
+	var socks []*ExternalSOCKSOutbound
+	tags := make(map[string]bool)
+	var graph struct {
+		Outbounds []struct {
+			Type string `json:"type"`
+			Tag  string `json:"tag"`
+		} `json:"outbounds"`
+	}
+	if json.Unmarshal([]byte(policy.Config()), &graph) != nil {
+		return errors.New("ordinary SOCKS5 preparation lost its complete captured graph")
+	}
+	for _, row := range graph.Outbounds {
+		if row.Type != mobilemultihop.DesktopExternalSOCKSType {
+			continue
 		}
+		if tags[row.Tag] || row.Tag != mobilemultihop.ExternalFinalTag && row.Tag != "external-entry" {
+			return errors.New("ordinary SOCKS5 preparation has another or repeated captured role")
+		}
+		tags[row.Tag] = true
+	}
+	for _, root := range capture.PhysicalRoots {
+		if root.DynamicSOCKSUDP && !tags[root.Tag] {
+			return errors.New("ordinary SOCKS5 preparation omitted its actual physical control")
+		}
+	}
+	if meta.SOCKSUDPAssociationRequired && !tags[mobilemultihop.ExternalFinalTag] {
+		return errors.New("ordinary SOCKS5 preparation omitted its captured final association")
+	}
+	for tag := range tags {
+		selected, exists := manager.Outbound(tag)
+		captured, ok := selected.(*ExternalSOCKSOutbound)
+		if !exists || !ok || captured == nil || captured.options.ExternalCaptureOptions != n.capture {
+			return errors.New("ordinary SOCKS5 preparation has no captured per-association native object")
+		}
+		socks = append(socks, captured)
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -144,8 +173,8 @@ func (n *ExternalNetworkOwner) PrepareExternalPhysicalBroker(policy *mobilemulti
 	if err := physical.prepare(n, allowed); err != nil {
 		return err
 	}
-	if socks != nil {
-		if err := socks.prepare(policy, n, physical); err != nil {
+	for _, captured := range socks {
+		if err := captured.prepare(policy, n, physical); err != nil {
 			return err
 		}
 	}

@@ -74,7 +74,7 @@ func (s *linuxStandardService) imageConnection(c *net.UnixConn) bool {
 	if max := time.Now().Add(time.Duration(q.BudgetMS) * time.Millisecond); max.Before(deadline) {
 		deadline = max
 	}
-	work, stop := context.WithDeadline(context.Background(), deadline)
+	work, stop := context.WithDeadline(s.restartContext(context.Background()), deadline)
 	defer stop()
 	_ = c.SetDeadline(deadline)
 	select {
@@ -86,9 +86,31 @@ func (s *linuxStandardService) imageConnection(c *net.UnixConn) bool {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	live, join := linuxStandardServiceChannelLifetime(work, c)
-	result, fd, err := s.imageRequest(live, peer, role, q)
+	var result *linuxStandardServiceImageUpgradeResponse
+	var fd *os.File
+	recovered, handled, err := s.recoveredRestartTransition(live, peer, q)
+	if err == nil && !handled {
+		err = s.retainRestartProtection(live)
+	}
+	if err == nil && !handled {
+		err = s.publishRestartRequest(live, peer, q)
+	}
+	if err == nil && !handled {
+		result, fd, err = s.imageRequest(live, peer, role, q)
+	}
+	var recovery *linuxStandardServiceRecoveryProof
+	if err == nil && handled {
+		if recovered == nil {
+			err = errors.New("recovered image cleanup omitted its original result")
+		} else {
+			result, recovery = recovered.ImageUpgrade, recovered.Recovery
+		}
+	}
 	err = errors.Join(err, live.Err(), join(), work.Err())
-	response := linuxStandardServiceResponse{Schema: 1, Session: q.Session, Action: q.Action, Complete: err == nil, ImageUpgrade: result}
+	if err != nil {
+		recovery = nil
+	}
+	response := linuxStandardServiceResponse{Schema: 1, Session: q.Session, Action: q.Action, Complete: err == nil, ImageUpgrade: result, Recovery: recovery}
 	if err != nil {
 		response.Error = "original image handoff remains incomplete: " + err.Error()
 		if len(response.Error) > 2048 {
@@ -111,6 +133,11 @@ type linuxStandardImageClient struct {
 }
 
 func (r *linuxStandardImageClient) call(ctx context.Context, action, session string, q *linuxStandardServiceImageUpgradeRequest) (*linuxStandardServiceImageUpgradeResponse, *os.File, error) {
+	prior := r.peer
+	scope := linuxStandardServiceRequest{Action: action, Session: session, ImageUpgrade: q}
+	if prior != nil && prior.recovery != nil && (!linuxStandardServiceRecoveryAction(scope) || !linuxStandardServiceRecoverySession(prior, scope)) {
+		return nil, nil, errors.New("recovered image peer permits only original terminal cleanup")
+	}
 	deadline, ok := ctx.Deadline()
 	if !ok || ctx.Err() != nil {
 		return nil, nil, errors.New("image RPC lost original bounded caller")
@@ -136,12 +163,19 @@ func (r *linuxStandardImageClient) call(ctx context.Context, action, session str
 	if err != nil {
 		return nil, nil, err
 	}
-	if r.peer != nil {
-		defer peer.Close()
-		if r.peer.record != peer.record {
-			return nil, nil, errors.New("image RPC original process was replaced")
-		}
-		if err = r.peer.Current(ctx); err != nil {
+	replacing := prior != nil && prior.record != peer.record
+	if prior != nil {
+		defer func() {
+			if r.peer != peer {
+				_ = peer.Close()
+			}
+		}()
+		if replacing {
+			retired, retiredErr := prior.Retired()
+			if retiredErr != nil || !retired || !linuxStandardServiceRecoveryAction(scope) || peer.record.BootID != prior.record.BootID || peer.record.NetworkNamespace != prior.record.NetworkNamespace {
+				return nil, nil, errors.Join(retiredErr, errors.New("image RPC replacement lacks original terminal cleanup scope"))
+			}
+		} else if err = prior.Current(ctx); err != nil {
 			return nil, nil, err
 		}
 	} else {
@@ -176,11 +210,41 @@ func (r *linuxStandardImageClient) call(ctx context.Context, action, session str
 	if err = linuxStandardServiceDecode(body, &response); err != nil {
 		return nil, nil, err
 	}
-	if response.Schema != 1 || response.Action != action || response.Session != session || response.Complete == (response.Error != "") || response.Startup != nil || response.MTU != nil || response.Reverse != nil || response.Transfer != nil || response.Protection != nil || response.ImageUpgrade == nil || file != nil && action != "image-join" {
+	if response.Schema != 1 || response.Action != action || response.Session != session || response.Complete == (response.Error != "") || response.Startup != nil || response.MTU != nil || response.Reverse != nil || response.Transfer != nil || response.Protection != nil || response.Bootstrap != nil || response.ImageUpgrade == nil || file != nil && action != "image-join" {
 		return nil, nil, errors.New("image RPC returned another operation scope")
+	}
+	if len(response.ImageUpgrade.RecoveryPeers) != 0 {
+		return nil, nil, errors.New("service cannot supply installer coordinator pin authority")
+	}
+	if err := validateLinuxStandardServiceRecovery(prior, replacing, request, response); err != nil {
+		return nil, nil, err
 	}
 	if !response.Complete {
 		return response.ImageUpgrade, nil, errors.New(response.Error)
+	}
+	var recoveredEnvelope *linuxStandardImageUpgradeEnvelope
+	recoveredLookup := action == "image-reservation" && (replacing || prior != nil && prior.recovery != nil)
+	if response.ImageUpgrade.Unreserved && !recoveredLookup {
+		return nil, nil, errors.New("image response supplied an unrequested lost-reservation result")
+	}
+	if recoveredLookup {
+		if q.Generation == nil || !linuxStandardImageSelectionValid(*q.Generation) || q.Envelope != nil || q.Source != nil || q.Destination != nil ||
+			q.CleanupDeadlineNS != 0 || q.DeadlineNS <= 0 || session != q.Generation.Generation[:32] {
+			return nil, nil, errors.New("recovered image lookup changed original admission scope")
+		}
+		result := response.ImageUpgrade
+		envelope := result.Envelope
+		if result.Unreserved {
+			if result.Phase != "aborted" || result.CleanupDeadlineNS != 0 || result.Frozen || result.SourceRemoved || result.Ready || result.OldJoined || result.RollbackAllowed || result.ActivationAllowed ||
+				result.Source != nil || result.Destination != nil || result.OldPeer != nil || result.NewPeer != nil || result.CoordinatorPeer != nil || !reflectImageEnvelope(envelope, linuxStandardImageUpgradeEnvelope{}) {
+				return nil, nil, errors.New("unreserved image lookup supplied native handoff authority")
+			}
+		} else if envelope.validate() != nil || envelope.NewGeneration != *q.Generation || envelope.OldGeneration != r.generation.selection || envelope.DeadlineNS != q.DeadlineNS {
+			return nil, nil, errors.New("recovered image lookup changed original generation or admission")
+		} else {
+			envelope.Endpoints = append(envelope.Endpoints[:0:0], envelope.Endpoints...)
+			recoveredEnvelope = &envelope
+		}
 	}
 	terminal := action == "image-settle" && response.ImageUpgrade.Phase == "settled" || action == "image-code-restored" && response.ImageUpgrade.Phase == "aborted"
 	if terminal {
@@ -195,6 +259,24 @@ func (r *linuxStandardImageClient) call(ctx context.Context, action, session str
 		}
 	} else if err = peer.Current(ctx); err != nil {
 		return response.ImageUpgrade, nil, err
+	}
+	if replacing {
+		proof := *response.Recovery
+		peer.recovery, peer.predecessor = &proof, prior
+		peer.recoveryImage = prior.recoveryImage
+		r.peer = peer
+	}
+	if recoveredEnvelope != nil {
+		if r.peer.recoveryImage != nil && !reflectImageEnvelope(*r.peer.recoveryImage, *recoveredEnvelope) {
+			return nil, nil, errors.New("recovered image lookup replaced its retained envelope")
+		}
+		r.peer.recoveryImage = recoveredEnvelope
+	}
+	if previous := r.peer.predecessor; previous != nil {
+		if err := previous.CloseContext(ctx); err != nil {
+			return response.ImageUpgrade, nil, err
+		}
+		r.peer.predecessor = nil
 	}
 	keep = true
 	return response.ImageUpgrade, file, ctx.Err()

@@ -115,6 +115,14 @@ func proveDesktopLinuxNodeDNS(ctx context.Context, a *app, observed observedConn
 	if h.parent == nil || !sameDesktopLinuxParentCapture(s.parent, h.parent) {
 		return fail(errors.New("selected Linux DNS proof substituted another retained host"))
 	}
+	if h.tor != nil {
+		owner, ok := h.launch.tor.retained.(*desktopLinuxTorConnection)
+		indexed, present := desktopNodeOwners.Load(a)
+		if !ok || owner == nil || owner.host != h || owner.session != s || !present || indexed != h.launch {
+			return fail(errors.New("selected Linux Tor DNS lost its original native owner"))
+		}
+		return result, false // Its typed Tor proof rechecks this same session and selected resolver.
+	}
 	if _, exists := desktopNodeOwners.Load(a); exists {
 		return fail(errors.New("selected Linux DNS proof has conflicting native process ownership"))
 	}
@@ -130,15 +138,18 @@ func proveDesktopLinuxNodeDNS(ctx context.Context, a *app, observed observedConn
 	}
 	if h.external != nil {
 		revision := desktopOwnedNodeProfileToken(observed.Profile)
+		a.mu.Lock()
+		entry, _ := a.profileByIDLocked(h.launch.external.entry.ID)
+		a.mu.Unlock()
 		if h.launch == nil || h.launch.external == nil || observed.RouterID != desktopExternalPathProfileID(h.launch) ||
 			runtimeID != h.launch.mode || observed.RuntimeMode != "" && observed.RuntimeMode != runtimeID ||
 			!observed.Connected || observed.Phase != "connected" ||
 			revision != h.revision && revision != h.externalPersistedRevision ||
 			[3]bool{observed.Profile.DAITAEnabled, observed.Profile.JumboTUN, observed.Profile.SocksEnabled} != h.savedOptions ||
-			validateDesktopLinuxExternalSource(observed.Profile, h.launch) != nil {
+			validateDesktopLinuxExternalSource(observed.Profile, h.launch, entry) != nil {
 			return fail(errors.New("selected Linux external DNS proof belongs to another observed path"))
 		}
-		wanted, err := expectedDNSSelection(h.launch.external.profile)
+		wanted, err := capturedDesktopExternalDNSSelection(ctx, h.launch)
 		if err != nil || wanted != selected {
 			return fail(errors.New("selected Linux external DNS policy changed"))
 		}

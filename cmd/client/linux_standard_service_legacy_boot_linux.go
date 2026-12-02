@@ -10,12 +10,200 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"syscall"
+
+	"router-vpn/internal/common"
+	"router-vpn/internal/mobiletor"
 )
+
+// A boot policy selects only a fresh closed guard. These saved revisions do
+// not describe a running graph or recreate a prior table/process capability.
+type linuxStandardBootPolicy struct {
+	Schema           int                        `json:"schema"`
+	RuntimeProfileID string                     `json:"runtime_profile_id"`
+	Profiles         []linuxStandardBootProfile `json:"profiles"`
+}
+
+type linuxStandardBootProfile struct {
+	ID       string `json:"id"`
+	Revision string `json:"revision"`
+}
+
+func (p *linuxStandardBootPolicy) clone() *linuxStandardBootPolicy {
+	if p == nil {
+		return nil
+	}
+	copy := *p
+	copy.Profiles = append([]linuxStandardBootProfile(nil), p.Profiles...)
+	return &copy
+}
+
+func (p *linuxStandardBootPolicy) validate(profileID string) error {
+	if p == nil || p.Schema != 1 || !validProfileID(profileID) || !validProfileID(p.RuntimeProfileID) || len(p.Profiles) < 1 || len(p.Profiles) > common.MultihopPhysicalTraversalDepth+1 || p.Profiles[0].ID != profileID {
+		return errors.New("closed boot policy lost its captured profile selection")
+	}
+	seen := make(map[string]bool, len(p.Profiles))
+	for _, profile := range p.Profiles {
+		if !validProfileID(profile.ID) || !linuxStandardGenerationHex(profile.Revision) || seen[profile.ID] {
+			return errors.New("closed boot policy has an invalid original member")
+		}
+		seen[profile.ID] = true
+	}
+	if !seen[p.RuntimeProfileID] {
+		return errors.New("closed boot policy omitted its original physical profile")
+	}
+	return nil
+}
+
+// Selection is the strongest saved policy and the intersection of the saved
+// LAN choices. Endpoint text/credentials remain in the original private profile
+// whose complete revision is captured; boot grants no physical destination.
+func (p *linuxStandardBootPolicy) selection(store common.RouterProfileStore, profileID string) (string, bool, error) {
+	if err := p.validate(profileID); err != nil {
+		return "", false, err
+	}
+	policy, lan := "off", true
+	for _, wanted := range p.Profiles {
+		found := false
+		for _, profile := range store.Profiles {
+			if profile.ID != wanted.ID {
+				continue
+			}
+			original, err := wanted.original(profile)
+			if found || err != nil {
+				return "", false, errors.New("closed boot policy changed an original profile")
+			}
+			found = true
+			member := desktopOwnedNodeProtectionPolicy(original)
+			if member != "off" && member != "on-connect" && member != "always" {
+				return "", false, errors.New("closed boot policy has an invalid protection choice")
+			}
+			if member == "always" || policy == "off" && member == "on-connect" {
+				policy = member
+			}
+			lan = lan && profile.HomeLANAccess
+		}
+		if !found {
+			return "", false, errors.New("closed boot policy lost an original linked profile")
+		}
+	}
+	return policy, lan, nil
+}
+
+// A disconnected member can save its own explicit Off preference without
+// discarding another member's Always guard. Only that exact policy-only result
+// is accepted against the original hash; credentials, graph and LAN cannot move.
+func (p linuxStandardBootProfile) original(current common.RouterProfile) (common.RouterProfile, error) {
+	if current.ID == p.ID && desktopOwnedNodeProfileToken(current) == p.Revision {
+		return current, nil
+	}
+	if current.ID == p.ID && current.KillSwitchPolicy == "off" && !current.KillSwitch {
+		for _, policy := range []string{"", "on-connect", "always"} {
+			for _, legacy := range []bool{false, true} {
+				before := cloneRouterProfile(current)
+				before.KillSwitchPolicy, before.KillSwitch = policy, legacy
+				if desktopOwnedNodeProfileToken(before) != p.Revision {
+					continue
+				}
+				after, err := profileProtectionOffResult(before)
+				if err == nil && desktopOwnedNodeProfileToken(after) == desktopOwnedNodeProfileToken(current) {
+					return before, nil
+				}
+			}
+		}
+	}
+	return common.RouterProfile{}, errors.New("boot member changed beyond its original explicit Off preference")
+}
+
+func (p *linuxStandardBootPolicy) releaseSelection(store common.RouterProfileStore, profileID string) error {
+	if p == nil {
+		return nil
+	}
+	if _, _, err := p.selection(store, profileID); err != nil {
+		return err
+	}
+	for _, wanted := range p.Profiles {
+		if wanted.ID == profileID {
+			continue
+		}
+		for _, current := range store.Profiles {
+			if current.ID == wanted.ID && desktopOwnedNodeProtectionPolicy(current) == "always" {
+				return errors.New("selected boot member " + current.ID + " still requires Always protection; turn that member Off before releasing this guard")
+			}
+		}
+	}
+	return nil
+}
+
+func captureLinuxStandardBootPolicy(store common.RouterProfileStore, profileID, runtimeID string) (*linuxStandardBootPolicy, string, bool, error) {
+	if profileID == "" {
+		profileID = store.SelectedID
+	}
+	p := &linuxStandardBootPolicy{Schema: 1}
+	seen := map[string]bool{}
+	add := func(id string) (common.RouterProfile, error) {
+		var result common.RouterProfile
+		found := false
+		for _, profile := range store.Profiles {
+			if profile.ID == id {
+				if found || !validProfileID(id) {
+					return result, errors.New("boot selection has an ambiguous private profile")
+				}
+				result, found = profile, true
+			}
+		}
+		if !found {
+			return result, errors.New("boot selection lost its original linked profile")
+		}
+		if !seen[id] {
+			p.Profiles = append(p.Profiles, linuxStandardBootProfile{ID: id, Revision: desktopOwnedNodeProfileToken(result)})
+			seen[id] = true
+		}
+		return result, nil
+	}
+	control, err := add(profileID)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if runtimeID == "" {
+		runtimeID = control.ID
+		if control.MultihopEnabled {
+			if len(control.MultihopNodes) > 0 {
+				runtimeID = control.MultihopNodes[0].ID
+			} else {
+				runtimeID = control.MultihopEntryID
+			}
+		}
+	}
+	p.RuntimeProfileID = runtimeID
+	if _, err = add(runtimeID); err != nil {
+		return nil, "", false, err
+	}
+	if control.MultihopEnabled {
+		if len(control.MultihopNodes) > 0 {
+			if err = common.ValidateMultihopNodes(control.MultihopNodes); err != nil {
+				return nil, "", false, err
+			}
+			for _, member := range control.MultihopNodes {
+				if _, err = add(member.ID); err != nil {
+					return nil, "", false, err
+				}
+			}
+		} else {
+			if _, err = add(control.MultihopEntryID); err != nil {
+				return nil, "", false, err
+			}
+			if _, err = add(control.MultihopExitID); err != nil {
+				return nil, "", false, err
+			}
+		}
+	}
+	policy, lan, err := p.selection(store, profileID)
+	return p, policy, lan, err
+}
 
 // A prior-boot receipt selects the standard policy implementation only. Its
 // fields never recreate native ownership; reassert still proves full absence
@@ -45,7 +233,7 @@ func linuxStandardServiceStandardMarker(body []byte) (bool, error) {
 		return false, errors.New("standard boot selection has an invalid prior creation marker")
 	}
 	var baseline map[string]json.RawMessage
-	if err := decodeRelayControlJSON(r.Baseline, &baseline); err != nil || len(baseline) < 5 || len(baseline) > 22 {
+	if err := decodeRelayControlJSON(r.Baseline, &baseline); err != nil || len(baseline) < 5 || len(baseline) > 30 {
 		return false, errors.Join(err, errors.New("standard boot selection lost its bounded prior baseline"))
 	}
 	for key := range baseline {
@@ -76,28 +264,7 @@ type linuxStandardServiceLegacyBoot struct {
 }
 
 func (s *linuxStandardService) reassertLegacy(ctx context.Context) error {
-	if s.root != linuxOwnedControllerRoot {
-		return errors.New("legacy boot helper requires its fixed installed source")
-	}
-	if s.legacyBoot == nil {
-		// The fixed child inherits its own reference to the installation lease.
-		// Unexpected service death cannot let an installer rename its source
-		// while that original helper is still executing.
-		source, err := ownedDesktopLock(linuxOwnedInstallLock, false)
-		if err != nil {
-			return err
-		}
-		defer source.Close()
-		command := exec.Command("/usr/bin/python3", "-Es", filepath.Join(linuxOwnedControllerRoot, "modes", "kill-switch.py"), "reassert")
-		command.ExtraFiles = []*os.File{source}
-		command.Dir = linuxOwnedControllerRoot
-		command.Env = []string{"HOME=/root", "LANG=C.UTF-8", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOMEVPN_LEGACY_BOOT_ONLY=1", "HOMEVPN_ROOT=" + linuxOwnedControllerRoot}
-		command.Stdout, command.Stderr = os.Stdout, os.Stderr
-		if err := s.startLegacyBoot(ctx, command); err != nil {
-			return err
-		}
-	}
-	return s.joinLegacyBoot(ctx)
+	return s.reassertUnmarkedWithObservers(ctx, legacyExitTUNAbsent, mobiletor.ReadDesktopLinuxProtectionAbsence, createLegacyExitBootProtection)
 }
 
 // command is constructed only by the fixed production wrapper above. The

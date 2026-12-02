@@ -54,4 +54,5 @@ type linuxStandardServiceMTURejected struct {
 	DeadlineNS int64                        `json:"deadline_ns"`
 	Expected   standardengine.ReaderBinding `json:"expected"`
 	Reason     string                       `json:"reason"`
+	Unaccepted bool                         `json:"unaccepted,omitempty"`
 }

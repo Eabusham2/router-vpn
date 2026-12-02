@@ -5,7 +5,84 @@ package desktopnetwork
 import (
 	"context"
 	"errors"
+	"runtime"
+	"sync/atomic"
 )
+
+// ReadLinuxRetiredHistoryAbsent is an independent cleanup-only observation.
+// Its caller authenticates the original retained child and retirement ledgers;
+// this fresh reader neither replaces the pre-engine Tracker nor grants native
+// deletion, ownership, interface adoption or connected readiness.
+func ReadLinuxRetiredHistoryAbsent(ctx context.Context, history []DesktopNetworkRetirementReceipt) (failure error) {
+	if ctx == nil || ctx.Err() != nil || len(history) == 0 || len(history) > 97 {
+		return errors.New("retired routing readback requires bounded original history")
+	}
+	if _, bounded := ctx.Deadline(); !bounded {
+		return errors.New("retired routing readback requires its caller deadline")
+	}
+	canonical := make(map[string]string)
+	owned := make(map[string]bool)
+	for _, retired := range history {
+		raw, err := CanonicalDesktopNetworkRetirementReceipt(retired)
+		if err != nil || retired.TargetOS != "linux" {
+			return errors.New("retired routing readback has an invalid native ledger")
+		}
+		if old, exists := canonical[retired.Incarnation]; exists && old != raw {
+			return errors.New("retired routing readback changed an original constructor")
+		}
+		canonical[retired.Incarnation] = raw
+		for _, object := range retired.Objects {
+			owned[object.Key()] = true
+		}
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var changed atomic.Pointer[networkObservationFailure]
+	native, err := openNativeObserver(func(_ Event, err error) {
+		if err == nil {
+			err = errors.New("routing changed during retired history readback")
+		}
+		changed.CompareAndSwap(nil, &networkObservationFailure{err: err})
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { failure = errors.Join(failure, native.Close()) }()
+	snapshot, err := native.Snapshot(ctx)
+	if err != nil {
+		return err
+	}
+	if len(snapshot.Links) == 0 {
+		return errors.New("retired routing readback omitted complete link inventory")
+	}
+	if _, _, err = project(snapshot, nil); err != nil {
+		return err
+	}
+	for _, retired := range history {
+		for _, link := range snapshot.Links {
+			if retired.Index != 0 && link.Index == retired.Index || retired.Name != "" && link.Name == retired.Name {
+				return errors.New("retired native interface or its replacement remains")
+			}
+		}
+		for _, address := range snapshot.Addresses {
+			if retired.Index != 0 && address.Index == retired.Index {
+				return errors.New("retired native address remains")
+			}
+		}
+	}
+	for _, object := range snapshot.Objects {
+		if owned[object.Key()] {
+			return errors.New("retired native routing or its replacement remains")
+		}
+	}
+	if err := native.Barrier(ctx); err != nil {
+		return err
+	}
+	if observed := changed.Load(); observed != nil {
+		return observed.err
+	}
+	return ctx.Err()
+}
 
 // RoutingHistoryAbsent checks actual authenticated retirement of every native
 // constructor retained by a failed MTU transition. It grants no deletion or

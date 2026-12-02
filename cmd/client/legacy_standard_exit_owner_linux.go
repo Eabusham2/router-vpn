@@ -399,9 +399,12 @@ func prepareLegacyStandardExitOwnerWithRequestObserver(a *app, original *exec.Cm
 	checked.Dir = check.Dir
 	checked.Env = check.Env
 	checked.ExtraFiles = check.ExtraFiles
+	checked.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	err = owner.legacyDNSNetworkCurrent()
 	if err == nil {
+		runtime.LockOSThread()
 		err = checked.Run()
+		runtime.UnlockOSThread()
 	}
 	checkCancel()
 	if err == nil {
@@ -417,9 +420,24 @@ func prepareLegacyStandardExitOwnerWithRequestObserver(a *app, original *exec.Cm
 	}
 	owner.command = makeCommand("run")
 	owner.command.SysProcAttr = &syscall.SysProcAttr{PidFD: &owner.pidfd, Pdeathsig: syscall.SIGKILL}
+	if owner.native != nil {
+		// The native child retains its actual TUN/MTU cleanup capability and
+		// inherited result objects after creator loss. Let that owner retire;
+		// the installed service preserves its clone pidfd before admission.
+		owner.command.SysProcAttr.Pdeathsig = syscall.SIGTERM
+	}
 	launch.command = owner.command
 	failed = false
 	return owner, nil
+}
+
+func bundledNativeVersionOutput(command *exec.Cmd) ([]byte, error) {
+	// Version inspection owns no persistent native state. Keep its creating
+	// thread through Wait so parent-death cannot leave an unowned helper.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	command.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	return command.Output()
 }
 
 func (o *linuxLegacyStandardExitOwner) Command() *exec.Cmd { return o.command }

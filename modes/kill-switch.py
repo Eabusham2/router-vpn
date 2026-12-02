@@ -600,7 +600,7 @@ def _standard_owner(state: dict[str, Any]):
     if creation['creation_generation'] >= 2**32:
         raise failure
     baseline = creation['baseline']
-    if (type(baseline) is not dict or not 5 <= len(baseline) <= 22
+    if (type(baseline) is not dict or not 5 <= len(baseline) <= 30
             or any(not re.fullmatch('[1-9][0-9]*', key) or int(key) >= 2**53 for key in baseline)
             or str(creation['chain_handle']) in baseline):
         raise failure

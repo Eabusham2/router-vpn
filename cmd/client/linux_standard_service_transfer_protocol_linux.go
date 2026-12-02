@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+
 	"router-vpn/internal/linuxprocess"
 	"router-vpn/internal/linuxprotection"
 	"router-vpn/internal/mobiletor"
@@ -20,9 +22,13 @@ type linuxStandardServiceTransferRequest struct {
 	Snapshot        *mobiletor.DesktopLinuxNodeTransferSnapshot `json:"snapshot,omitempty"`
 }
 type linuxStandardServiceTransferHistory struct {
-	Peer    linuxprocess.Observation
-	Session string
-	Request linuxStandardServiceTransferRequest
+	acknowledged bool
+	retirement   *os.File
+	recovery     *linuxStandardRestartFrame
+	guard        *linuxStandardRestartGuard
+	Peer         linuxprocess.Observation
+	Session      string
+	Request      linuxStandardServiceTransferRequest
 }
 type linuxStandardServiceTransferResponse struct {
 	history           *linuxStandardServiceTransferHistory

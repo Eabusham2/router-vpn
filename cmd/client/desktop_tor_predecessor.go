@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"router-vpn/internal/mobilemtu"
 
 	"router-vpn/internal/applexray"
@@ -95,6 +96,21 @@ func captureDesktopTorPredecessorContext(ctx context.Context, a *app, profile co
 	mode, err := desktopTorEntryMode(profile, entry, "", "")
 	if err != nil {
 		return nil, err
+	}
+	fallback := lookup
+	lookup = func(call context.Context, hostname string) ([]netip.Addr, error) {
+		queryMode := mode
+		if entry.External != nil {
+			queryMode = "external-" + entry.External.Protocol
+		}
+		addresses, handled, err := lookupDesktopLinuxBootEndpoint(call, a, entry, queryMode, hostname, nil)
+		if handled || err != nil {
+			return addresses, err
+		}
+		if fallback == nil {
+			return nil, errors.New("Tor predecessor lost its captured bootstrap resolver")
+		}
+		return fallback(call, hostname)
 	}
 	if entry.External != nil {
 		if profile.MultihopExecution == "server" {

@@ -236,7 +236,7 @@ func captureSpeedLabIdentityContext(ctx context.Context, a *app) (speedLabPathId
 				path.StartedAt = launch.tor.started
 				path.Description = "actual captured Tor path with owned Tor exit, selected DNS and interface proof"
 			} else {
-				if launch.external == nil || profile.External != nil && desktopTorProtocol(profile.External.Protocol) {
+				if launch.external == nil || launch.external.standard == nil && profile.External != nil && desktopTorProtocol(profile.External.Protocol) {
 					return speedLabPathIdentity{}, speedLabPath{}, errors.New("active external Speed Lab runtime has no matching proof owner")
 				}
 				proof, err := a.readDesktopExternalProofContext(ctx, launch)
@@ -245,6 +245,11 @@ func captureSpeedLabIdentityContext(ctx context.Context, a *app) (speedLabPathId
 				}
 				identity.External, identity.ExternalSession, identity.Execution = launch, proof.SessionID, proof.Execution
 				path.Execution, path.ExitID, path.ExitName = proof.Execution, profile.ID, profile.Name
+				if selected := launch.external.standard; selected != nil {
+					path.Topology, path.StandardExitID, path.ExitID, path.ExitName = "external", selected.exit.ID, selected.exit.ID, selected.exit.Name
+					path.ExternalProtocol = selected.exit.Protocol
+					path.Description = "actual retained standard exit with its original saved credentials, policy profile, selected DNS and native path proof"
+				}
 				path.StartedAt = launch.external.started
 				if !launch.external.direct {
 					path.EntryID, path.EntryName = launch.external.entry.ID, launch.external.entry.Name
@@ -936,6 +941,16 @@ func (a *app) prepareSpeedLabExternalPathWithRuntime(q speedLabRequest, restored
 	if err != nil {
 		return nil, err
 	}
+	savedProfile := cloneRouterProfile(external)
+	if restored != nil && restored.standard != nil {
+		a.mu.Lock()
+		entry, _ := a.profileByIDLocked(restored.standard.entry.ID)
+		a.mu.Unlock()
+		external, err = restored.standard.source(savedProfile, entry)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if external.NodeKind != "external" || external.External == nil {
 		return nil, errors.New("temporary external Speed Lab path requires an external custom node")
 	}
@@ -1023,7 +1038,7 @@ func (a *app) prepareSpeedLabExternalPathWithRuntime(q speedLabRequest, restored
 			return nil, errors.New("hopped OpenVPN Speed Lab tests require TCP OpenVPN; UDP remains fail-closed")
 		}
 	}
-	return &speedLabExternalPreparation{profile: external, policy: policy, entry: entry, exit: exit, entryKind: entryKind, direct: direct, native: native}, nil
+	return &speedLabExternalPreparation{profile: savedProfile, policy: policy, entry: entry, exit: exit, entryKind: entryKind, direct: direct, native: native}, nil
 }
 
 func (a *app) startSpeedLabExternalPathCaptured(q speedLabRequest, restored *speedLabExternalRestore) (result speedLabPath, failure error) {
@@ -1049,7 +1064,7 @@ func (a *app) startSpeedLabExternalPathCaptured(q speedLabRequest, restored *spe
 	if liveMeasurementProfileToken(external) != liveMeasurementProfileToken(prepared.profile) {
 		return speedLabPath{}, errors.New("temporary external profile changed after native preflight")
 	}
-	if desktopTorProtocol(external.External.Protocol) {
+	if prepared.tor != nil {
 		return a.startPreparedSpeedLabTorPath(q, external, prepared.tor)
 	}
 	policy, entry, exit, entryKind, direct, native := prepared.policy, prepared.entry, prepared.exit, prepared.entryKind, prepared.direct, prepared.native
@@ -1166,6 +1181,9 @@ func (a *app) startSpeedLabExternalPathCaptured(q speedLabRequest, restored *spe
 	a.cmd = cmd
 	a.state.Mode = "external-node"
 	a.state.LogicalMode = "external-node"
+	if native != nil && native.external != nil && native.external.standard != nil {
+		a.state.LogicalMode = "standard-exit"
+	}
 	a.state.RuntimeMode = "external-" + exit.Protocol
 	a.state.Base = sessionBase
 	a.state.RouterID = external.ID
@@ -1236,6 +1254,9 @@ func (a *app) startSpeedLabExternalPathCaptured(q speedLabRequest, restored *spe
 	}
 	retainedComplete = true
 	path := speedLabPath{Scope: "temporary", Topology: "external", Temporary: true, NodeID: external.ID, NodeName: external.Name, ExitID: external.ID, ExitName: external.Name, RuntimeMode: "external-" + exit.Protocol, LogicalMode: "external-node", Base: sessionBase, ExternalProtocol: exit.Protocol, Execution: chosenExecution, Description: "temporary external direct/hopped exit; captured native node/DNS/execution proof passes before measurement and no profile selection is saved"}
+	if native != nil && native.external != nil && native.external.standard != nil {
+		path.StandardExitID, path.ExitID, path.ExitName, path.LogicalMode = exit.ID, exit.ID, exit.Name, "standard-exit"
+	}
 	if !direct {
 		path.EntryID, path.EntryName = entry.ID, entry.Name
 		path.EntryMode = policy.MultihopEntryMode

@@ -32,7 +32,8 @@ func speedLabExternalRestoreIdentity(saved *speedLabExternalRestore, controller 
 		Direct                 bool
 		ExecutionController    bool
 		Device                 desktopRestoredMTUPurpose
-	}{saved.source, saved.profile, saved.entry, saved.predecessor, saved.execution, saved.direct, controller, saved.device})
+		Standard               string
+	}{saved.source, saved.profile, saved.entry, saved.predecessor, saved.execution, saved.direct, controller, saved.device, saved.standard.sourceIdentity()})
 	if err != nil {
 		return "", err
 	}
@@ -48,6 +49,7 @@ func captureSpeedLabExternalRestoreSeal(saved *speedLabExternalRestore, owner *d
 	if saved == nil || owner == nil || saved.seal != nil || owner.session == "" || owner.expected.SessionID != owner.session ||
 		saved.execution != "local" && saved.execution != "server" || saved.direct && saved.execution != "local" ||
 		!bytes.Equal(saved.source, owner.source) || saved.predecessor != owner.predecessor || saved.direct != owner.direct ||
+		saved.standard.sourceIdentity() != owner.standard.sourceIdentity() ||
 		!reflect.DeepEqual(saved.profile, owner.profile) ||
 		!reflect.DeepEqual(saved.entry, owner.entry) {
 		return errors.New("external restore capture lost its original retained source")

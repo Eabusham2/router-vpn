@@ -65,6 +65,7 @@ type externalProfileConnectRequest struct {
 // Tests may supply an isolated child at this boundary while still exercising
 // the real graph compiler, private staging, proof and teardown machinery.
 type externalConnectRuntime struct {
+	standard *desktopStandardExternalSelection
 	prepare  func(*app, common.RouterProfile, common.RouterProfile, standardExit, bool, string) (*desktopNodeLaunch, error)
 	stage    func(*app, *desktopNodeLaunch) error
 	tor      desktopTorConnectRuntime
@@ -238,6 +239,11 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 	}
 	if driver.prepare == nil {
 		driver.prepare = prepareDesktopExternalLaunch
+		if driver.standard != nil {
+			driver.prepare = func(a *app, profile, entry common.RouterProfile, exit standardExit, direct bool, restored string) (*desktopNodeLaunch, error) {
+				return prepareDesktopExternalLaunchWithStandard(a, profile, entry, exit, direct, restored, driver.standard)
+			}
+		}
 	}
 	if driver.stage == nil {
 		driver.stage = stageDesktopNodeLaunch
@@ -264,6 +270,22 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 	if !ok {
 		http.Error(w, "external profile not found", http.StatusNotFound)
 		return
+	}
+	savedProfile := cloneRouterProfile(externalProfile)
+	runtimeProfileID, logicalMode := savedProfile.ID, "external-node"
+	if driver.standard != nil {
+		if runtime.GOOS != "linux" || startup != nil || retained != "" || q.Direct == nil ||
+			*q.Direct != driver.standard.request.Direct || q.EntryID != driver.standard.entry.ID || q.Execution != "local" {
+			http.Error(w, "standard exit changed its captured Local request", http.StatusConflict)
+			return
+		}
+		projected, sourceErr := driver.standard.source(savedProfile, driver.standard.entry)
+		if sourceErr != nil {
+			http.Error(w, sourceErr.Error(), http.StatusConflict)
+			return
+		}
+		externalProfile = projected
+		logicalMode = "standard-exit"
 	}
 	if externalProfile.NodeKind != "external" || externalProfile.External == nil {
 		http.Error(w, "choose an external custom node profile", http.StatusBadRequest)
@@ -406,6 +428,9 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if driver.standard != nil {
+			native.external.standard = driver.standard.clone()
+		}
 	} else if execution != "local" {
 		http.Error(w, "this external protocol needs a paired server credential adapter before Server/Compare can execute", http.StatusBadRequest)
 		return
@@ -438,6 +463,10 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
+	}
+	if driver.standard != nil && nativeRetained == nil {
+		http.Error(w, "standard exit requires its installed retained native controller", http.StatusConflict)
+		return
 	}
 	if nativeRetained == nil {
 		if err := a.guardDesktopOwnedNodeTransition(nil); err != nil {
@@ -515,10 +544,10 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		a.mu.Lock()
 		a.cmd = cmd
 		a.state.Mode = "external-node"
-		a.state.LogicalMode = "external-node"
+		a.state.LogicalMode = logicalMode
 		a.state.RuntimeMode = "external-openvpn"
 		a.state.Base = sessionBase
-		a.state.RouterID = externalProfile.ID
+		a.state.RouterID = runtimeProfileID
 		a.state.Connected = false
 		a.state.Phase = "external-node:openvpn:proving-public-exit"
 		a.state.LastError = ""
@@ -607,10 +636,10 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		}
 		a.cmd = realCmd
 		a.state.Mode = "external-node"
-		a.state.LogicalMode = "external-node"
+		a.state.LogicalMode = logicalMode
 		a.state.RuntimeMode = "external-" + exit.Protocol
 		a.state.Base = sessionBase
-		a.state.RouterID = externalProfile.ID
+		a.state.RouterID = runtimeProfileID
 		a.state.Connected = false
 		a.state.Phase = "external-node:proving-public-exit"
 		a.state.LastError = ""
@@ -628,7 +657,7 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		if native != nil {
 			_, proofErr = a.waitDesktopExternalProof(a.connectionOperationContextOrBackground(), native)
 			if proofErr == nil {
-				proofErr = registerActiveDNSRuntimeConfig(a, externalProfile.ID, "external-"+exit.Protocol, filepath.Join(native.directory, "sing-box.json"))
+				proofErr = registerActiveDNSRuntimeConfig(a, runtimeProfileID, "external-"+exit.Protocol, filepath.Join(native.directory, "sing-box.json"))
 			}
 		} else {
 			proofErr = a.proveStandardExitForOperation(exit.ExpectedPublicIP)
@@ -693,10 +722,10 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		// whose native owner no longer exists. Partial cleanup remains retryable.
 		if cleanupFailed {
 			a.state.Mode = "external-node"
-			a.state.LogicalMode = "external-node"
+			a.state.LogicalMode = logicalMode
 			a.state.RuntimeMode = "external-" + exit.Protocol
 			a.state.Base = sessionBase
-			a.state.RouterID = externalProfile.ID
+			a.state.RouterID = runtimeProfileID
 		}
 		a.state.Phase = "failed"
 		a.state.LastError = msg
@@ -730,14 +759,18 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		http.Error(w, "external-node runtime changed before result adoption", http.StatusConflict)
 		return
 	}
-	current, stillLinked := a.profileByIDLocked(externalProfile.ID)
-	unchanged := stillLinked && desktopExternalProfilesUnchanged(current, externalProfile)
+	current, stillLinked := a.profileByIDLocked(runtimeProfileID)
+	unchanged := stillLinked && desktopExternalProfilesUnchanged(current, savedProfile)
 	if startup != nil {
 		unchanged = unchanged && startup.currentLocked(a) == nil
 	}
 	if !direct {
 		currentEntry, stillLinked := a.profileByIDLocked(entry.ID)
 		unchanged = unchanged && stillLinked && desktopExternalProfilesUnchanged(currentEntry, entry)
+	}
+	if driver.standard != nil {
+		_, sourceErr := driver.standard.source(current, entry)
+		unchanged = unchanged && sourceErr == nil
 	}
 	if !unchanged {
 		a.mu.Unlock()
@@ -750,7 +783,7 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 	a.state.Phase = "connected"
 	a.state.LastError = ""
 	for i := range a.profiles.Profiles {
-		if a.profiles.Profiles[i].ID == externalProfile.ID {
+		if driver.standard == nil && a.profiles.Profiles[i].ID == externalProfile.ID {
 			a.profiles.Profiles[i].UseCount++
 			a.profiles.Profiles[i].LastUsedAt = now
 			a.profiles.Profiles[i].PublicIP = exit.ExpectedPublicIP
@@ -798,7 +831,9 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		native.external.mu.Lock()
 		chosenExecution = native.external.execution
 		native.external.mu.Unlock()
-		a.saveExternalStartupSelection(native, sourceToken, chosenExecution)
+		if driver.standard == nil {
+			a.saveExternalStartupSelection(native, sourceToken, chosenExecution)
+		}
 		if nativeRetained != nil {
 			if err := nativeRetained.Monitor(a.connectionOperationContextOrBackground()); err != nil {
 				message, _ := a.externalProfileStopFailure(startedCmd, err.Error())
@@ -827,6 +862,14 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		entryName = entry.Name
 	}
 	w.Header().Set("content-type", "application/json")
+	if driver.standard != nil {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "mode": "standard-exit", "direct": direct,
+			"entry_id": entryID, "entry_name": entryName, "entry_kind": entryKind, "standard_exit_id": exit.ID,
+			"standard_exit_name": exit.Name, "policy_profile_id": runtimeProfileID, "protocol": exit.Protocol,
+			"expected_public_ip": exit.ExpectedPublicIP, "exit_path_proof": "expected-public-ip-passed", "route": route,
+			"execution": chosenExecution, "dns_mode": policy.DNSMode})
+		return
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok": true, "mode": "external-node", "profile_id": externalProfile.ID, "profile_name": externalProfile.Name, "protocol": exit.Protocol, "direct": direct,
 		"entry_id": entryID, "entry_name": entryName, "entry_kind": entryKind, "expected_public_ip": exit.ExpectedPublicIP, "actual_exit_proof": "expected-public-ip-passed", "dns_mode": policy.DNSMode, "route": route,

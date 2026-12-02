@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,22 +18,34 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"router-vpn/internal/common"
 	"router-vpn/internal/desktopnetwork"
 	"router-vpn/internal/mobiletor"
+	"router-vpn/internal/standardengine"
 )
 
 type linuxStandardServiceSession struct {
-	request        linuxStandardServiceRequest
-	peer           *linuxStandardServicePeer
-	owner          *linuxLegacyStandardExitOwner
-	joined         bool
-	cleanupPending bool
-	cleanupError   string
-	network        *linuxStandardServiceNetwork
-	mtu            *linuxStandardServiceMTU
+	request                linuxStandardServiceRequest
+	peer                   *linuxStandardServicePeer
+	owner                  *linuxLegacyStandardExitOwner
+	joined                 bool
+	cleanupPending         bool
+	cleanupError           string
+	retirementAcknowledged bool
+	network                *linuxStandardServiceNetwork
+	mtu                    *linuxStandardServiceMTU
+}
+
+// Recovered launches retain only original cleanup descriptions. They never
+// become live sessions or acquire a replacement engine or network observer.
+type linuxStandardRestartSession struct {
+	requestFrame *linuxStandardRestartFrame
+	engineFrame  *linuxStandardRestartFrame
+	acknowledged bool
+	protection   *legacyExitProtectionSlot
 }
 
 // The app here is the service's actual process/state owner. Its commands are
@@ -229,6 +242,16 @@ func (s *linuxStandardService) previous(ctx context.Context, peer *linuxStandard
 			return err
 		}
 	}
+	if s.restart != nil && !old.retirementAcknowledged {
+		dead, err := old.peer.Retired()
+		if err != nil {
+			return err
+		}
+		if !dead {
+			return errors.New("finish the original controller's cleanup acknowledgement before replacement")
+		}
+		old.retirementAcknowledged = true
+	}
 	if (s.protectionView == nil || s.protectionView.peer != old.peer) && old.peer != peer {
 		if err := old.peer.Close(); err != nil {
 			return err
@@ -383,8 +406,19 @@ func (s *linuxStandardService) startPreparedOwner(ctx context.Context, peer *lin
 	if err := peer.Current(ctx); err != nil {
 		return err
 	}
-	if err := owner.Start(ctx); err != nil {
-		return err
+	if owner.native != nil {
+		if err := s.publishRestartPrestart(ctx, owner.native); err != nil {
+			return err
+		}
+	}
+	started := owner.Start(ctx)
+	if owner.native != nil && owner.started && owner.originalPIDFD != nil {
+		if err := s.publishRestartEngine(ctx, owner.native); err != nil {
+			return errors.Join(started, err)
+		}
+	}
+	if started != nil {
+		return started
 	}
 	if owner.native != nil {
 		if err := owner.native.finishStart(ctx); err != nil {
@@ -417,6 +451,11 @@ func (s *linuxStandardService) handleWithStartup(ctx context.Context, peer *linu
 	case <-s.gate:
 	}
 	defer func() { s.gate <- struct{}{} }()
+	if request.Action != "recovery-finish" {
+		if err := s.publishRestartRequest(ctx, peer, request); err != nil {
+			return err
+		}
+	}
 	if s.quiescing || s.bootstrapPending() || s.imageUpgrade != nil && s.imageUpgrade.phase != "aborted" && s.imageUpgrade.phase != "settled" {
 		return errors.New("standard service is retiring its original idle lifetime")
 	}
@@ -471,6 +510,15 @@ func (s *linuxStandardService) handleWithStartup(ctx context.Context, peer *linu
 	switch request.Action {
 	case "stop":
 		return s.retire(ctx, request.Release)
+	case "recovery-finish":
+		if request.Release || !s.session.joined || s.session.cleanupPending {
+			return errors.New("cleanup acknowledgement requires the original completed Stop")
+		}
+		if err := s.publishRestartRequest(ctx, peer, request); err != nil {
+			return err
+		}
+		s.session.retirementAcknowledged = true
+		return nil
 	case "current":
 		if s.session.cleanupPending {
 			return fmt.Errorf("standard service retains incomplete original cleanup: %s", s.session.cleanupError)
@@ -535,6 +583,386 @@ func (s *linuxStandardService) connection(connection *net.UnixConn) {
 	s.connectionWithRoles(connection, []string{filepath.Join(s.root, "router-vpn-client"), linuxOwnedControllerArgument}, []string{filepath.Join(s.root, "router-vpn-client"), linuxStandardServiceUpgradeArgument})
 }
 
+// Native recovery has already proved retirement before these retained caller
+// capabilities become queryable. An old request can only collect its cleanup.
+func (s *linuxStandardService) recoverRestartSessions(ctx context.Context, frames []linuxStandardRestartFrame) error {
+	if s.restart == nil {
+		return nil
+	}
+	base := 0
+	for i := range frames {
+		if frames[i].record.Kind == "idle" || frames[i].record.Kind == "empty" {
+			base = i + 1
+		}
+	}
+	sessions := make(map[string]*linuxStandardRestartSession)
+	if base > 0 {
+		idle := &frames[base-1]
+		if idle.record.Kind == "idle" && idle.record.Request != nil {
+			if len(idle.files) != 9 || idle.record.Peer == nil || idle.record.Creator == nil {
+				return errors.New("restart idle protection lost its original caller")
+			}
+			// The single checkpoint already proves native retirement and the
+			// caller's FD11 acknowledgement. Keep just its future explicit Stop
+			// authority while the original detached guard remains selected.
+			record := idle.record
+			if record.Creator.Validate() != nil || record.Peer.Validate() != nil || !validControllerOwnerToken(record.Request.Session) {
+				return errors.New("restart idle protection changed its original caller identity")
+			}
+			sessions[record.Request.Session] = &linuxStandardRestartSession{requestFrame: idle, acknowledged: true}
+		}
+	}
+	for i := base; i < len(frames); i++ {
+		f := &frames[i]
+		q := f.record.Request
+		if f.record.Kind != "request" || q == nil || q.Action != "start" && q.Action != "stop" && q.Action != "reverse-prepare" {
+			continue
+		}
+		if f.record.Creator == nil || f.record.Creator.Validate() != nil || f.record.Peer == nil || f.record.Peer.Validate() != nil || len(f.files) != 6 || !validControllerOwnerToken(q.Session) {
+			return errors.New("restart launch lost its original caller capability")
+		}
+		old := sessions[q.Session]
+		if old == nil {
+			sessions[q.Session] = &linuxStandardRestartSession{requestFrame: f}
+			continue
+		}
+		if *old.requestFrame.record.Peer != *f.record.Peer || !bytes.Equal(old.requestFrame.record.PeerArguments, f.record.PeerArguments) || !linuxStandardRestartSameFiles(linuxStandardRestartCallerFiles(old.requestFrame), linuxStandardRestartCallerFiles(f)) {
+			return errors.New("restart launch substituted its original controller")
+		}
+		prior := *old.requestFrame.record.Request
+		if q.Action == "start" && prior.Action == "start" {
+			prior.BudgetMS, prior.DeadlineNS = q.BudgetMS, q.DeadlineNS
+			if !reflect.DeepEqual(prior, *q) {
+				return errors.New("restart launch reused its original session for another configuration")
+			}
+		} else if q.Action == "start" {
+			old.requestFrame = f
+		}
+	}
+	for i := base; i < len(frames); i++ {
+		f := &frames[i]
+		switch f.record.Kind {
+		case "engine", "prestart", "engine-retired":
+			if f.record.Engine == nil {
+				return errors.New("restart engine omitted its original capture")
+			}
+			index := 4
+			if f.record.Kind == "prestart" {
+				index = 3
+			}
+			if len(f.files) <= index {
+				return errors.New("restart engine omitted its sealed original launch")
+			}
+			raw, err := standardengine.ReadSealed(f.files[index], 2048)
+			if err != nil {
+				return err
+			}
+			capture, err := standardengine.DecodeCapture(raw, f.record.Engine.CaptureSHA256)
+			if err != nil {
+				return err
+			}
+			entry := sessions[capture.Session]
+			if entry == nil || entry.requestFrame.record.Request.Action != "start" && entry.requestFrame.record.Request.Action != "reverse-prepare" {
+				return errors.New("restart engine has no retained original Start request")
+			}
+			q := entry.requestFrame.record.Request
+			if capture.ConfigSHA256 != q.ConfigSHA256 || capture.Mode != q.RuntimeMode {
+				return errors.New("restart engine changed its accepted original launch")
+			}
+			if entry.engineFrame != nil && entry.engineFrame.record.Engine.CaptureSHA256 != f.record.Engine.CaptureSHA256 {
+				return errors.New("restart session captured two different native launches")
+			}
+			if entry.engineFrame == nil || entry.engineFrame.record.Kind == "prestart" || f.record.Kind == "engine" {
+				entry.engineFrame = f
+			}
+		case "request":
+			q := f.record.Request
+			if q == nil || q.Action != "recovery-finish" {
+				continue
+			}
+			entry := sessions[q.Session]
+			if entry == nil || f.record.Peer == nil || *entry.requestFrame.record.Peer != *f.record.Peer || !linuxStandardRestartSameFiles(linuxStandardRestartCallerFiles(entry.requestFrame), linuxStandardRestartCallerFiles(f)) {
+				return errors.New("restart acknowledgement changed its original caller")
+			}
+			entry.acknowledged = true
+		}
+	}
+	// A reverse preparation that never launched an engine has no FD11 readers
+	// to retain. Its authenticated terminal acknowledgement retires that exact
+	// preparation; an admitted engine still needs the ordinary Stop acknowledgement.
+	for i := base; i < len(frames); i++ {
+		f := &frames[i]
+		q := f.record.Request
+		if f.record.Kind != "request" || q == nil || q.Action != "reverse-ack" || q.Reverse == nil {
+			continue
+		}
+		entry := sessions[q.Session]
+		if entry == nil || entry.engineFrame != nil || entry.requestFrame.record.Request.Action != "reverse-prepare" {
+			continue
+		}
+		if f.record.Peer == nil || *entry.requestFrame.record.Peer != *f.record.Peer || !reflect.DeepEqual(entry.requestFrame.record.Request.Reverse, q.Reverse) || !linuxStandardRestartSameFiles(linuxStandardRestartCallerFiles(entry.requestFrame), linuxStandardRestartCallerFiles(f)) {
+			return errors.New("restart reverse acknowledgement changed its original preparation")
+		}
+		entry.acknowledged = true
+	}
+	if raw, ok := legacyStandardProtectionOwners.Load(s.app); ok {
+		p, ok := raw.(*legacyExitProtectionSlot)
+		if !ok || p == nil {
+			return errors.New("restart session lost its retained protection creator")
+		}
+		if entry := sessions[p.receipt.Session]; entry != nil {
+			q := entry.requestFrame.record.Request
+			if q.ConfigSHA256 != "" && q.ConfigSHA256 != p.receipt.ConfigSHA256 {
+				return errors.New("restart protection changed the original engine configuration")
+			}
+			entry.protection = p
+		}
+	}
+	s.restart.sessions = sessions
+	return s.settleRetiredRestartClients(ctx)
+}
+
+func linuxStandardRestartCallerFiles(frame *linuxStandardRestartFrame) []*os.File {
+	if frame == nil {
+		return nil
+	}
+	if frame.record.Kind == "idle" && len(frame.files) == 9 {
+		return frame.files[6:]
+	}
+	if frame.record.Kind == "request" && len(frame.files) == 6 {
+		return frame.files[3:]
+	}
+	return nil
+}
+
+func linuxStandardRestartCallerRetired(frame *linuxStandardRestartFrame) (bool, error) {
+	files := linuxStandardRestartCallerFiles(frame)
+	if frame == nil || frame.record.Peer == nil || len(files) != 3 || files[0] == nil {
+		return false, errors.New("restart request lost its original caller pidfd")
+	}
+	var identity syscall.Stat_t
+	if err := syscall.Fstat(int(files[0].Fd()), &identity); err != nil {
+		return false, err
+	}
+	if identity.Ino != frame.record.PeerPIDFDInode || identity.Ino == 0 {
+		return false, errors.New("restart request replaced its original caller pidfd")
+	}
+	return legacyExitPIDFDState(files[0])
+}
+
+// The service gate is held. Actual death of the original caller proves that
+// none of its local cleanup readers remain; a saved PID does not suffice.
+func (s *linuxStandardService) settleRetiredRestartClients(ctx context.Context) error {
+	if ctx == nil || ctx.Err() != nil {
+		return errors.New("restart cleanup acknowledgement lost its bounded operation")
+	}
+	if s.restart == nil {
+		return nil
+	}
+	for _, entry := range s.restart.sessions {
+		if entry.acknowledged {
+			continue
+		}
+		dead, err := linuxStandardRestartCallerRetired(entry.requestFrame)
+		if err != nil {
+			return err
+		}
+		entry.acknowledged = dead
+	}
+	if current := s.session; current != nil && current.joined && !current.cleanupPending && !current.retirementAcknowledged {
+		dead, err := current.peer.Retired()
+		if err != nil {
+			return err
+		}
+		current.retirementAcknowledged = dead
+	}
+	return ctx.Err()
+}
+
+// Admission can fail before a live session or a transition object exists.
+// Those published requests still belong to their surviving caller until its
+// terminal acknowledgement or actual pidfd death permits queue compaction.
+func (s *linuxStandardService) restartRequestsRetained(ctx context.Context) (bool, error) {
+	if s.restart == nil {
+		return false, nil
+	}
+	frames := s.restart.recovery
+	base := 0
+	for i := range frames {
+		if frames[i].record.Kind == "idle" || frames[i].record.Kind == "empty" {
+			base = i + 1
+		}
+	}
+	for i := base; i < len(frames); i++ {
+		f := &frames[i]
+		q := f.record.Request
+		if f.record.Kind != "request" || q == nil {
+			continue
+		}
+		switch q.Action {
+		case "recovery-finish", "transfer-ack", "reverse-ack", "image-ack", "boot-bootstrap-ack", "protection-ack":
+			continue
+		}
+		dead, err := linuxStandardRestartCallerRetired(f)
+		if err != nil {
+			return true, err
+		}
+		if dead {
+			continue
+		}
+		acknowledged := false
+		for j := i + 1; j < len(frames); j++ {
+			a := &frames[j]
+			ack := a.record.Request
+			if a.record.Kind != "request" || ack == nil || a.record.Peer == nil || f.record.Peer == nil || *a.record.Peer != *f.record.Peer || !linuxStandardRestartRequestAcknowledges(*q, *ack) {
+				continue
+			}
+			if !bytes.Equal(a.record.PeerArguments, f.record.PeerArguments) || !linuxStandardRestartSameFiles(linuxStandardRestartCallerFiles(f), linuxStandardRestartCallerFiles(a)) {
+				return true, errors.New("restart acknowledgement substituted original caller capabilities")
+			}
+			acknowledged = true
+			break
+		}
+		if !acknowledged {
+			return true, ctx.Err()
+		}
+	}
+	return false, ctx.Err()
+}
+
+func linuxStandardRestartRequestAcknowledges(q, ack linuxStandardServiceRequest) bool {
+	if q.Bootstrap != nil {
+		if ack.Action == "boot-bootstrap-ack" && ack.Session == q.Session && ack.Bootstrap != nil && *q.Bootstrap == *ack.Bootstrap {
+			return true
+		}
+		return ack.Action == "transfer-ack" && ack.Transfer != nil && ack.Transfer.Boot && ack.Transfer.Bootstrap != nil && ack.Transfer.Bootstrap.ID == q.Bootstrap.ID && ack.Transfer.ProfileID == q.Bootstrap.ProfileID && ack.Transfer.ProfileRevision == q.Bootstrap.ProfileRevision
+	}
+	if strings.HasPrefix(q.Action, "protection-") {
+		return ack.Action == "protection-ack" && ack.Session == q.Session && ack.ProfileID == q.ProfileID && ack.ProfileRevision == q.ProfileRevision && ack.ResultRevision == q.ResultRevision
+	}
+	if q.Action == "start" || q.Action == "stop" {
+		return ack.Action == "recovery-finish" && ack.Session == q.Session
+	}
+	if q.Transfer != nil {
+		return ack.Action == "transfer-ack" && ack.Session == q.Session && ack.Transfer != nil && q.Transfer.ID == ack.Transfer.ID
+	}
+	if q.Reverse != nil {
+		return ack.Action == "reverse-ack" && ack.Session == q.Session && ack.Reverse != nil && reflect.DeepEqual(*q.Reverse, *ack.Reverse)
+	}
+	if q.ImageUpgrade != nil && ack.Action == "image-ack" && ack.ImageUpgrade != nil && ack.ImageUpgrade.Envelope != nil {
+		if q.ImageUpgrade.Envelope != nil {
+			return reflect.DeepEqual(*q.ImageUpgrade.Envelope, *ack.ImageUpgrade.Envelope)
+		}
+		return q.ImageUpgrade.Generation != nil && reflect.DeepEqual(*q.ImageUpgrade.Generation, ack.ImageUpgrade.Envelope.NewGeneration)
+	}
+	return false
+}
+
+func (s *linuxStandardService) recoveredRestartRequest(ctx context.Context, peer *linuxStandardServicePeer, q linuxStandardServiceRequest) (*linuxStandardServiceResponse, bool, error) {
+	select {
+	case <-ctx.Done():
+		return nil, true, ctx.Err()
+	case <-s.gate:
+	}
+	defer func() { s.gate <- struct{}{} }()
+	if response, handled, err := s.recoveredRestartSessionRequest(ctx, peer, q); handled {
+		return response, true, err
+	}
+	if response, handled, err := s.recoveredRestartProtection(ctx, peer, q); handled {
+		return response, true, err
+	}
+	return s.recoveredRestartTransition(ctx, peer, q)
+}
+
+func (s *linuxStandardService) recoveredRestartSessionRequest(ctx context.Context, peer *linuxStandardServicePeer, q linuxStandardServiceRequest) (*linuxStandardServiceResponse, bool, error) {
+	if s.restart == nil || q.Transfer != nil || q.Reverse != nil || q.ImageUpgrade != nil {
+		return nil, false, nil
+	}
+	entry := s.restart.sessions[q.Session]
+	if entry == nil {
+		return nil, false, nil
+	}
+	frame := entry.requestFrame
+	if peer == nil || frame.record.Peer == nil || *frame.record.Peer != peer.record || !bytes.Equal(frame.record.PeerArguments, peer.arguments) {
+		return nil, true, errors.New("recovered cleanup cannot accept a replacement controller")
+	}
+	if err := peer.Current(ctx); err != nil {
+		return nil, true, err
+	}
+	dead, err := linuxStandardRestartCallerRetired(frame)
+	if err != nil || dead {
+		return nil, true, errors.Join(err, errors.New("recovered cleanup original controller retired"))
+	}
+	directory, err := peer.task.DuplicateDirectory(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	same := linuxStandardRestartSameFiles(linuxStandardRestartCallerFiles(frame), []*os.File{peer.pidfd, directory, peer.command})
+	err = directory.Close()
+	if err != nil || !same {
+		return nil, true, errors.Join(err, errors.New("recovered cleanup replaced original caller descriptions"))
+	}
+	if q.Schema != 1 || !validControllerOwnerToken(q.Session) || q.BudgetMS < 1 || q.BudgetMS > 120000 || q.DeadlineNS <= time.Now().UnixNano() || !linuxStandardServiceRecoveryAction(q) {
+		return nil, true, errors.New("recovered session permits bounded original cleanup only")
+	}
+	plain := q
+	plain.Schema, plain.Action, plain.Session, plain.BudgetMS, plain.DeadlineNS, plain.Release, plain.MTU = 0, "", "", 0, 0, false, nil
+	if !reflect.DeepEqual(plain, linuxStandardServiceRequest{}) || q.Release && q.Action != "stop" {
+		return nil, true, errors.New("recovered cleanup changed its fixed request scope")
+	}
+	response := &linuxStandardServiceResponse{Schema: 1, Session: q.Session, Action: q.Action, Complete: true}
+	switch q.Action {
+	case "stop":
+		if q.MTU != nil {
+			return nil, true, errors.New("recovered Stop supplied unrelated MTU scope")
+		}
+		if err = s.publishRestartRequest(ctx, peer, q); err != nil {
+			return nil, true, err
+		}
+		if p := entry.protection; p != nil && !p.closed {
+			runtime.LockOSThread()
+			lease, failure := acquireLegacyExitMutationLease(ctx, s.root)
+			if failure == nil {
+				if q.Release && p.policy == "on-connect" {
+					failure = p.release(ctx, lease)
+				} else {
+					failure = p.current(ctx, lease)
+				}
+				lease.Close()
+			}
+			runtime.UnlockOSThread()
+			if failure != nil {
+				return nil, true, failure
+			}
+		}
+	case "recovery-finish":
+		if q.MTU != nil || q.Release {
+			return nil, true, errors.New("cleanup acknowledgement changed its original scope")
+		}
+		if err = s.publishRestartRequest(ctx, peer, q); err != nil {
+			return nil, true, err
+		}
+		entry.acknowledged = true
+	case "mtu-status", "mtu-cancel", "mtu-cleanup", "mtu-evidence":
+		if entry.acknowledged || entry.engineFrame == nil || entry.engineFrame.record.Kind == "prestart" {
+			return nil, true, errors.New("recovered session never admitted a native MTU engine")
+		}
+		engine := entry.engineFrame
+		response.MTU, err = linuxStandardRestartMTUResponse(ctx, *frame.record.Request, *engine.record.Engine, engine.files[3:], q)
+		if err != nil {
+			return nil, true, err
+		}
+	default:
+		return nil, true, errors.New("recovered session has no live runtime authority")
+	}
+	raw, err := json.Marshal(q)
+	if err != nil {
+		return nil, true, err
+	}
+	response.Recovery = &linuxStandardServiceRecoveryProof{Schema: 1, Session: q.Session, PreviousService: *frame.record.Creator, RequestSHA256: standardengine.SHA256(raw)}
+	return response, true, errors.Join(ctx.Err(), peer.Current(ctx))
+}
+
 func (s *linuxStandardService) connectionWithRoles(connection *net.UnixConn, arguments, upgradeArguments []string) {
 	defer s.workers.Done()
 	defer connection.Close()
@@ -588,6 +1016,7 @@ func (s *linuxStandardService) connectionWithRoles(connection *net.UnixConn, arg
 		return
 	}
 	live, join := linuxStandardServiceChannelLifetime(operation, connection)
+	live = s.restartContext(live)
 	shutdownAccepted := false
 	var protection *linuxStandardServiceProtectionData
 	var startup *linuxStandardServiceStartup
@@ -595,23 +1024,38 @@ func (s *linuxStandardService) connectionWithRoles(connection *net.UnixConn, arg
 	var transfer *linuxStandardServiceTransferResponse
 	var reverse *linuxStandardServiceReverseResponse
 	var bootstrap *linuxStandardBootBootstrapResponse
-	select {
-	case <-live.Done():
-		err = live.Err()
-	case <-s.gate:
-		if s.imageUpgrade != nil && s.imageUpgrade.phase != "aborted" && s.imageUpgrade.phase != "settled" {
-			err = errors.New("original image handoff freezes ordinary service requests")
+	var recovery *linuxStandardServiceRecoveryProof
+	recovered, recoveryHandled, err := s.recoveredRestartRequest(live, peer, request)
+	if recoveryHandled && len(files) != 0 {
+		err = errors.New("recovered cleanup supplied replacement native authority")
+	}
+	if !recoveryHandled && err == nil {
+		select {
+		case <-live.Done():
+			err = live.Err()
+		case <-s.gate:
+			if s.imageUpgrade != nil && s.imageUpgrade.phase != "aborted" && s.imageUpgrade.phase != "settled" {
+				err = errors.New("original image handoff freezes ordinary service requests")
+			} else {
+				err = s.retainRestartProtection(live)
+			}
+			s.gate <- struct{}{}
 		}
-		s.gate <- struct{}{}
 	}
 	if request.ImageUpgrade != nil {
 		err = errors.New("ordinary request supplied image handoff scope")
 	}
 	if err != nil {
+	} else if recoveryHandled {
+		if recovered == nil {
+			err = errors.New("recovered cleanup omitted its original completion")
+		} else {
+			bootstrap, startup, mtu, transfer, reverse, protection, recovery = recovered.Bootstrap, recovered.Startup, recovered.MTU, recovered.Transfer, recovered.Reverse, recovered.Protection, recovered.Recovery
+		}
 	} else if upgrade {
 		err = s.handleIdleUpgrade(live, peer, request, files)
 		shutdownAccepted = err == nil
-	} else if request.Action == "boot-bootstrap" || request.Action == "boot-bootstrap-cleanup" {
+	} else if request.Action == "boot-bootstrap" || request.Action == "boot-bootstrap-cleanup" || request.Action == "boot-bootstrap-ack" {
 		if len(files) != 0 {
 			err = errors.New("bootstrap supplied unrelated descriptors")
 		} else {
@@ -641,14 +1085,14 @@ func (s *linuxStandardService) connectionWithRoles(connection *net.UnixConn, arg
 		err = s.handleWithStartup(live, peer, request, files, &startup)
 	}
 	err = errors.Join(err, live.Err(), join(), operation.Err())
-	if err != nil && request.Action == "start" {
+	if err != nil && request.Action == "start" && !recoveryHandled {
 		// Cancellation can happen after native execution but before delivery of
 		// its completion. Use only the original remaining request deadline for
 		// this immediate retirement. An incomplete cleanup remains retained and
 		// queryable; a later service retry is a separate bounded operation.
 		// A lost or failed Start response supplies no authority to release the
 		// original guard. Only an authenticated explicit Stop may do that.
-		cleanup, stopCleanup := context.WithDeadline(context.Background(), deadline)
+		cleanup, stopCleanup := context.WithDeadline(s.restartContext(context.Background()), deadline)
 		select {
 		case <-cleanup.Done():
 		case <-s.gate:
@@ -664,8 +1108,9 @@ func (s *linuxStandardService) connectionWithRoles(connection *net.UnixConn, arg
 	if err != nil {
 		startup = nil
 		mtu = nil
+		recovery = nil
 	}
-	response := linuxStandardServiceResponse{Bootstrap: bootstrap, Startup: startup, MTU: mtu, Transfer: transfer, Reverse: reverse, Schema: 1, Session: request.Session, Action: request.Action, Complete: err == nil, Protection: protection}
+	response := linuxStandardServiceResponse{Recovery: recovery, Bootstrap: bootstrap, Startup: startup, MTU: mtu, Transfer: transfer, Reverse: reverse, Schema: 1, Session: request.Session, Action: request.Action, Complete: err == nil, Protection: protection}
 	if err != nil {
 		response.Error = err.Error()
 		if len(response.Error) > 2048 {
@@ -711,6 +1156,7 @@ func (s *linuxStandardService) handleIdleUpgrade(ctx context.Context, peer *linu
 func (s *linuxStandardService) requestShutdown() { s.shutdownOnce.Do(func() { close(s.shutdown) }) }
 
 func (s *linuxStandardService) watch(ctx context.Context) {
+	ctx = s.restartContext(ctx)
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -728,6 +1174,7 @@ func (s *linuxStandardService) watch(ctx context.Context) {
 			s.gate <- struct{}{}
 			continue
 		}
+		_ = s.settleRetiredRestartClients(ctx)
 		if !s.bootstrapPending() && s.bootFailure == nil && (s.session == nil || s.session.joined && !s.session.cleanupPending) {
 			attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
 			_ = s.checkpointRestart(attempt)

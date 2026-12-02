@@ -156,7 +156,8 @@ func (a *app) retireNativeNodeForShutdownContext(ctx context.Context) error {
 		return err
 	}
 	defer func() { selected.gate <- struct{}{} }()
-	if !selected.closed || !selected.released || selected.complete && (!selected.retired || !selected.engineJoined) {
+	unentered := selected.torHost != nil && selected.torHost.torUnentered.joinedFor(selected.torHost)
+	if !selected.closed || !selected.released || selected.complete && !unentered && (!selected.retired || !selected.engineJoined) {
 		return errors.New("Linux shutdown cannot clear an unjoined original transaction")
 	}
 	process := selected.process

@@ -202,7 +202,7 @@ func (c *linuxResolvedAliasChain) Query(ctx context.Context, name string, questi
 		return nil, errors.New("alias target changed original address question")
 	}
 	o := c.owner
-	helper := o.original.resolver.helper
+	helper := o.resolverCapture().helper
 	policy, local, err := helper.observeScoped(ctx, o.operation, name)
 	if err != nil {
 		return nil, err

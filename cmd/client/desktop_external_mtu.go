@@ -114,7 +114,11 @@ func captureDesktopMTUBaselineLocked(a *app, launch *desktopNodeLaunch) {
 	if err != nil || a.cmd != launch.command {
 		return
 	}
-	profile, ok := a.profileByIDLocked(identity.node)
+	profileID := identity.node
+	if launch.external != nil && launch.external.standard != nil {
+		profileID = desktopExternalPathProfileID(launch)
+	}
+	profile, ok := a.profileByIDLocked(profileID)
 	if !ok {
 		return
 	}
@@ -769,7 +773,11 @@ func (a *app) cancelDesktopMTURoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	identity, err := capturedDesktopMeasurementRuntime(launch)
-	if err != nil || request.Session != "" && request.Session != identity.session || request.Profile != "" && request.Profile != identity.node {
+	profileID := identity.node
+	if launch.external != nil && launch.external.standard != nil {
+		profileID = desktopExternalPathProfileID(launch)
+	}
+	if err != nil || request.Session != "" && request.Session != identity.session || request.Profile != "" && request.Profile != profileID {
 		http.Error(w, "MTU cancellation belongs to another connection", http.StatusConflict)
 		return
 	}

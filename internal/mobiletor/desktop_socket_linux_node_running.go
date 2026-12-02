@@ -23,10 +23,11 @@ type DesktopLinuxNodeRunningSelection struct {
 	Interfaces    []DesktopLinuxSocketInterface
 	Destinations  []DesktopLinuxSocketDestination
 	SOCKSControls []DesktopLinuxSocketDestination
+	DynamicPublic bool
 }
 
 func (s DesktopLinuxNodeRunningSelection) validate() error {
-	if s.AppGrantKey != "" && !desktopSocketHex(s.AppGrantKey, 64) || len(s.Interfaces) == 0 || len(s.Interfaces) > 64 || len(s.Destinations) == 0 || len(s.Destinations) > 256 || len(s.SOCKSControls) > 256 {
+	if s.AppGrantKey != "" && !desktopSocketHex(s.AppGrantKey, 64) || len(s.Interfaces) == 0 || len(s.Interfaces) > 64 || len(s.Destinations) == 0 && !s.DynamicPublic || len(s.Destinations) > 256 || len(s.SOCKSControls) > 256 {
 		return errors.New("Linux running policy lost its bounded original physical selection")
 	}
 	interfaces := make(map[DesktopLinuxSocketInterface]bool)
@@ -171,7 +172,11 @@ func desktopLinuxRunningElement(raw any, kind string, selection DesktopLinuxNode
 			return result, bad
 		}
 	}
-	if !physical || result.parent == "" && !result.static && !app || result.parent != "" && (!desktopSocketSOCKSAddress(local) || !desktopSocketSOCKSAddress(remote)) {
+	// Tor's original guardian may resolve public bridge/relay destinations at
+	// runtime. This observes its exact existing tuples only; private endpoints
+	// and application bypass keep their independently captured restrictions.
+	dynamic := selection.DynamicPublic && !app && result.parent == "" && desktopPublicSocketAddress(remote)
+	if !physical || result.parent == "" && !result.static && !app && !dynamic || result.parent != "" && (!desktopSocketSOCKSAddress(local) || !desktopSocketSOCKSAddress(remote)) {
 		return result, bad
 	}
 	encoded, err := json.Marshal(tuple)

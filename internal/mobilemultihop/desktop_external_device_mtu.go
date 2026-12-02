@@ -11,7 +11,17 @@ import (
 // includes the preference revision before the native owner gets inserted.
 func projectDesktopExternalDevicePolicy(graph map[string]any, original *ExternalPolicy, capture ExternalDesktopCapture, meta DesktopExternalMetadata, apps map[string]any) error {
 	service := map[string]any{"type": DesktopExternalNetworkType, "tag": DesktopExternalNetworkTag, "session_id": meta.SessionID, "source_sha256": meta.SourceSHA256}
-	graph["services"] = []any{service}
+	services, ok := graph["services"].([]any)
+	if graph["services"] != nil && !ok {
+		return desktopExternalPolicyError
+	}
+	for _, raw := range services {
+		row, ok := raw.(map[string]any)
+		if !ok || row["type"] == DesktopExternalNetworkType || row["tag"] == DesktopExternalNetworkTag {
+			return desktopExternalPolicyError
+		}
+	}
+	graph["services"] = append(services, service)
 	if err := AdaptDesktopAppRouting(graph, apps, meta.TargetOS, meta.SessionID, meta.SourceSHA256, capture.TUNTag, DesktopExternalPhysicalTag, meta.KillSwitchPolicy); err != nil {
 		return err
 	}
@@ -61,13 +71,23 @@ func RebuildDesktopExternalPolicy(original *ExternalPolicy, session, target, exp
 			Fixed    int    `json:"device_fixed_mtu"`
 		} `json:"services"`
 	}
-	if len(staged) == 0 || len(staged) > 4<<20 || json.Unmarshal(staged, &envelope) != nil || len(envelope.Services) != 1 {
+	if len(staged) == 0 || len(staged) > 4<<20 || json.Unmarshal(staged, &envelope) != nil || len(envelope.Services) == 0 || len(envelope.Services) > 2 {
 		return nil, desktopExternalPolicyError
 	}
-	s := envelope.Services[0]
-	if s.Type != DesktopExternalNetworkType || s.Tag != DesktopExternalNetworkTag {
+	index := -1
+	for i, service := range envelope.Services {
+		if service.Type != DesktopExternalNetworkType && service.Tag != DesktopExternalNetworkTag {
+			continue
+		}
+		if index != -1 || service.Type != DesktopExternalNetworkType || service.Tag != DesktopExternalNetworkTag {
+			return nil, desktopExternalPolicyError
+		}
+		index = i
+	}
+	if index == -1 {
 		return nil, desktopExternalPolicyError
 	}
+	s := envelope.Services[index]
 	policy, err := NewDesktopExternalPolicyWithDevicePreference(original, session, target, s.Revision, s.Fixed)
 	if err != nil || policy.Metadata().SourceSHA256 != expectedSource || policy.Config() != string(staged) {
 		return nil, desktopExternalPolicyError

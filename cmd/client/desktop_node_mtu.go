@@ -612,6 +612,9 @@ func (owner *desktopNodeMTUOwner) drainContext(parent context.Context) error {
 }
 
 func desktopNodeProcessDone(launch *desktopNodeLaunch) <-chan struct{} {
+	if launch != nil && launch.tor != nil && launch.tor.retained != nil {
+		return launch.tor.retained.ProcessDone()
+	}
 	if launch != nil && launch.candidatePrefix != nil && launch.candidatePrefix.platform != nil {
 		return launch.candidatePrefix.platform.processDone()
 	}

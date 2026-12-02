@@ -163,7 +163,7 @@ func desktopLinuxImagePair(source, next DesktopLinuxClosedTransferSnapshot) erro
 	if err := next.Validate(); err != nil {
 		return err
 	}
-	if source.Capture.SessionID == next.Capture.SessionID || source.NamespaceDevice != next.NamespaceDevice || source.NamespaceInode != next.NamespaceInode || source.HomeLAN != next.HomeLAN {
+	if source.Capture.SessionID == next.Capture.SessionID || source.NamespaceDevice != next.NamespaceDevice || source.NamespaceInode != next.NamespaceInode || source.HomeLAN != next.HomeLAN || source.BootClosed != next.BootClosed {
 		return errors.New("image transfer changed creator or captured closed policy")
 	}
 	a := append([]netip.Addr(nil), source.Endpoints...)

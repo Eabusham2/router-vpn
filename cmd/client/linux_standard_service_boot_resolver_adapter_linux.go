@@ -20,23 +20,49 @@ type linuxBootBootstrapExchange struct {
 	lease        *legacyExitMutationLease
 	native       *legacyExitNativeProtection
 	resolvedName string
+	node         *desktopLinuxNodeBootstrap
 }
 
 func (o *linuxBootBootstrapExchange) Current(ctx context.Context) error {
+	if o != nil && o.node != nil {
+		if o.service != nil || o.original != nil || o.native == nil || o.native != o.node.native || o.lease != o.node.lease || o.operation != o.node.operation {
+			return errors.New("Node bootstrap mixed its original resolver ownership")
+		}
+		return o.node.current(ctx)
+	}
 	if o == nil || o.service == nil || o.original == nil || o.lease == nil || o.native == nil {
 		return errors.New("bootstrap exchange lost original authority")
 	}
 	return o.service.bootstrapCurrentLocked(ctx, o.original, o.lease)
 }
+
+func (o *linuxBootBootstrapExchange) resolverCapture() *linuxBootResolver {
+	if o.node != nil {
+		return o.node.resolver
+	}
+	return o.original.resolver
+}
+func (o *linuxBootBootstrapExchange) sourceRoot() string {
+	if o.node != nil {
+		return linuxOwnedControllerRoot
+	}
+	return o.service.root
+}
+func (o *linuxBootBootstrapExchange) sessionID() string {
+	if o.node != nil {
+		return o.node.id
+	}
+	return o.original.session
+}
 func (o *linuxBootBootstrapExchange) Exchange(ctx context.Context, network string, server netip.AddrPort, question []byte) ([]byte, error) {
 	if e := o.Current(ctx); e != nil {
 		return nil, e
 	}
-	if o.original.resolver.policy.ResolvedStub() {
+	if o.resolverCapture().policy.ResolvedStub() {
 		return o.exchangeResolved(ctx, network, server, question)
 	}
 	permitted := false
-	for _, captured := range o.original.resolver.policy.Servers() {
+	for _, captured := range o.resolverCapture().policy.Servers() {
 		permitted = permitted || captured == server
 	}
 	if !permitted || server.Port() != 53 || network != "udp" && network != "tcp" {

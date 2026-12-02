@@ -101,7 +101,7 @@ func desktopServerTorPolicyWithDeviceMTU(source, session, isolation, targetOS st
 	for _, raw := range outbounds {
 		out := raw.(map[string]any)
 		if out["tag"] == DesktopPhysicalOutboundTag || out["tag"] == mobilemultihop.DesktopAppTCPTag {
-			if !policy.metadata.AppTCP || out["session_id"] != session || out["source_sha256"] != policy.SourceSHA256() {
+			if out["tag"] == DesktopPhysicalOutboundTag && !policy.metadata.PhysicalBroker && !policy.metadata.AppTCP || out["tag"] == mobilemultihop.DesktopAppTCPTag && !policy.metadata.AppTCP || out["session_id"] != session || out["source_sha256"] != policy.SourceSHA256() {
 				return nil, errServerTorClient
 			}
 			out["source_sha256"] = sourceSHA

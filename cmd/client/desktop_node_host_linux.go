@@ -31,6 +31,10 @@ type desktopLinuxNodeHost struct {
 	operation                 context.Context
 	policy                    *mobilemultihop.DesktopNodePolicy
 	external                  *mobilemultihop.DesktopExternalPolicy
+	tor                       *mobiletor.DesktopBridgePolicy
+	torProof                  *desktopTorProof
+	torBinary                 string
+	torUnentered              *desktopLinuxTorUnentered
 	imported                  *mobilemultihop.DesktopImportedPolicy
 	chain                     *mobilemultihop.DesktopNodeChainPolicy
 	socksChain                *mobilemultihop.DesktopNodeChainSOCKSPolicy
@@ -176,14 +180,22 @@ func prepareDesktopLinuxNodeHostWith(operation context.Context, a *app, profile 
 		if err := current(); err != nil {
 			return nil, err
 		}
-		var err error
+		answers, handled, err := lookupDesktopLinuxClosedEndpoint(call, a, parent, operation, linuxStandardBootBootstrapRequest{
+			ProfileID: profile.ID, ProfileRevision: revision, Mode: mode, Hostname: name, NetworkID: network,
+		})
+		if err != nil || handled {
+			if err == nil {
+				err = current()
+			}
+			return answers, err
+		}
 		if bootstrap == nil {
 			bootstrap, err = captureLinuxBootBootstrapClient(call, a, parent, operation, profile, mode, network)
 			if err != nil {
 				return nil, err
 			}
 		}
-		answers, handled, err := bootstrap.lookup(call, name)
+		answers, handled, err = bootstrap.lookup(call, name)
 		if err != nil {
 			return nil, err
 		}
@@ -233,6 +245,9 @@ func (h *desktopLinuxNodeHost) enter(ctx context.Context) error {
 }
 
 func (h *desktopLinuxNodeHost) current(ctx context.Context) error {
+	if h != nil && h.tor != nil {
+		return h.currentTor(ctx)
+	}
 	if h != nil && h.candidatePrefix != nil {
 		return h.currentCandidatePrefix(ctx, false)
 	}
@@ -311,6 +326,13 @@ func (h *desktopLinuxNodeHost) Stage(ctx context.Context) error {
 	if err := h.current(ctx); err != nil {
 		return err
 	}
+	if h.tor != nil {
+		if h.stageEntered || h.staged || h.launch.directory == "" {
+			return errors.New("Linux Tor staging lost its original prepared inputs")
+		}
+		h.stageEntered, h.staged = true, true
+		return h.current(ctx)
+	}
 	if h.stageEntered || h.staged || h.launch.directory != "" {
 		return errors.New("Linux Node staging cannot reuse an entered workspace")
 	}
@@ -353,6 +375,9 @@ func (h *desktopLinuxNodeHost) argumentsLocked(ctx context.Context) ([]string, s
 	}
 	if !h.staged {
 		return nil, "", errors.New("Linux Node command preceded complete private staging")
+	}
+	if h.tor != nil {
+		return h.torArgumentsLocked(ctx)
 	}
 	for _, input := range h.privateInputs() {
 		actual, err := readDesktopRuntimeFile(h.launch, input.name, int64(len(input.body)))
@@ -453,7 +478,16 @@ func (h *desktopLinuxNodeHost) Close(ctx context.Context) error {
 		if h.external != nil && h.launch != nil {
 			desktopExternalRetainedLaunches.CompareAndDelete(h.parent.app, h.launch)
 		}
-		if err := cleanupDesktopNodeLaunch(h.launch); err != nil {
+		cleanup := cleanupDesktopNodeLaunch
+		if h.tor != nil {
+			cleanup = cleanupDesktopTorLaunch
+			if h.process != nil && h.process.Started() {
+				if err := h.torDrain(ctx); err != nil {
+					return err
+				}
+			}
+		}
+		if err := cleanup(h.launch); err != nil {
 			return err
 		}
 		clear(h.source)
@@ -463,6 +497,7 @@ func (h *desktopLinuxNodeHost) Close(ctx context.Context) error {
 			h.launch.config, h.launch.metadata = nil, nil
 		}
 		h.source, h.policy, h.external, h.imported, h.chain, h.socksChain, h.connectChain, h.candidatePrefix = nil, nil, nil, nil, nil, nil, nil, nil
+		h.tor = nil
 		h.closed = true
 	}
 	if !h.released {

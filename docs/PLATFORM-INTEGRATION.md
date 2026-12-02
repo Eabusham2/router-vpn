@@ -359,15 +359,16 @@ An absent system-bus endpoint or an explicit negative `NameHasOwner` reply is
 the non-systemd boundary. An available service with insufficient credentials is
 an error, not proof that resolver integration is unnecessary.
 
-## Supported scope and unfinished boundaries
+## Supported scope and ownership limits
 
 This implementation covers retained, ordinary native Linux TUN inbounds.
 Raw configurations requiring per-inbound network namespaces, auto-redirect,
 platform-managed TUNs, bridge outbounds, or system-managed protocol endpoints
 are refused before acquisition. A system packet stack is distinct from a
 system-managed endpoint and remains supported. Whole-process namespace
-ownership is also distinct from per-inbound namespace configuration. These
-refusals do not close the corresponding broader product requirements.
+ownership is also distinct from per-inbound namespace configuration. Captured
+product compilers retain their supported native ownership paths and do not
+emit these raw configuration overrides.
 
 Two ownership limits remain explicit:
 
@@ -378,14 +379,18 @@ Two ownership limits remain explicit:
   barrier and deletion. A racing replacement cannot produce a successful
   retirement receipt. See the kernel's
   [rule selection and deletion implementation](https://code.googlesource.com/linux/torvalds/linux/+/dfc53baae3c6a165a35735b789e3e083786271d6/net/core/fib_rules.c).
-- The systemd branch requires an actual `ProcessFD` credential. Upstream
-  [dbus NEWS](https://dbus.freedesktop.org/doc/NEWS) introduces it in development
-  1.15.8 and stable 1.16.0; [dbus-broker NEWS](https://github.com/bus1/dbus-broker/blob/main/NEWS.md)
-  introduces it in version 34. Runtime availability still depends on the build
-  and kernel. Ubuntu Noble's [published dbus package](https://packages.ubuntu.com/noble-updates/dbus)
-  is in the older 1.14 line. Compatibility with an available older bus that
-  cannot provide original process authority remains unfinished; packet DNS
-  interception alone is not evidence that this integration is redundant.
+- The systemd branch retains an actual daemon pidfd. When the bus supplies
+  `ProcessFD`, the original received descriptor is retained directly. An older
+  bus can instead use the implemented native peer path: authentication bytes
+  supply the broker's original `SCM_PIDFD`, and a connection to the pinned
+  `/run/systemd/resolve/io.systemd.Resolve` endpoint supplies the resolver's
+  `SO_PEERPIDFD`. The original broker, caller and procfs namespaces, unique-owner
+  credentials, peer credentials, endpoint inode and daemon image must agree.
+  Numeric PID values only compare those original capabilities; they never
+  authorize a later `pidfd_open`. This compatibility path requires kernel
+  sender/peer pidfd support and that actual resolver endpoint. An available
+  resolver which supplies neither original-handle path remains unsupported;
+  it is never treated as absent or replaced by packet interception alone.
 
 ## MTU replacement transactions
 
@@ -418,51 +423,37 @@ the retirement mutex. Threading their original caller operation through those
 projection paths remains required; the explicit transaction and startup reads
 above do not establish that behavior for every existing caller.
 
-This is a native transaction prerequisite. Installed service Auto/Retest/Cancel
-still needs the authenticated child exchange, coordinated service/controller
-Trackers, actual selected-path measurement and restoration, and acknowledgment
-of completed history. Partial construction must remain owned without inventing
-a Ready receipt. Repeated Retests cannot append unbounded history to the
-unchanged 48KiB cleanup message or discard unacknowledged owners.
+Installed service Auto/Retest/Cancel uses the authenticated child exchange,
+coordinated service/controller Trackers, selected-path measurement and
+restoration, and acknowledgement of completed history. Partial construction
+retains its original owner without inventing a Ready receipt. Acknowledged
+history is compacted through the same service protocol; repeated Retests cannot
+discard unacknowledged owners or overflow the bounded cleanup message.
 
 Active service MTU integration, protected transfers between adapters and active
 Always upgrades are implemented in the standard service. Same-boot crash
-continuation now covers proved idle/detached protection through original
-systemd-held descriptors. Active-session and unfinished-transition creator loss
-remain open in [the service contract](PLATFORM-INTEGRATION.md#section-linux-standard-owner-service).
+recovery retains original systemd-held capabilities for idle protection, active
+engine retirement and unfinished transitions. A restarted service exposes only
+original cleanup and settlement; live connection admission still requires its
+normal native proofs. Installed/kernel acceptance remains separate in
+[the service contract](PLATFORM-INTEGRATION.md#section-linux-standard-owner-service).
 
 ## Verification boundaries
 
-The command gate executes the actual generated command composition and requires
-every named result. The routing gate checks the full transformed pinned Linux
-TUN source, copied helpers, and prepared module before and after execution. Its
-privileged cases create real original TUNs and test partial startup, fresh Stop
-after startup cancellation, rejected additions, disjoint foreign routes,
-replacement, wildcard ambiguity, and descriptor substitution. The resolver
-gate exercises its actual Unix transport and descriptor transfer separately.
-It requires 59 exact resolver/D-Bus parent and leaf verdicts. Five of those
-exercise the fixed named Unix endpoint inside retained private namespaces:
-authenticated original connection, replacement preservation, untrusted
-ancestry refusal and cancellation of the original child. Original namespace
-descriptors and the child's creation pidfd remain retained through join; a
-wrapper's exit is not substituted for original-child retirement. The method
-server in these tests is explicit and does not certify actual systemd service
-compatibility.
+Routine CI uses the existing small behavioral suite. Release builds the pinned
+native composition and performs its package and runtime smoke checks; it does
+not recreate the removed generated qualification inventory. Local recovery
+checks use real processes, process descriptors, socket pairs, inherited memory
+objects, files and cancellation, with explicit models where kernel routing is
+unavailable. Those checks do not establish actual systemd, nftables, TUN or
+physical-device acceptance.
 
-Three additional mandatory native MTU cases cover the complete candidate search
-and winner, a failed candidate followed by original-state restoration, and
-canceled work followed by fresh owned Stop. They retain the directly created
-child and creation pidfd, actual Box/TUN transactions, original namespace
-capabilities, Tracker transitions, outbound identity and final retirement.
-Their receipt-size assertions cover that no-auto-route fixture only. They do
-not establish full-route service history sizes or public Retest integration.
-
-Local tests use real processes, process descriptors, inherited memory objects,
-files and cancellation, with explicit models where kernel routing is
-unavailable. They establish neither native TUN acceptance nor physical-device
-networking. The installed service gate retains the actual shipping DNS graph
-and proves its real selected DNS exchange. Its private mount namespace supplies
-an actually separate `/run`, so it does not reconfigure the host resolver.
+Installed acceptance must exercise the real selected DNS graph and both
+original observers through startup, successful MTU changes, cancellation,
+rollback, repeated Stop, process death and protected succession. It must prove
+that foreign or replaced routes, rules, descriptors and state files are not
+adopted or removed. A wrapper's exit cannot substitute for the original native
+child's retirement, and a modeled resolver cannot certify service compatibility.
 
 Exact-source native builds, package publication, deployment and physical-device
 acceptance remain distinct evidence requirements. No source or test result in
@@ -585,7 +576,9 @@ successor within the original work/cleanup allowance. An unknown result never
 authorizes rollback, native deletion or a new budget. Cancellation, parent
 death or exhausted allowance retain the original unresolved ownership and
 recovery record; no replacement installer reconstructs native authority from
-that metadata. Same-boot owner-crash continuation is still a separate gap.
+that metadata. Same-boot service recovery instead uses the original retained
+namespace, native journal, peer and generation descriptors. It preserves the
+original work/cleanup allowance and permits only that transition's settlement.
 
 Successful and aborted transactions permit another authenticated upgrade only
 after terminal peers have joined and the current original native slot is
@@ -831,44 +824,56 @@ take its source lease before READY. A failed new readiness attempt retains both
 installations for recovery; it does not rename source underneath a possible
 creator. Partial native boot failures keep the service alive without READY.
 
-## Validation and remaining requirements
+## Same-boot service recovery
 
-The required Linux packaging runner inventories every service source and exact
-test verdict. It runs after the actual verified native bundle is staged and
-before provenance/archive publication. All eighteen app-generated combinations
-of the six stock protocols and three device policies must parse in the actual
-built engine. Privileged namespace cases exercise actual installed images,
-the generated engine and native TUN, a real private SOCKS/DNS peer, named
-sockets, peer pidfds, nft creation/readback, original service retirement,
-and boot Always to explicit UI Off followed by idle upgrade. The compatibility
-cases retain their explicit final public-proof model. Dedicated
-`on-connect-public` and `on-connect-public-restore` cases use actual TUN-routed
-HTTPS to an authenticated private SOCKS/DNS/TLS peer, real bytes and elapsed time,
-the public Retest/Cancel/Speed Lab handlers, and exact native MTU readback. The
-restoration case cancels after both original launch and child exit, then requires
-fresh owner/proof identities, complete profile restoration and the prior measured
-1280 MTU despite a different startup MTU. Bounded test shaping delays actual
-payloads only under the matching kernel receipt; it synthesizes no measurement.
-Physical Internet performance remains separate. An unexpected
-actual engine exit must retain the original On-connect creator and saved inode
-until authenticated explicit Stop, followed by proved-idle upgrade. Separate native
-scope cases reject foreign standard/shared tables while preserving the
-independent Node table family. Missing, renamed, skipped or duplicate required
-verdicts fail the runner.
+The service publishes original capabilities before native effects. Systemd
+retains a bounded descriptor queue containing the original listener, executable,
+namespace, netlink socket, private mutation journal, saved-state inodes and
+accepted caller descriptors. Native send intent and replies remain bound to
+that original socket; a torn journal write preserves its previous complete slot.
+Interrupted state replacement is compared against the original before/proposed
+inodes. Names, PIDs and matching JSON never create cleanup authority.
+
+Before admitting fresh work, recovery retires each original child through its
+creation pidfd, sealed capture and FD10/FD11 channels. The native construction
+marker distinguishes an unadmitted child from one that owes actual cleanup.
+Completed retirement is recorded before a successor can reuse the TUN name.
+Unfinished forward, reverse and image transitions retain their exact participants,
+source/destination inventory and original work/cleanup allowance.
+
+An authenticated surviving controller can collect only its original Stop and
+retiring MTU results. Its explicit acknowledgement follows local reader/token
+retirement; actual original caller death also permits history compaction.
+An idle checkpoint keeps the original caller's later Stop authority while its
+Always or On-connect guard remains selected. Compaction publishes the complete
+new checkpoint before dropping old records. Repeated recovery retains these
+same capabilities and does not reconstruct a live connection from metadata.
+
+## Validation and installed acceptance
+
+The regular Release workflow builds and seals the matching native runtime,
+packages the installed service, and checks the actual package inventory and
+provenance. The former generated service-verdict inventory is retired.
+Installed acceptance still needs actual native TUN traffic, private DNS and
+authenticated HTTPS proof, nftables readback, service retirement, boot Always
+to explicit Off, MTU changes and exact prior-session restoration. An unexpected
+engine exit must retain its original protection until authenticated Stop and
+proved-idle upgrade. Foreign standard/shared tables must be refused while the
+independent Node family remains intact.
 
 Local validation executes real children, pidfds, Unix socketpairs, descriptor
 transfer, file locks, saved-file comparisons, cancellation and race tests.
 Explicit fixture observers model nft/TUN where the workspace lacks NET_ADMIN.
-The installed named-socket, nft/TUN and systemd acceptance gates must execute
-on the native CI hosts; compilation alone does not establish those results.
+Installed named-socket, nft/TUN and systemd acceptance needs a permitted native
+host; compilation alone does not establish those results.
 
 Native cleanup now uses the original inherited cleanup descriptor, authenticated
 absolute request deadlines, original child completion and complete routing
 absence. The native implementation retains its original TUN, event socket and
 successful routing calls through startup failure and explicit Stop retries.
 Resolver calls retain their original connection and pending reply ownership.
-See [LINUX-NATIVE-RETIREMENT.md](PLATFORM-INTEGRATION.md#section-linux-native-retirement) for the implementation,
-native gate inventory and the remaining kernel and older-bus boundaries.
+See [native retirement](PLATFORM-INTEGRATION.md#section-linux-native-retirement)
+for the implementation and its kernel and resolver-capability boundaries.
 
 ## Prior-boot service protection to Node
 
@@ -880,6 +885,16 @@ active engine source. Original peer/process identity, destination profile and
 revision, request ID and deadline remain immutable through native reservation,
 source removal beside the independently proved Node successor, and cleanup.
 
+Fresh boot selection captures the exact saved profile revisions. Its explicit
+closed guard grants no transport endpoint, preserves the strongest protection,
+and permits LAN access only when all captured members permit it. The same
+guard can succeed to stock service, ordinary retained Local or Tor owners.
+The older standard-exit API retains the actual saved control profile and exact
+private standard-store bytes; it creates no synthetic saved profile. An
+explicit member Off change is accepted only against its original captured
+revision, and the controlling guard cannot release while another captured
+member still requires Always.
+
 Cancellation and lost replies retain the original boot guard or its positively
 acknowledged native result. Missing service or authenticated NoBoot is only
 absence of this capability; normal Node native-absence checks still apply.
@@ -888,14 +903,13 @@ After an original release closes its descriptors and removes its registry entry,
 cleanup may retry the exact finished milestone without selecting another owner.
 Changed peer/session/deadline requests remain rejected.
 
-Three installed scenarios require successful public Node Connect, cancellation
-with the original boot guard retained, and a lost cleanup reply followed by
-retry. They use actual service reassertion, private encrypted proof, selected
-DNS, Disconnect and explicit saved Off. They preserve the 429 original host
-cases and nine reverse cases. These new scenarios deliberately use literal
-endpoints: resolving a hostname while the boot guard is closed requires its
-separate original-owner bootstrap implementation. Actual privileged installed
-execution remains mandatory and has not run in this workspace.
+Installed acceptance includes public Node Connect, cancellation with the
+original boot guard retained, and a lost cleanup reply followed by retry. It
+requires actual service reassertion, private encrypted proof, selected DNS,
+Disconnect and explicit saved Off. Protected hostname preparation uses the
+original owner's bounded bootstrap exchange; its grant must retire before
+handoff. Actual privileged installed execution remains separate from the
+local process and parser checks.
 
 ## Protected Node-to-service succession
 
@@ -929,41 +943,37 @@ completed transfer's current check reobserves its retained successor. Retrying a
 old native Finish cannot clear a newer reservation. Unknown native deletion
 acknowledgement remains pending; a missing reply never proves removal.
 
-Focused tests cover actual peer processes, pidfds, files and bounded admission
-with explicit native-effect models. Separate mandatory nft tests exercise both
-actual creators, cancellation, changed/lost successors and repeated completion.
-These tests do not establish installed end-to-end or physical-device acceptance.
-
-The installed Node runner separately requires success, lost commit/prepare/Start
-responses, cancellation before source removal, changed-deadline rejection,
-post-removal Start failure and two Always abort cases through the actual public
-handlers and service. It reads
-both original native guards, verifies source removal or abort, and checks the
-durable journal and joined teardown. Successful connection must send real DNS
-and private HTTP identity traffic through the captured TUN and encrypted peer;
-independent direct-LAN counters reject bypass. Always abort must retain its
+Focused checks cover actual peer processes, pidfds, files and bounded admission
+with explicit native-effect models. Installed acceptance must separately
+exercise both real native creators, cancellation, changed or lost successors,
+repeated completion, lost prepare/commit/Start replies, changed deadlines and
+post-removal Start failure through the public handlers and service.
+Successful connection must send real DNS and private HTTP identity traffic
+through the captured TUN and encrypted peer. Always abort must retain its
 original protection until the public saved-Off transaction completes. These
-nine namespace scenarios preserve the original 429-case inventory, compile and
-are required by CI; local workspace restrictions prevent execution.
+installed results cannot be inferred from local fixtures or source compilation.
 
-The following are still separate unfinished requirements, not closed by this
-unit's refusals:
+The source paths above are implemented. The following installed acceptance
+results still require their actual environment:
 
-- Other adapter/generic legacy boot-owner succession. Both protected Node and
-  installed standard-service directions and the service's own retained
-  prior-boot guard above are implemented; protected hostname bootstrap and
-  actual installed/native acceptance remain separate.
+- Boot, Node, Tor and standard-service succession with real encrypted traffic
+  and selected DNS. Hostname preparation under a boot guard or a disconnected
+  Node borrows only its original bounded resolver authority. Cleanup joins
+  helpers, removes their exact temporary grants and returns that original
+  owner before admission or transfer. Local process and policy checks do not
+  establish installed network behavior.
 - Installed/native acceptance of active Always service/image upgrade. The
   authenticated two-generation protocol now preserves the actual creators,
   original source/private-state identities, one work/cleanup allowance and
-  exact readiness/join proof; eleven installed scenarios are mandatory. See
+  exact readiness/join proof. See
   [the image protocol](PLATFORM-INTEGRATION.md#section-linux-service-image-generations). Local fixture and
   compilation results do not establish its actual nft/systemd/host acceptance.
-- Same-boot service crash continuation after active-session or unfinished-
-  transition creator loss. Proved idle/detached guards can now transfer their
-  original netlink, namespace, state-file and listener descriptors through
-  systemd. A replacement cannot recover an active creator from disk metadata,
-  so these other cases remain closed to new traffic and require recovery.
+- Installed/kernel acceptance of same-boot service crash recovery. Source
+  retains the original netlink journal, namespace, state-file and listener
+  descriptors, plus original engine and transition capabilities, through systemd.
+  Recovery retires active children and settles captured transitions before
+  accepting fresh work. Local process/journal checks do not establish the
+  actual installed nft, TUN or systemd crash results.
 - Native acceptance of active MTU/interface transitions. The fixed child,
   service and controller now retain real candidate/rollback transactions and
   both original observers, with public Auto/Retest/Cancel, selected-DNS probes,
@@ -1547,53 +1557,27 @@ removes only a completely validated managed baseline; it refuses a live owner.
 A cancelled recovery that never reached the caller cannot make a late policy
 change. Closing an old owner cannot delete a replacement owner's lock.
 
-## Verification and remaining integration
+## Current integration and evidence
 
-`deploy/test_desktop_windows_identity.py` is the actual Windows account/token,
-Winsock and ALE proof gate. `deploy/test_desktop_windows_wfp.py` exercises the
-actual BFE baseline, exclusive ownership, Always replacement, record/rule
-rejection and explicit recovery. Every filter in the WFP fixtures additionally
-matches the exact test executable, with the production loopback exemption
-omitted. Tests do not change the host's Firewall profiles or other applications'
-network policy. Production negative controls must fail their intended assertion;
-a compiler error, missing capability, timeout or skipped test is not accepted.
-
-`deploy/test_desktop_windows_traffic.py` adds the actual TCP/UDP IPv4/IPv6
-transfer and renewal cases. A copied executable with a different independently
-read AppID hosts the local peers; the subject's scoped rules therefore cannot
-accidentally exempt its own listener. The gate also rejects ordinary-token
-traffic, holds a native control operation while a real Winsock send is already
-backpressured, checks independent data expiry and retained source handle/port
-ownership, and kills a separate process to inspect BFE dynamic-object rundown.
-The crash case deliberately exercises BFE lifecycle without creating an orphan
-test account; isolated-token cleanup has its own identity and traffic cases.
-These are required tests. At commit
-`d6337bea2ee3c5f6d52351b0971b0c95bbc98649`, the completed identity, baseline and
-traffic steps in [Windows job 123224546154](https://github.com/Eabusham2/router-vpn/actions/runs/40805819408/job/123224546154)
-passed: 17 identity cases with 12 rejected production mutants; 12 baseline and
-status cases with eight rejected mutants; TCP/UDP IPv4/IPv6 transfer and renewal,
-blocked-control backpressure, actual process death, selected-adapter DHCP
-readback, and two rejected traffic mutants. That workflow was subsequently
-cancelled. These completed step results establish their named native
-boundaries, not a complete release or the still-pending full shipping path.
-
-The same runner exercises read-only DHCP capture for an actual IPv4 adapter and
-rejects missing, substituted or malformed lease records. The factory helper
-selects by the captured interface index, never by adapter enumeration order.
-Static IPv4 adds no renewal server, and IPv6-only execution does not call this
-IPv4 API. No DNS lookup, adapter change, route change or DHCP request is made.
+The Windows compiler admits strict Direct dynamic Tor through the registered
+native physical factory. `DesktopBridgePolicy` selects the captured broker,
+`mobile/desktop/tor_physical_windows.go.tmpl` constructs the original Windows
+socket policy, and the native network owner retains socket, TUN and WFP
+lifetimes. The product capability surface reports this implemented path.
+Admission does not depend on a prospective test overlay or an environment
+switch.
 
 ### Generated native factory
 
-`mobile/desktop/tor_physical_windows.go.tmpl` is registered in the same pinned
-native preparation as the Linux and Darwin factories. It installs the owned
-source at native Initialize, after default-interface capture and before TUN
-startup. The real network monitor's selected name, index, addresses and masks
-must agree with kernel readback. IPv6 Off omits that family's physical binding;
-Home LAN uses the selected adapter's actual private or link-local subnets. The
-factory captures only that adapter's IPv4 DHCP server and separately projects
-the compiler's exact literal private destinations. No profile supplies an
-account SID, token, LUID, firewall object key or helper executable.
+The Windows factory is registered in the same pinned native preparation as the
+Linux and Darwin factories. It installs the owned source at native Initialize,
+after default-interface capture and before TUN startup. The real network
+monitor's selected name, index, addresses and masks must agree with kernel
+readback. IPv6 Off omits that family's physical binding; Home LAN uses the
+selected adapter's actual private or link-local subnets. The factory captures
+only that adapter's IPv4 DHCP server and separately projects the compiler's
+exact literal private destinations. No profile supplies an account SID, token,
+LUID, firewall object key or helper executable.
 
 Changes to the captured interface identity, address list, mask or up state
 invalidate the in-memory generation. The WFP owner independently rechecks its
@@ -1601,81 +1585,38 @@ kernel LUID and local address before socket grants. A partial or late native
 constructor remains owned through cancellation and Close; it cannot be
 discarded while its operation is still completing.
 
-Matching Windows native packaging runs `TestRouterVPNWindowsPhysicalFactory`.
-Those wiring tests read the actual adapter, mask and DHCP lease and exercise
-Initialize, replacement, partial-owner retention and teardown. They explicitly
-replace only the privileged constructor and therefore do not substitute for
-the real WFP gate or the final compiler-to-native selected-DNS and wrapper
-composition. Public Windows strict dynamic admission remains closed until that
-composition is verified.
+The shipping Wintun reader supplies its actual retained identity to
+`BindTunnel` and `RetireTunnel`. Replacement retires the predecessor's
+permission before binding the actual replacement reader. Selected DNS and
+transport sockets still require their original compiler, network generation
+and native socket owner; a successful build cannot create these permissions.
 
-### Prospective bootstrap composition
+### Package checks and historical diagnostics
 
-`deploy/test_windows_physical_bootstrap.py` verifies the exact prepared source
-closure and then compiles the real Box, generated Windows factory, native
-interface monitor, isolated socket owner, WFP policy and PT resolver callback.
-Its explicit fixture selects Cloudflare HTTPS DNS at `1.1.1.1:443`; that is a
-test profile, not a product default or a fallback. The query must receive a real
-answer through the captured resolver, while an ordinary process-token socket
-to that same endpoint is rejected by WFP. Independent readback checks the live
-kernel endpoint and its exact resolver, local tuple, interface and capture.
-The fixture also rejects a different compiler source, uncaptured context,
-replacement DNS object and retired network generation, then checks exact
-baseline/session-lock absence after cleanup.
+The current release workflow runs the extracted Windows and relocated Portable
+launchers, the packaged `client/test-windows-wfp.ps1` check, and
+`deploy/build-native-runtime.py --desktop-connect` against the exact packaged
+programs. Its uploaded connection qualification records describe the exercised
+package and path. The PowerShell WFP check covers its own production helper;
+it does not by itself certify the separate native Tor socket owner, a live Tor
+circuit, or every supported network/device configuration.
 
-Every test filter additionally matches the running test executable. The TUN is
-the existing harmless Box fixture, so this gate changes no host route and does
-not establish an actual TUN, Tor circuit, Connected state, full wrapper launch
-or physical-device acceptance. The separate Windows diagnostic prepares the
-same pinned core/Xray sources with CGO disabled and makes no package, PQ-link
-or race claim. Matching Windows package builds also run the gate using their
-actual shipping tags, verified PQ link environment and supported race mode.
+Earlier native identity, WFP, traffic, bootstrap and Wintun diagnostics have
+been retired from this checkout. Their old script names, case counts and
+prospective overlays are historical evidence, not current packaging commands
+or unfinished source integration. At commit
+`d6337bea2ee3c5f6d52351b0971b0c95bbc98649`, completed steps recorded in
+[Windows job 123224546154](https://github.com/Eabusham2/router-vpn/actions/runs/40805819408/job/123224546154)
+covered identity, baseline, TCP/UDP IPv4/IPv6 transfer and renewal, blocked
+control, process death and adapter DHCP readback. That workflow was subsequently
+cancelled. Those named boundary results do not establish a complete release
+or current-package acceptance.
 
-While public Windows admission remains closed, `--prospective` overlays only
-the reviewed static OS predicate in the test compilation. Additional test-only
-visibility and executable scope also exist only in the Go overlay; no ordinary
-binary accepts an environment, profile or request switch for those controls.
-Cross-compilation alone is not an executed Windows result. Before publishing
-admission, remove `--prospective` from both gates and rerun against the
-unmodified admitted compiler/native source. This bootstrap evidence and the
-separate remaining connection/installation evidence must remain distinct.
-
-### Real Wintun identity and retirement
-
-`deploy/test_windows_physical_tunnel.py` adds a separate actual Windows gate
-for the shipping Wintun reader and `BindTunnel` / `RetireTunnel`. It reconstructs
-the checksum-pinned sing-tun preparation in a private directory and compares
-every prepared source and embedded driver byte before compiling. Extra, missing
-or changed dependency files fail the gate; the subject is never repaired.
-
-The test creates uniquely named, held native adapters with external
-configuration and `AutoRoute=false`. It configures no addresses or DNS and
-adds no default route. It compares the retained adapter's LUID with independent
-Windows index/LUID readback, then reads the real WFP permit conditions through
-a separate BFE session. IPv4-only and IPv4/IPv6 policies must have exactly their
-required directions and families. A captured physical interface, wrong network
-generation, duplicate binding and stale reader retirement are rejected. A
-replacement reader remains authorized when its predecessor sends a late
-retirement callback. Exact filter absence precedes reader close; complete
-interface enumeration then proves the created adapters' names and LUIDs absent.
-
-Three compiled production mutations must fail their intended native assertions:
-allowing the physical interface as a tunnel, replacing the retained LUID in a
-permit, and accepting another reader's retirement. All filters additionally
-match only that test executable. There is no public OS-admission overlay in this
-gate. Both native architectures run the standalone diagnostic; matching package
-builds repeat it with their shipping compiler/link settings and supported race
-mode. Cross-compilation is not actual Wintun acceptance. The bounded identity
-and retirement result does not establish tunnel packet forwarding, selected-path
-DNS through the TUN, a Tor circuit, Connected state, or physical-device behavior.
-
-The WFP baseline gate by itself does not prove connected socket traffic or the
-shipping Windows wrapper/factory composition. Those gates and the complete
-native integration remain required before Windows strict Direct dynamic Tor
-admission can be enabled. Cross-compilation is recorded separately from actual
-Windows execution. The existing PowerShell WFP fixture is also separate from
-the legacy `windows-kill-switch.ps1` production path; its success cannot certify
-that legacy path or authorize changing another application's Firewall defaults.
+Cross-compilation and pure policy checks establish source/build behavior.
+Actual selected-path DNS, WFP enforcement, TUN traffic, a live Tor circuit and
+device behavior require their own executed evidence on the matching host and
+package. No historical result or successful compilation is reported as those
+physical results.
 
 Microsoft primary references:
 

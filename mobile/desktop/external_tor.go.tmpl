@@ -17,19 +17,30 @@ import (
 )
 
 func init() {
-	var directory, session, binary string
+	var directory, session, binary, source, config, transfer string
+	var linux routerVPNNodeLinuxParentOptions
 	command := &cobra.Command{Use: "routervpn-tor", Short: "Run one captured Router VPN standalone Tor session", Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			if runtime.GOOS == "linux" {
 				ctx = routerVPNRequireStartupEnvironment(ctx, os.Getenv(mobilemultihop.DesktopStartupAdmissionEnvironment))
+				return routerVPNRunLinuxTorControlled(ctx, directory, session, binary, source, config, transfer, linux)
+			}
+			if source != "" || config != "" || transfer != "" || linux != (routerVPNNodeLinuxParentOptions{}) {
+				return routerVPNTorFailure
 			}
 			return routerVPNRunTor(ctx, directory, session, binary, os.Getenv, routerVPNNewTorNative)
 		}}
 	command.Flags().StringVar(&directory, "runtime-dir", "", "absolute private session directory")
 	command.Flags().StringVar(&session, "session", "", "captured session identity")
 	command.Flags().StringVar(&binary, "tor-binary", "", "exact captured standalone Tor executable")
+	command.Flags().StringVar(&source, "source-sha256", "", "captured original Tor source")
+	command.Flags().StringVar(&config, "config-sha256", "", "captured original Tor configuration")
+	command.Flags().StringVar(&transfer, "physical-transfer-sha256", "", "captured original protection selection")
+	command.Flags().IntVar(&linux.ChannelFD, "linux-parent-channel", 0, "original inherited parent channel")
+	command.Flags().IntVar(&linux.DirectoryFD, "linux-parent-directory", 0, "original inherited parent directory")
+	command.Flags().StringVar(&linux.CaptureSHA256, "linux-parent-capture", "", "original inherited command capture")
 	mainCommand.AddCommand(command)
 }
 

@@ -400,9 +400,10 @@ func (j *desktopLinuxNodeJournal) verifyObjects() error {
 	}
 	anchor, err := j.anchor.Stat(".")
 	anchorID, identityErr := desktopLinuxNodeObjectOf(anchor)
+	priorBoot := j.header.Creator.BootID != j.parent.record.BootID && checkDesktopLinuxEmptyRecoveryCreator(j.header.Creator, j.parent.record) == nil
 	if err != nil || identityErr != nil || anchorID != j.parent.record.InstallationAnchor || anchorID != j.header.Creator.InstallationAnchor ||
-		j.header.Creator.CallerUID != j.parent.record.CallerUID || j.header.Creator.InstallLock != j.parent.record.InstallLock ||
-		j.header.Creator.ProcessLock != j.parent.record.ProcessLock {
+		j.header.Creator.CallerUID != j.parent.record.CallerUID || !priorBoot && (j.header.Creator.InstallLock != j.parent.record.InstallLock ||
+		j.header.Creator.ProcessLock != j.parent.record.ProcessLock) {
 		return errors.Join(err, identityErr, errors.New("Linux journal lost its original anchor, user or stable controller locks"))
 	}
 	root, rootErr := j.root.Stat(".")

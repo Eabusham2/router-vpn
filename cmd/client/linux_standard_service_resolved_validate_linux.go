@@ -92,7 +92,7 @@ func resolvedValidatedPacket(question []byte, v standardengine.DNSSECVerdict, al
 }
 
 func (o *linuxBootBootstrapExchange) exchangeResolvedDNSSECName(ctx context.Context, policy standardengine.ResolvedPolicy, network, name string, question []byte, aliasProof bool, remember func(func(context.Context) error), allowPrivate, allowDeep bool) ([]byte, error) {
-	resolver := o.original.resolver
+	resolver := o.resolverCapture()
 	if network != "udp" && network != "tcp" {
 		return nil, errors.New("DNSSEC caller changed original transport")
 	}
@@ -191,13 +191,13 @@ func (o *linuxBootBootstrapExchange) exchangeResolvedDNSSECName(ctx context.Cont
 				if !ok {
 					return nil, errors.New("DNSSEC scope omitted original deadline")
 				}
-				captured := standardengine.DNSSECCapture{Schema: 1, Session: o.original.session, DeadlineNS: deadline.UnixNano(), PlanSHA256: standardengine.ResolvedPolicySHA256(plan.Canonical()), Name: strings.TrimSuffix(strings.ToLower(name), ".") + ".", Type: kind, Anchors: inputs.TrustAnchors, Insecure: inputs.InsecureDomains}
+				captured := standardengine.DNSSECCapture{Schema: 1, Session: o.sessionID(), DeadlineNS: deadline.UnixNano(), PlanSHA256: standardengine.ResolvedPolicySHA256(plan.Canonical()), Name: strings.TrimSuffix(strings.ToLower(name), ".") + ".", Type: kind, Anchors: inputs.TrustAnchors, Insecure: inputs.InsecureDomains}
 				sealedCapture, err := captured.Canonical()
 				if err != nil {
 					return nil, err
 				}
 				expectedCapture := standardengine.SHA256(sealedCapture)
-				child, err := resolver.startDNSSECChild(work, o.service.root, captured)
+				child, err := resolver.startDNSSECChild(work, o.sourceRoot(), captured)
 				if err != nil {
 					return nil, err
 				}

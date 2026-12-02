@@ -52,6 +52,8 @@ type NetworkOwner struct {
 	ready             bool
 	activated         bool
 	retired           bool
+	closed            bool
+	policy            *mobiletor.DesktopBridgePolicy
 	networkID         string
 	broker            *mobiletor.DesktopSocketBroker
 	physical          *PhysicalOutbound
@@ -122,7 +124,7 @@ func (n *NetworkOwner) PrepareAppPolicy(ctx context.Context, policy *mobiletor.D
 	if err != nil {
 		return err
 	}
-	if app == nil {
+	if app == nil && (!meta.PhysicalBroker || policy.Predecessor() == nil) {
 		return nil
 	}
 	var allowed map[externalPhysicalDestination]bool
@@ -146,7 +148,7 @@ func (n *NetworkOwner) PrepareAppPolicy(ctx context.Context, policy *mobiletor.D
 		return err
 	}
 	defer n.mu.Unlock()
-	if n.appTCP != nil || n.ready || n.retired || n.ctx.Err() != nil || app.options.Final != meta.FinalTag || n.capture.SessionID != meta.SessionID || n.capture.SourceSHA256 != meta.SourceSHA256 {
+	if n.appTCP != nil || n.ready || n.retired || n.ctx.Err() != nil || app != nil && app.options.Final != meta.FinalTag || n.capture.SessionID != meta.SessionID || n.capture.SourceSHA256 != meta.SourceSHA256 {
 		return errors.New("Tor application policy has a different captured lifetime")
 	}
 	n.appTCP, n.entrySockets = app, allowed
@@ -418,7 +420,12 @@ func (n *NetworkOwner) Close() error {
 		}
 	}
 	if release != nil {
-		return release(ctx)
+		if err := release(ctx); err != nil {
+			return err
+		}
 	}
+	n.mu.Lock()
+	n.closed = true
+	n.mu.Unlock()
 	return nil
 }

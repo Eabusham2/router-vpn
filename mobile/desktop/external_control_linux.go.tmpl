@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
+	"os"
 	"time"
 
 	box "github.com/sagernet/sing-box"
@@ -132,6 +133,150 @@ func (owner *routerVPNLinuxExternalOwner) VerifyCurrentPath() error {
 func (owner *routerVPNLinuxExternalOwner) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	if err := owner.control.joinNative(ctx); err != nil {
+		return err
+	}
+	return owner.control.retire(ctx)
+}
+
+// Tor keeps its original standalone/Server runtime and proof providers. Only
+// its physical creator and joined cleanup enter the inherited parent protocol.
+func routerVPNRunLinuxTorControlled(parent context.Context, directory, session, binary, source, config, transfer string,
+	options routerVPNNodeLinuxParentOptions) (failure error) {
+	if parent == nil || parent.Err() != nil {
+		return routerVPNTorFailure
+	}
+	control, err := routerVPNOpenLinuxNodeControl(session, source, config, options)
+	if control != nil {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			failure = errors.Join(failure, control.close(ctx))
+		}()
+	}
+	if err != nil {
+		return err
+	}
+	return routerVPNRunTor(parent, directory, session, binary, os.Getenv,
+		func(ctx context.Context, files *routerVPNTorFiles, binary *routerVPNTorBinary) (routerVPNTorOwner, error) {
+			policy := files.inputs.Policy()
+			if err := control.bindTor(ctx, policy, source, config, transfer); err != nil {
+				return nil, err
+			}
+			partialCtx, cancel := context.WithCancel(ctx)
+			owned := &routerVPNLinuxTorOwner{control: control, routerVPNTorNative: &routerVPNTorNative{ctx: partialCtx, cancel: cancel, files: files}}
+			owned.stage.Store("starting")
+			control.native = owned.routerVPNTorNative
+			if policy.Metadata().AppTCP {
+				key, err := control.bootstrap.AppGrantKey(ctx)
+				if err != nil {
+					return owned, err
+				}
+				ctx = mobiletor.WithDesktopLinuxAppGrantKey(ctx, key)
+			}
+			graph, err := routervpndesktoppt.WithTorLinuxPhysicalBaseline(ctx, policy, control.baseline, control.admit)
+			if err != nil {
+				return owned, err
+			}
+			native, err := routerVPNNewTorNativeWithPreparation(graph, files, binary, func(instance *box.Box) error {
+				var prepareErr error
+				owned.preparation, prepareErr = instance.RouterVPNDesktopLinuxTorPreparePhysicalOwned(routerVPNNativeStartupCaller(graph), policy)
+				if owned.preparation != nil {
+					control.preparation = owned.preparation
+				}
+				return prepareErr
+			})
+			if native != nil {
+				cancel()
+				owned.routerVPNTorNative, control.native = native, native
+			}
+			return owned, err
+		})
+}
+
+func (owner *routerVPNLinuxNodeControl) bindTor(ctx context.Context, policy *mobiletor.DesktopBridgePolicy, source, config, transfer string) error {
+	if owner == nil || owner.policy != nil || owner.external != nil || owner.tor != nil || owner.control != nil || owner.retiring.Load() ||
+		owner.original(ctx) != nil || policy == nil || policy.ValidateLinuxControlledAdmission() != nil {
+		return routerVPNTorFailure
+	}
+	meta := policy.Metadata()
+	selection := linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256,
+		ConfigSHA256: meta.ConfigSHA256, Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}
+	command, commandErr := selection.CaptureSHA256()
+	selected, selectedErr := selection.ControlSHA256()
+	if commandErr != nil || selectedErr != nil || command != owner.commandHash || meta.SourceSHA256 != source || meta.ConfigSHA256 != config || selected != transfer {
+		return routerVPNTorFailure
+	}
+	control, err := linuxprotection.NewNodeChildControl(ctx, owner.bootstrap, selection)
+	if err != nil {
+		return err
+	}
+	owner.control, owner.tor, owner.selection, owner.selectionHash = control, policy, selection, selected
+	return nil
+}
+
+type routerVPNLinuxTorOwner struct {
+	*routerVPNTorNative
+	control     *routerVPNLinuxNodeControl
+	preparation *box.RouterVPNDesktopLinuxTorPreparation
+}
+
+func (owner *routerVPNLinuxTorOwner) Start() error {
+	if err := owner.control.original(owner.startup); err != nil {
+		return err
+	}
+	// No standalone Tor child may exist before the parent's original physical
+	// admission. An unserved parent channel can therefore prove no child/TUN
+	// creation; every later failure retains this admitted native cleanup owner.
+	if err := owner.routerVPNTorNative.startBox(); err != nil {
+		return err
+	}
+	if owner.preparation == nil {
+		return routerVPNTorFailure
+	}
+	if err := owner.preparation.CheckAdmission(); err != nil {
+		return err
+	}
+	if err := owner.control.current(owner.startup); err != nil {
+		return err
+	}
+	if err := owner.routerVPNTorNative.Start(); err != nil {
+		return err
+	}
+	return owner.control.current(owner.startup)
+}
+func (owner *routerVPNLinuxTorOwner) Healthy() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return owner.control.current(ctx) == nil && owner.routerVPNTorNative.Healthy()
+}
+func (owner *routerVPNLinuxTorOwner) HealthyContext(ctx context.Context) error {
+	if err := owner.control.current(ctx); err != nil {
+		return err
+	}
+	return owner.routerVPNTorNative.HealthyContext(ctx)
+}
+func (owner *routerVPNLinuxTorOwner) LifetimeCurrent() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return owner.LifetimeCurrentContext(ctx) == nil
+}
+func (owner *routerVPNLinuxTorOwner) LifetimeCurrentContext(ctx context.Context) error {
+	if err := owner.control.current(ctx); err != nil {
+		return err
+	}
+	return owner.routerVPNTorNative.LifetimeCurrentContext(ctx)
+}
+func (owner *routerVPNLinuxTorOwner) VerifyCurrentPath(ctx context.Context) error {
+	if err := owner.control.current(ctx); err != nil {
+		return err
+	}
+	if err := owner.routerVPNTorNative.VerifyCurrentPath(ctx); err != nil {
+		return err
+	}
+	return owner.control.current(ctx)
+}
+func (owner *routerVPNLinuxTorOwner) Close(ctx context.Context) error {
 	if err := owner.control.joinNative(ctx); err != nil {
 		return err
 	}

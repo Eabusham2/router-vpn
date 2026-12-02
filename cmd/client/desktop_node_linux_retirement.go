@@ -243,6 +243,16 @@ func (t *desktopLinuxNodeTransaction) prepareParentShutdown(ctx context.Context,
 	t.stopRequested.Store(true)
 	successor, complete := t.successor, t.complete
 	t.gate <- struct{}{}
+	if h := t.torHost; h != nil && h.torUnentered != nil && !h.torUnentered.entered.Load() {
+		if err := h.enter(ctx); err != nil {
+			return err
+		}
+		handled, err := h.retireTorUnenteredLocked(ctx)
+		h.gate <- struct{}{}
+		if err != nil || handled {
+			return err
+		}
+	}
 	path[t] = true
 	defer delete(path, t)
 	if successor != nil {

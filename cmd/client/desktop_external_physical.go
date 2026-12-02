@@ -21,7 +21,8 @@ func prepareDesktopExternalPhysicalContext(ctx context.Context, launch *desktopN
 	}
 	entry := desktopExternalRetainedEntryForOS(owner, targetOS)
 	server := targetOS == "windows" && desktopWindowsExternalRouterPairedOwner(owner)
-	if targetOS != "windows" && targetOS != "linux" && targetOS != "darwin" || !owner.direct && !entry || owner.predecessor != "" && !server {
+	linuxLocal := targetOS == "linux" && owner.selection == "local"
+	if targetOS != "windows" && targetOS != "linux" && targetOS != "darwin" || !owner.direct && !entry || owner.predecessor != "" && !server && !linuxLocal {
 		return nil
 	}
 	original, err := mobilemultihop.NewExternalPolicy(string(owner.source), string(owner.capture))
@@ -41,10 +42,10 @@ func prepareDesktopExternalPhysicalContext(ctx context.Context, launch *desktopN
 	// actual lower root; a supported label alone never installs a native owner.
 	layeredRouterFinal := server && capture.Protocol == "shadowsocks" && capture.StartLayer != "" && capture.StartLayer == owner.profile.StartLayer
 	layeredRouterEntry := server && capture.EntryStartLayer != "" && capture.EntryStartLayer == owner.entry.StartLayer
-	if capture.Protocol != "http-connect" && capture.Protocol != "https-connect" && capture.Protocol != "shadowsocks" && capture.Protocol != "hysteria2" && capture.Protocol != "socks5" &&
+	if targetOS != "linux" && (capture.Protocol != "http-connect" && capture.Protocol != "https-connect" && capture.Protocol != "shadowsocks" && capture.Protocol != "hysteria2" && capture.Protocol != "socks5" &&
 		capture.Protocol != "wireguard" && capture.Protocol != "amneziawg" && capture.Protocol != "openvpn" ||
 		!entry && (capture.EntryID != "" || capture.EntryTag != "") || !server && (capture.PredecessorSHA256 != "" || capture.Execution != "") ||
-		capture.StartLayer != "" && !desktopExternalStartLayerSupported(capture.Protocol, capture.StartLayer) && !layeredSSPair && !layeredRouterFinal || capture.EntryStartLayer != "" && !layeredSSPair && !layeredRouterEntry {
+		capture.StartLayer != "" && !desktopExternalStartLayerSupported(capture.Protocol, capture.StartLayer) && !layeredSSPair && !layeredRouterFinal || capture.EntryStartLayer != "" && !layeredSSPair && !layeredRouterEntry) {
 		return nil
 	}
 	// Eligibility was established from the complete compiled capture. Any
@@ -81,7 +82,7 @@ func capturedDesktopExternalPhysical(owner *desktopExternalRuntime) (*mobilemult
 		return nil, nil
 	}
 	physical := owner.physical
-	if physical.Validate() != nil || !owner.direct && !(desktopExternalRetainedEntryForOS(owner, physical.Metadata().TargetOS)) || owner.predecessor != "" && !(physical.Metadata().TargetOS == "windows" && desktopWindowsExternalRouterPairedOwner(owner)) {
+	if physical.Validate() != nil || !owner.direct && !(desktopExternalRetainedEntryForOS(owner, physical.Metadata().TargetOS)) || owner.predecessor != "" && !(physical.Metadata().TargetOS == "windows" && desktopWindowsExternalRouterPairedOwner(owner) || physical.Metadata().TargetOS == "linux" && desktopExternalLinuxEntryOwner(owner)) {
 		return nil, errors.New("ordinary physical capture lost its exact native policy")
 	}
 	meta := physical.Metadata()
@@ -109,7 +110,7 @@ func capturedDesktopExternalPhysicalContext(ctx context.Context, owner *desktopE
 		return nil, nil
 	}
 	physical := owner.physical
-	if physical.Validate() != nil || !owner.direct && !(desktopExternalRetainedEntryForOS(owner, physical.Metadata().TargetOS)) || owner.predecessor != "" && !(physical.Metadata().TargetOS == "windows" && desktopWindowsExternalRouterPairedOwner(owner)) {
+	if physical.Validate() != nil || !owner.direct && !(desktopExternalRetainedEntryForOS(owner, physical.Metadata().TargetOS)) || owner.predecessor != "" && !(physical.Metadata().TargetOS == "windows" && desktopWindowsExternalRouterPairedOwner(owner) || physical.Metadata().TargetOS == "linux" && desktopExternalLinuxEntryOwner(owner)) {
 		return nil, errors.New("ordinary physical capture lost its exact native policy")
 	}
 	meta := physical.Metadata()

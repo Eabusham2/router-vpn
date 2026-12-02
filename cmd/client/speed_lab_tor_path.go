@@ -242,8 +242,10 @@ func (a *app) startPreparedSpeedLabTorPath(q speedLabRequest, profile common.Rou
 		}
 		return check()
 	}
-	if err := prepared.prelaunch.startContext(ctx, current); err != nil {
-		return path, err
+	startErr := prepared.prelaunch.startContext(ctx, current)
+	prepared.command = prepared.prelaunch.command
+	if startErr != nil {
+		return path, startErr
 	}
 	command, launch := prepared.command, prepared.prelaunch.workspace
 	a.mu.Lock()
@@ -265,6 +267,15 @@ func (a *app) startPreparedSpeedLabTorPath(q speedLabRequest, profile common.Rou
 	}
 	if err := a.desktopTorCurrentContext(ctx, launch); err != nil {
 		return path, err
+	}
+	if launch.tor.retained != nil {
+		proof, err := a.readDesktopTorProofContext(ctx, launch)
+		if err != nil {
+			return path, err
+		}
+		if err := launch.tor.retained.Activate(ctx, proof); err != nil {
+			return path, err
+		}
 	}
 	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
 		return path, err

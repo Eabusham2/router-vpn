@@ -35,7 +35,7 @@ func (b *DesktopLinuxNodeBaseline) PinStandardTransfer(ctx context.Context, id s
 		return nil, err
 	}
 	defer func() { b.gate <- struct{}{} }()
-	if !desktopSocketHex(id, 32) || b.standard || b.prepared == nil || !b.complete || b.removed || b.crossTransfer != "" {
+	if !desktopSocketHex(id, 32) || b.standard || b.nodeBootstrap != nil || b.prepared == nil || !b.complete || b.removed || b.crossTransfer != "" {
 		return nil, errors.New("Node transfer requires its unused original prepared creator")
 	}
 	runtime.LockOSThread()
@@ -168,7 +168,7 @@ type DesktopLinuxStandardNodeTransfer struct {
 }
 
 func (p *DesktopLinuxStandardProtection) ReserveNodeTransfer(ctx context.Context, id string, lease *os.File) (*DesktopLinuxStandardNodeTransfer, error) {
-	if !desktopSocketHex(id, 32) || p == nil {
+	if !desktopSocketHex(id, 32) || p == nil || p.nodeBootstrapLease != nil {
 		return nil, errors.New("standard transfer requires its original reservation")
 	}
 	if err := p.Current(ctx, lease); err != nil {

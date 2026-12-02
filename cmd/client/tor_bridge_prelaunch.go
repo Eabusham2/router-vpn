@@ -136,6 +136,25 @@ func (owner *torBridgePrelaunch) startContext(operation context.Context, check f
 		if err := launch.tor.entryCurrentContext(operation, owner.app); err != nil {
 			return errors.Join(errTorPrelaunchRejected, err, owner.cleanup())
 		}
+		if retained := launch.tor.retained; retained != nil {
+			command, err := retained.Start(operation, check)
+			if command != nil {
+				owner.command, launch.command = command, command
+				if command.Process != nil && owner.app.ownsConnectionRuntime(command) {
+					err = errors.Join(err, owner.app.speedLabOwnRuntime(command))
+				}
+			}
+			if err != nil {
+				if command == nil || command.Process == nil {
+					return errors.Join(err, owner.cleanup())
+				}
+				return err
+			}
+			if command == nil || command.Process == nil || launch.command != command {
+				return errors.New("retained Tor start returned no original native child")
+			}
+			return nil
+		}
 		launch.command, launch.tor.started = owner.command, time.Now()
 		if _, exists := desktopNodeOwners.LoadOrStore(owner.app, launch); exists {
 			return errors.Join(errTorPrelaunchRejected, errors.New("another native owner still requires cleanup"), owner.cleanup())
@@ -247,6 +266,18 @@ func (owner *torBridgePrelaunch) cleanup() error {
 	}
 	if owner.command != nil && owner.command.Process != nil {
 		return errors.New("Tor process has started; prelaunch cleanup cannot retire its runtime")
+	}
+	if owner.workspace != nil && owner.workspace.tor != nil && owner.workspace.tor.retained != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if err := owner.workspace.tor.retained.Finish(ctx); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(owner.workspace.directory); errors.Is(err, os.ErrNotExist) {
+			activeDNSRuntimeIdentities.CompareAndDelete(owner.app, owner.dns)
+			owner.retired = true
+			return nil
+		}
 	}
 	if err := owner.validate(); err != nil {
 		return err

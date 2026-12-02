@@ -26,6 +26,8 @@ import (
 // standalone Tor child, PT workers and TUN have drained. A process exit alone
 // cannot release private inputs or the client's protection policy.
 type desktopTorRuntime struct {
+	policy                 *mobiletor.DesktopBridgePolicy
+	retained               desktopTorRetainedRuntime
 	mu                     sync.Mutex
 	proofMu                sync.Mutex
 	dnsMu                  sync.Mutex
@@ -64,6 +66,17 @@ type desktopTorRuntime struct {
 	admissionObserved      bool
 	inputs                 map[string]desktopTorInput
 	dataInfo               os.FileInfo
+}
+
+// Installed Linux Tor uses the same original parent, native transaction and
+// process waiter as retained Node graphs, with its own dynamic Tor proof.
+type desktopTorRetainedRuntime interface {
+	Start(context.Context, func() error) (*exec.Cmd, error)
+	Current(context.Context) error
+	Activate(context.Context, desktopTorProof) error
+	Close(context.Context) error
+	Finish(context.Context) error
+	ProcessDone() <-chan struct{}
 }
 
 type desktopTorInput struct {
@@ -262,6 +275,9 @@ func (a *app) desktopTorCurrent(launch *desktopNodeLaunch) error {
 	if desktopNodeProcessExited(launch) {
 		return errors.New("Tor native process exited before its proof could be retained")
 	}
+	if owner.retained != nil {
+		return errors.Join(desktopExternalDirectoryCurrent(launch), owner.retained.Current(context.Background()))
+	}
 	return desktopExternalDirectoryCurrent(launch)
 }
 
@@ -294,6 +310,9 @@ func (a *app) desktopTorCurrentContext(ctx context.Context, launch *desktopNodeL
 	}
 	if desktopNodeProcessExited(launch) {
 		return errors.New("Tor native process exited before its proof could be retained")
+	}
+	if owner.retained != nil {
+		return errors.Join(desktopExternalDirectoryCurrent(launch), owner.retained.Current(ctx), ctx.Err())
 	}
 	return errors.Join(desktopExternalDirectoryCurrent(launch), ctx.Err())
 }
@@ -641,6 +660,20 @@ func requestDesktopTorStop(ctx context.Context, a *app, launch *desktopNodeLaunc
 	if err := writeDesktopRuntimeFile(launch, "stop.json", request, true); err != nil {
 		return err
 	}
+	if owner.retained != nil {
+		// The native child waits for its original parent retirement ACK before
+		// publishing stopped.json. Join that dialogue before reading its receipt.
+		if err := owner.retained.Close(ctx); err != nil {
+			return err
+		}
+		owner.mu.Lock()
+		joined := owner.stopAcknowledged || owner.prelaunchAcknowledged
+		owner.mu.Unlock()
+		if !joined || !desktopNodeProcessExited(launch) {
+			return errors.New("retained Tor close has not joined its exact native drain")
+		}
+		return desktopTorStopOwner(a, launch, command)
+	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -684,6 +717,13 @@ func stopDesktopTorRuntime(a *app, launch *desktopNodeLaunch, command *exec.Cmd)
 	launch.tor.mu.Unlock()
 	if !acknowledged || !desktopNodeProcessExited(launch) {
 		return errors.New("Tor cleanup requires checked native drain or a verified prelaunch failure and joined process")
+	}
+	if launch.tor.retained != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if err := launch.tor.retained.Finish(ctx); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Lstat(launch.directory); errors.Is(err, os.ErrNotExist) {
 		return nil

@@ -11,8 +11,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"router-vpn/internal/desktopnetwork"
@@ -20,6 +22,444 @@ import (
 	"router-vpn/internal/linuxprotection"
 	"router-vpn/internal/mobiletor"
 )
+
+func (s *linuxStandardService) recoverRestartImage(ctx context.Context, frame *linuxStandardRestartFrame, guards []linuxStandardRestartGuard) error {
+	r := frame.record.Transition
+	view := r.Image
+	if s.imageUpgrade != nil && s.imageUpgrade.recovery != nil && s.imageUpgrade.envelope.ID != view.Envelope.ID {
+		return errors.New("restart retained overlapping original image transitions")
+	}
+	if s.imageAuthority == nil || view.Source == nil || view.Envelope.validate() != nil || !view.Envelope.matchesNativePolicy(*view.Source) || linuxStandardImageDigest(*view.Source) != view.Envelope.SourceSHA256 || view.Destination != nil && !view.Envelope.matchesNativePolicy(*view.Destination) {
+		return errors.New("image recovery lost original code authority or source")
+	}
+	start := 3 + len(r.Peers)
+	for i, want := range r.Code {
+		info, err := frame.files[start+i].Stat()
+		if err != nil {
+			return err
+		}
+		actual, err := desktopLinuxNodeObjectOf(info)
+		if err != nil || linuxprocess.Object(actual) != want {
+			return errors.New("image recovery replaced original pinned code boundary")
+		}
+	}
+	for i, file := range []*os.File{s.imageAuthority.sourceIdentity, s.imageAuthority.owner} {
+		if file == nil {
+			return errors.New("image recovery omitted reacquired fixed lock")
+		}
+		a, err := file.Stat()
+		b, e := frame.files[start+i].Stat()
+		if err != nil || e != nil || !os.SameFile(a, b) {
+			return errors.Join(err, e, errors.New("image recovery changed original code lock inode"))
+		}
+	}
+	old, err := captureLinuxStandardServiceGenerationSelection(ctx, s.root, view.Envelope.OldGeneration)
+	if err != nil {
+		return err
+	}
+	next, err := captureLinuxStandardServiceGenerationSelection(ctx, s.root, view.Envelope.NewGeneration)
+	if err != nil {
+		old.Close()
+		return err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			old.Close()
+			next.Close()
+		}
+	}()
+	for i, file := range []*os.File{old.directory, old.image, old.manifest, next.directory, next.image, next.manifest} {
+		a, err := file.Stat()
+		b, e := frame.files[start+4+i].Stat()
+		if err != nil || e != nil || !os.SameFile(a, b) {
+			return errors.Join(err, e, errors.New("image recovery replaced immutable captured generation"))
+		}
+	}
+	t := &linuxStandardImageUpgrade{envelope: view.Envelope, phase: "aborting", reservationPublished: true, cleanupDeadline: view.CleanupDeadlineNS, oldGeneration: old, newGeneration: next, source: *view.Source, destination: view.Destination, candidate: r.Candidate, recovery: frame, expectedCoordinator: r.ExpectedCoordinator}
+	defer func() {
+		if !keep {
+			for _, p := range []*linuxStandardServicePeer{t.coordinator, t.successor, t.oldPeer} {
+				if p != nil {
+					p.Close()
+				}
+			}
+			for _, f := range []*os.File{t.rootPin, t.runPin} {
+				if f != nil {
+					f.Close()
+				}
+			}
+		}
+	}()
+	for i, observation := range r.Peers {
+		p, err := linuxStandardTransitionPeer(frame, i)
+		if err != nil {
+			return err
+		}
+		switch {
+		case view.CoordinatorPeer != nil && observation == *view.CoordinatorPeer:
+			t.coordinator = p
+		case view.NewPeer != nil && observation == *view.NewPeer:
+			t.successor = p
+		case view.OldPeer != nil && observation == *view.OldPeer:
+			t.oldPeer = p
+		default:
+			p.Close()
+			return errors.New("image recovery participant changed original role")
+		}
+	}
+	for i := range guards {
+		candidate := guards[i].capture
+		if !t.candidate && candidate == t.source.Capture || t.candidate && candidate.SessionID == t.envelope.DestinationSession && candidate.SourceSHA256 == t.envelope.DestinationSHA256 {
+			t.recoveryGuard = &guards[i]
+			break
+		}
+	}
+	guard := t.recoveryGuard
+	if guard != nil && (guard.slot == nil || guard.slot.Policy != "always" || guard.slot.ProfileID != t.envelope.ProfileID || guard.slot.HomeLAN != t.envelope.HomeLAN || !reflect.DeepEqual(guard.slot.BootPolicy, t.envelope.BootPolicy)) {
+		return errors.New("image recovery changed its original selected boot policy")
+	}
+	t.removed = view.SourceRemoved
+	if !t.candidate {
+		if guard == nil || guard.native == nil {
+			return errors.New("image recovery lost original source creator")
+		}
+		actual, err := guard.native.RecoverySnapshot(ctx)
+		if err != nil || !reflect.DeepEqual(actual, t.source) {
+			return errors.Join(err, errors.New("image recovery changed original source inventory"))
+		}
+		t.removed = guard.removed
+		if t.removed && view.Phase != "settled" {
+			if t.destination == nil || t.successor == nil {
+				return errors.New("removed image source omitted original successor")
+			}
+			if dead, err := t.successor.Retired(); err != nil || dead {
+				return errors.Join(err, errors.New("removed image source lost original successor participant"))
+			}
+			if err := mobiletor.ReadDesktopLinuxClosedTransferExclusive(ctx, *t.destination); err != nil {
+				return err
+			}
+		}
+		if t.removed {
+			t.phase = "source-removed"
+		}
+	} else if guard != nil && guard.native != nil && !guard.removed {
+		actual, err := guard.native.RecoverySnapshot(ctx)
+		if err != nil {
+			return err
+		}
+		if t.destination != nil && !reflect.DeepEqual(actual, *t.destination) {
+			return errors.New("image recovery changed original candidate inventory")
+		}
+		t.destination = &actual
+		t.removed = view.SourceRemoved
+		if t.removed {
+			t.phase = "source-removed"
+		}
+	}
+	if view.Phase == "aborted" && !t.removed {
+		t.phase = "aborted"
+	}
+	if view.Phase == "settled" && t.removed {
+		t.phase = "settled"
+	}
+	if t.removed {
+		t.ready = view.Ready
+		t.joined = view.OldJoined
+		if t.candidate && (view.Phase == "successor-published" || view.Phase == "successor-ready") {
+			t.phase = view.Phase
+		}
+	}
+	if err := s.imageBoundary(ctx, t); err != nil {
+		return err
+	}
+	s.imageUpgrade = t
+	keep = true
+	return ctx.Err()
+}
+
+func (s *linuxStandardService) recoveredRestartImage(ctx context.Context, peer *linuxStandardServicePeer, q linuxStandardServiceRequest) (*linuxStandardServiceResponse, bool, error) {
+	t := s.imageUpgrade
+	r := q.ImageUpgrade
+	if t == nil || t.recovery == nil {
+		return nil, false, nil
+	}
+	if q.Action == "image-reservation" {
+		if r == nil || r.Generation == nil || *r.Generation != t.envelope.NewGeneration || r.DeadlineNS != t.envelope.DeadlineNS || q.Session != t.envelope.NewGeneration.Generation[:32] || r.Envelope != nil || r.Source != nil || r.Destination != nil || r.CleanupDeadlineNS != 0 || t.coordinator == nil || peer == nil || peer.record != t.coordinator.record {
+			return nil, true, errors.New("image reservation lookup changed its original accepted request")
+		}
+		response, err := linuxStandardRecoveredTransitionReply(ctx, peer, q, t.recovery)
+		if err != nil {
+			return nil, true, err
+		}
+		response.ImageUpgrade = t.view()
+		return response, true, nil
+	}
+	if r == nil || r.Envelope == nil || q.Session != t.envelope.ID || !reflect.DeepEqual(*r.Envelope, t.envelope) || r.Generation != nil || r.DeadlineNS != 0 || r.Source != nil || r.Destination != nil {
+		return nil, true, errors.New("recovered image cleanup changed original envelope")
+	}
+	switch q.Action {
+	case "image-status", "image-cleanup", "image-abort", "image-code-restored", "image-commit", "image-activation-published", "image-settle":
+	default:
+		return nil, true, errors.New("recovered image cannot restart forward work")
+	}
+	if t.candidate && t.coordinator == nil && peer != nil && peer.record == t.expectedCoordinator {
+		// The original live-source join admitted this exact coordinator before
+		// the candidate's first connection. Finish only that initial peer bind,
+		// using the actual authenticated socket; never admit forward work.
+		if err := peer.Current(ctx); err != nil {
+			return nil, true, err
+		}
+		info, err := peer.pidfd.Stat()
+		if err != nil {
+			return nil, true, err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return nil, true, errors.New("image cleanup coordinator lost actual pidfd")
+		}
+		frame := *t.recovery
+		record := *frame.record.Transition
+		at := 3 + len(record.Peers)
+		record.Peers = append(append([]linuxprocess.Observation(nil), record.Peers...), peer.record)
+		record.PIDFDInodes = append(append([]uint64(nil), record.PIDFDInodes...), st.Ino)
+		frame.files = append(append(append([]*os.File(nil), frame.files[:at]...), peer.pidfd), frame.files[at:]...)
+		frame.record.Transition = &record
+		t.coordinator = peer
+		t.recovery = &frame
+		if err = s.publishRestartImage(ctx, t); err != nil {
+			return nil, true, err
+		}
+	}
+	response, err := linuxStandardRecoveredTransitionReply(ctx, peer, q, t.recovery)
+	if err != nil {
+		return nil, true, err
+	}
+	if t.coordinator == nil || peer.record != t.coordinator.record {
+		return nil, true, errors.New("recovered image cleanup requires original coordinator")
+	}
+	if q.Action == "image-status" {
+		response.ImageUpgrade = t.view()
+		return response, true, nil
+	}
+	// Activate once if cleanup had not begun. Every later call uses the exact
+	// accepted clock; a restart never renews an already-latched interval.
+	call, cancel, err := t.context(ctx, true, r.CleanupDeadlineNS)
+	if err != nil {
+		return nil, true, err
+	}
+	defer cancel()
+	if err = s.publishRestartImage(call, t); err != nil {
+		return nil, true, err
+	}
+	guard := t.recoveryGuard
+	switch q.Action {
+	case "image-cleanup":
+	case "image-abort":
+		if t.removed {
+			break
+		}
+		if t.candidate && guard != nil && guard.native != nil && !guard.removed {
+			lease, e := acquireLegacyExitMutationLease(call, s.root)
+			if e != nil {
+				return nil, true, e
+			}
+			err = guard.native.RecoveryResolveSuccessor(call, t.source, false, true, lease.lock)
+			lease.Close()
+			if err != nil {
+				return nil, true, err
+			}
+			guard.removed = true
+		}
+		if err = s.imageReleaseSource(call); err != nil {
+			return nil, true, err
+		}
+		t.phase = "aborting"
+	case "image-code-restored":
+		if t.removed {
+			return nil, true, errors.New("removed source cannot be restored by recovered metadata")
+		}
+		if t.candidate && guard != nil && !guard.removed {
+			return nil, true, errors.New("candidate must retire before original code restoration")
+		}
+		if err = s.imageAcquireSource(call, t.oldGeneration); err != nil {
+			return nil, true, err
+		}
+		if err = mobiletor.ReadDesktopLinuxClosedTransferExclusive(call, t.source); err != nil {
+			return nil, true, err
+		}
+		t.phase = "aborted"
+		if err = s.publishRestartImage(call, t); err != nil {
+			return nil, true, err
+		}
+		if err = s.finishRestartProtection(call); err != nil {
+			return nil, true, err
+		}
+		if t.candidate {
+			s.quiescing = true
+		} else {
+			t.slot = s.boot
+		}
+	case "image-commit":
+		if !t.candidate {
+			if !t.removed {
+				return nil, true, errors.New("recovered source cannot perform a new image removal")
+			}
+			break
+		}
+		if guard == nil || guard.native == nil || guard.removed || t.destination == nil {
+			return nil, true, errors.New("image cleanup lost original candidate creator")
+		}
+		if err = verifyLinuxStandardGenerationCode(call, s.root, t.newGeneration); err != nil {
+			return nil, true, err
+		}
+		lease, e := acquireLegacyExitMutationLease(call, s.root)
+		if e != nil {
+			return nil, true, e
+		}
+		err = guard.native.RecoveryResolveSuccessor(call, t.source, true, false, lease.lock)
+		lease.Close()
+		if err != nil {
+			return nil, true, err
+		}
+		t.removed = true
+		t.phase = "successor-published"
+		if err = s.publishRestartImage(call, t); err != nil {
+			return nil, true, err
+		}
+		if err = s.finishRestartProtection(call); err != nil {
+			return nil, true, err
+		}
+		t.slot = s.boot
+	case "image-activation-published":
+		if !t.removed || t.destination == nil {
+			return nil, true, errors.New("image activation cleanup lacks original committed destination")
+		}
+		if err = verifyLinuxStandardGenerationCode(call, s.root, t.newGeneration); err != nil {
+			return nil, true, err
+		}
+		f, _, e := linuxStandardGenerationOpen(filepath.Join(s.root, linuxStandardGenerationActivation), false)
+		if e != nil {
+			return nil, true, e
+		}
+		raw, e := linuxStandardGenerationRead(call, f, 4096)
+		f.Close()
+		var selected linuxStandardGenerationSelection
+		if e != nil || linuxStandardGenerationDecode(raw, &selected) != nil || selected != t.envelope.NewGeneration {
+			return nil, true, errors.Join(e, errors.New("image cleanup activation differs from original successor"))
+		}
+		if err = mobiletor.ReadDesktopLinuxClosedTransferExclusive(call, *t.destination); err != nil {
+			return nil, true, err
+		}
+		if t.slot == nil || s.boot != t.slot {
+			return nil, true, errors.New("recovered image readiness lost published original slot")
+		}
+		image, e := os.Lstat(filepath.Join(s.root, "router-vpn-client"))
+		if e != nil {
+			return nil, true, e
+		}
+		s.image = image
+		if err = s.notifyBoot(call, nil); err != nil {
+			return nil, true, err
+		}
+		t.ready = true
+		t.phase = "successor-ready"
+	case "image-settle":
+		if !t.removed || t.destination == nil {
+			return nil, true, errors.New("image settlement has no acknowledged original source removal")
+		}
+		if err = func() error {
+			if t.phase == "settled" {
+				return nil
+			}
+			return mobiletor.ReadDesktopLinuxClosedTransferExclusive(call, *t.destination)
+		}(); err != nil {
+			return nil, true, err
+		}
+		if t.candidate {
+			if !t.ready || t.oldPeer == nil {
+				return nil, true, errors.New("candidate settlement omitted activation and original source peer")
+			}
+			dead, e := t.oldPeer.Retired()
+			if e != nil || !dead {
+				return nil, true, errors.Join(e, errors.New("candidate settlement retains original source process"))
+			}
+			if _, e := os.Lstat(t.oldGeneration.socket(linuxStandardServiceDirectory)); !errors.Is(e, os.ErrNotExist) {
+				return nil, true, errors.Join(e, errors.New("candidate settlement retains original source listener"))
+			}
+			t.joined = true
+		}
+		t.phase = "settled"
+		if err = s.publishRestartImage(call, t); err != nil {
+			return nil, true, err
+		}
+		if err = s.finishRestartProtection(call); err != nil {
+			return nil, true, err
+		}
+		if t.candidate {
+			t.slot = s.boot
+		} else {
+			s.quiescing = true
+		}
+	}
+	if err = s.publishRestartImage(call, t); err != nil {
+		return nil, true, err
+	}
+	response.ImageUpgrade = t.view()
+	return response, true, ctx.Err()
+}
+
+// Before the first accepted envelope is published, image preparation performs
+// no native/code mutation. Keep that explicit no-reservation result separate
+// from an accepted envelope, whose generated identities cannot be recreated.
+func (s *linuxStandardService) recoveredUnenteredImage(ctx context.Context, peer *linuxStandardServicePeer, q linuxStandardServiceRequest) (*linuxStandardServiceResponse, bool, error) {
+	if s.restart == nil || s.imageUpgrade != nil {
+		return nil, false, nil
+	}
+	base := 0
+	for i := 0; i < s.restart.replayed; i++ {
+		if kind := s.restart.recovery[i].record.Kind; kind == "idle" || kind == "empty" {
+			base = i + 1
+		}
+	}
+	for i := base; i < s.restart.replayed; i++ {
+		f := &s.restart.recovery[i]
+		original := f.record.Request
+		if f.record.Kind != "request" || original == nil || original.Action != "image-prepare" || original.Session != q.Session || !reflect.DeepEqual(original.ImageUpgrade, q.ImageUpgrade) || f.record.Creator != nil && s.restart.creator != nil && *f.record.Creator == *s.restart.creator {
+			continue
+		}
+		response, err := linuxStandardRecoveredRequestReply(ctx, peer, q, f)
+		if err != nil {
+			return nil, true, err
+		}
+		var guard *linuxStandardRestartGuard
+		for n := range s.restart.guards {
+			g := &s.restart.guards[n]
+			if g.native != nil && !g.removed {
+				if guard != nil || g.frame > i || g.slot == nil || g.slot.Policy != "always" {
+					return nil, true, errors.New("unentered image request changed its original retained source")
+				}
+				guard = g
+			}
+		}
+		if guard == nil || s.imageAuthority == nil || s.imageAuthority.generation == nil {
+			return nil, true, errors.New("unentered image request lost original source/code")
+		}
+		source, err := guard.native.RecoverySnapshot(ctx)
+		if err != nil {
+			return nil, true, err
+		}
+		if err = mobiletor.ReadDesktopLinuxClosedTransferExclusive(ctx, source); err != nil {
+			return nil, true, err
+		}
+		if err = verifyLinuxStandardGenerationCode(ctx, s.root, s.imageAuthority.generation); err != nil {
+			return nil, true, err
+		}
+		response.ImageUpgrade = &linuxStandardServiceImageUpgradeResponse{Phase: "aborted", Unreserved: true}
+		return response, true, ctx.Err()
+	}
+	return nil, false, nil
+}
 
 // The original service gate owns these fields. Source leases may yield only
 // while ordinary dispatch and watchers are fenced and canonical helpers joined.
@@ -31,6 +471,10 @@ type linuxStandardImageAuthority struct {
 	sourceInfo     os.FileInfo
 }
 type linuxStandardImageUpgrade struct {
+	recovery                                     *linuxStandardRestartFrame
+	recoveryGuard                                *linuxStandardRestartGuard
+	recoveryAcknowledged                         bool
+	reservationPublished                         bool
 	oldTransferFinished                          bool
 	rootPin, runPin                              *os.File
 	terminalPeersJoined                          bool
@@ -183,10 +627,14 @@ func (s *linuxStandardService) reserveImage(ctx context.Context, peer *linuxStan
 		return nil, err
 	}
 	profile, exists := s.app.profileByIDLocked(slot.profileID)
+	policy, lan := profile.KillSwitchPolicy, profile.HomeLANAccess
+	if slot.bootPolicy != nil {
+		policy, lan, err = slot.bootPolicy.selection(s.app.profiles, slot.profileID)
+	}
 	s.app.mu.Unlock()
-	revision, err := linuxStandardProfileDigest(profile)
-	if err != nil || !exists || profile.KillSwitchPolicy != "always" || profile.HomeLANAccess != slot.homeLAN {
-		return nil, errors.Join(err, errors.New("image original selected policy changed"))
+	revision, revisionErr := linuxStandardProfileDigest(profile)
+	if err != nil || revisionErr != nil || !exists || policy != "always" || lan != slot.homeLAN {
+		return nil, errors.Join(err, revisionErr, errors.New("image original selected policy changed"))
 	}
 	id, err := randomHex(16)
 	if err != nil {
@@ -196,7 +644,7 @@ func (s *linuxStandardService) reserveImage(ctx context.Context, peer *linuxStan
 	if err != nil {
 		return nil, err
 	}
-	e := linuxStandardImageUpgradeEnvelope{Schema: 1, ID: id, DeadlineNS: q.DeadlineNS, OldGeneration: a.generation.selection, NewGeneration: *q.Generation, ProfileID: slot.profileID, ProfileRevision: revision, HomeLAN: slot.homeLAN, DestinationSession: session}
+	e := linuxStandardImageUpgradeEnvelope{Schema: 1, ID: id, DeadlineNS: q.DeadlineNS, OldGeneration: a.generation.selection, NewGeneration: *q.Generation, ProfileID: slot.profileID, ProfileRevision: revision, BootPolicy: slot.bootPolicy.clone(), HomeLAN: slot.homeLAN, DestinationSession: session}
 	e.Root, err = desktopLinuxNodeObjectOf(lease.rootInfo)
 	if err != nil {
 		return nil, err
@@ -419,12 +867,25 @@ func (s *linuxStandardService) resumeImageReservation(ctx context.Context, t *li
 	}
 	t.source = source
 	t.envelope.Endpoints = append(t.envelope.Endpoints[:0], source.Endpoints...)
+	if !t.envelope.matchesNativePolicy(source) {
+		return errors.New("image reservation changed its original boot or endpoint policy")
+	}
 	t.envelope.SourceSHA256 = linuxStandardImageDigest(source)
-	t.envelope.DestinationSHA256 = linuxStandardImageDigest(struct{ ID, Session, Source, Generation string }{t.envelope.ID, t.envelope.DestinationSession, t.envelope.SourceSHA256, t.envelope.NewGeneration.Generation})
+	t.envelope.DestinationSHA256 = linuxStandardImageDigest(struct {
+		ID, Session, Source, Generation string
+		BootPolicy                      *linuxStandardBootPolicy `json:"BootPolicy,omitempty"`
+	}{t.envelope.ID, t.envelope.DestinationSession, t.envelope.SourceSHA256, t.envelope.NewGeneration.Generation, t.envelope.BootPolicy})
 	if err = t.envelope.validate(); err != nil {
 		return err
 	}
-	return t.coordinator.Current(ctx)
+	if err := t.coordinator.Current(ctx); err != nil {
+		return err
+	}
+	if err := s.publishRestartImage(ctx, t); err != nil {
+		return err
+	}
+	t.reservationPublished = true
+	return nil
 }
 
 func captureLinuxStandardImageAuthority(g *linuxStandardServiceGeneration, source, owner *os.File, path string) (*linuxStandardImageAuthority, error) {

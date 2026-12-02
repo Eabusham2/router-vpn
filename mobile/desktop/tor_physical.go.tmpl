@@ -174,7 +174,15 @@ func physicalBrokerFromContext(ctx context.Context) (*mobiletor.DesktopSocketBro
 	network.mu.Lock()
 	required, app, paired, broker, physical, retired := network.capture.PhysicalBroker, network.appTCP, len(network.entrySockets) > 0, network.broker, network.physical, network.retired
 	network.mu.Unlock()
-	if !required || paired {
+	if paired {
+		if !required || retired || broker == nil || physical == nil {
+			return nil, errors.New("captured Tor predecessor physical owner is unavailable")
+		}
+		// PT and Tor payloads stay in the original predecessor. Its native
+		// lower alone uses the exact captured entrySockets map above.
+		return nil, nil
+	}
+	if !required {
 		if app == nil && (broker != nil || physical != nil) {
 			return nil, errors.New("uncaptured desktop physical broker")
 		}

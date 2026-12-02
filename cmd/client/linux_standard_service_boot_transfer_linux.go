@@ -142,6 +142,9 @@ func captureLinuxStandardBootNodeTransfer(ctx context.Context, h *desktopLinuxNo
 		return nil, ctx.Err()
 	}
 	if err == nil && response.NoBoot {
+		ack, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		_, _ = t.rpcLocked(ack, "transfer-ack", nil, nil)
+		done()
 		err = t.finishBootSourceLocked()
 		if err == nil {
 			t.resolved.Store(true)
@@ -186,7 +189,11 @@ func (t *linuxStandardServiceNodeTransfer) exchangeSourceLocked(ctx context.Cont
 			if !present || raw != client || client.peer != b.peer || b.peer == nil {
 				return linuxStandardServiceResponse{}, errors.New("boot transfer changed its retained protection-view peer")
 			}
-			return linuxStandardServiceRPC(ctx, client.image, client.namespace, &client.peer, request, nil, func() { t.attempted = true })
+			response, err := linuxStandardServiceRPC(ctx, client.image, client.namespace, &client.peer, request, nil, func() { t.attempted = true })
+			if response.Recovery != nil && response.authenticatedPeer == client.peer && client.peer != nil && client.peer.recovery != nil {
+				b.peer = client.peer // Same original boot transfer; cleanup-only authenticated restart.
+			}
+			return response, err
 		}
 		exchange := b.exchange
 		if exchange == nil {

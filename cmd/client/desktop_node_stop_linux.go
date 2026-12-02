@@ -209,10 +209,25 @@ func (captured *desktopNodeStopCapture) currentAppModeContext(ctx context.Contex
 		retired && a.state.Connected {
 		return errors.New("Linux Node Stop changed its original host or presentation")
 	}
-	if _, exists := desktopNodeOwners.Load(a); exists {
-		return errors.New("Linux Node Stop cannot share its original process with the legacy native registry")
+	if indexed, exists := desktopNodeOwners.Load(a); exists {
+		if owner := captured.torOwner(); owner == nil || indexed != captured.host.launch {
+			return errors.New("Linux Node Stop cannot share its original process with another native registry owner")
+		}
 	}
 	return ctx.Err()
+}
+
+func (captured *desktopNodeStopCapture) torOwner() *desktopLinuxTorConnection {
+	if captured == nil || captured.host == nil || captured.host.launch == nil || captured.host.launch.tor == nil {
+		return nil
+	}
+	h := captured.host
+	owner, ok := h.launch.tor.retained.(*desktopLinuxTorConnection)
+	if !ok || owner == nil || owner.host != h || owner.session != captured.session || h.process == nil ||
+		h.process.command != h.launch.command || h.launch.command == nil || h.launch.command.Process == nil {
+		return nil
+	}
+	return owner
 }
 
 func (captured *desktopNodeStopCapture) Retire(ctx context.Context, command *exec.Cmd, disconnect bool) error {
@@ -224,6 +239,19 @@ func (captured *desktopNodeStopCapture) Retire(ctx context.Context, command *exe
 	}
 	if captured.completion.published.Load() {
 		return nil
+	}
+	if owner := captured.torOwner(); owner != nil {
+		// Whole-path retirement must precede comparison Close, while its
+		// original terminal mailboxes remain available for the joined reader.
+		if err := captured.host.retireForStop(ctx, disconnect, captured); err != nil {
+			return err
+		}
+		if err := captured.host.torDrain(ctx); err != nil {
+			return err
+		}
+		if err := owner.closeComparison(ctx); err != nil {
+			return err
+		}
 	}
 	if err := captured.session.retireCaptured(ctx, captured.host, disconnect, captured); err != nil {
 		// The original session retains both partial cleanup and any positive

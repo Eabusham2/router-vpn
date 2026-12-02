@@ -4,12 +4,9 @@ package routervpndesktoppt
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net"
 	"net/netip"
-	"sync"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
@@ -17,67 +14,77 @@ import (
 )
 
 func (n *NetworkOwner) PreparePhysicalPolicy(policy *mobiletor.DesktopBridgePolicy) error {
-	return n.preparePhysicalLinux(policy, n.newTorLinuxSocketPolicy(policy))
+	return n.prepareTorLinuxLifecycle(nil, policy)
 }
 
 func (n *NetworkOwner) PreparePhysicalPolicyContext(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
-	if ctx == nil {
-		return errors.New("physical policy registration has no caller")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx == nil || ctx.Err() != nil {
+		return errors.New("physical policy registration has no live original caller")
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		return errors.New("physical policy registration has no original deadline")
 	}
-	return n.preparePhysicalLinuxContext(ctx, policy, n.newTorLinuxSocketPolicy(policy))
+	return n.prepareTorLinuxLifecycle(ctx, policy)
 }
 
-func (n *NetworkOwner) newTorLinuxSocketPolicy(policy *mobiletor.DesktopBridgePolicy) func(context.Context, mobiletor.DesktopSocketCapture, mobiletor.DesktopLinuxSocketOptions) (desktopLinuxPhysicalPolicy, error) {
-	return func(ctx context.Context, capture mobiletor.DesktopSocketCapture, options mobiletor.DesktopLinuxSocketOptions) (desktopLinuxPhysicalPolicy, error) {
-		create := mobiletor.NewDesktopLinuxSocketPolicy
-		if policy.Metadata().AppTCP {
-			var key [32]byte
-			if _, err := rand.Read(key[:]); err != nil {
+func WithTorLinuxPhysicalBaseline(ctx context.Context, policy *mobiletor.DesktopBridgePolicy,
+	baseline LinuxPhysicalBaseline, admit LinuxPhysicalAdmission) (context.Context, error) {
+	if baseline == nil {
+		return nil, errors.New("Linux Tor baseline requires its original parent callback")
+	}
+	return withLinuxPhysicalAdmission(ctx, linuxPhysicalPolicy{tor: policy}, baseline, admit)
+}
+
+func (n *NetworkOwner) linuxPhysicalContext() context.Context {
+	if n == nil {
+		return nil
+	}
+	return n.ctx
+}
+func (n *NetworkOwner) linuxPhysicalSnapshot() linuxPhysicalNetworkSnapshot {
+	if n == nil {
+		return linuxPhysicalNetworkSnapshot{}
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return linuxPhysicalNetworkSnapshot{policy: linuxPhysicalPolicy{tor: n.policy}, source: n.physicalSource,
+		capture: n.brokerCapture(), ready: n.ready, retired: n.retired, closed: n.closed, joined: n.closed && !n.ready}
+}
+func (n *NetworkOwner) linuxPhysicalAdmissionCurrent() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	valid := n.ready && !n.retired && !n.closed && n.ctx != nil && n.ctx.Err() == nil
+	broker, capture := n.broker, n.brokerCapture()
+	n.mu.Unlock()
+	return valid && broker != nil && broker.Matches(capture)
+}
+func (n *NetworkOwner) prepareTorLinuxLifecycle(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
+	if n == nil {
+		return errors.New("Linux Tor admission has no original network owner")
+	}
+	return prepareLinuxPhysicalLifecycle(n, linuxPhysicalPolicy{tor: policy},
+		func(call context.Context, capture mobiletor.DesktopSocketCapture, options mobiletor.DesktopLinuxSocketOptions) (desktopLinuxPhysicalPolicy, error) {
+			owned, err := mobiletor.NewDesktopLinuxNodeSocketPolicy(call, capture, options)
+			if owned == nil {
 				return nil, err
 			}
-			options.AppGrantKey = hex.EncodeToString(key[:])
-			if policy.Metadata().KillSwitchPolicy == "off" {
-				options.HostProtectionOff = true
-				baseline, err := mobiletor.NewDesktopLinuxNodeBaselineWithPolicy(ctx, capture, policy.Metadata().HomeLANAccess, "off")
-				if baseline != nil {
-					var releaseMu sync.Mutex
-					var released bool
-					n.mu.Lock()
-					n.closeAppBaseline = func(ctx context.Context) error {
-						if err := adapter.RouterVPNLockContext(ctx, &releaseMu); err != nil {
-							return err
-						}
-						defer releaseMu.Unlock()
-						if released {
-							return nil
-						}
-						if err := baseline.Release(ctx); err != nil {
-							return err
-						}
-						err := baseline.Close(ctx)
-						released = err == nil
-						return err
-					}
-					n.mu.Unlock()
-				}
-				if err != nil {
-					return nil, err
-				}
-				create = mobiletor.NewDesktopLinuxNodeSocketPolicy
-			}
-		}
-		owned, err := create(ctx, capture, options)
-		if owned == nil {
-			return nil, err
-		}
-		return owned, err
+			return owned, err
+		}, func(create linuxPhysicalCreate) error { return n.preparePhysicalLinuxContext(ctx, policy, create) })
+}
+func (n *NetworkOwner) CheckLinuxTorPhysicalAdmission(policy *mobiletor.DesktopBridgePolicy) error {
+	return checkLinuxPhysicalAdmission(n, linuxPhysicalPolicy{tor: policy})
+}
+func (n *NetworkOwner) JoinedLinuxTorPhysicalSource(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) (*mobiletor.DesktopLinuxSourceJoinRecord, bool, error) {
+	return joinedLinuxPhysicalSource(ctx, n, linuxPhysicalPolicy{tor: policy})
+}
+func (n *NetworkOwner) CloseLinuxTorPhysicalProtection(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) error {
+	captured, err := joinedLinuxPhysicalCapture(ctx, n, linuxPhysicalPolicy{tor: policy})
+	if err != nil || captured.retention == nil {
+		return err
 	}
+	return captured.retention.Close(ctx)
 }
 
 type desktopLinuxPhysicalPolicy interface {
@@ -95,8 +102,7 @@ func (n *NetworkOwner) preparePhysicalLinux(policy *mobiletor.DesktopBridgePolic
 
 func (n *NetworkOwner) preparePhysicalLinuxContext(ctx context.Context, policy *mobiletor.DesktopBridgePolicy,
 	create func(context.Context, mobiletor.DesktopSocketCapture, mobiletor.DesktopLinuxSocketOptions) (desktopLinuxPhysicalPolicy, error)) error {
-	if policy == nil || (!policy.PhysicalBroker() && !policy.Metadata().AppTCP) || policy.Metadata().TargetOS != "linux" ||
-		create == nil {
+	if policy == nil || policy.ValidateLinuxControlledAdmission() != nil || create == nil {
 		return errors.New("Linux physical sockets require the exact captured direct Tor policy")
 	}
 	if ctx != nil {
@@ -110,7 +116,7 @@ func (n *NetworkOwner) preparePhysicalLinuxContext(ctx context.Context, policy *
 	if err != nil {
 		return err
 	}
-	options := mobiletor.DesktopLinuxSocketOptions{}
+	options := mobiletor.DesktopLinuxSocketOptions{HostProtectionOff: policy.Metadata().KillSwitchPolicy == "off", AppGrantKey: mobiletor.DesktopLinuxAppGrantKey(n.ctx)}
 	for _, destination := range destinations {
 		address, err := netip.ParseAddr(destination.Host)
 		if err != nil || address.String() != destination.Host || destination.Port < 1 || destination.Port > 65535 ||
@@ -133,6 +139,13 @@ func (n *NetworkOwner) preparePhysicalLinuxContext(ctx context.Context, policy *
 		// guardian cannot grant a tuple without a captured family binding.
 		options.LANPrefixes = append(options.LANPrefixes, netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"))
 	}
+	n.mu.Lock()
+	if n.policy != nil && n.policy != policy {
+		n.mu.Unlock()
+		return errors.New("Linux Tor source replaced its original compiler product")
+	}
+	n.policy = policy
+	n.mu.Unlock()
 	register := n.PreparePhysicalBroker
 	if ctx != nil {
 		register = func(factory PhysicalBrokerFactory) error { return n.PreparePhysicalBrokerContext(ctx, factory) }

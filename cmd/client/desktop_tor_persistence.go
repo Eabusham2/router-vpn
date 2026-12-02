@@ -262,6 +262,11 @@ func (saved *desktopTorChoiceAdoption) adopt(a *app) (desktopTorProof, error) {
 	if err != nil {
 		return desktopTorProof{}, err
 	}
+	if saved.launch.tor.retained != nil {
+		if err := saved.launch.tor.retained.Activate(ctx, proof); err != nil {
+			return desktopTorProof{}, err
+		}
+	}
 	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
 		return desktopTorProof{}, err
 	}

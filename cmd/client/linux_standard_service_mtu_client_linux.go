@@ -470,8 +470,10 @@ func (o *linuxStandardServiceMTUOwner) finishOperationLocked(ctx context.Context
 
 func (o *linuxStandardServiceMTUOwner) rejectLocked(ctx context.Context, response *linuxStandardServiceMTUResponse, retiring bool) error {
 	n := o.launch.prepared.requestEpoch
+	recovered := retiring && o.launch.peer != nil && o.launch.peer.recovery != nil
 	if response == nil || response.Rejected == nil || o.pending == nil || response.Pending || response.Command != nil || response.Result != nil ||
-		response.CaptureSHA256 != standardengine.SHA256(n.startup.Capture) || response.Current != n.mtuBinding || response.Ready != n.mtuReceipt ||
+		response.CaptureSHA256 != standardengine.SHA256(n.startup.Capture) || response.Current != n.mtuBinding || response.Ready != n.mtuReceipt && !(recovered && response.Ready == "") ||
+		response.Rejected.Unaccepted && !recovered ||
 		response.Rejected.ID != o.pending.ID || response.Rejected.DeadlineNS != o.pending.DeadlineNS || o.pending.Expected == nil || response.Rejected.Expected != *o.pending.Expected || response.Rejected.Reason == "" || len(response.Rejected.Reason) > 2048 {
 		return errors.New("standard MTU rejection lost its definitively unsubmitted original intent")
 	}
@@ -511,6 +513,9 @@ func (o *linuxStandardServiceMTUOwner) rejectLocked(ctx context.Context, respons
 		o.pendingRejected = nil
 	}
 
+	if recovered && retiring {
+		return nil // Only the original rejected token was retired; no healthy result was adopted.
+	}
 	return errors.New(response.Rejected.Reason)
 }
 

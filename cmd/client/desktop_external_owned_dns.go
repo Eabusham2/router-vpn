@@ -2,9 +2,64 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
+
+	"router-vpn/internal/desktopnetwork"
+	"router-vpn/internal/mobilemultihop"
 )
+
+func capturedDesktopExternalDNSSelection(ctx context.Context, launch *desktopNodeLaunch) (dnsSelection, error) {
+	if launch == nil || launch.external == nil || launch.tor != nil {
+		return dnsSelection{}, errors.New("external DNS lost its original native graph")
+	}
+	owner := launch.external
+	if err := desktopnetwork.LockContext(ctx, &owner.mu); err != nil {
+		return dnsSelection{}, err
+	}
+	defer owner.mu.Unlock()
+	policy, err := mobilemultihop.NewExternalPolicy(string(owner.source), string(owner.capture))
+	if err != nil {
+		return dnsSelection{}, err
+	}
+	var metadata struct {
+		SourceSHA256  string `json:"source_sha256"`
+		ConfigSHA256  string `json:"config_sha256"`
+		ExitID        string `json:"exit_id"`
+		DNSMode       string `json:"dns_mode"`
+		DNSProtocol   string `json:"dns_protocol"`
+		DNSServer     string `json:"dns_server"`
+		DNSPort       int    `json:"dns_port"`
+		DNSServerName string `json:"dns_server_name"`
+		DNSPath       string `json:"dns_path"`
+	}
+	if json.Unmarshal([]byte(policy.Metadata()), &metadata) != nil || metadata.SourceSHA256 != owner.expected.SourceSHA256 ||
+		metadata.ConfigSHA256 != owner.expected.ConfigSHA256 || metadata.ExitID != owner.expected.ExitID ||
+		metadata.DNSServer == "" || metadata.DNSPort < 1 || metadata.DNSPort > 65535 {
+		return dnsSelection{}, errors.New("external DNS differs from its original compiled source")
+	}
+	return dnsSelection{Mode: metadata.DNSMode, Protocol: metadata.DNSProtocol, Host: metadata.DNSServer, Port: metadata.DNSPort, ServerName: metadata.DNSServerName, Path: metadata.DNSPath}, ctx.Err()
+}
+
+// The original Linux owner proves the compiled resolver, including Home on a
+// captured entry and a standard-store exit's independently saved control.
+func proveDesktopRetainedExternalDNS(ctx context.Context, a *app, observed observedConnection, runtimeID string) (dnsProofState, bool) {
+	raw, found := desktopExternalRetainedLaunches.Load(a)
+	launch, valid := raw.(*desktopNodeLaunch)
+	if !found || !valid || launch == nil || launch.external == nil || launch.external.physical == nil || launch.external.physical.Metadata().TargetOS != "linux" {
+		return dnsProofState{}, false
+	}
+	selected, err := capturedDesktopExternalDNSSelection(ctx, launch)
+	if err != nil {
+		return dnsProofState{Status: "failed", Reason: err.Error()}, true
+	}
+	result, owned := proveDesktopLinuxNodeDNS(ctx, a, observed, runtimeID, selected)
+	if !owned {
+		return dnsProofState{Mode: selected.Mode, Host: selected.Host, Status: "failed", Reason: "selected external DNS lost its original retained Linux session"}, true
+	}
+	return result, true
+}
 
 // The retained external owner has already proved a query through its selected
 // native DNS router. Observing that proof must not start an ordinary resolver

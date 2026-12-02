@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"router-vpn/internal/mobilemtu"
 	"sync/atomic"
 	"time"
 
 	"router-vpn/internal/common"
+	"router-vpn/internal/desktopnetwork"
 	"router-vpn/internal/linuxprotection"
 	"router-vpn/internal/mobilemultihop"
 )
@@ -46,6 +48,15 @@ func (h *desktopLinuxNodeHost) privateInputs() []desktopLinuxPrivateInput {
 // The external command has the same inherited parent layout and bounded
 // public digests, but remains a different CLI and sealed policy family.
 func validateDesktopLinuxProtectedArguments(arguments []string, directory string) ([]string, error) {
+	if len(arguments) > 0 && arguments[0] == "routervpn-tor" {
+		if len(arguments) != 11 && len(arguments) != 13 || arguments[1] != "--runtime-dir" || arguments[2] != directory ||
+			arguments[3] != "--session" || !validControllerOwnerToken(arguments[4]) || arguments[5] != "--source-sha256" || !linuxStandardGenerationHex(arguments[6]) ||
+			arguments[7] != "--config-sha256" || !linuxStandardGenerationHex(arguments[8]) || arguments[9] != "--physical-transfer-sha256" || !linuxStandardGenerationHex(arguments[10]) ||
+			len(arguments) == 13 && (arguments[11] != "--tor-binary" || !filepath.IsAbs(arguments[12]) || filepath.Clean(arguments[12]) != arguments[12]) {
+			return nil, errors.New("Linux Tor command changed its original inherited control scope")
+		}
+		return append([]string(nil), arguments...), nil
+	}
 	if len(arguments) > 0 && arguments[0] == "routervpn-node-chain-execution" {
 		return validateDesktopNodeChainExecutionProcessArguments(arguments, directory)
 	}
@@ -95,8 +106,7 @@ func desktopLinuxExternalEligible(launch *desktopNodeLaunch) bool {
 		return launch.profileID == launch.external.entry.ID && launch.policyProfileID == launch.external.profile.ID
 	}
 	if launch == nil || launch.external == nil || launch.tor != nil || !launch.external.direct || launch.external.predecessor != "" ||
-		launch.external.selection != "local" || launch.external.profile.External == nil ||
-		!desktopExternalStartLayerSupported(launch.external.profile.External.Protocol, launch.external.profile.StartLayer) {
+		launch.external.selection != "local" || launch.external.profile.External == nil {
 		return false
 	}
 	switch launch.external.profile.External.Protocol {
@@ -112,6 +122,17 @@ func desktopLinuxExternalEligible(launch *desktopNodeLaunch) bool {
 func validateDesktopLinuxExternalSource(profile common.RouterProfile, launch *desktopNodeLaunch, entries ...common.RouterProfile) error {
 	if len(entries) > 1 {
 		return errors.New("Linux external source has multiple entry owners")
+	}
+	if launch != nil && launch.external != nil && launch.external.standard != nil {
+		var entry common.RouterProfile
+		if len(entries) == 1 {
+			entry = entries[0]
+		}
+		var err error
+		profile, err = validateDesktopStandardExternalSource(profile, entry, launch)
+		if err != nil {
+			return err
+		}
 	}
 	if launch != nil && desktopLinuxExternalEligible(launch) && desktopExternalLinuxEntryOwner(launch.external) {
 		if len(entries) != 1 {
@@ -181,7 +202,7 @@ func (h *desktopLinuxNodeHost) currentExternal(ctx context.Context) error {
 	selection := linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256,
 		ConfigSHA256: meta.ConfigSHA256, Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}
 	if meta.TargetOS != "linux" || h.selection != selection || h.launch.root != linuxOwnedControllerRoot ||
-		desktopExternalPathProfileID(h.launch) != owner.profile.ID || h.launch.mode != "external-"+meta.Protocol ||
+		h.launch.policyProfileID != owner.profile.ID || h.launch.mode != "external-"+meta.Protocol ||
 		h.launch.configSHA256 != meta.ConfigSHA256 || owner.session != meta.SessionID || h.launch.mtuSession != "" ||
 		!bytes.Equal(h.launch.config, []byte(h.external.Config())) || owner.network != h.network ||
 		!bytes.Equal(h.source, owner.source) || owner.retained == nil {
@@ -218,7 +239,7 @@ func (h *desktopLinuxNodeHost) externalSourcesLocked(a *app) error {
 		return errors.New("Linux external host replaced its independently captured entry")
 	}
 	revision := desktopOwnedNodeProfileToken(profile)
-	if !exists || (revision != h.revision && (h.activation == nil || revision != h.externalPersistedRevision)) ||
+	if !exists || (revision != h.revision && (owner.standard != nil || h.activation == nil || revision != h.externalPersistedRevision)) ||
 		[3]bool{profile.DAITAEnabled, profile.JumboTUN, profile.SocksEnabled} != h.savedOptions ||
 		[3]bool{a.state.DAITA, a.state.Jumbo, a.state.Socks} != h.options || validateDesktopLinuxExternalSource(profile, h.launch, entry) != nil {
 		return errors.New("Linux external host belongs to a replaced private profile or selected options")
@@ -339,7 +360,9 @@ func prepareDesktopLinuxExternalHost(operation context.Context, a *app, launch *
 	if !launch.external.direct {
 		persisted.MultihopEnabled, persisted.MultihopEntryID, persisted.MultihopExitID = true, entry.ID, profile.ID
 	}
-	h.externalPersistedRevision = desktopOwnedNodeProfileToken(persisted)
+	if launch.external.standard == nil {
+		h.externalPersistedRevision = desktopOwnedNodeProfileToken(persisted)
+	}
 	adapter := &desktopLinuxExternalConnection{host: h, verify: verify}
 	launch.external.retained = adapter
 	if err := h.current(ctx); err != nil {
@@ -416,6 +439,17 @@ func newDesktopLinuxExternalTransactionWithStartup(startup context.Context, h *d
 }
 
 func (t *desktopLinuxNodeTransaction) validatePolicy(ctx context.Context) error {
+	if t.tor != nil {
+		if t.policy != nil || t.external != nil || t.imported != nil || t.chain != nil || t.socksChain != nil || t.connectChain != nil || t.candidatePrefix != nil || t.torHost == nil || t.torHost.tor != t.tor || t.torHost.process != t.process || t.tor.ValidateLinuxControlledAdmission() != nil {
+			return errors.New("Linux Tor transaction lost its unique original controlled source")
+		}
+		meta := t.tor.Metadata()
+		wanted := linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256, Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}
+		if t.selection != wanted || t.profileID != meta.NodeID || t.mode != t.torHost.launch.mode {
+			return errors.New("Linux Tor transaction changed its selected graph")
+		}
+		return nil
+	}
 	if t.execution != nil && (desktopNodeChainConcretePolicyCount(t.chain, t.socksChain, t.connectChain) != 1 || t.candidatePrefix != nil || t.policy != nil || t.imported != nil || t.external != nil) {
 		return errors.New("Linux execution transaction mixed its original concrete source")
 	}
@@ -491,4 +525,201 @@ func (t *desktopLinuxNodeTransaction) runtimeMode() string {
 		return t.policy.Metadata().Mode
 	}
 	return t.mode
+}
+
+func prepareDesktopRetainedTor(ctx context.Context, a *app, prepared torBridgeRuntime) (desktopTorRetainedRuntime, error) {
+	launch := prepared.Launch
+	if ctx == nil || ctx.Err() != nil || a == nil || launch == nil || launch.tor == nil || launch.tor.policy == nil ||
+		launch.tor.policy.ValidateLinuxControlledAdmission() != nil || launch.command != nil || launch.tor.retained != nil ||
+		launch.root != linuxOwnedControllerRoot || prepared.RuntimeDir != launch.directory ||
+		filepath.Clean(prepared.NativeBinary) != filepath.Join(linuxOwnedControllerRoot, "runtime", "native", nativeBinaryName()) {
+		return nil, errors.New("Linux Tor preparation requires its original installed controlled source")
+	}
+	operation := a.connectionOperationContextOrBackground()
+	if err := a.checkCapturedConnectionOperation(operation); err != nil {
+		return nil, err
+	}
+	if err := a.resumeDesktopLinuxEmptyRecovery(ctx); err != nil {
+		return nil, err
+	}
+	parent, err := captureDesktopLinuxNodeParent(a)
+	if err != nil {
+		return nil, err
+	}
+	egress, err := launch.tor.policy.PhysicalDestinations()
+	if err != nil {
+		return nil, err
+	}
+	dynamic := launch.tor.policy.Predecessor() == nil && launch.tor.policy.Mode() == "tor"
+	if launch.tor.policy.Predecessor() == nil && launch.tor.policy.Mode() == "tor-bridge" {
+		plan, err := launch.tor.policy.Plan()
+		if err != nil {
+			return nil, err
+		}
+		for _, bridge := range plan.Bridges {
+			dynamic = dynamic || bridge.Transport == "meek" || bridge.Transport == "snowflake"
+		}
+	}
+	physical, err := captureDesktopLinuxRunningPathWithPublic([]mobilemultihop.ExternalDesktopPhysicalRoot{{Destinations: egress}}, launch.tor.expected.IPv6Mode, dynamic)
+	if err != nil {
+		return nil, err
+	}
+	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
+		return nil, err
+	}
+	profile, found := a.profileByIDLocked(launch.profileID)
+	options := [3]bool{a.state.DAITA, a.state.Jumbo, a.state.Socks}
+	a.mu.Unlock()
+	if !found || desktopTorSourceIdentityToken(profile) != launch.tor.sourceIdentityToken() {
+		return nil, errors.New("Linux Tor preparation changed its original saved source")
+	}
+	meta := launch.tor.policy.Metadata()
+	h := &desktopLinuxNodeHost{gate: make(chan struct{}, 1), parent: parent, operation: operation, tor: launch.tor.policy,
+		torBinary: prepared.TorBinary, launch: launch, network: launch.tor.network, revision: desktopOwnedNodeProfileToken(profile),
+		options: options, savedOptions: [3]bool{profile.DAITAEnabled, profile.JumboTUN, profile.SocksEnabled}, physical: physical,
+		selection: linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256,
+			Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}, monitor: &atomic.Pointer[desktopLinuxNodeMonitor]{}}
+	owner := &desktopLinuxTorConnection{host: h}
+	p := parent.parent
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-p.gate:
+	}
+	if err := p.currentLocked(true); err != nil {
+		p.gate <- struct{}{}
+		return nil, err
+	}
+	if p.dependents == nil {
+		p.dependents = make(map[ownedDesktopNodeParent]struct{})
+	}
+	p.dependents[h] = struct{}{}
+	p.gate <- struct{}{}
+	h.gate <- struct{}{}
+	launch.tor.retained = owner // Every subsequent partial result retains this actual host.
+	owner.session, err = captureDesktopLinuxNodeSession(ctx, a)
+	if err == nil {
+		owner.environment, err = desktopTorLaunchEnvironmentContext(ctx, os.Environ(), launch.root, prepared)
+	}
+	if err == nil {
+		_, err = captureLinuxStandardServiceNodeTransfer(ctx, h)
+	}
+	if err == nil {
+		err = h.CheckLegacyTransition(ctx)
+	}
+	if err == nil {
+		err = h.Stage(ctx)
+	}
+	return owner, err
+}
+
+// The native policy is immutable. The one separately proved saved-choice
+// adoption can replace its source token without replacing this original host.
+func (h *desktopLinuxNodeHost) torSourcesLocked(a *app) error {
+	if h == nil || a == nil || h.launch == nil || h.launch.tor == nil || h.tor == nil {
+		return errors.New("Linux Tor source lost its original host")
+	}
+	profile, found := a.profileByIDLocked(h.launch.profileID)
+	owner := h.launch.tor
+	if !found || owner.sourceIdentityToken() == "" || desktopTorSourceIdentityToken(profile) != owner.sourceIdentityToken() ||
+		owner.entryCurrentLocked(a) != nil || [3]bool{profile.DAITAEnabled, profile.JumboTUN, profile.SocksEnabled} != h.savedOptions ||
+		[3]bool{a.state.DAITA, a.state.Jumbo, a.state.Socks} != h.options {
+		return errors.New("Linux Tor source or independently captured runtime options changed")
+	}
+	return nil
+}
+
+func (h *desktopLinuxNodeHost) currentTor(ctx context.Context) error {
+	if h == nil || ctx == nil || ctx.Err() != nil || h.operation == nil || h.closing || h.closed || h.parent == nil ||
+		h.tor == nil || h.tor.ValidateLinuxControlledAdmission() != nil || h.policy != nil || h.external != nil || h.imported != nil ||
+		h.chain != nil || h.socksChain != nil || h.connectChain != nil || h.candidatePrefix != nil || h.launch == nil ||
+		h.launch.tor == nil || h.launch.tor.policy != h.tor || h.launch.tor.retained == nil || h.network == "" {
+		return errors.New("Linux Tor host lost its original controlled policy")
+	}
+	owner, meta := h.launch.tor, h.tor.Metadata()
+	wanted := linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256,
+		Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}
+	if meta.TargetOS != "linux" || owner.expected != meta || h.selection != wanted || h.launch.root != linuxOwnedControllerRoot ||
+		h.launch.profileID != meta.NodeID || h.launch.mode != "external-"+h.tor.Mode() || h.launch.configSHA256 != meta.ConfigSHA256 || owner.network != h.network {
+		return errors.New("Linux Tor host changed its sealed command selection")
+	}
+	if h.activation == nil {
+		if h.operation.Err() != nil {
+			return errConnectionOperationCancelled
+		}
+	} else if err := h.activation.matches(h); err != nil {
+		return err
+	}
+	if err := h.parent.Current(ctx); err != nil {
+		return err
+	}
+	network, err := owner.currentNetworkIdentityContext(ctx)
+	if err != nil || network != h.network {
+		return errors.Join(err, errors.New("Linux Tor physical network changed"))
+	}
+	if err := desktopExternalDirectoryCurrent(h.launch); err != nil {
+		return err
+	}
+	if err := owner.entryCurrentContext(ctx, h.parent.app); err != nil {
+		return err
+	}
+	a := h.parent.app
+	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
+		return err
+	}
+	defer a.mu.Unlock()
+	if err := h.torSourcesLocked(a); err != nil {
+		return err
+	}
+	if h.activation == nil {
+		if a.checkCapturedConnectionOperationLocked(h.operation) != nil || a.connectionCancelIntent == h.operation {
+			return errConnectionOperationCancelled
+		}
+	} else if h.process == nil || a.cmd != h.process.command || a.state.RouterID != h.launch.profileID || a.state.RuntimeMode != h.launch.mode {
+		return errors.New("Linux Tor activation belongs to another connection")
+	}
+	return ctx.Err()
+}
+
+func (h *desktopLinuxNodeHost) torArgumentsLocked(ctx context.Context) ([]string, string, error) {
+	if err := h.currentTor(ctx); err != nil {
+		return nil, "", err
+	}
+	if !h.staged {
+		return nil, "", errors.New("Linux Tor command requires its original staged inputs")
+	}
+	capture, err := h.selection.CaptureSHA256()
+	if err != nil {
+		return nil, "", err
+	}
+	control, err := h.selection.ControlSHA256()
+	if err != nil {
+		return nil, "", err
+	}
+	arguments := []string{"routervpn-tor", "--runtime-dir", h.launch.directory, "--session", h.selection.SessionID,
+		"--source-sha256", h.selection.SourceSHA256, "--config-sha256", h.selection.ConfigSHA256, "--physical-transfer-sha256", control}
+	if h.tor.Metadata().Execution != "server" {
+		arguments = append(arguments, "--tor-binary", h.torBinary)
+	} else if h.torBinary != "" {
+		return nil, "", errors.New("Linux Server Tor cannot acquire a local Tor executable")
+	}
+	arguments, err = validateDesktopLinuxProtectedArguments(arguments, h.launch.directory)
+	return arguments, capture, err
+}
+
+func newDesktopLinuxTorTransaction(ctx context.Context, h *desktopLinuxNodeHost, journal *desktopLinuxNodeJournal, predecessor *desktopLinuxNodeTransaction) (*desktopLinuxNodeTransaction, error) {
+	if ctx == nil || h == nil || h.tor == nil || h.process == nil || !h.process.Started() || journal == nil ||
+		!sameDesktopLinuxParentCapture(h.parent, journal.parent) || !sameDesktopLinuxParentCapture(h.parent, h.process.parent) {
+		return nil, errors.New("Linux Tor transaction lost its original source and process")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		return nil, errors.New("Linux Tor transaction lost its original startup deadline")
+	}
+	if err := h.currentTor(ctx); err != nil {
+		return nil, err
+	}
+	t := &desktopLinuxNodeTransaction{gate: make(chan struct{}, 1), parent: h.parent, journal: journal, process: h.process,
+		tor: h.tor, torHost: h, mode: h.launch.mode, operation: h.operation, startup: ctx, selection: h.selection, profileID: h.launch.profileID,
+		revision: h.revision, network: h.network, options: h.options, savedOptions: h.savedOptions, predecessor: predecessor}
+	return finishDesktopLinuxNodeTransaction(t)
 }

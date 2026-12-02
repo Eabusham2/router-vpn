@@ -118,11 +118,12 @@ type desktopLinuxBootstrapGrant struct {
 	originalDeadline          time.Time
 	sent, committed, rejected bool
 	ruleHandle, setHandle     uint64
+	removed                   uint8
 	poison                    error
 }
 
 func (g *desktopLinuxBootstrapGrant) complete() bool {
-	return g != nil && g.poison == nil && (g.rejected || g.committed && (len(g.requests) != 5 || g.ruleHandle != 0 && g.setHandle != 0))
+	return g != nil && g.poison == nil && (g.rejected || g.committed && (len(g.requests) == 5 && g.ruleHandle != 0 && g.setHandle != 0 || len(g.requests) == 4 && g.removed == 2))
 }
 func (g *desktopLinuxBootstrapGrant) receipt(message *syscall.NetlinkMessage) error {
 	if g == nil || g.poison != nil || g.complete() || message == nil {
@@ -142,7 +143,7 @@ func (g *desktopLinuxBootstrapGrant) receipt(message *syscall.NetlinkMessage) er
 		err := desktopLinuxBaselineKernelError(message, g.requests[index])
 		var rejected syscall.Errno
 		if errors.As(err, &rejected) {
-			if g.committed || len(g.requests) == 5 && (g.ruleHandle != 0 || g.setHandle != 0) {
+			if g.committed || g.removed != 0 || len(g.requests) == 5 && (g.ruleHandle != 0 || g.setHandle != 0) {
 				return errors.New("bootstrap rejection contradicts original object receipts")
 			}
 			g.rejected = true
@@ -151,10 +152,62 @@ func (g *desktopLinuxBootstrapGrant) receipt(message *syscall.NetlinkMessage) er
 		if err != nil {
 			return err
 		}
-		if index != len(g.requests)-1 || g.committed {
-			return errors.New("bootstrap command acknowledgement is not commit")
+		return errors.New("bootstrap command acknowledgement is not its original generation commit")
+	}
+	if len(g.requests) == 4 {
+		if index != int(g.removed)+1 || index > 2 || message.Header.Type != binary.NativeEndian.Uint16(g.requests[index][4:]) || message.Header.Flags != 0 || len(message.Data) < 4 || message.Data[0] != desktopLinuxNFTInet {
+			return errors.New("bootstrap removal lost its original ordered object notifications")
 		}
-		g.committed = true
+		pad, handle := uint16(8), uint16(3)
+		if index == 2 {
+			pad, handle = 14, 16
+		}
+		fields, err := desktopLinuxBootstrapAttributeMap(message.Data[4:], pad)
+		wanted, requestErr := desktopLinuxBootstrapAttributeMap(g.requests[index][20:], 0)
+		if err != nil || requestErr != nil || len(wanted[handle]) != 8 || !bytes.Equal(fields[handle], wanted[handle]) || !bytes.Equal(fields[1], wanted[1]) {
+			return errors.New("bootstrap removal substituted an original table or handle")
+		}
+		if index == 1 {
+			if len(fields) != 4 || !bytes.Equal(fields[2], wanted[2]) {
+				return errors.New("bootstrap removal changed its original output rule")
+			}
+			if _, err := desktopLinuxBootstrapExpressionShape(fields[4]); err != nil {
+				return err
+			}
+		} else {
+			name := fields[2]
+			if len(name) < 2 || name[len(name)-1] != 0 || !desktopLinuxBootstrapSetName(string(name[:len(name)-1])) || g.set != "" && string(name[:len(name)-1]) != g.set {
+				return errors.New("bootstrap removal changed its original finite set")
+			}
+			for key, value := range fields {
+				switch key {
+				case 1, 2, 16:
+				case 3:
+					if !bytes.Equal(value, bootstrapBE32(0x10)) {
+						return errors.New("bootstrap removal changed timeout flags")
+					}
+				case 4:
+					if !bytes.Equal(value, bootstrapBE32(19)) {
+						return errors.New("bootstrap removal changed set key")
+					}
+				case 5:
+					if !bytes.Equal(value, bootstrapBE32(4)) {
+						return errors.New("bootstrap removal changed set width")
+					}
+				case 9:
+					if len(value) != 0 {
+						return errors.New("bootstrap removal changed set descriptor")
+					}
+				case 11:
+					if len(value) != 8 || binary.BigEndian.Uint64(value) == 0 || binary.BigEndian.Uint64(value) > uint64(desktopLinuxBootstrapMaxPermit/time.Millisecond) {
+						return errors.New("bootstrap removal changed finite timeout")
+					}
+				default:
+					return errors.New("bootstrap removal acquired foreign set metadata")
+				}
+			}
+		}
+		g.removed++
 		return nil
 	}
 	if len(g.requests) != 5 || index != 1 && index != 3 || message.Header.Type != binary.NativeEndian.Uint16(g.requests[index][4:6]) || len(message.Data) < 4 || message.Data[0] != desktopLinuxNFTInet || message.Data[1] != 0 {

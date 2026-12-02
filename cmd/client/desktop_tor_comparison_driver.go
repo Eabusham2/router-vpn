@@ -228,12 +228,14 @@ func (d *desktopTorComparisonDriver) OpenTarget(ctx context.Context, candidate r
 	if err := check(); err != nil {
 		return session, err
 	}
-	if err := prelaunch.startContext(ctx, check); err != nil {
-		return session, err
+	startErr := prelaunch.startContext(ctx, check)
+	command, session.command = prelaunch.command, prelaunch.command
+	if startErr != nil {
+		return session, startErr
 	}
 	a, launch := d.app, prelaunch.workspace
 	a.mu.Lock()
-	if a.cmd != nil || d.temporary != nil && (!a.speedLabOwnerCurrentLocked(d.temporary) || d.temporary.runtime != nil) {
+	if a.cmd != nil && a.cmd != command || d.temporary != nil && (!a.speedLabOwnerCurrentLocked(d.temporary) || d.temporary.runtime != nil && d.temporary.runtime != command) {
 		a.mu.Unlock()
 		return session, errors.New("Tor comparison cannot replace a different active native command")
 	}
@@ -385,7 +387,7 @@ func (s *desktopTorComparisonSession) Close(ctx context.Context) error {
 		a, launch := s.driver.app, s.prelaunch.workspace
 		if !a.ownsConnectionRuntime(s.command) {
 			launch.tor.mu.Lock()
-			acknowledged := launch.tor.stopAcknowledged
+			acknowledged := launch.tor.stopAcknowledged || launch.tor.prelaunchAcknowledged
 			launch.tor.mu.Unlock()
 			if !acknowledged || !desktopNodeProcessExited(launch) {
 				return errors.New("Tor comparison cannot stop a replacement connection or discard its old native owner")

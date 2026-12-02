@@ -367,6 +367,9 @@ func proveSelectedDNSWithClock(parent context.Context, a *app, s observedConnect
 	if torDNSObservation(s, runtimeID) {
 		return proveDesktopTorDNS(parent, a, s, runtimeID)
 	}
+	if proof, owned := proveDesktopRetainedExternalDNS(parent, a, s, runtimeID); owned {
+		return proof
+	}
 	if externalHomeDNSObservation(s) {
 		return proveExternalHomeDNS(parent, a, s, runtimeID)
 	}

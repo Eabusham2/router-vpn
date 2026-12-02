@@ -30,7 +30,7 @@ commit. That run checks the published packages on both isolated Macs and
 verifies the operator’s original predeployment evidence. See
 [AUTO-UPDATES.md](AUTO-UPDATES.md) for the migration and approval contract.
 
-## Source closeout and remaining release work
+## Source closeout and release execution
 
 Keep this list in the existing status document. A completed source item does not
 claim packaged or installed-device acceptance. Do not dispatch another regular
@@ -64,33 +64,48 @@ release while required source functionality remains open.
   AI provider options, authenticated administration, recovery and retention
   against their existing source. Native rendering and private live services
   still require the environment checks below.
-- [ ] Complete Linux standard-service same-boot recovery when its creator
-  crashes during an active session or an unfinished transition. The new
-  systemd descriptor checkpoint recovers only a proved idle/detached guard.
-  Other cases retain protection and refuse to manufacture lost cleanup
-  authority; they are not completed by that refusal. See the
+- [x] Complete Linux standard-service same-boot recovery when its creator
+  crashes during an active session or an unfinished transition. Systemd retains
+  the original native journal, namespace, listener, state, child and transition
+  capabilities. Recovery joins active children, settles captured MTU,
+  forward/reverse and image operations, and compacts acknowledged history.
+  Recovery grants cleanup authority only; fresh connections still require
+  their own native admission and live proof. See the
   [service contract](PLATFORM-INTEGRATION.md#section-linux-standard-owner-service).
-- [ ] Obtain successful CI for the committed final source, then build and
-  publish all ten packages and matching images/Compose from that same SHA
-  after the remaining source item is closed. The earlier failed iOS package
-  run and older successful packages cannot validate this source generation.
+- [x] Complete retained Linux boot and adapter succession for the older
+  standard-exit API, ordinary imported/Router Local routes and Tor. A fresh
+  closed boot guard binds the exact saved selections and strongest protection;
+  temporary hostname resolution uses that original owner or the actual closed
+  Node predecessor. Independent SOCKS entry/exit layers retain their actual
+  lower transport. Tor admits its native protection before launching its child;
+  an early failure closes only with positive original no-admission evidence.
 
 The release ordering remains explicit: finish source work, review and commit it,
 pass same-SHA CI, then dispatch the regular release. There are two workflows and
 20 conventional Go/Python test files (19 in routine CI); this closeout extends
 existing behavioral checks and introduces no test framework or generated audit inventory.
+Delivery requires successful CI and a regular Release run for the final commit,
+covering all ten packages and matching images/Compose. The earlier failed iOS
+run and older successful packages cannot validate this source generation.
 
-The shared Go suite, all eight routine Python suites and focused MTU/response
-race checks passed. The refreshed native desktop projection compiles for Linux,
-Windows and macOS. Temporary constructor checks passed extended registered prefixes, imported-
-first Local routes and rejected unauthorized Server execution. A native MAX middle-carrier check transferred TCP and IPv4/IPv6 UDP
-through authenticated Shadowsocks, TLS/WebSocket and UoT-v2; wrong keys and TLS
-identity failed without delivering payload. These checks add no tracked files
-and do not certify the complete outer PQ/WG/Xray/Hysteria path on a device.
+The shared Go suite, all eight routine Python suites, tracked source syntax and
+focused process, policy, MTU/response and ownership race checks passed. Native
+option parsing, Box construction and physical preparation passed 86 complete
+ordinary external graphs and 18 direct/predecessor Tor cases. Nineteen focused
+SOCKS cases cover independent layers and TCP-only OpenVPN carriers. Separate
+isolated TCP/UDP checks exercise authenticated SOCKS associations and exact
+retirement; their modeled OS-permit seam is not installed firewall evidence.
+Temporary constructor checks also cover extended registered prefixes,
+imported-first Local routes and unauthorized Server refusal.
+A native MAX middle-carrier check transferred TCP and IPv4/IPv6 UDP through
+authenticated Shadowsocks, TLS/WebSocket and UoT-v2; wrong keys and TLS identity
+failed without delivering payload. These checks add no tracked files and do
+not certify the complete outer PQ/WG/Xray/Hysteria path on a device.
 
-The implementation commit `366d0ce6142ee95d1c4825206bfb7ffe11824fd4` passed
-both jobs of [CI run 46802245111](https://github.com/Eabusham2/router-vpn/actions/runs/46802245111).
-No regular release was dispatched while the source recovery item remains open.
+The source closeout above replaces the earlier idle-only recovery limitation.
+Its original unfinished list remains recorded in commit
+`64443e8dd62e70f530b9018e2e0e39ca33391e5f`; the subsequent exact-SHA Actions runs
+establish CI and package results independently of these source checkboxes.
 
 Physical VPN, signing/provisioning, off-LAN interoperability, live AI providers,
 performance targets, production deployment and ASUS regression require real

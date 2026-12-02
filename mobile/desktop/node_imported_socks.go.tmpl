@@ -177,7 +177,7 @@ func (o *ExternalSOCKSOutbound) currentImported(ctx context.Context, policy mobi
 		return nil, err
 	}
 	owner, lower, current, closed := o.importedOwner, o.importedLower, o.importedPolicy, o.closed
-	foreign := o.owner != nil || o.lower != nil || o.policy != nil || o.entry != nil
+	foreign := o.owner != nil || o.lower != nil || o.policy != nil || o.entry != nil || o.entryOutbound != nil
 	o.mu.Unlock()
 	if ctx.Err() != nil || closed || foreign || owner == nil || lower == nil || policy == nil || current != policy || policy.Validate() != nil {
 		return nil, net.ErrClosed

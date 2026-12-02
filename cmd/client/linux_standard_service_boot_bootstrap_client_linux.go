@@ -15,6 +15,7 @@ import (
 
 	"router-vpn/internal/common"
 	"router-vpn/internal/desktopnetwork"
+	"router-vpn/internal/standardengine"
 )
 
 type linuxStandardBootBootstrapClient struct {
@@ -30,6 +31,8 @@ type linuxStandardBootBootstrapClient struct {
 	attempted           bool
 	complete            bool
 	cleanupAcknowledged bool
+	parentReleased      bool
+	cleanupAnnounced    bool
 	consumed            atomic.Bool
 	closed              atomic.Bool
 	addresses           []netip.Addr
@@ -37,8 +40,10 @@ type linuxStandardBootBootstrapClient struct {
 
 var linuxStandardBootBootstraps sync.Map // *app -> exact original conversation
 func (b *linuxStandardBootBootstrapClient) rpc(ctx context.Context, action string) (linuxStandardServiceResponse, error) {
-	if e := b.parent.retirementCurrent(ctx); e != nil {
-		return linuxStandardServiceResponse{}, e
+	if action != "boot-bootstrap-ack" {
+		if e := b.parent.retirementCurrent(ctx); e != nil {
+			return linuxStandardServiceResponse{}, e
+		}
 	}
 	request := linuxStandardServiceRequest{Schema: 1, Action: action, Session: b.session, Bootstrap: &b.request}
 	before := func() { b.attempted = true }
@@ -51,7 +56,11 @@ func (b *linuxStandardBootBootstrapClient) rpc(ctx context.Context, action strin
 		if p.peer != b.peer || p.controller != b.parent.controller {
 			return linuxStandardServiceResponse{}, errors.New("bootstrap lost its captured service protection peer")
 		}
-		return linuxStandardServiceRPC(ctx, b.image, b.namespace, &p.peer, request, nil, before)
+		response, err := linuxStandardServiceRPC(ctx, b.image, b.namespace, &p.peer, request, nil, before)
+		if response.Recovery != nil && response.authenticatedPeer == p.peer && p.peer != nil && p.peer.recovery != nil {
+			b.peer = p.peer
+		}
+		return response, err
 	}
 	return linuxStandardServiceRPC(ctx, b.image, b.namespace, &b.peer, request, nil, before)
 }
@@ -62,14 +71,42 @@ func (b *linuxStandardBootBootstrapClient) forget(ctx context.Context) error {
 	if original, ok := linuxStandardBootBootstraps.Load(b.app); !ok || original != b {
 		return errors.New("bootstrap original registration changed before retirement")
 	}
+	if !b.parentReleased {
+		if e := b.releaseParent(ctx); e != nil {
+			return e
+		}
+		b.parentReleased = true
+	}
+	if b.cleanupAcknowledged && b.attempted && !b.cleanupAnnounced && b.peer != nil {
+		// The original local dependency and token are already retired. Losing
+		// this informational reply cannot undo the authenticated Clean result.
+		ack, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		_, _ = b.rpc(ack, "boot-bootstrap-ack")
+		done()
+		b.cleanupAnnounced = true
+	}
 	if b.peer != nil && b.protection == nil {
 		if e := b.peer.CloseContext(ctx); e != nil {
 			return e
 		}
 		b.peer = nil
-	}
-	if e := b.releaseParent(ctx); e != nil {
-		return e
+	} else if b.peer != nil && b.peer.recovery != nil && b.peer.recovery.Session == b.session {
+		p := b.protection
+		if err := desktopnetwork.LockContext(ctx, &p.mu); err != nil {
+			return err
+		}
+		if p.peer != b.peer {
+			p.mu.Unlock()
+			return errors.New("bootstrap cleanup replaced its original shared peer")
+		}
+		err := p.peer.CloseContext(ctx)
+		if err == nil {
+			p.peer, b.peer = nil, nil
+		}
+		p.mu.Unlock()
+		if err != nil {
+			return err
+		}
 	}
 	if !linuxStandardBootBootstraps.CompareAndDelete(b.app, b) {
 		return errors.New("bootstrap original registration changed")
@@ -102,6 +139,11 @@ func (b *linuxStandardBootBootstrapClient) cleanup(ctx context.Context) error {
 	return b.forget(ctx)
 }
 func captureLinuxBootBootstrapClient(ctx context.Context, a *app, parent *desktopLinuxNodeParentCapture, operation context.Context, profile common.RouterProfile, mode, network string) (*linuxStandardBootBootstrapClient, error) {
+	return captureLinuxBootBootstrapClientRequest(ctx, a, parent, operation, linuxStandardBootBootstrapRequest{ProfileID: profile.ID,
+		ProfileRevision: desktopOwnedNodeProfileToken(profile), Mode: mode, Hostname: profile.Endpoint, NetworkID: network})
+}
+
+func captureLinuxBootBootstrapClientRequest(ctx context.Context, a *app, parent *desktopLinuxNodeParentCapture, operation context.Context, query linuxStandardBootBootstrapRequest) (*linuxStandardBootBootstrapClient, error) {
 	if previous, ok := linuxStandardBootBootstraps.Load(a); ok {
 		p, ok := previous.(*linuxStandardBootBootstrapClient)
 		if !ok || p == nil {
@@ -148,7 +190,8 @@ func captureLinuxBootBootstrapClient(ctx context.Context, a *app, parent *deskto
 	if !time.Now().Before(stamp) {
 		return nil, context.DeadlineExceeded
 	}
-	b := &linuxStandardBootBootstrapClient{app: a, parent: parent, operation: operation, image: image, namespace: ns, session: session, request: linuxStandardBootBootstrapRequest{ID: id, DeadlineNS: stamp.UnixNano(), ProfileID: profile.ID, ProfileRevision: desktopOwnedNodeProfileToken(profile), Mode: mode, Hostname: profile.Endpoint, NetworkID: network}}
+	query.ID, query.DeadlineNS = id, stamp.UnixNano()
+	b := &linuxStandardBootBootstrapClient{app: a, parent: parent, operation: operation, image: image, namespace: ns, session: session, request: query}
 	if raw, ok := linuxStandardServiceProtectionClients.Load(a); ok {
 		client, ok := raw.(*linuxStandardServiceProtectionClient)
 		if !ok || client == nil || client.controller != parent.controller {
@@ -183,12 +226,283 @@ func captureLinuxBootBootstrapClient(ctx context.Context, a *app, parent *deskto
 	p.dependents[b] = struct{}{}
 	return b, nil
 }
+
+// A hostname compile consumes only this bounded query's returned addresses.
+// Its original helper and native resolver grants are joined before compiling
+// the destination; the later native transfer obtains its own exact capability.
+func lookupDesktopLinuxBootEndpoint(ctx context.Context, a *app, selected common.RouterProfile, mode, hostname string, standard *desktopStandardExternalSelection) (addresses []netip.Addr, handled bool, failure error) {
+	if a == nil || ctx == nil {
+		return nil, true, errors.New("boot endpoint lookup lost its original caller")
+	}
+	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
+		return nil, true, err
+	}
+	controller, operation := a.localController, a.connectionContext
+	profile, exists := a.profileByIDLocked(selected.ID)
+	profile = cloneRouterProfile(profile)
+	a.mu.Unlock()
+	if controller == nil || controller.nodeParent == nil {
+		return nil, false, nil
+	}
+	if !exists || operation == nil || operation.Err() != nil || a.checkCapturedConnectionOperation(operation) != nil {
+		return nil, true, errors.New("boot endpoint lookup changed its original saved selection")
+	}
+	parent, err := captureDesktopLinuxNodeParentContext(ctx, a)
+	if err != nil {
+		return nil, true, err
+	}
+	network, err := physicalNetworkIdentityContext(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	query := linuxStandardBootBootstrapRequest{ProfileID: profile.ID, ProfileRevision: desktopOwnedNodeProfileToken(profile), Mode: mode, Hostname: hostname, NetworkID: network}
+	if standard != nil {
+		if _, err := standard.source(profile, standard.entry); err != nil {
+			return nil, true, err
+		}
+		query.StandardExitID, query.StandardExitSHA256 = standard.exit.ID, standardengine.SHA256(standard.raw)
+	}
+	if answers, owned, err := lookupDesktopLinuxClosedEndpoint(ctx, a, parent, operation, query); owned || err != nil {
+		return answers, owned, err
+	}
+	b, err := captureLinuxBootBootstrapClientRequest(ctx, a, parent, operation, query)
+	if err != nil {
+		return nil, true, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		failure = errors.Join(failure, b.cleanup(cleanup), ctx.Err())
+		if failure != nil {
+			addresses, handled = nil, true
+		}
+	}()
+	addresses, handled, failure = b.lookup(ctx, hostname)
+	if failure != nil {
+		return nil, true, failure
+	}
+	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
+		return nil, true, err
+	}
+	current, exists := a.profileByIDLocked(profile.ID)
+	valid := exists && desktopOwnedNodeProfileToken(current) == query.ProfileRevision && a.checkCapturedConnectionOperationLocked(operation) == nil
+	a.mu.Unlock()
+	observed, err := physicalNetworkIdentityContext(ctx)
+	if !valid || err != nil || observed != network {
+		return nil, true, errors.Join(err, errors.New("boot endpoint lookup outlived its original source or physical network"))
+	}
+	return addresses, handled, ctx.Err()
+}
+
+// A disconnected Node keeps its actual predecessor transaction. The query
+// borrows only that creator's bounded resolver methods while both original
+// session and transaction gates exclude admission, transfer and release.
+type desktopLinuxNodeBootstrap struct {
+	session      *desktopLinuxNodeSession
+	transaction  *desktopLinuxNodeTransaction
+	operation    context.Context
+	request      context.Context
+	query        linuxStandardBootBootstrapRequest
+	id           string
+	resolver     *linuxBootResolver
+	lease        *legacyExitMutationLease
+	native       *legacyExitNativeProtection
+	nativeClosed bool
+}
+
+func lookupDesktopLinuxClosedEndpoint(ctx context.Context, a *app, parent *desktopLinuxNodeParentCapture, operation context.Context, query linuxStandardBootBootstrapRequest) (addresses []netip.Addr, handled bool, failure error) {
+	if ctx == nil || parent == nil || parent.parent == nil || parent.app != a {
+		return nil, true, errors.New("Node endpoint lookup lost its original parent")
+	}
+	p := parent.parent
+	select {
+	case <-ctx.Done():
+		return nil, true, ctx.Err()
+	case <-p.gate:
+	}
+	s := p.session
+	p.gate <- struct{}{}
+	if s == nil {
+		return nil, false, nil
+	}
+	if err := s.enter(ctx); err != nil {
+		return nil, true, err
+	}
+	defer func() { s.gate <- struct{}{} }()
+	if err := s.currentLocked(ctx); err != nil {
+		return nil, true, err
+	}
+	if s.active != nil || s.predecessor == nil {
+		return nil, false, nil // An active original tunnel may serve the normal captured resolver.
+	}
+	if s.off != nil || s.stopCompletion != nil || s.journalErr != nil || s.journal == nil || !sameDesktopLinuxParentCapture(s.parent, parent) {
+		return nil, true, errors.New("Node endpoint lookup has unfinished original protection cleanup")
+	}
+	t := s.predecessor
+	if err := t.enter(ctx); err != nil {
+		return nil, true, err
+	}
+	defer func() { t.gate <- struct{}{} }()
+	if !t.complete || !t.retired || !t.engineJoined || !t.nativeCommitted || t.closed || t.released || t.superseded || t.successor != nil ||
+		t.pending != nil || t.off != nil || t.baseline == nil || t.baselineReleased || t.journal != s.journal ||
+		!sameDesktopLinuxParentCapture(t.parent, parent) || t.head.Record.Phase != "settled" || t.head.Record.Committed.Engine != nil || t.head.Record.Committed.Target == nil {
+		return nil, true, errors.New("Node endpoint lookup lost its actual joined closed predecessor")
+	}
+	if err := t.checkHead(ctx); err != nil {
+		return nil, true, err
+	}
+	if err := t.baseline.ObserveClosed(ctx); err != nil {
+		return nil, true, err
+	}
+	if t.selection.Policy == "off" {
+		return nil, false, nil
+	}
+	profile, err := currentLinuxBootBootstrapProfile(ctx, a, query)
+	if err != nil {
+		return nil, true, err
+	}
+	deadline, bounded := ctx.Deadline()
+	if !bounded || operation == nil || operation.Err() != nil {
+		return nil, true, errors.New("Node endpoint lookup lost its original bounded request")
+	}
+	id, err := randomHex(16)
+	if err != nil {
+		return nil, true, err
+	}
+	query.ID, query.DeadlineNS = id, deadline.UnixNano()
+	b := &desktopLinuxNodeBootstrap{session: s, transaction: t, operation: ctx, request: operation, query: query, id: id}
+	t.endpointBootstrap = b // Retain every partial helper, grant and lease before acquiring it.
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		failure = errors.Join(failure, t.cleanupEndpointBootstrapLocked(cleanup), ctx.Err())
+		if failure != nil {
+			addresses = nil
+		}
+	}()
+	b.lease, err = acquireLegacyExitMutationLease(ctx, linuxOwnedControllerRoot)
+	if err != nil {
+		return nil, true, err
+	}
+	borrowed, err := t.baseline.BeginClosedBootstrap(ctx, b.lease.lock)
+	if borrowed != nil {
+		b.native = &legacyExitNativeProtection{borrowed}
+	}
+	if err != nil || b.native == nil {
+		return nil, true, errors.Join(err, errors.New("Node endpoint lookup has no original bounded resolver capability"))
+	}
+	b.resolver, err = captureLinuxBootResolver(ctx, query.Hostname)
+	if err != nil {
+		return nil, true, err
+	}
+	if err = b.current(ctx); err != nil {
+		return nil, true, err
+	}
+	answers, err := b.resolver.policy.ResolveIPv6(ctx, &linuxBootBootstrapExchange{operation: b.operation, node: b, lease: b.lease, native: b.native}, profile.IPv6Mode != "off")
+	if err == nil {
+		err = b.current(ctx)
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if len(answers.Addresses) == 0 || len(answers.Addresses) > 32 {
+		return nil, true, errors.New("Node bootstrap returned no bounded usable addresses")
+	}
+	return append([]netip.Addr(nil), answers.Addresses...), true, nil
+}
+
+// Current runs under the original session and transaction gates, and never
+// reacquires them from a resolver worker holding the native grant group.
+func (b *desktopLinuxNodeBootstrap) current(ctx context.Context) error {
+	if b == nil || b.session == nil || b.transaction == nil || b.native == nil || b.nativeClosed || b.lease == nil ||
+		b.transaction.endpointBootstrap != b || b.session.predecessor != b.transaction || b.session.active != nil ||
+		b.operation == nil || b.operation.Err() != nil || b.request == nil || b.request.Err() != nil || time.Now().UnixNano() >= b.query.DeadlineNS {
+		return errors.New("Node bootstrap lost its original closed owner or deadline")
+	}
+	t, s := b.transaction, b.session
+	if err := s.currentLocked(ctx); err != nil {
+		return err
+	}
+	if err := t.checkHead(ctx); err != nil {
+		return err
+	}
+	if err := b.lease.Current(); err != nil {
+		return err
+	}
+	if _, err := currentLinuxBootBootstrapProfile(ctx, s.parent.app, b.query); err != nil {
+		return err
+	}
+	a := s.parent.app
+	if err := desktopnetwork.LockContext(ctx, &a.mu); err != nil {
+		return err
+	}
+	valid := a.cmd == nil && !a.state.Connected && a.checkCapturedConnectionOperationLocked(b.request) == nil
+	a.mu.Unlock()
+	if !valid {
+		return errors.New("Node bootstrap cannot borrow another running connection")
+	}
+	if b.resolver != nil {
+		if err := b.resolver.current(ctx); err != nil {
+			return err
+		}
+	}
+	return b.native.Current(ctx, b.lease.lock)
+}
+
+// Every later original transaction entry joins failed query cleanup before it
+// can inspect, transfer or remove the closed source. Cleanup never reissues DNS.
+func (t *desktopLinuxNodeTransaction) cleanupEndpointBootstrapLocked(ctx context.Context) error {
+	b := t.endpointBootstrap
+	if b == nil {
+		return nil
+	}
+	if b.transaction != t || b.session == nil || b.session.predecessor != t || t.parent == nil {
+		return errors.New("Node resolver cleanup lost its original retained transaction")
+	}
+	if err := t.parent.retirementCurrent(ctx); err != nil {
+		return err
+	}
+	if b.resolver != nil {
+		if err := b.resolver.closeDNSSECChildren(ctx); err != nil {
+			return err
+		}
+	}
+	if b.native != nil && !b.nativeClosed {
+		if b.lease == nil {
+			return errors.New("Node resolver cleanup lost its original lease")
+		}
+		if err := b.native.CleanupBootstrap(ctx, b.lease.lock); err != nil {
+			return err
+		}
+	}
+	if b.resolver != nil {
+		if err := b.resolver.closeContext(ctx); err != nil {
+			return err
+		}
+	}
+	if b.native != nil && !b.nativeClosed {
+		if err := b.native.Close(ctx); err != nil {
+			return err
+		}
+		b.nativeClosed = true
+	}
+	if t.baseline != nil {
+		if err := t.baseline.ObserveClosed(ctx); err != nil {
+			return err
+		}
+	}
+	if b.lease != nil {
+		b.lease.Close()
+	}
+	t.endpointBootstrap = nil
+	return ctx.Err()
+}
 func (b *linuxStandardBootBootstrapClient) lookup(ctx context.Context, name string) (addresses []netip.Addr, handled bool, failure error) {
 	if e := desktopnetwork.LockContext(ctx, &b.mu); e != nil {
 		return nil, true, e
 	}
 	defer b.mu.Unlock()
-	if b.closed.Load() || b.consumed.Load() || name != b.request.Hostname || b.operation.Err() != nil {
+	if b.closed.Load() || b.consumed.Load() || b.cleanupAcknowledged || name != b.request.Hostname || b.operation.Err() != nil {
 		return nil, true, errors.New("bootstrap changed original outer hostname or operation")
 	}
 	work, cancel := context.WithDeadline(ctx, time.Unix(0, b.request.DeadlineNS))
@@ -234,7 +548,7 @@ func (b *linuxStandardBootBootstrapClient) lookup(ctx context.Context, name stri
 }
 
 func (b *linuxStandardBootBootstrapClient) bindTransferLocked(ctx context.Context, h *desktopLinuxNodeHost, source *linuxStandardServiceBootTransferSource) (*linuxStandardBootBootstrapBinding, error) {
-	if b == nil || b.closed.Load() || b.consumed.Load() || !b.complete || b.peer == nil || b.parent != h.parent || b.operation != h.operation || b.request.ProfileID != h.launch.profileID || b.request.ProfileRevision != h.revision || time.Now().UnixNano() >= b.request.DeadlineNS {
+	if b == nil || b.closed.Load() || b.consumed.Load() || b.cleanupAcknowledged || !b.complete || b.peer == nil || b.parent != h.parent || b.operation != h.operation || b.request.ProfileID != h.launch.profileID || b.request.ProfileRevision != h.revision || time.Now().UnixNano() >= b.request.DeadlineNS {
 		return nil, errors.New("boot transfer lost its original completed hostname bootstrap")
 	}
 	if raw, ok := linuxStandardBootBootstraps.Load(b.app); !ok || raw != b {

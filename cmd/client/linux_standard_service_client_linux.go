@@ -14,9 +14,85 @@ import (
 	"time"
 
 	"router-vpn/internal/desktopnetwork"
+	"router-vpn/internal/standardengine"
 )
 
 var linuxStandardServiceOwners sync.Map // map[*app]*linuxStandardServiceLaunch
+
+func linuxStandardServiceRecoveryAction(request linuxStandardServiceRequest) bool {
+	switch request.Action {
+	case "stop", "recovery-finish", "transfer-resolve", "transfer-ack", "reverse-abort", "reverse-commit", "reverse-ack":
+		return true
+	case "mtu-cancel", "mtu-status", "mtu-cleanup", "mtu-evidence":
+		return request.MTU != nil && request.MTU.Retiring
+	case "boot-bootstrap-cleanup", "boot-bootstrap-ack":
+		return request.Bootstrap != nil
+	case "protection-release", "protection-complete", "protection-finish", "protection-ack":
+		return true
+	case "protection-view":
+		return validControllerOwnerToken(request.Session) && validProfileID(request.ProfileID) && nativeDigest(request.ProfileRevision) && nativeDigest(request.ResultRevision)
+	case "image-reservation", "image-status", "image-cleanup", "image-abort", "image-code-restored", "image-commit", "image-activation-published", "image-settle", "image-ack":
+		return request.ImageUpgrade != nil
+	default:
+		return false
+	}
+}
+
+func linuxStandardServiceRecoverySession(peer *linuxStandardServicePeer, request linuxStandardServiceRequest) bool {
+	if peer == nil || peer.recovery == nil {
+		return false
+	}
+	if request.Session == peer.recovery.Session {
+		return true
+	}
+	if envelope, q := peer.recoveryImage, request.ImageUpgrade; envelope != nil && q != nil && request.Action == "image-reservation" &&
+		q.Generation != nil && *q.Generation == envelope.NewGeneration && q.DeadlineNS == envelope.DeadlineNS && q.Envelope == nil && q.Source == nil && q.Destination == nil {
+		return request.Session == envelope.NewGeneration.Generation[:32]
+	}
+	// A lost image-prepare reply used the generation prefix as its lookup ID.
+	// Its authenticated original envelope may supply the later cleanup ID;
+	// retain both exact scopes so a lost lookup reply can still be retried.
+	return peer.recoveryImage != nil && request.ImageUpgrade != nil && request.ImageUpgrade.Envelope != nil &&
+		request.Session == peer.recoveryImage.ID && reflectImageEnvelope(*request.ImageUpgrade.Envelope, *peer.recoveryImage)
+}
+
+func validateLinuxStandardServiceRecovery(prior *linuxStandardServicePeer, replacing bool, request linuxStandardServiceRequest, response linuxStandardServiceResponse) error {
+	if replacing || prior != nil && prior.recovery != nil {
+		if prior == nil || !linuxStandardServiceRecoveryAction(request) {
+			return errors.New("standard recovery response has no retained cleanup scope")
+		}
+		proof := response.Recovery
+		expected := prior.record
+		if prior.recovery != nil {
+			expected = prior.recovery.PreviousService
+			if !linuxStandardServiceRecoverySession(prior, request) {
+				return errors.New("standard recovery response changed its retained session")
+			}
+		}
+		raw, encodeErr := json.Marshal(request)
+		if encodeErr != nil || proof == nil || proof.Schema != 1 || proof.Session != request.Session || proof.PreviousService != expected || proof.PreviousService.Validate() != nil || proof.RequestSHA256 != standardengine.SHA256(raw) || !response.Complete {
+			return errors.New("standard recovery response lost its exact original session evidence")
+		}
+		if request.ImageUpgrade != nil {
+			result := response.ImageUpgrade
+			terminal := result != nil && (result.Phase == "aborted" || result.Phase == "settled")
+			rollback := result != nil && result.Phase == "aborting" && result.RollbackAllowed && !result.SourceRemoved &&
+				(request.Action == "image-reservation" || request.Action == "image-status" || request.Action == "image-cleanup" || request.Action == "image-abort")
+			activation := result != nil && (result.Phase == "source-removed" || result.Phase == "successor-published" || result.Phase == "successor-ready" && result.Ready) && result.SourceRemoved && result.ActivationAllowed && result.Destination != nil &&
+				(request.Action == "image-reservation" || request.Action == "image-status" || request.Action == "image-cleanup" || request.Action == "image-commit" || request.Action == "image-activation-published" || request.Action == "image-settle")
+			if !terminal && !rollback && !activation {
+				return errors.New("recovered image response attempted new handoff work")
+			}
+			unlatchedStatus := (request.Action == "image-status" || request.Action == "image-reservation") && request.ImageUpgrade.CleanupDeadlineNS == 0 && result.CleanupDeadlineNS == 0
+			if !terminal && !unlatchedStatus && (result.CleanupDeadlineNS <= time.Now().UnixNano() || request.ImageUpgrade.CleanupDeadlineNS != 0 && result.CleanupDeadlineNS != request.ImageUpgrade.CleanupDeadlineNS) {
+				return errors.New("recovered image cleanup lost its original retained clock")
+			}
+		}
+	} else if response.Recovery != nil {
+		return errors.New("ordinary standard response supplied unrequested recovery authority")
+	}
+	return nil
+}
 
 type linuxStandardServiceLaunch struct {
 	reverse                                     *linuxStandardNodeReverseTransfer
@@ -28,6 +104,7 @@ type linuxStandardServiceLaunch struct {
 	image                                       os.FileInfo
 	peer                                        *linuxStandardServicePeer
 	registered, attempted, joined, copiesClosed bool
+	retirementReady, retirementRelease          bool // Completed Stop/local copies awaiting final local closure.
 	dnsProved                                   bool
 	mtuExit                                     *standardExit
 	mtuExitRaw                                  string
@@ -112,7 +189,8 @@ func (o *linuxStandardServiceLaunch) call(ctx context.Context, request linuxStan
 }
 
 func (o *linuxStandardServiceLaunch) callIntent(ctx, operation context.Context, request linuxStandardServiceRequest, directory *os.File) error {
-	if request.Action != "start" && request.Action != "stop" {
+	cleanup := request.Action == "stop" || request.Action == "recovery-finish"
+	if request.Action != "start" && !cleanup {
 		if err := o.prepared.requestEpoch.current(ctx, true); err != nil {
 			return err
 		}
@@ -152,7 +230,7 @@ func (o *linuxStandardServiceLaunch) callIntent(ctx, operation context.Context, 
 		}
 		return o.peer.Current(ctx)
 	}
-	if request.Action != "stop" {
+	if !cleanup {
 		return o.prepared.requestEpoch.current(ctx, true)
 	}
 	return nil
@@ -181,7 +259,23 @@ func linuxStandardServiceRPC(ctx context.Context, image, namespace os.FileInfo, 
 	if originalPeer == nil {
 		return response, errors.New("standard service call omitted its retained peer slot")
 	}
-	image, arguments, socket, generation, err := linuxStandardServiceDestination(ctx, linuxOwnedControllerRoot, linuxStandardServiceDirectory, image, *originalPeer)
+	prior := *originalPeer
+	if prior != nil && prior.recovery != nil && (!linuxStandardServiceRecoveryAction(request) || !linuxStandardServiceRecoverySession(prior, request)) {
+		return response, errors.New("recovered standard session permits only its original cleanup")
+	}
+	destinationPeer := prior
+	if prior != nil && linuxStandardServiceRecoveryAction(request) {
+		retired, err := prior.Retired()
+		if err != nil {
+			return response, err
+		}
+		if retired {
+			// Authenticate the current installed service afresh. The old peer
+			// remains retained until its exact recovery proof is returned.
+			destinationPeer = nil
+		}
+	}
+	image, arguments, socket, generation, err := linuxStandardServiceDestination(ctx, linuxOwnedControllerRoot, linuxStandardServiceDirectory, image, destinationPeer)
 	if err != nil {
 		return response, err
 	}
@@ -207,6 +301,13 @@ func linuxStandardServiceRPC(ctx context.Context, image, namespace os.FileInfo, 
 }
 
 func linuxStandardServiceExchangeGeneration(ctx context.Context, channel *net.UnixConn, image, namespace os.FileInfo, originalPeer **linuxStandardServicePeer, request linuxStandardServiceRequest, directory *os.File, arguments []string, beforeWrite func(), generation *linuxStandardServiceGeneration) (response linuxStandardServiceResponse, failure error) {
+	if originalPeer == nil {
+		return response, errors.New("standard service exchange lost its original peer slot")
+	}
+	prior := *originalPeer
+	if prior != nil && prior.recovery != nil && (!linuxStandardServiceRecoveryAction(request) || !linuxStandardServiceRecoverySession(prior, request)) {
+		return response, errors.New("recovered standard session cannot admit new work")
+	}
 	finish, err := linuxStandardServiceDeadline(ctx, channel)
 	if err != nil {
 		return response, err
@@ -223,15 +324,23 @@ func linuxStandardServiceExchangeGeneration(ctx context.Context, channel *net.Un
 			return response, err
 		}
 	}
-	if (*originalPeer) == nil {
+	replacing := false
+	if prior == nil {
 		(*originalPeer) = peer
 	} else {
-		defer peer.Close()
-		if err = (*originalPeer).Current(ctx); err != nil {
+		defer func() {
+			if *originalPeer != peer {
+				_ = peer.Close()
+			}
+		}()
+		replacing = peer.record != prior.record
+		if replacing {
+			retired, retiredErr := prior.Retired()
+			if retiredErr != nil || !retired || !linuxStandardServiceRecoveryAction(request) || directory != nil || peer.record.BootID != prior.record.BootID || peer.record.NetworkNamespace != prior.record.NetworkNamespace {
+				return response, errors.Join(retiredErr, errors.New("standard service replacement lacks original cleanup scope"))
+			}
+		} else if err = prior.Current(ctx); err != nil {
 			return response, err
-		}
-		if peer.record != (*originalPeer).record {
-			return response, errors.New("standard service response came from a replacement process")
 		}
 	}
 	if beforeWrite != nil {
@@ -256,7 +365,15 @@ func linuxStandardServiceExchangeGeneration(ctx context.Context, channel *net.Un
 	if response.Schema != 1 || response.Session != request.Session || response.Action != request.Action || response.Complete == (response.Error != "") || len(response.Error) > 2048 {
 		return response, errors.New("standard service returned another request's completion")
 	}
-	if err = (*originalPeer).Current(ctx); err != nil {
+	if err = peer.Current(ctx); err != nil {
+		return response, err
+	}
+	if !replacing && prior != nil {
+		if err := prior.Current(ctx); err != nil {
+			return response, err
+		}
+	}
+	if err := validateLinuxStandardServiceRecovery(prior, replacing, request, response); err != nil {
 		return response, err
 	}
 	if response.Startup != nil && (request.Action != "start" || !response.Complete) || response.Complete && request.Action == "start" && response.Startup == nil {
@@ -270,12 +387,26 @@ func linuxStandardServiceExchangeGeneration(ctx context.Context, channel *net.Un
 	if response.MTU != nil && !mtuAction || mtuAction && (response.Startup != nil || response.Protection != nil || response.Complete && response.MTU == nil) {
 		return response, errors.New("standard service response changed original MTU scope")
 	}
-	bootstrapAction := request.Action == "boot-bootstrap" || request.Action == "boot-bootstrap-cleanup"
+	bootstrapAction := request.Action == "boot-bootstrap" || request.Action == "boot-bootstrap-cleanup" || request.Action == "boot-bootstrap-ack"
 	if response.Bootstrap != nil && !bootstrapAction || bootstrapAction && (response.ImageUpgrade != nil || response.Startup != nil || response.MTU != nil || response.Transfer != nil || response.Reverse != nil || response.Protection != nil || response.Complete && response.Bootstrap == nil) {
 		return response, errors.New("service response changed original bootstrap scope")
 	}
+	if replacing {
+		// The replacement is permanently scoped to cleanup of this session.
+		// A lost close retains the previous descriptions for the next retry.
+		proof := *response.Recovery
+		peer.recovery, peer.predecessor = &proof, prior
+		peer.recoveryImage = prior.recoveryImage
+		*originalPeer = peer
+	}
 	response.transmittedDeadline = request.DeadlineNS
 	response.authenticatedPeer = *originalPeer
+	if pending := (*originalPeer).predecessor; pending != nil {
+		if err := pending.CloseContext(ctx); err != nil {
+			return response, err
+		}
+		(*originalPeer).predecessor = nil
+	}
 	if !response.Complete {
 		return response, errors.New(response.Error)
 	}
@@ -497,9 +628,13 @@ func (s *linuxStandardServiceStop) Retire(ctx context.Context, command *exec.Cmd
 	// The original service must receive FD10 Stop before waiting for a held
 	// native call. Retain the controller token until actual joined history is
 	// returned by that same service's retirement-only evidence path.
-	serviceStopped, err := s.stopPendingMTULocked(ctx, release)
-	if err != nil {
-		return err
+	serviceStopped := o.retirementReady && (o.retirementRelease || !release || o.prepared.protectionPolicy != "on-connect")
+	if !serviceStopped {
+		var err error
+		serviceStopped, err = s.stopPendingMTULocked(ctx, release)
+		if err != nil {
+			return err
+		}
 	}
 	if err := o.prepared.requestEpoch.close(ctx); err != nil {
 		return err
@@ -521,6 +656,21 @@ func (s *linuxStandardServiceStop) Retire(ctx context.Context, command *exec.Cmd
 	if err := o.currentIntentContext(ctx, s.operation, s.command); err != nil {
 		return err
 	}
+	// A failed optional announcement or local descriptor close must not ask
+	// the service to reconstruct already-compacted cleanup on the next retry.
+	o.retirementReady, o.retirementRelease = true, o.retirementRelease || release
+	if o.attempted && o.peer != nil {
+		// The service retains original FD11 and request descriptions through
+		// Stop. Only this acknowledgement follows actual local token/copy
+		// retirement and lets it compact the durable cleanup history. Losing
+		// its reply cannot undo that completed cleanup: the service may have
+		// already durably accepted and compacted it. If acceptance failed,
+		// the original caller's actual death remains the later release proof.
+		request := linuxStandardServiceRequest{Schema: 1, Action: "recovery-finish", Session: o.request.Session}
+		ack, done := context.WithTimeout(ctx, time.Second)
+		_ = o.call(ack, request, nil)
+		done()
+	}
 	held := o.attempted && (o.reverse == nil || o.reverse.committed.Load()) && (o.prepared.protectionPolicy == "always" || !release && o.prepared.protectionPolicy == "on-connect")
 	if !held && o.peer != nil {
 		if err := o.peer.Close(); err != nil {
@@ -539,6 +689,7 @@ func (s *linuxStandardServiceStop) Retire(ctx context.Context, command *exec.Cmd
 		return errors.New("standard service cleanup cannot remove a replacement owner")
 	}
 	o.joined = true
+	o.retirementReady, o.retirementRelease = false, false
 	o.app.cmd = nil
 	o.app.state.Connected = false
 	o.app.state.Mode, o.app.state.RuntimeMode, o.app.state.LogicalMode, o.app.state.Base, o.app.state.Phase, o.app.state.LastError = "off", "off", "off", "", "off", ""

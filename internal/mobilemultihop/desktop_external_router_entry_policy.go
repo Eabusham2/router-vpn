@@ -6,6 +6,101 @@ import (
 	"router-vpn/internal/multihoprelay"
 )
 
+// Linux's retained Local owner consumes the already sealed ordinary compiler
+// product, including its original imported entry or Router WG predecessor.
+// Every original graph object stays in place; this checks the actual root and
+// eager endpoint before the common adapter attaches the private socket source.
+func newDesktopLinuxExternalLocalPolicy(original *ExternalPolicy, capture ExternalDesktopCapture, session, revision string, fixed int) (*DesktopExternalPolicy, error) {
+	bad := desktopExternalPolicyError
+	if original == nil || !desktopExternalSessionID.MatchString(session) || !externalOrdinaryProtocol(capture.Protocol) ||
+		capture.Execution != "" || original.capture.Execution != nil || len(capture.PhysicalRoots) != 1 ||
+		capture.FinalTag != ExternalFinalTag || capture.KillSwitchPolicy != "off" && capture.KillSwitchPolicy != "on-connect" && capture.KillSwitchPolicy != "always" ||
+		capture.IPv6Mode != "on" && capture.IPv6Mode != "off" {
+		return nil, bad
+	}
+	if selected, err := externalSavedExecution(original.capture.Profile); err != nil || selected != "local" {
+		return nil, bad
+	}
+	var graph map[string]any
+	if exactJSON([]byte(original.Config()), &graph, 4<<20) != nil || graph == nil {
+		return nil, bad
+	}
+	objects := map[string]map[string]any{}
+	families := map[string]string{}
+	for _, family := range []string{"endpoints", "outbounds"} {
+		rows, ok := graph[family].([]any)
+		if graph[family] != nil && !ok || len(rows) > 64 {
+			return nil, bad
+		}
+		for _, raw := range rows {
+			row, ok := raw.(map[string]any)
+			tag := predecessorText(row, "tag")
+			if !ok || !exactID.MatchString(tag) || objects[tag] != nil || tag == DesktopExternalPhysicalTag || tag == DesktopExternalNetworkTag {
+				return nil, bad
+			}
+			objects[tag], families[tag] = row, family
+		}
+	}
+	root := capture.PhysicalRoots[0]
+	physical := objects[root.Tag]
+	if physical == nil || families[root.Tag] != root.Family || physical["type"] != root.Type || physical["detour"] != nil ||
+		desktopExternalObjectDigest(physical) != root.ConfigSHA256 {
+		return nil, bad
+	}
+	switch root.Type {
+	case "wireguard", AmneziaType, "openvpn-client", "socks", "http", "shadowsocks", "hysteria2", "routervpn-aes-xor":
+	default:
+		return nil, bad
+	}
+	if root.DynamicSOCKSUDP && (root.Type != "socks" || root.SOCKSVersion != "5" || root.SOCKSControl == nil ||
+		root.SOCKSControl.Network != "tcp" || len(root.Destinations) != 1 || root.Destinations[0] != *root.SOCKSControl) {
+		return nil, bad
+	}
+	var startup map[string]any
+	if capture.PredecessorSHA256 != "" {
+		if original.capture.Entry["node_kind"] != "router-vpn" || original.capture.Profile["multihop_entry_mode"] != "wg" {
+			return nil, bad
+		}
+		inner, outer, err := desktopExternalRouterEntryExpected(original.capture, capture)
+		if err != nil || !reflect.DeepEqual(objects[capture.EntryTag], inner) || families[capture.EntryTag] != "endpoints" {
+			return nil, bad
+		}
+		if outer == nil {
+			if root.Tag != capture.EntryTag {
+				return nil, bad
+			}
+		} else {
+			if !reflect.DeepEqual(physical, outer) || root.Family != "outbounds" {
+				return nil, bad
+			}
+			startup = inner
+		}
+	} else if capture.EntryID != "" {
+		external, ok := original.capture.Entry["external"].(map[string]any)
+		protocol, _ := external["protocol"].(string)
+		if !ok || original.capture.Entry["node_kind"] != "external" || !externalOrdinaryProtocol(protocol) ||
+			capture.EntryNodeID != "" || capture.EntryTag != externalEntryTag || objects[capture.EntryTag] == nil {
+			return nil, bad
+		}
+	} else if capture.EntryTag != "" || original.capture.Entry != nil || root.Tag != capture.FinalTag && capture.StartLayer == "" {
+		return nil, bad
+	}
+	if startup == nil && root.Type != "wireguard" && root.Type != AmneziaType && root.Type != "openvpn-client" {
+		// A packet final may open its original lower while the graph starts,
+		// even when its encrypted entry is a lazy proxy. Retain that actual
+		// endpoint separately from the sole physical root.
+		rows, _ := graph["endpoints"].([]any)
+		for _, raw := range rows {
+			row := raw.(map[string]any) // The complete family scan checked every row.
+			if row["type"] == "wireguard" || row["type"] == AmneziaType || row["type"] == "openvpn-client" {
+				startup = row
+				break
+			}
+		}
+	}
+	return newDesktopExternalDerivedPolicy(original, capture, session, "linux", revision, fixed, graph, physical, startup)
+}
+
 // Rebuild only the original predecessor's namespace and captured MTU rewrite.
 // The candidate graph supplies no credentials, layer selection or expected row.
 // The same validated merger used by NewExternalPolicy preserves resolver names
@@ -85,6 +180,35 @@ func (p *DesktopExternalPolicy) StartupSocketRequired(targetOS string) (bool, er
 	meta := p.metadata
 	if meta.StartupEndpointTag == "" && meta.StartupEndpointType == "" && meta.StartupEndpointSHA256 == "" {
 		return meta.RootType == "wireguard" || meta.RootType == AmneziaType || meta.RootType == "openvpn-client", nil
+	}
+	if targetOS == "linux" {
+		if p.ValidateLinuxControlledAdmission() != nil || meta.StartupEndpointTag == meta.RootTag ||
+			(meta.StartupEndpointType != "wireguard" && meta.StartupEndpointType != AmneziaType && meta.StartupEndpointType != "openvpn-client") {
+			return false, desktopExternalPolicyError
+		}
+		var graph map[string]any
+		if exactJSON([]byte(p.config), &graph, 4<<20) != nil {
+			return false, desktopExternalPolicyError
+		}
+		found := false
+		rows, _ := graph["endpoints"].([]any)
+		for _, raw := range rows {
+			row, ok := raw.(map[string]any)
+			if !ok {
+				return false, desktopExternalPolicyError
+			}
+			if row["tag"] != meta.StartupEndpointTag {
+				continue
+			}
+			if found || row["type"] != meta.StartupEndpointType || desktopExternalObjectDigest(row) != meta.StartupEndpointSHA256 {
+				return false, desktopExternalPolicyError
+			}
+			found = true
+		}
+		if !found {
+			return false, desktopExternalPolicyError
+		}
+		return true, nil
 	}
 	capture, err := p.Capture()
 	if err != nil || targetOS != "windows" || meta.StartupEndpointTag != externalEntryTag || meta.StartupEndpointTag != capture.EntryTag ||

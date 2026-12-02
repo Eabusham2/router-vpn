@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"os"
@@ -18,16 +19,19 @@ import (
 	"router-vpn/internal/linuxprocess"
 	"router-vpn/internal/mobilemultihop"
 	"router-vpn/internal/mobiletor"
+	"router-vpn/internal/standardengine"
 )
 
 type linuxStandardBootBootstrapRequest struct {
-	ID              string `json:"id"`
-	DeadlineNS      int64  `json:"deadline_ns"`
-	ProfileID       string `json:"profile_id"`
-	ProfileRevision string `json:"profile_revision"`
-	Mode            string `json:"mode"`
-	Hostname        string `json:"hostname"`
-	NetworkID       string `json:"network_id"`
+	ID                 string `json:"id"`
+	DeadlineNS         int64  `json:"deadline_ns"`
+	ProfileID          string `json:"profile_id"`
+	ProfileRevision    string `json:"profile_revision"`
+	Mode               string `json:"mode"`
+	Hostname           string `json:"hostname"`
+	NetworkID          string `json:"network_id"`
+	StandardExitID     string `json:"standard_exit_id,omitempty"`
+	StandardExitSHA256 string `json:"standard_exit_sha256,omitempty"`
 }
 type linuxStandardBootBootstrapResponse struct {
 	ID        string   `json:"id"`
@@ -55,19 +59,85 @@ type linuxStandardServiceBootBootstrap struct {
 	retirementDeadline time.Time
 }
 
+func (s *linuxStandardService) recoveredRestartBootstrap(ctx context.Context, peer *linuxStandardServicePeer, q linuxStandardServiceRequest) (*linuxStandardServiceResponse, bool, error) {
+	if s.restart == nil || q.Bootstrap == nil || s.bootstrap != nil {
+		return nil, false, nil
+	}
+	base := 0
+	for i := 0; i < s.restart.replayed; i++ {
+		if kind := s.restart.recovery[i].record.Kind; kind == "idle" || kind == "empty" {
+			base = i + 1
+		}
+	}
+	for i := base; i < s.restart.replayed; i++ {
+		frame := &s.restart.recovery[i]
+		original := frame.record.Request
+		if frame.record.Kind != "request" || original == nil || original.Bootstrap == nil || original.Session != q.Session || *original.Bootstrap != *q.Bootstrap || original.Action != "boot-bootstrap" && original.Action != "boot-bootstrap-cleanup" || frame.record.Creator != nil && s.restart.creator != nil && *frame.record.Creator == *s.restart.creator {
+			continue
+		}
+		plain := q
+		plain.Schema, plain.Action, plain.Session, plain.BudgetMS, plain.DeadlineNS, plain.Bootstrap = 0, "", "", 0, 0, nil
+		if !reflect.DeepEqual(plain, linuxStandardServiceRequest{}) || q.Schema != 1 || q.BudgetMS < 1 || q.BudgetMS > 120000 || q.DeadlineNS <= time.Now().UnixNano() || q.Action != "boot-bootstrap-cleanup" && q.Action != "boot-bootstrap-ack" {
+			return nil, true, errors.New("recovered bootstrap permits original cleanup only")
+		}
+		response, err := linuxStandardRecoveredRequestReply(ctx, peer, q, frame)
+		if err != nil {
+			return nil, true, err
+		}
+		if err = s.restartBootstrapRetired(ctx, frame); err != nil {
+			return nil, true, err
+		}
+		s.recordBootBootstrapRetirement(*q.Bootstrap, q.Session, peer)
+		if err = s.publishRestartRequest(ctx, peer, q); err != nil {
+			return nil, true, err
+		}
+		response.Bootstrap = &linuxStandardBootBootstrapResponse{ID: q.Bootstrap.ID, Clean: true}
+		return response, true, ctx.Err()
+	}
+	return nil, false, nil
+}
+
 func (s *linuxStandardService) bootstrapPending() bool { return s.bootstrap != nil }
 func (s *linuxStandardService) bootBootstrapProfile(ctx context.Context, q linuxStandardBootBootstrapRequest) (common.RouterProfile, error) {
-	var zero common.RouterProfile
 	if e := s.loadProfilesContext(ctx); e != nil {
+		return common.RouterProfile{}, e
+	}
+	return currentLinuxBootBootstrapProfile(ctx, s.app, q)
+}
+
+func currentLinuxBootBootstrapProfile(ctx context.Context, a *app, q linuxStandardBootBootstrapRequest) (common.RouterProfile, error) {
+	var zero common.RouterProfile
+	if e := desktopnetwork.LockContext(ctx, &a.mu); e != nil {
 		return zero, e
 	}
-	if e := desktopnetwork.LockContext(ctx, &s.app.mu); e != nil {
-		return zero, e
-	}
-	p, ok := s.app.profileByIDLocked(q.ProfileID)
-	s.app.mu.Unlock()
-	if !ok || desktopOwnedNodeProfileToken(p) != q.ProfileRevision || p.Endpoint != q.Hostname || !mobilemultihop.DesktopLinuxRetainedNodeGraphSupported(q.Mode, p.StartLayer, desktopOwnedNodeProtectionPolicy(p)) || desktopOwnedNodeProtectionPolicy(p) == "off" {
+	p, ok := a.profileByIDLocked(q.ProfileID)
+	p = cloneRouterProfile(p)
+	a.mu.Unlock()
+	if !ok || desktopOwnedNodeProfileToken(p) != q.ProfileRevision {
 		return zero, errors.New("bootstrap changed its captured protected Node profile")
+	}
+	if strings.HasPrefix(q.Mode, "external-") {
+		var exit standardExit
+		var err error
+		if q.StandardExitID != "" || q.StandardExitSHA256 != "" {
+			if !validProfileID(q.StandardExitID) || !linuxStandardGenerationHex(q.StandardExitSHA256) {
+				return zero, errors.New("bootstrap lost its exact standard store identity")
+			}
+			exit, err = standardExitByID(q.StandardExitID)
+			raw, marshalErr := json.Marshal(exit)
+			if err != nil || marshalErr != nil || standardengine.SHA256(raw) != q.StandardExitSHA256 {
+				clear(raw)
+				return zero, errors.New("bootstrap standard source changed")
+			}
+			clear(raw)
+		} else {
+			exit, err = standardExitFromExternalProfile(p)
+		}
+		if err != nil || q.Mode != "external-"+exit.Protocol || exit.Server != q.Hostname {
+			return zero, errors.New("bootstrap changed its original imported endpoint")
+		}
+	} else if q.StandardExitID != "" || q.StandardExitSHA256 != "" || p.Endpoint != q.Hostname || !mobilemultihop.DesktopLinuxRetainedNodeGraphSupported(q.Mode, p.StartLayer, desktopOwnedNodeProtectionPolicy(p)) {
+		return zero, errors.New("bootstrap changed its captured Router endpoint")
 	}
 	network, e := physicalNetworkIdentityContext(ctx)
 	if e != nil || network != q.NetworkID {
@@ -138,7 +208,7 @@ func (s *linuxStandardService) bootBootstrapRequest(ctx context.Context, peer *l
 	if ctx == nil || ctx.Err() != nil || q == nil || request.Schema != 1 || !validControllerOwnerToken(request.Session) || !validControllerOwnerToken(q.ID) || !validProfileID(q.ProfileID) || len(q.ProfileRevision) != 64 || q.NetworkID == "" || q.DeadlineNS <= 0 {
 		return nil, errors.New("bootstrap lacks its exact original operation")
 	}
-	if request.Action != "boot-bootstrap" && request.Action != "boot-bootstrap-cleanup" {
+	if request.Action != "boot-bootstrap" && request.Action != "boot-bootstrap-cleanup" && request.Action != "boot-bootstrap-ack" {
 		return nil, errors.New("bootstrap action unavailable")
 	}
 	plain := request
@@ -159,6 +229,11 @@ func (s *linuxStandardService) bootBootstrapRequest(ctx context.Context, peer *l
 	case <-s.gate:
 	}
 	defer func() { s.gate <- struct{}{} }()
+	if request.Action != "boot-bootstrap-ack" {
+		if err := s.publishRestartRequest(ctx, peer, request); err != nil {
+			return nil, err
+		}
+	}
 	if s.quiescing || s.imageUpgrade != nil && s.imageUpgrade.phase != "aborted" && s.imageUpgrade.phase != "settled" {
 		return nil, errors.New("original image handoff freezes bootstrap requests")
 	}
@@ -179,7 +254,16 @@ func (s *linuxStandardService) bootBootstrapRequest(ctx context.Context, peer *l
 		if request.Action == "boot-bootstrap-cleanup" {
 			return &linuxStandardBootBootstrapResponse{ID: q.ID, Clean: true}, nil
 		}
+		if request.Action == "boot-bootstrap-ack" {
+			if err := s.publishRestartRequest(ctx, peer, request); err != nil {
+				return nil, err
+			}
+			return &linuxStandardBootBootstrapResponse{ID: q.ID, Clean: true}, nil
+		}
 		return nil, errors.New("bootstrap operation was retired")
+	}
+	if request.Action == "boot-bootstrap-ack" {
+		return nil, errors.New("bootstrap acknowledgement preceded original cleanup")
 	}
 
 	t := s.bootstrap
@@ -213,6 +297,7 @@ func (s *linuxStandardService) bootBootstrapRequest(ctx context.Context, peer *l
 		return nil, errors.Join(s.bootFailure, errors.New("bootstrap has no proved boot guard"))
 	}
 	if s.boot == nil || s.boot.closed {
+		s.recordBootBootstrapRetirement(*q, request.Session, peer)
 		return &linuxStandardBootBootstrapResponse{ID: q.ID, NoBoot: true, Clean: true}, nil
 	}
 	if s.session != nil && (!s.session.joined || s.session.cleanupPending) {
@@ -228,30 +313,32 @@ func (s *linuxStandardService) bootBootstrapRequest(ctx context.Context, peer *l
 		if len(s.retired) >= 4096 {
 			return nil, errors.New("bootstrap operation history is full")
 		}
-		files, e := readDesktopNodeAssets(s.root, profile.ID, q.Mode)
-		if e != nil {
-			return nil, e
-		}
-		defer func() {
-			for _, b := range files {
-				clear(b)
+		if !strings.HasPrefix(q.Mode, "external-") {
+			files, e := readDesktopNodeAssets(s.root, profile.ID, q.Mode)
+			if e != nil {
+				return nil, e
 			}
-		}()
-		start, e := readDesktopNodeStartAssets(s.root, profile, q.Mode)
-		if e != nil {
-			return nil, e
-		}
-		defer func() {
-			for _, b := range start {
-				clear(b)
+			defer func() {
+				for _, b := range files {
+					clear(b)
+				}
+			}()
+			start, e := readDesktopNodeStartAssets(s.root, profile, q.Mode)
+			if e != nil {
+				return nil, e
 			}
-		}()
-		// Compile validation uses a never-executed reserved literal, so malformed
-		// private sources cannot trigger even the narrowly owned resolver query.
-		if _, _, e = compileDesktopNode(work, profile, q.Mode, files, start, func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("192.0.2.254")}, nil
-		}); e != nil {
-			return nil, e
+			defer func() {
+				for _, b := range start {
+					clear(b)
+				}
+			}()
+			// Compile validation uses a never-executed reserved literal, so malformed
+			// private sources cannot trigger even the narrowly owned resolver query.
+			if _, _, e = compileDesktopNode(work, profile, q.Mode, files, start, func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("192.0.2.254")}, nil
+			}); e != nil {
+				return nil, e
+			}
 		}
 		t = &linuxStandardServiceBootBootstrap{request: *q, session: request.Session, peer: peer, slot: s.boot}
 		s.bootstrap = t

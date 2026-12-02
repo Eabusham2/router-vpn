@@ -12,9 +12,9 @@ import (
 func desktopExternalCompiledPhysical(policy *mobilemultihop.ExternalPolicy) ([]nativeopenvpn.LayerEgress, error) {
 	tuples, err := policy.PhysicalEgress()
 	if errors.Is(err, mobilemultihop.ErrDynamicPhysicalEgress) {
-		// The legacy dynamic SOCKS path has no fixed relay tuple. Do not
-		// fabricate one or silently disable its negotiated UDP transport.
-		// Its per-socket protection migration remains explicit unfinished work.
+		// A negotiated SOCKS relay has no fixed tuple at compilation time.
+		// Its retained native operation admits the authenticated relay later;
+		// this static projection cannot grant that socket or invent a tuple.
 		return nil, nil
 	}
 	if err != nil {

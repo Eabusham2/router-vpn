@@ -215,6 +215,7 @@ func (a *app) restoreSpeedLabTorMTU(plan speedLabRestorePlan) error {
 }
 
 type speedLabExternalRestore struct {
+	standard    *desktopStandardExternalSelection
 	device      desktopRestoredMTUPurpose
 	seal        *speedLabExternalRestoreSeal
 	windowsHost *desktopWindowsExternalHost
@@ -402,6 +403,7 @@ func compileSpeedLabExternalRestoreContext(operation context.Context, saved *spe
 		return nil, errors.New("restored external configuration differs from its original proved configuration")
 	}
 	launch.root, launch.external.network, launch.external.selection = saved.root, saved.network, saved.execution
+	launch.external.standard = saved.standard.clone()
 	if saved.windowsHost != nil {
 		if saved.windowsHost.current() != nil || saved.root != saved.windowsHost.capture.dataRoot || !desktopWindowsExternalEligible(launch) {
 			return nil, errors.New("saved external restore lost its original Windows controller or sealed Local graph")
@@ -594,7 +596,7 @@ func (a *app) speedLabCaptureRestorePlanContext(ctx context.Context, snapshot sp
 		}
 		plan.multihop = &selection
 	} else if st.Mode == "external-node" {
-		if profile.External == nil {
+		if profile.External == nil && (identity.External == nil || identity.External.external == nil || identity.External.external.standard == nil) {
 			return plan, errors.New("previous external connection has no private node capture")
 		}
 		plan.request.Topology = "external"
@@ -630,7 +632,7 @@ func (a *app) speedLabCaptureRestorePlanContext(ctx context.Context, snapshot sp
 				}
 				captured := launch.external
 				captured.mu.Lock()
-				plan.external = &speedLabExternalRestore{source: append([]byte(nil), captured.source...), predecessor: captured.predecessor, profile: cloneRouterProfile(captured.profile), entry: cloneRouterProfile(captured.entry), direct: captured.direct, execution: proof.Execution, root: launch.root, network: captured.network, windowsHost: captured.windowsHost}
+				plan.external = &speedLabExternalRestore{standard: captured.standard.clone(), source: append([]byte(nil), captured.source...), predecessor: captured.predecessor, profile: cloneRouterProfile(captured.profile), entry: cloneRouterProfile(captured.entry), direct: captured.direct, execution: proof.Execution, root: launch.root, network: captured.network, windowsHost: captured.windowsHost}
 				if p := proof.Physical; p != nil {
 					plan.external.device = desktopRestoredMTUPurpose{p.DeviceRevision, p.DeviceFixedMTU}
 				} else if p := proof.DevicePreference; p != nil {

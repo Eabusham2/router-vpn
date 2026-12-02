@@ -108,7 +108,8 @@ func desktopLinuxBootstrapSetName(s string) bool {
 
 // Exactly one atomic transaction: private timeout set, one element,
 // and one tuple-scoped rule. ECHO is requested only for objects with handles;
-// BATCH_END ACK independently proves commit. Sequence space is never reused.
+// The original NEWGEN notification proves commit after both object echoes.
+// Sequence space is never reused.
 func desktopLinuxBootstrapCreateRequests(generation uint32, table, set string, rule []byte, mark uint32, ttl time.Duration, seq, port uint32) ([][]byte, error) {
 	if generation == 0 || !desktopLinuxOwnedTableName(table) || !desktopLinuxBootstrapSetName(set) || len(rule) == 0 || len(rule) > 3072 || mark&0x80000000 == 0 || ttl < time.Millisecond || ttl > desktopLinuxBootstrapMaxPermit || ttl%time.Millisecond != 0 || seq == 0 || seq > ^uint32(0)-4 || port == 0 {
 		return nil, errors.New("bootstrap creation lacks original bounded transaction")
@@ -122,7 +123,7 @@ func desktopLinuxBootstrapCreateRequests(generation uint32, table, set string, r
 		desktopLinuxBaselineMessage(desktopLinuxNFTNewSet, flags, seq+1, port, desktopLinuxNFTInet, 0, setAttrs),
 		desktopLinuxBaselineMessage(desktopLinuxNFTNewSetElement, syscall.NLM_F_REQUEST|syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, seq+2, port, desktopLinuxNFTInet, 0, elements),
 		desktopLinuxBaselineMessage(desktopLinuxNFTNewRule, flags|syscall.NLM_F_APPEND, seq+3, port, desktopLinuxNFTInet, 0, bootstrapAttrs(bootstrapString(1, table), bootstrapString(2, "output"), rule)),
-		desktopLinuxBaselineMessage(desktopLinuxNFTBatchEnd, syscall.NLM_F_REQUEST|syscall.NLM_F_ACK, seq+4, port, 0, desktopLinuxNFTSubsystem, nil)}, nil
+		desktopLinuxBaselineMessage(desktopLinuxNFTBatchEnd, syscall.NLM_F_REQUEST, seq+4, port, 0, desktopLinuxNFTSubsystem, nil)}, nil
 }
 
 func desktopLinuxBootstrapDeleteGrantRequests(generation uint32, table string, rule, set uint64, seq, port uint32) ([][]byte, error) {
@@ -130,5 +131,6 @@ func desktopLinuxBootstrapDeleteGrantRequests(generation uint32, table string, r
 	if err != nil || set == 0 || set > 1<<53-1 || set == rule || seq > ^uint32(0)-3 {
 		return nil, errors.Join(err, errors.New("bootstrap deletion lacks both original handles"))
 	}
-	return [][]byte{original[0], original[1], desktopLinuxBaselineMessage(desktopLinuxNFTDeleteSet, syscall.NLM_F_REQUEST, seq+2, port, desktopLinuxNFTInet, 0, bootstrapAttrs(bootstrapString(1, table), bootstrapU64(16, set))), desktopLinuxBaselineMessage(desktopLinuxNFTBatchEnd, syscall.NLM_F_REQUEST|syscall.NLM_F_ACK, seq+3, port, 0, desktopLinuxNFTSubsystem, nil)}, nil
+	binary.NativeEndian.PutUint16(original[1][6:], syscall.NLM_F_REQUEST|syscall.NLM_F_ECHO)
+	return [][]byte{original[0], original[1], desktopLinuxBaselineMessage(desktopLinuxNFTDeleteSet, syscall.NLM_F_REQUEST|syscall.NLM_F_ECHO, seq+2, port, desktopLinuxNFTInet, 0, bootstrapAttrs(bootstrapString(1, table), bootstrapU64(16, set))), desktopLinuxBaselineMessage(desktopLinuxNFTBatchEnd, syscall.NLM_F_REQUEST, seq+3, port, 0, desktopLinuxNFTSubsystem, nil)}, nil
 }

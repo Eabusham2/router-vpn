@@ -206,7 +206,7 @@ func (o *linuxBootBootstrapExchange) exchangeResolvedPrivateDeep(ctx context.Con
 	if err != nil {
 		return nil, err
 	}
-	resolver := o.original.resolver
+	resolver := o.resolverCapture()
 	routeFor := func(row resolvedPrivateDeepCandidate) (standardengine.ResolvedRoute, error) {
 		routes, err := policy.ResolvedRoutes(row.plan.Name())
 		if err != nil {
@@ -281,13 +281,13 @@ func (o *linuxBootBootstrapExchange) exchangeResolvedPrivateDeep(ctx context.Con
 			return standardengine.DNSSECVerdict{}, errors.New("private DS root omitted original deadline")
 		}
 		inputs := row.capability.Inputs()
-		capture := standardengine.DNSSECCapture{Schema: 1, Session: o.original.session, DeadlineNS: deadline.UnixNano(), PlanSHA256: standardengine.SHA256(row.chain.Canonical()), Name: row.capability.TLD(), Type: 1, Anchors: inputs.TrustAnchors, Insecure: inputs.InsecureDomains}
+		capture := standardengine.DNSSECCapture{Schema: 1, Session: o.sessionID(), DeadlineNS: deadline.UnixNano(), PlanSHA256: standardengine.SHA256(row.chain.Canonical()), Name: row.capability.TLD(), Type: 1, Anchors: inputs.TrustAnchors, Insecure: inputs.InsecureDomains}
 		raw, err := capture.Canonical()
 		if err != nil {
 			return standardengine.DNSSECVerdict{}, err
 		}
 		captureSHA := standardengine.SHA256(raw)
-		child, err := resolver.startDNSSECChild(work, o.service.root, capture)
+		child, err := resolver.startDNSSECChild(work, o.sourceRoot(), capture)
 		if err != nil {
 			return standardengine.DNSSECVerdict{}, err
 		}

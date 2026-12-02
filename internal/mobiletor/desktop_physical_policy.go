@@ -23,7 +23,7 @@ func (p *DesktopBridgePolicy) PhysicalDestinations() ([]mobilemultihop.PhysicalE
 	if p != nil && p.metadata.AppTCP && !p.PhysicalBroker() && p.metadata.KillSwitchPolicy == "off" {
 		return nil, nil // The app-only guardian has no underlay destination authority.
 	}
-	if p != nil && p.metadata.AppTCP && p.PhysicalBroker() && p.predecessor != nil {
+	if p != nil && (p.metadata.AppTCP || p.metadata.TargetOS == "linux") && p.PhysicalBroker() && p.predecessor != nil {
 		var plan Plan
 		if p.mode == "tor-bridge" {
 			var err error
@@ -34,7 +34,7 @@ func (p *DesktopBridgePolicy) PhysicalDestinations() ([]mobilemultihop.PhysicalE
 		}
 		return p.predecessor.PhysicalEgress(plan)
 	}
-	if !p.PhysicalBroker() || (p.metadata.TargetOS != "linux" && p.metadata.TargetOS != "darwin" && p.metadata.TargetOS != "windows") || p.metadata.KillSwitchPolicy == "off" || p.predecessor != nil || p.server != nil {
+	if !p.PhysicalBroker() || (p.metadata.TargetOS != "linux" && p.metadata.TargetOS != "darwin" && p.metadata.TargetOS != "windows") || p.metadata.KillSwitchPolicy == "off" && p.metadata.TargetOS != "linux" || p.predecessor != nil || p.server != nil {
 		return nil, errors.New("physical destinations require the captured native Direct socket owner")
 	}
 	var result []mobilemultihop.PhysicalEgress

@@ -13,6 +13,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/multihoprelay"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
@@ -44,7 +45,9 @@ type ExternalSOCKSOutbound struct {
 	owner          *ExternalNetworkOwner
 	lower          *ExternalPhysicalOutbound
 	entry          adapter.Endpoint
+	entryOutbound  adapter.Outbound
 	entryAddress   M.Socksaddr
+	entryNetwork   string
 	policy         *mobilemultihop.DesktopExternalPolicy
 	importedPolicy mobilemultihop.DesktopPhysicalPolicy
 	importedOwner  *NodeNetworkOwner
@@ -57,11 +60,22 @@ type ExternalSOCKSOutbound struct {
 
 func NewExternalSOCKSOutbound(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options ExternalSOCKSOptions) (adapter.Outbound, error) {
 	address, err := netip.ParseAddr(options.Server)
-	if (runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin") || ctx == nil || ctx.Err() != nil || tag != mobilemultihop.ExternalFinalTag ||
+	// Retain the compiler's resolver identity in the exact staged options.
+	// This numeric control client never invokes a host resolver; preparation
+	// still compares that field against the complete original policy.
+	dialer := options.DialerOptions
+	dialer.DomainResolver = nil
+	lowerAllowed := options.Detour == mobilemultihop.DesktopExternalPhysicalTag ||
+		tag == mobilemultihop.ExternalFinalTag && options.Detour == "external-entry"
+	if runtime.GOOS == "linux" {
+		lowerAllowed = lowerAllowed || tag == mobilemultihop.ExternalFinalTag && options.Detour == multihoprelay.ExitStartLayerTag ||
+			tag == "external-entry" && options.Detour == mobilemultihop.ExternalEntryStartLayerTag
+	}
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin") || ctx == nil || ctx.Err() != nil || (tag != mobilemultihop.ExternalFinalTag && tag != "external-entry") ||
 		!networkSessionID.MatchString(options.SessionID) || !networkSourceID.MatchString(options.SourceSHA256) ||
 		err != nil || address.String() != options.Server || address.Is4In6() || address.Zone() != "" || address.IsUnspecified() || address.IsMulticast() || options.ServerPort == 0 ||
 		options.Version != "5" || options.Network != "" || options.UDPOverTCP != nil ||
-		!(reflect.DeepEqual(options.DialerOptions, option.DialerOptions{Detour: mobilemultihop.DesktopExternalPhysicalTag}) || runtime.GOOS == "darwin" && reflect.DeepEqual(options.DialerOptions, option.DialerOptions{Detour: "external-entry"})) ||
+		!lowerAllowed || !reflect.DeepEqual(dialer, option.DialerOptions{Detour: options.Detour}) ||
 		(options.Username == "") != (options.Password == "") || len(options.Username) > 255 || len(options.Password) > 255 {
 		return nil, errors.New("retained SOCKS5 requires its exact native control, authentication and native lower owner")
 	}
@@ -76,56 +90,123 @@ func (o *ExternalSOCKSOutbound) prepare(policy *mobilemultihop.DesktopExternalPo
 		return errors.New("retained SOCKS5 has no original native preparation")
 	}
 	meta := policy.Metadata()
-	if meta.TargetOS != runtime.GOOS || meta.Protocol != "socks5" || !meta.SOCKSUDPAssociationRequired ||
+	if meta.TargetOS != runtime.GOOS ||
 		owner.capture != o.options.ExternalCaptureOptions || lower.options != owner.capture ||
 		meta.SessionID != o.options.SessionID || meta.SourceSHA256 != o.options.SourceSHA256 {
 		return errors.New("retained SOCKS5 belongs to another captured native policy")
 	}
 	var graph struct {
 		Outbounds []json.RawMessage `json:"outbounds"`
+		Endpoints []json.RawMessage `json:"endpoints"`
 	}
-	if json.Unmarshal([]byte(policy.Config()), &graph) != nil || len(graph.Outbounds) != 2 {
+	if json.Unmarshal([]byte(policy.Config()), &graph) != nil || len(graph.Outbounds) < 2 {
 		return errors.New("retained SOCKS5 graph has another lower composition")
 	}
-	var original struct {
-		Type string `json:"type"`
-		Tag  string `json:"tag"`
-		ExternalSOCKSOptions
+	matched := 0
+	for _, raw := range graph.Outbounds {
+		var original struct {
+			Type string `json:"type"`
+			Tag  string `json:"tag"`
+			ExternalSOCKSOptions
+		}
+		if json.Unmarshal(raw, &original) != nil {
+			return errors.New("retained SOCKS5 graph has invalid captured options")
+		}
+		if original.Tag == o.Tag() {
+			matched++
+			if original.Type != mobilemultihop.DesktopExternalSOCKSType || !reflect.DeepEqual(original.ExternalSOCKSOptions, o.options) {
+				return errors.New("retained SOCKS5 substituted captured credentials or control options")
+			}
+		}
 	}
-	if json.Unmarshal(graph.Outbounds[0], &original) != nil || original.Type != mobilemultihop.DesktopExternalSOCKSType ||
-		original.Tag != o.Tag() || !reflect.DeepEqual(original.ExternalSOCKSOptions, o.options) {
-		return errors.New("retained SOCKS5 substituted captured credentials or control options")
+	if matched != 1 {
+		return errors.New("retained SOCKS5 is not its unique captured native object")
 	}
+	capture, err := policy.Capture()
+	if err != nil || len(capture.PhysicalRoots) != 1 || capture.PhysicalRoots[0].Tag != meta.RootTag {
+		return errors.New("retained SOCKS5 lost its original physical root")
+	}
+	root := capture.PhysicalRoots[0]
+	physical := root.DynamicSOCKSUDP && root.Tag == o.Tag()
 	var entry adapter.Endpoint
+	var entryOutbound adapter.Outbound
 	var entryAddress M.Socksaddr
-	if meta.SOCKSUDPAssociationTunneled {
-		capture, err := policy.Capture()
-		if err != nil || runtime.GOOS != "darwin" || capture.EntryTag != "external-entry" || capture.EntryID == "" || meta.RootTag != capture.EntryTag || o.options.Detour != capture.EntryTag || len(capture.PhysicalRoots) != 1 || capture.PhysicalRoots[0].DynamicSOCKSUDP || len(capture.PhysicalRoots[0].Destinations) != 1 {
-			return errors.New("tunneled SOCKS lost its sole original encrypted entry")
+	entryNetwork := ""
+	if physical {
+		if root.Family != "outbounds" || root.Type != "socks" || root.SOCKSVersion != "5" || root.SOCKSControl == nil ||
+			root.SOCKSControl.Network != "tcp" || root.SOCKSControl.Host != o.options.Server || root.SOCKSControl.Port != int(o.options.ServerPort) ||
+			len(root.Destinations) != 1 || root.Destinations[0] != *root.SOCKSControl || o.options.Detour != mobilemultihop.DesktopExternalPhysicalTag {
+			return errors.New("physical SOCKS lost its exact original TCP control")
 		}
-		root := capture.PhysicalRoots[0]
-		if root.Type != "wireguard" && root.Type != mobilemultihop.AmneziaType || root.Destinations[0].Network != "udp" {
-			return errors.New("tunneled SOCKS changed its original packet entry")
+	} else {
+		lowerTag := ""
+		if o.Tag() == mobilemultihop.ExternalFinalTag && meta.SOCKSUDPAssociationRequired && capture.Protocol == "socks5" {
+			if capture.StartLayer != "" && runtime.GOOS == "linux" {
+				lowerTag = multihoprelay.ExitStartLayerTag
+			} else if capture.StartLayer == "" && meta.SOCKSUDPAssociationTunneled && capture.EntryID != "" {
+				lowerTag = capture.EntryTag
+			}
+		} else if runtime.GOOS == "linux" && o.Tag() == "external-entry" && capture.EntryTag == o.Tag() && capture.EntryID != "" && capture.EntryStartLayer != "" {
+			lowerTag = mobilemultihop.ExternalEntryStartLayerTag
 		}
-		manager := service.FromContext[adapter.EndpointManager](o.ctx)
-		if manager == nil {
-			return errors.New("tunneled SOCKS lost original endpoint manager")
+		if lowerTag == "" || o.options.Detour != lowerTag || len(root.Destinations) == 0 {
+			return errors.New("tunneled SOCKS lost its original complete entry or selected layer")
 		}
-		var found bool
-		entry, found = manager.Get(capture.EntryTag)
-		if !found || entry == nil || entry.Type() != root.Type || entry.Tag() != root.Tag {
-			return errors.New("tunneled SOCKS lost original native entry object")
+		// The sealed graph chooses its original endpoint or layer outbound.
+		// Its control and negotiated relay never enter the physical grant map.
+		entryMatches := 0
+		for family, rows := range [][]json.RawMessage{graph.Endpoints, graph.Outbounds} {
+			for _, raw := range rows {
+				var row struct {
+					Type string `json:"type"`
+					Tag  string `json:"tag"`
+				}
+				if json.Unmarshal(raw, &row) != nil {
+					return errors.New("tunneled SOCKS lost its captured entry options")
+				}
+				if row.Tag != lowerTag {
+					continue
+				}
+				entryMatches++
+				if family == 0 {
+					manager := service.FromContext[adapter.EndpointManager](o.ctx)
+					if manager == nil {
+						return errors.New("tunneled SOCKS lost original endpoint manager")
+					}
+					var found bool
+					entry, found = manager.Get(row.Tag)
+					if !found || entry == nil || entry.Type() != row.Type || entry.Tag() != row.Tag {
+						return errors.New("tunneled SOCKS lost original native entry endpoint")
+					}
+				} else {
+					manager := service.FromContext[adapter.OutboundManager](o.ctx)
+					if manager == nil {
+						return errors.New("tunneled SOCKS lost original outbound manager")
+					}
+					var found bool
+					entryOutbound, found = manager.Outbound(row.Tag)
+					if !found || entryOutbound == nil || entryOutbound == o || entryOutbound.Type() != row.Type || entryOutbound.Tag() != row.Tag {
+						return errors.New("tunneled SOCKS lost original native entry outbound")
+					}
+				}
+			}
 		}
-		entryAddress = M.SocksaddrFrom(netip.MustParseAddr(root.Destinations[0].Host), uint16(root.Destinations[0].Port))
-	} else if o.options.Detour != mobilemultihop.DesktopExternalPhysicalTag {
-		return errors.New("direct SOCKS acquired an unrequested entry")
+		if entryMatches != 1 {
+			return errors.New("tunneled SOCKS entry is missing or ambiguous")
+		}
+		physicalTuple := root.Destinations[0]
+		address, err := netip.ParseAddr(physicalTuple.Host)
+		if err != nil || physicalTuple.Port < 1 || physicalTuple.Port > 65535 || (physicalTuple.Network != "tcp" && physicalTuple.Network != "udp") {
+			return errors.New("tunneled SOCKS lost its captured physical generation witness")
+		}
+		entryAddress, entryNetwork = M.SocksaddrFrom(address, uint16(physicalTuple.Port)), physicalTuple.Network
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.closed || o.ctx.Err() != nil || o.owner != nil || o.lower != nil || o.policy != nil || o.importedPolicy != nil || o.importedOwner != nil || o.importedLower != nil || len(o.operations) != 0 {
 		return errors.New("retained SOCKS5 preparation is repeated, retired or late")
 	}
-	o.owner, o.lower, o.policy, o.entry, o.entryAddress = owner, lower, policy, entry, entryAddress
+	o.owner, o.lower, o.policy, o.entry, o.entryOutbound, o.entryAddress, o.entryNetwork = owner, lower, policy, entry, entryOutbound, entryAddress, entryNetwork
 	return nil
 }
 
@@ -153,18 +234,25 @@ func (o *ExternalSOCKSOutbound) current(ctx context.Context) (*mobiletor.Desktop
 	if !found || selected != o {
 		return nil, errors.New("retained SOCKS5 was replaced by another native root")
 	}
-	if policy.Metadata().SOCKSUDPAssociationTunneled {
-		endpoints := service.FromContext[adapter.EndpointManager](o.ctx)
-		if endpoints == nil || o.entry == nil {
-			return nil, errors.New("tunneled SOCKS lost its retained entry")
-		}
-		selected, found := endpoints.Get(o.options.Detour)
-		if !found || selected != o.entry {
-			return nil, errors.New("tunneled SOCKS entry was replaced")
+	if o.entry != nil || o.entryOutbound != nil {
+		if o.entry != nil {
+			endpoints := service.FromContext[adapter.EndpointManager](o.ctx)
+			if endpoints == nil {
+				return nil, errors.New("tunneled SOCKS lost its retained entry manager")
+			}
+			selected, found := endpoints.Get(o.options.Detour)
+			if !found || selected != o.entry {
+				return nil, errors.New("tunneled SOCKS entry endpoint was replaced")
+			}
+		} else {
+			selected, found := manager.Outbound(o.options.Detour)
+			if !found || selected != o.entryOutbound {
+				return nil, errors.New("tunneled SOCKS entry outbound was replaced")
+			}
 		}
 		// Check the original physical root generation without granting either
 		// the SOCKS control or the negotiated relay a physical socket.
-		return lower.current(ctx, "udp", o.entryAddress)
+		return lower.current(ctx, o.entryNetwork, o.entryAddress)
 	}
 	// The permanently captured TCP control tuple still constrains this source.
 	// A private per-call dialer alone can use its authenticated UDP reply below.
@@ -243,6 +331,7 @@ type externalSOCKSOperation struct {
 	network            string
 	done, drained      chan struct{}
 	tcp, udp, result   net.Conn
+	control, relay     netip.AddrPort
 	tcpAsked, udpAsked bool
 	retired            bool
 	closeOnce          sync.Once
@@ -294,6 +383,8 @@ func (s *externalSOCKSOperation) DialContext(ctx context.Context, network string
 		// The private client reaches this call only after authenticating its
 		// own TCP control. Both sockets stay inside this original endpoint.
 		connection, err = s.root.entry.DialContext(ctx, network, address)
+	} else if s.root.entryOutbound != nil {
+		connection, err = s.root.entryOutbound.DialContext(ctx, network, address)
 	} else if network == "udp" {
 		// Only this exact per-operation native Client reaches UDP after its
 		// authenticated reply. The broker takes the original TCP object, not
@@ -313,8 +404,10 @@ func (s *externalSOCKSOperation) DialContext(ctx context.Context, network string
 	if valid {
 		if network == "tcp" {
 			s.tcp = connection
+			s.control = remote
 		} else {
 			s.udp = connection
+			s.relay = remote
 		}
 	}
 	s.mu.Unlock()
@@ -428,26 +521,36 @@ func (o *ExternalSOCKSOutbound) ObserveAssociationRetirement(controlLocal, relay
 	if o.closed {
 		return nil, net.ErrClosed
 	}
+	var captured *externalSOCKSOperation
 	for operation := range o.operations {
 		operation.mu.Lock()
 		matched := !operation.retired && operation.network == "udp" && operation.result != nil && operation.tcp != nil && operation.udp != nil &&
-			operation.tcp.LocalAddr().String() == controlLocal.String() && operation.tcp.RemoteAddr().String() == o.control.String() && operation.udp.RemoteAddr().String() == relay.String()
+			operation.tcp.LocalAddr().String() == controlLocal.String() && operation.control.String() == o.control.String() && operation.relay == relay
 		operation.mu.Unlock()
 		if matched {
-			return func(ctx context.Context) error {
-				if ctx == nil {
-					return errors.New("SOCKS retirement observation requires a bounded caller")
-				}
-				select {
-				case <-operation.drained:
-					return operation.closeErr
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}, nil
+			if captured != nil {
+				return nil, errors.New("SOCKS retirement observation does not identify one original association")
+			}
+			captured = operation
 		}
 	}
-	return nil, errors.New("SOCKS retirement observation did not match its original control and relay")
+	if captured == nil {
+		return nil, errors.New("SOCKS retirement observation did not match its original control and relay")
+	}
+	// A tunneled connection may report its lower proxy as RemoteAddr. The
+	// private client captured these requested tuples only after its original
+	// authenticated control selected the relay; they grant no physical socket.
+	return func(ctx context.Context) error {
+		if ctx == nil {
+			return errors.New("SOCKS retirement observation requires a bounded caller")
+		}
+		select {
+		case <-captured.drained:
+			return captured.closeErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}, nil
 }
 
 func (o *ExternalSOCKSOutbound) Close() error {

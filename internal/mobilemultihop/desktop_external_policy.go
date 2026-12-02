@@ -65,7 +65,9 @@ var desktopExternalPolicyError = errors.New("desktop external lower path require
 
 // NewDesktopExternalPolicy derives the captured ordinary transport lower path.
 // Darwin additionally admits the exact Local external WG/AWG entry -> SS, HTTP(S) CONNECT, Hysteria2 (with its captured exit AES/XOR layer), SOCKS5, WireGuard or AmneziaWG graph.
-// Linux admits bounded Local WireGuard entry -> SS2022, HTTP(S) CONNECT or Hysteria2 finals, including the captured HY2 exit AES/XOR layer.
+// Linux retains the complete original Local ordinary graph, including imported
+// packet/proxy entries and a captured Router WireGuard predecessor. Its actual
+// physical root and bootstrap resolvers alone acquire the native lower owner.
 // Linux, Windows and Darwin retain an ordinary SS2022 entry -> SS2022,
 // TCP-only HTTP(S) CONNECT or HY2 final with both layers Off. An SS2022 final
 // additionally retains independently provisioned entry and final AES/XOR layers.
@@ -88,6 +90,9 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 		return nil, desktopExternalPolicyError
 	}
 	capture, err := original.DesktopCapture()
+	if err == nil && targetOS == "linux" {
+		return newDesktopLinuxExternalLocalPolicy(original, capture, sessionID, revision, fixed)
+	}
 	if err == nil && targetOS == "windows" && (capture.Execution == "server" || (capture.Execution == "local" || capture.Execution == "auto") && original.capture.Execution != nil && original.capture.Entry["node_kind"] == "router-vpn") {
 		return newDesktopExternalRouterServerPolicy(original, capture, sessionID, revision, fixed)
 	}
@@ -96,17 +101,6 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 		entryKind = desktopExternalEntryKind(original, capture, targetOS)
 		if targetOS == "windows" && entryKind != "shadowsocks" && entryKind != "openvpn-client" {
 			entryKind = ""
-		}
-		// Linux initially admits this exact independently captured Local pair.
-		// Other entry/final/layer compositions retain their separate host gates.
-		if targetOS == "linux" {
-			final, _ := original.capture.Profile["external"].(map[string]any)
-			supportedFinal := capture.Protocol == "shadowsocks" && desktopExternalSS2022Import(final) || capture.Protocol == "http-connect" || capture.Protocol == "https-connect" || capture.Protocol == "hysteria2"
-			supportedSSPair := entryKind == "shadowsocks" &&
-				(capture.Protocol == "shadowsocks" && desktopExternalSS2022Import(final) || capture.Protocol == "http-connect" || capture.Protocol == "https-connect" || capture.Protocol == "hysteria2")
-			if !supportedSSPair && entryKind != "openvpn-client" && (entryKind != "wireguard" || !supportedFinal) {
-				entryKind = ""
-			}
 		}
 	}
 	entry := entryKind != ""
@@ -235,6 +229,65 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 			return nil, desktopExternalPolicyError
 		}
 	}
+	outbounds := []any{}
+	if value, exists := graph["outbounds"]; exists {
+		var ok bool
+		outbounds, ok = value.([]any)
+		if !ok || family == "endpoints" && (!entry || packetFinal) && len(outbounds) != 0 {
+			return nil, desktopExternalPolicyError
+		}
+	}
+	if entry && !packetFinal && !streamEntry {
+		count, finalDetour := 1, capture.EntryTag
+		if layered {
+			count, finalDetour = 2, multihoprelay.ExitStartLayerTag
+		}
+		if len(outbounds) != count {
+			return nil, desktopExternalPolicyError
+		}
+		var exit, layer map[string]any
+		for _, row := range outbounds {
+			object, ok := row.(map[string]any)
+			if !ok {
+				return nil, desktopExternalPolicyError
+			}
+			switch object["tag"] {
+			case ExternalFinalTag:
+				if exit != nil {
+					return nil, desktopExternalPolicyError
+				}
+				exit = object
+			case multihoprelay.ExitStartLayerTag:
+				if !layered || layer != nil {
+					return nil, desktopExternalPolicyError
+				}
+				layer = object
+			default:
+				return nil, desktopExternalPolicyError
+			}
+		}
+		if exit == nil || exit["type"] != kind || exit["detour"] != finalDetour {
+			return nil, desktopExternalPolicyError
+		}
+		if layered {
+			layerKind := "shadowsocks"
+			if capture.StartLayer == "aes-256-gcm+xor-whitening" {
+				layerKind = "routervpn-aes-xor"
+			}
+			if layer == nil || layer["type"] != layerKind || layer["detour"] != capture.EntryTag || layer["method"] != NativeStartLayerMethod {
+				return nil, desktopExternalPolicyError
+			}
+		}
+	}
+	return newDesktopExternalDerivedPolicy(original, capture, sessionID, targetOS, revision, fixed, graph, physical, nil)
+}
+
+// Only complete constructor products reach this projection. It preserves every
+// original graph row, adds one exact native lower owner, and rewrites only the
+// captured physical root and physical bootstrap dependencies.
+func newDesktopExternalDerivedPolicy(original *ExternalPolicy, capture ExternalDesktopCapture, sessionID, targetOS, revision string, fixed int,
+	graph, physical, startup map[string]any) (*DesktopExternalPolicy, error) {
+	root := capture.PhysicalRoots[0]
 	meta := DesktopExternalMetadata{
 		Schema: 1, SessionID: sessionID, TargetOS: targetOS, DeviceRevision: revision, DeviceFixedMTU: fixed,
 		OriginalSourceSHA256: capture.SourceSHA256, OriginalConfigSHA256: capture.ConfigSHA256,
@@ -242,7 +295,12 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 		Protocol: capture.Protocol, RootTag: root.Tag, RootType: root.Type, OriginalRootSHA256: root.ConfigSHA256,
 		KillSwitchPolicy: capture.KillSwitchPolicy, IPv6Mode: capture.IPv6Mode, HomeLANAccess: capture.HomeLANAccess,
 		SOCKSUDPAssociationRequired: capture.Protocol == "socks5" && capture.UDPAvailable,
-		SOCKSUDPAssociationTunneled: entry && capture.Protocol == "socks5" && capture.UDPAvailable,
+		SOCKSUDPAssociationTunneled: capture.EntryID != "" && capture.Protocol == "socks5" && capture.UDPAvailable,
+	}
+	if startup != nil {
+		meta.StartupEndpointTag, _ = startup["tag"].(string)
+		meta.StartupEndpointType, _ = startup["type"].(string)
+		meta.StartupEndpointSHA256 = desktopExternalObjectDigest(startup)
 	}
 	// This pre-derivation descriptor is not a self-referential graph hash. It
 	// binds the exact original source plus target/session before insertion into
@@ -312,63 +370,60 @@ func NewDesktopExternalPolicyWithDevicePreference(original *ExternalPolicy, sess
 			return nil, desktopExternalPolicyError
 		}
 	}
-	outbounds := []any{}
-	if value, exists := graph["outbounds"]; exists {
-		var ok bool
-		outbounds, ok = value.([]any)
-		if !ok || family == "endpoints" && (!entry || packetFinal) && len(outbounds) != 0 {
-			return nil, desktopExternalPolicyError
+	outbounds, _ := graph["outbounds"].([]any)
+	// Every SOCKS association retains its actual compiled lower object. An
+	// independently selected Start Layer may sit below the final, the entry,
+	// or both; none of their negotiated relays becomes physical permission.
+	socks := make(map[string]string)
+	if meta.SOCKSUDPAssociationRequired {
+		lower := capture.EntryTag
+		if capture.StartLayer != "" {
+			lower = multihoprelay.ExitStartLayerTag
+		} else if lower == "" {
+			lower = DesktopExternalPhysicalTag
+		}
+		socks[capture.FinalTag] = lower
+	}
+	// The final may carry datagrams inside a TCP transport, such as OpenVPN.
+	// Only an actual UDP call through the original SOCKS entry needs its own
+	// association. Its captured physical layer preserves that socket network.
+	entrySOCKSUDP := root.Tag == capture.EntryTag && root.DynamicSOCKSUDP
+	if capture.EntryStartLayer != "" && root.Tag == ExternalEntryStartLayerTag {
+		for _, network := range root.Networks {
+			entrySOCKSUDP = entrySOCKSUDP || network == "udp"
 		}
 	}
-	if entry && !packetFinal && !streamEntry {
-		count, finalDetour := 1, capture.EntryTag
-		if layered {
-			count, finalDetour = 2, multihoprelay.ExitStartLayerTag
+	if targetOS == "linux" && entrySOCKSUDP && capture.EntryID != "" {
+		entry, _ := original.capture.Entry["external"].(map[string]any)
+		if entry["protocol"] == "socks5" {
+			lower := DesktopExternalPhysicalTag
+			if capture.EntryStartLayer != "" {
+				lower = ExternalEntryStartLayerTag
+			}
+			socks[capture.EntryTag] = lower
 		}
-		if len(outbounds) != count {
-			return nil, desktopExternalPolicyError
-		}
-		var exit, layer map[string]any
-		for _, row := range outbounds {
-			object, ok := row.(map[string]any)
+	}
+	if len(socks) != 0 {
+		found := make(map[string]bool)
+		for _, raw := range outbounds {
+			row, ok := raw.(map[string]any)
 			if !ok {
 				return nil, desktopExternalPolicyError
 			}
-			switch object["tag"] {
-			case ExternalFinalTag:
-				if exit != nil {
-					return nil, desktopExternalPolicyError
-				}
-				exit = object
-			case multihoprelay.ExitStartLayerTag:
-				if !layered || layer != nil {
-					return nil, desktopExternalPolicyError
-				}
-				layer = object
-			default:
+			tag, _ := row["tag"].(string)
+			lower, required := socks[tag]
+			if !required {
+				continue
+			}
+			alreadyPhysical := root.DynamicSOCKSUDP && tag == root.Tag && row["type"] == DesktopExternalSOCKSType
+			if found[tag] || row["type"] != "socks" && !alreadyPhysical || row["version"] != "5" || row["detour"] != lower {
 				return nil, desktopExternalPolicyError
 			}
+			found[tag] = true
+			row["type"], row["session_id"], row["source_sha256"] = DesktopExternalSOCKSType, sessionID, meta.SourceSHA256
 		}
-		if exit == nil || exit["type"] != kind || exit["detour"] != finalDetour {
+		if len(found) != len(socks) {
 			return nil, desktopExternalPolicyError
-		}
-		if layered {
-			layerKind := "shadowsocks"
-			if capture.StartLayer == "aes-256-gcm+xor-whitening" {
-				layerKind = "routervpn-aes-xor"
-			}
-			if layer == nil || layer["type"] != layerKind || layer["detour"] != capture.EntryTag || layer["method"] != NativeStartLayerMethod {
-				return nil, desktopExternalPolicyError
-			}
-		}
-		if meta.SOCKSUDPAssociationTunneled {
-			username, _ := exit["username"].(string)
-			password, _ := exit["password"].(string)
-			if len(username) > 255 || len(password) > 255 {
-				return nil, desktopExternalPolicyError
-			}
-			exit["type"] = DesktopExternalSOCKSType
-			exit["session_id"], exit["source_sha256"] = sessionID, meta.SourceSHA256
 		}
 	}
 	graph["outbounds"] = append(outbounds, map[string]any{
@@ -580,37 +635,20 @@ func desktopExternalSS2022Import(external map[string]any) bool {
 	return false
 }
 
-// ValidateLinuxControlledAdmission binds the ordinary child to the same bounded
-// Linux compositions as its retained parent. It grants no socket permission:
-// the child must still authenticate and bind the original selection/bootstrap.
+// ValidateLinuxControlledAdmission reconstructs the complete captured Local
+// adaptation. It grants no socket permission: native admission still requires
+// the original parent selection, source object and kernel socket broker.
 func (p *DesktopExternalPolicy) ValidateLinuxControlledAdmission() error {
 	if p == nil || p.Validate() != nil || p.metadata.TargetOS != "linux" {
 		return desktopExternalPolicyError
 	}
 	capture, err := p.Capture()
-	if err != nil || capture.PredecessorSHA256 != "" || capture.Execution != "" ||
-		p.metadata.SOCKSUDPAssociationRequired && p.metadata.Protocol != "socks5" {
+	if err != nil {
+		return err
+	}
+	expected, err := newDesktopLinuxExternalLocalPolicy(p.original, capture, p.metadata.SessionID, p.metadata.DeviceRevision, p.metadata.DeviceFixedMTU)
+	if err != nil || expected == nil || expected.metadata != p.metadata || expected.config != p.config {
 		return desktopExternalPolicyError
 	}
-	switch p.metadata.Protocol {
-	case "socks5", "shadowsocks", "http-connect", "https-connect", "hysteria2", "wireguard", "amneziawg", "openvpn":
-	default:
-		return desktopExternalPolicyError
-	}
-	if capture.EntryID == "" && capture.EntryTag == "" {
-		// Preserve the previously admitted direct scope. Layered direct transports
-		// have a separate native host boundary.
-		if capture.StartLayer != "" || capture.EntryStartLayer != "" {
-			return desktopExternalPolicyError
-		}
-		return nil
-	}
-	switch desktopExternalEntryKind(p.original, capture, "linux") {
-	case "wireguard", "shadowsocks", "openvpn-client":
-		// Validate above reconstructs the complete Linux lower graph, including its
-		// bounded finals, original private credentials and independent layer owners.
-		return nil
-	default:
-		return desktopExternalPolicyError
-	}
+	return nil
 }

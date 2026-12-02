@@ -3,14 +3,31 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"router-vpn/internal/desktopnetwork"
+	"router-vpn/internal/linuxprotection"
 	"router-vpn/internal/mobilemultihop"
+	"router-vpn/internal/mobiletor"
 )
+
+// Captured before this exact child starts. The first native creation callback
+// revokes it before writing any intent. Controlled Tor cannot launch its child
+// or start a TUN before that callback and the original parent admission.
+type desktopLinuxTorUnentered struct {
+	host       *desktopLinuxNodeHost
+	process    *desktopLinuxNodeProcess
+	journal    *desktopLinuxNodeJournal
+	checkpoint linuxprotection.JournalSelection
+	selection  linuxprotection.NodeSelection
+	entered    atomic.Bool
+	joined     atomic.Bool
+}
 
 // Start requires the caller to retain operationMu and to have already joined
 // the previous connection. It publishes only Starting. The child's selected
@@ -24,7 +41,7 @@ func (h *desktopLinuxNodeHost) Start(ctx context.Context, journal *desktopLinuxN
 // durable journal and native source admission always use the shipping owners.
 func (h *desktopLinuxNodeHost) startWithVerifier(ctx context.Context, journal *desktopLinuxNodeJournal,
 	predecessor *desktopLinuxNodeTransaction, environment []string, verify func(context.Context, string) (string, error)) error {
-	if h != nil && h.launch != nil && h.launch.external != nil {
+	if h != nil && h.launch != nil && (h.launch.external != nil || h.launch.tor != nil) {
 		var err error
 		ctx, err = captureDesktopNativeStartup(ctx, h.launch)
 		if err != nil {
@@ -62,12 +79,24 @@ func (h *desktopLinuxNodeHost) startWithVerifier(ctx context.Context, journal *d
 		return err
 	}
 	h.startEntered, h.started = true, time.Now()
+	if h.tor != nil {
+		checkpoint.Record = linuxprotection.CloneRecord(checkpoint.Record)
+		h.torUnentered = &desktopLinuxTorUnentered{host: h, journal: journal, checkpoint: checkpoint, selection: h.selection}
+	}
 	h.process, err = startDesktopLinuxNodeProcessWithVerifier(ctx, h.parent, arguments, environment, h.launch.directory, capture, verify)
+	if h.torUnentered != nil {
+		h.torUnentered.process = h.process
+	}
 	if h.process != nil && h.process.Started() {
 		h.launch.command = h.process.command
 		if h.external != nil {
 			h.launch.external.started = h.started
 			desktopExternalRetainedLaunches.Store(h.parent.app, h.launch)
+		}
+		if h.tor != nil {
+			h.launch.tor.mu.Lock()
+			h.launch.tor.started = h.started
+			h.launch.tor.mu.Unlock()
 		}
 	}
 	if err != nil {
@@ -77,7 +106,7 @@ func (h *desktopLinuxNodeHost) startWithVerifier(ctx context.Context, journal *d
 		return errors.New("Linux Node start returned no original created command")
 	}
 	apps := h.policy != nil && h.policy.Metadata().AppTCP || h.external != nil && h.external.Metadata().AppTCP ||
-		h.imported != nil && h.imported.Metadata().AppTCP || h.launch.chain != nil && h.launch.chain.policyMetadata().AppTCP
+		h.imported != nil && h.imported.Metadata().AppTCP || h.launch.chain != nil && h.launch.chain.policyMetadata().AppTCP || h.tor != nil && h.tor.Metadata().AppTCP
 	if apps {
 		peer, err := h.process.Bootstrap(ctx)
 		if err != nil {
@@ -91,7 +120,9 @@ func (h *desktopLinuxNodeHost) startWithVerifier(ctx context.Context, journal *d
 	if err := h.publishStarting(ctx); err != nil {
 		return err
 	}
-	if h.candidatePrefix != nil {
+	if h.tor != nil {
+		h.transaction, err = newDesktopLinuxTorTransaction(ctx, h, journal, predecessor)
+	} else if h.candidatePrefix != nil {
 		h.transaction, err = newDesktopLinuxCandidatePrefixTransaction(ctx, h, journal, predecessor)
 	} else if h.chain != nil || h.socksChain != nil || h.connectChain != nil {
 		h.transaction, err = newDesktopLinuxNodeChainTransaction(ctx, h, journal, predecessor)
@@ -156,6 +187,11 @@ func (h *desktopLinuxNodeHost) publishStarting(ctx context.Context) error {
 			return err
 		}
 	}
+	if h.tor != nil {
+		if err := h.torSourcesLocked(a); err != nil {
+			return err
+		}
+	}
 	if h.imported != nil {
 		owner := h.launch.importedPlatform.(*desktopLinuxImportedConnection)
 		if err := owner.capture.sources.currentLocked(a, true); err != nil {
@@ -192,6 +228,12 @@ func (h *desktopLinuxNodeHost) publishStarting(ctx context.Context) error {
 	a.state.Mode, a.state.RuntimeMode, a.state.RouterID = h.launch.mode, h.launch.mode, desktopExternalPathProfileID(h.launch)
 	a.state.LogicalMode, a.state.Base = "", ""
 	a.state.DAITA, a.state.Jumbo, a.state.Socks = h.options[0], h.options[1], h.options[2]
+	if h.tor != nil {
+		a.state.Mode, a.state.LogicalMode, a.state.Base = "external-node", "external-node", "tor"
+		if entry := h.launch.tor.predecessor; entry != nil {
+			a.state.Base = entry.mode
+		}
+	}
 	if h.chain != nil || h.socksChain != nil || h.connectChain != nil {
 		a.state.Mode, a.state.LogicalMode, a.state.Base = "multihop", "multihop", h.launch.chain.selection.Base
 	}
@@ -230,7 +272,7 @@ func (h *desktopLinuxNodeHost) runningWithReadyReadLocked(ctx context.Context, r
 		return err
 	}
 	defer func() { t.gate <- struct{}{} }()
-	if t.process != h.process || t.policy != h.policy || t.external != h.external || t.imported != h.imported || t.chain != h.chain || t.socksChain != h.socksChain || t.connectChain != h.connectChain || t.candidatePrefix != h.candidatePrefix || t.selection != h.selection || !t.complete || !t.served || !t.admitted ||
+	if t.process != h.process || t.policy != h.policy || t.external != h.external || t.tor != h.tor || t.imported != h.imported || t.chain != h.chain || t.socksChain != h.socksChain || t.connectChain != h.connectChain || t.candidatePrefix != h.candidatePrefix || t.selection != h.selection || !t.complete || !t.served || !t.admitted ||
 		!t.nativeCommitted || t.stopRequested.Load() || t.retiring || t.retirement != nil || t.closed || t.retired || t.pending != nil {
 		return errors.New("Linux Node lost its original admitted source and durable transaction")
 	}
@@ -263,16 +305,130 @@ func (h *desktopLinuxNodeHost) retireForStop(ctx context.Context, disconnect boo
 	}
 	defer func() { h.gate <- struct{}{} }()
 	h.closing = true
-	return h.retireForStopLocked(ctx, disconnect, stop)
+	return h.retireForStopLocked(ctx, disconnect, stop, true)
 }
 
 func (h *desktopLinuxNodeHost) retireLocked(ctx context.Context, disconnect bool) error {
-	return h.retireForStopLocked(ctx, disconnect, nil)
+	return h.retireForStopLocked(ctx, disconnect, nil, true)
+}
+
+func (u *desktopLinuxTorUnentered) unchanged(ctx context.Context) error {
+	j := u.journal
+	if err := u.host.parent.retirementCurrent(ctx); err != nil {
+		return err
+	}
+	if j == nil || !sameDesktopLinuxParentCapture(j.parent, u.host.parent) {
+		return errors.New("unentered Tor lost its original journal")
+	}
+	if err := j.enter(ctx); err != nil {
+		return err
+	}
+	defer func() { j.gate <- struct{}{} }()
+	if j.closed || j.pending != nil || j.verifyObjects() != nil {
+		return errors.New("unentered Tor changed its original journal descriptors")
+	}
+	selected, body, err := j.readSelection()
+	if err != nil || !bytes.Equal(body, j.currentBytes) || j.current.SHA256 != u.checkpoint.SHA256 ||
+		!sameDesktopLinuxJournalSelection(selected, u.checkpoint.Record) {
+		return errors.Join(err, errors.New("unentered Tor changed its original engine-free checkpoint"))
+	}
+	return mobiletor.ReadDesktopLinuxNodeAbsence(ctx, u.selection.SessionID)
+}
+
+// This is closure of a never-entered original parent capability, not a native
+// retirement receipt. Any entered creation callback permanently excludes it.
+func (h *desktopLinuxNodeHost) retireTorUnenteredLocked(ctx context.Context) (bool, error) {
+	u := h.torUnentered
+	if u == nil || u.entered.Load() || h.process == nil || !h.process.Started() {
+		return false, nil
+	}
+	if u.host != h || u.process != h.process || u.selection != h.selection || h.tor == nil || h.launch == nil ||
+		h.launch.tor == nil || h.launch.command != u.process.command || !sameDesktopLinuxParentCapture(h.parent, u.process.parent) {
+		return true, errors.New("unentered Tor lost its exact launched parent capability")
+	}
+	if u.joined.Load() {
+		return true, nil
+	}
+	t := h.transaction
+	if t != nil {
+		if err := t.enter(ctx); err != nil {
+			return true, err
+		}
+		defer func() { t.gate <- struct{}{} }()
+		if t.torHost != h || t.process != u.process || t.journal != u.journal || t.baseline != nil || t.created != nil ||
+			t.prepared != nil || t.pending != nil || t.admitted || t.nativeCommitted || t.successor != nil || u.entered.Load() {
+			return true, errors.New("unentered Tor cannot discharge a native preparation")
+		}
+		t.stopRequested.Store(true)
+	}
+	if err := u.unchanged(ctx); err != nil {
+		return true, err
+	}
+	if err := u.process.Close(ctx); err != nil {
+		return true, err
+	}
+	if !u.process.closed || !u.process.released || u.process.command.ProcessState == nil {
+		return true, errors.New("unentered Tor has not joined its original child and descriptors")
+	}
+	if err := u.unchanged(ctx); err != nil {
+		return true, err
+	}
+	if transfer := h.standardTransfer; transfer != nil {
+		if transfer.host != h || transfer.committed.Load() || t != nil && t.standardTransfer != nil && t.standardTransfer != transfer {
+			return true, errors.New("unentered Tor changed its original source reservation")
+		}
+		if err := transfer.resolve(ctx); err != nil {
+			return true, err
+		}
+	}
+	if t != nil {
+		if t.complete && !t.closed {
+			if err := t.retirePredecessorReservation(ctx); err != nil {
+				return true, err
+			}
+		}
+		t.closed = true
+		if !t.released {
+			if err := t.parent.parent.releaseDependent(ctx, t); err != nil {
+				return true, err
+			}
+			t.released = true
+		}
+	}
+	u.joined.Store(true)
+	h.launch.tor.mu.Lock()
+	h.launch.tor.prelaunchAcknowledged = true
+	h.launch.tor.mu.Unlock()
+	return true, nil
+}
+
+func (h *desktopLinuxNodeHost) torDrain(ctx context.Context) error {
+	if h.torUnentered.joinedFor(h) {
+		return ctx.Err()
+	}
+	closed, err := desktopTorStopped(h.launch)
+	if err != nil || !closed {
+		return errors.Join(err, errors.New("Linux Tor cleanup lacks its original joined native drain"))
+	}
+	return ctx.Err()
+}
+
+func (u *desktopLinuxTorUnentered) joinedFor(h *desktopLinuxNodeHost) bool {
+	if u == nil || h == nil || u.host != h || u.process == nil || u.process != h.process || u.selection != h.selection ||
+		u.entered.Load() || !u.joined.Load() || !u.process.closed || !u.process.released || u.process.command == nil || u.process.command.ProcessState == nil {
+		return false
+	}
+	select {
+	case <-u.process.joined:
+		return true
+	default:
+		return false
+	}
 }
 
 // A nonnil Stop is entered only by its original session while retaining that
 // session gate; the receipt records actual command publication, never nil inference.
-func (h *desktopLinuxNodeHost) retireForStopLocked(ctx context.Context, disconnect bool, stop *desktopNodeStopCapture) error {
+func (h *desktopLinuxNodeHost) retireForStopLocked(ctx context.Context, disconnect bool, stop *desktopNodeStopCapture, publish bool) error {
 	if h.mtu != nil {
 		if err := h.mtu.closeLocked(ctx); err != nil {
 			// A naturally closing graph may already be waiting for this
@@ -294,7 +450,11 @@ func (h *desktopLinuxNodeHost) retireForStopLocked(ctx context.Context, disconne
 	if h.launch == nil || h.process.Started() && h.launch.command != h.process.command {
 		return errors.New("Linux host retirement lost its original launched command")
 	}
-	if t := h.transaction; t != nil {
+	unentered, err := h.retireTorUnenteredLocked(ctx)
+	if err != nil {
+		return err
+	}
+	if t := h.transaction; !unentered && t != nil {
 		if t.process != h.process || !sameDesktopLinuxParentCapture(t.parent, h.parent) {
 			return errors.New("Linux host retirement substituted another transaction")
 		}
@@ -344,8 +504,10 @@ func (h *desktopLinuxNodeHost) retireForStopLocked(ctx context.Context, disconne
 				return err
 			}
 		}
-	} else if err := h.process.Close(ctx); err != nil {
-		return err
+	} else if !unentered {
+		if err := h.process.Close(ctx); err != nil {
+			return err
+		}
 	}
 	if h.process.Started() {
 		select {
@@ -361,6 +523,9 @@ func (h *desktopLinuxNodeHost) retireForStopLocked(ctx context.Context, disconne
 		if err := h.finishImportedMTURetirementLocked(ctx); err != nil {
 			return err
 		}
+	}
+	if !publish {
+		return ctx.Err() // Original measurement readers still own the joined presentation.
 	}
 	// A newer connection may already own the app. Retire the old resources,
 	// but only clear presentation state if this exact original command remains.

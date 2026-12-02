@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"time"
 
 	"router-vpn/internal/linuxprocess"
@@ -32,6 +33,7 @@ type linuxStandardImageUpgradeEnvelope struct {
 	SavedStateSHA256   string                           `json:"saved_state_sha256"`
 	ProfileID          string                           `json:"profile_id"`
 	ProfileRevision    string                           `json:"profile_revision"`
+	BootPolicy         *linuxStandardBootPolicy         `json:"boot_policy,omitempty"`
 	HomeLAN            bool                             `json:"home_lan"`
 	Endpoints          []netip.Addr                     `json:"endpoints"`
 	SourceSHA256       string                           `json:"source_sha256"`
@@ -51,6 +53,7 @@ type linuxStandardImageUpgradeControl struct {
 	NewGeneration     *linuxStandardGenerationSelection  `json:"new_generation,omitempty"`
 	Envelope          *linuxStandardImageUpgradeEnvelope `json:"envelope,omitempty"`
 	CleanupDeadlineNS int64                              `json:"cleanup_deadline_ns,omitempty"`
+	RetainedPins      bool                               `json:"retained_pins,omitempty"`
 }
 type linuxStandardImageUpgradeControlReply struct {
 	Schema   int                                       `json:"schema"`
@@ -87,14 +90,30 @@ type linuxStandardServiceImageUpgradeResponse struct {
 	OldJoined         bool                                          `json:"old_joined"`
 	RollbackAllowed   bool                                          `json:"rollback_allowed"`
 	ActivationAllowed bool                                          `json:"activation_allowed"`
+	Unreserved        bool                                          `json:"unreserved,omitempty"`
+	RecoveryPeers     []linuxStandardImageRecoveryPeer              `json:"recovery_peers,omitempty"`
+}
+
+// Only the original installer coordinator emits these with the corresponding
+// actual pidfds. They preserve the first creator through cleanup-only restarts.
+type linuxStandardImageRecoveryPeer struct {
+	Role       string                   `json:"role"`
+	Creator    linuxprocess.Observation `json:"creator"`
+	PIDFDInode uint64                   `json:"pidfd_inode"`
+	Retired    bool                     `json:"retired"`
 }
 
 func linuxStandardImageSelectionValid(s linuxStandardGenerationSelection) bool {
 	return s.Schema == 1 && linuxStandardGenerationHex(s.Generation) && linuxStandardGenerationHex(s.ImageSHA256)
 }
 func (e linuxStandardImageUpgradeEnvelope) validate() error {
-	if e.Schema != 1 || !validControllerOwnerToken(e.ID) || e.DeadlineNS <= 0 || !linuxStandardImageSelectionValid(e.OldGeneration) || !linuxStandardImageSelectionValid(e.NewGeneration) || e.OldGeneration.Generation == e.NewGeneration.Generation || !linuxStandardGenerationHex(e.ActivationSHA256) || !linuxStandardGenerationHex(e.SavedStateSHA256) || !validProfileID(e.ProfileID) || !linuxStandardGenerationHex(e.ProfileRevision) || !linuxStandardGenerationHex(e.SourceSHA256) || !validControllerOwnerToken(e.DestinationSession) || !linuxStandardGenerationHex(e.DestinationSHA256) || len(e.Endpoints) == 0 || len(e.Endpoints) > 16 {
+	if e.Schema != 1 || !validControllerOwnerToken(e.ID) || e.DeadlineNS <= 0 || !linuxStandardImageSelectionValid(e.OldGeneration) || !linuxStandardImageSelectionValid(e.NewGeneration) || e.OldGeneration.Generation == e.NewGeneration.Generation || !linuxStandardGenerationHex(e.ActivationSHA256) || !linuxStandardGenerationHex(e.SavedStateSHA256) || !validProfileID(e.ProfileID) || !linuxStandardGenerationHex(e.ProfileRevision) || !linuxStandardGenerationHex(e.SourceSHA256) || !validControllerOwnerToken(e.DestinationSession) || !linuxStandardGenerationHex(e.DestinationSHA256) || (e.BootPolicy != nil) != (len(e.Endpoints) == 0) || len(e.Endpoints) > 16 {
 		return errors.New("image upgrade changed immutable original scope")
+	}
+	if e.BootPolicy != nil {
+		if err := e.BootPolicy.validate(e.ProfileID); err != nil {
+			return err
+		}
 	}
 	for _, object := range []linuxprotection.NativeObject{e.Root, e.Run, e.MutationLock, e.SavedState} {
 		if object.Inode == 0 || object.UID != 0 || object.Mode&0022 != 0 {
@@ -109,4 +128,8 @@ func (e linuxStandardImageUpgradeEnvelope) validate() error {
 		last = endpoint
 	}
 	return nil
+}
+
+func (e linuxStandardImageUpgradeEnvelope) matchesNativePolicy(s mobiletor.DesktopLinuxClosedTransferSnapshot) bool {
+	return s.Standard && s.BootClosed == (e.BootPolicy != nil) && s.HomeLAN == e.HomeLAN && slices.Equal(s.Endpoints, e.Endpoints)
 }

@@ -85,7 +85,7 @@ func desktopExternalOffShapeForOS(owner *desktopExternalRuntime, target string) 
 	if target == "windows" {
 		return desktopWindowsExternalGraphEligible(owner.profile, owner.entry, owner.direct, owner.selection)
 	}
-	if owner.predecessor != "" || target != "linux" && target != "darwin" {
+	if target != "linux" && target != "darwin" || owner.predecessor != "" && !(target == "linux" && desktopExternalLinuxEntryOwner(owner)) {
 		return false
 	}
 	if !owner.direct {
@@ -100,7 +100,7 @@ func desktopExternalOffShapeForOS(owner *desktopExternalRuntime, target string) 
 	if target == "darwin" {
 		return desktopWindowsExternalProfileEligible(owner.profile, true, "local")
 	}
-	return desktopExternalStartLayerSupported(owner.profile.External.Protocol, owner.profile.StartLayer) && desktopExternalDarwinProtocol(owner.profile.External.Protocol)
+	return desktopExternalDarwinProtocol(owner.profile.External.Protocol)
 }
 func desktopExternalOriginalOffTargets(owner *desktopExternalRuntime) uint8 {
 	if desktopExternalCapturedProtectionPolicy(owner) != "off" {

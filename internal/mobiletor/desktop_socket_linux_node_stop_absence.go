@@ -16,7 +16,19 @@ import (
 // find no Node-family table before deferring to another connection's Stop.
 // Its fixed Tor/global guard remains owned by that legacy path. This result
 // must never authorize admission, global absence, table creation or removal.
-func ReadDesktopLinuxNodeStopAbsence(ctx context.Context) (failure error) {
+func ReadDesktopLinuxNodeStopAbsence(ctx context.Context) error {
+	return desktopLinuxNodeFamilyAbsent(ctx)
+}
+
+// ReadDesktopLinuxPriorBootJournalAbsence permits only retirement of captured
+// private files whose validated original boot differs from the current boot.
+// It leaves a fresh service guard and unrelated native state untouched. This
+// does not authorize a new connection, rule deletion or native owner adoption.
+func ReadDesktopLinuxPriorBootJournalAbsence(ctx context.Context) error {
+	return desktopLinuxNodeFamilyAbsent(ctx)
+}
+
+func desktopLinuxNodeFamilyAbsent(ctx context.Context) (failure error) {
 	if ctx == nil || ctx.Err() != nil || os.Geteuid() != 0 {
 		return errors.New("Linux Node Stop absence requires its live privileged native query")
 	}

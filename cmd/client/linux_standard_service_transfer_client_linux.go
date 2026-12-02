@@ -37,8 +37,11 @@ type linuxStandardServiceNodeTransfer struct {
 }
 
 func captureLinuxStandardServiceNodeTransfer(ctx context.Context, h *desktopLinuxNodeHost) (*linuxStandardServiceNodeTransfer, error) {
-	if h == nil || h.external != nil {
+	if h == nil {
 		return nil, nil
+	}
+	if h.standardTransfer != nil {
+		return h.standardTransfer, h.standardTransfer.current(ctx, true)
 	}
 	raw, exists := linuxStandardServiceOwners.Load(h.parent.app)
 	if !exists {
@@ -231,6 +234,14 @@ func (t *linuxStandardServiceNodeTransfer) resolveLocked(ctx context.Context) er
 			return err
 		}
 	}
+	// These announcements follow native pin retirement. Their lost replies
+	// cannot undo an already-proved handoff or rerun its cleanup.
+	ack, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	_, _ = t.rpcLocked(ack, "transfer-ack", nil, nil)
+	if t.owner != nil && t.owner.copiesClosed && (t.owner.mtuOwner == nil || t.owner.mtuOwner.pending == nil) {
+		_ = t.owner.call(ack, linuxStandardServiceRequest{Schema: 1, Action: "recovery-finish", Session: t.owner.request.Session}, nil)
+	}
+	done()
 	if t.boot != nil {
 		if err := t.finishBootSourceLocked(); err != nil {
 			return err

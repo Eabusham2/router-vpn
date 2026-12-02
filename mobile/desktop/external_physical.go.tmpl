@@ -26,15 +26,15 @@ type externalPhysicalDestination struct {
 // eligible. This is a request constraint, not an endpoint-wide firewall permit;
 // the broker still creates, proves and retires each individual kernel socket.
 func externalPhysicalDestinations(capture mobilemultihop.ExternalDesktopCapture) (map[externalPhysicalDestination]bool, error) {
-	if capture.Protocol == "socks5" && capture.EntryID == "" && len(capture.PhysicalRoots) == 1 {
+	if len(capture.PhysicalRoots) == 1 && capture.PhysicalRoots[0].DynamicSOCKSUDP {
 		root := capture.PhysicalRoots[0]
-		if !root.DynamicSOCKSUDP || root.SOCKSVersion != "5" || root.SOCKSControl == nil || root.SOCKSControl.Network != "tcp" ||
+		if root.Family != "outbounds" || root.Type != "socks" || root.SOCKSVersion != "5" || root.SOCKSControl == nil || root.SOCKSControl.Network != "tcp" ||
 			len(root.Destinations) != 1 || root.Destinations[0] != *root.SOCKSControl {
 			return nil, errors.New("ordinary SOCKS5 lost its exact captured TCP control")
 		}
 		// Only the static TCP control enters this map. A separately prepared
 		// native association owns each dynamic UDP reply; it cannot mutate this
-		// map or enable dynamic relay admission for a Node/predecessor graph.
+		// map or enable another operation to borrow that relay admission.
 		root.DynamicSOCKSUDP = false
 		return desktopPhysicalDestinations(capture.IPv6Mode, []mobilemultihop.ExternalDesktopPhysicalRoot{root}, capture.SelectedDNS, capture.BootstrapDNS)
 	}

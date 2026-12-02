@@ -141,6 +141,15 @@ func (a *app) resumeDesktopLinuxEmptyRecovery(ctx context.Context) error {
 }
 
 func checkDesktopLinuxEmptyRecoveryCreator(original, current linuxprotection.ParentRecord) error {
+	if original.Validate() == nil && current.Validate() == nil && original.BootID != current.BootID {
+		// Reboot destroyed the old process and namespace objects. Only these
+		// private journal files are being retired; their recorded PIDs and
+		// native receipts never become authority in this boot.
+		if original.CallerUID != current.CallerUID || original.InstallationAnchor != current.InstallationAnchor {
+			return errors.New("prior-boot journal belongs to another installation or caller")
+		}
+		return nil
+	}
 	if original.Validate() != nil || current.Validate() != nil || original.Generation == current.Generation ||
 		original.ProcessID == current.ProcessID || original.ProcProcessID == current.ProcProcessID || original.StartTicks > current.StartTicks ||
 		original.BootID != current.BootID || original.CallerUID != current.CallerUID ||
@@ -159,6 +168,12 @@ func checkDesktopLinuxEmptyRecoveryCreator(original, current linuxprotection.Par
 // Always, saved Off, prepared successors and partial records remain retained.
 func checkDesktopLinuxEmptyRecoveryCheckpoint(original, current linuxprotection.ParentRecord, checkpoint linuxprotection.JournalSelection) ([]int, error) {
 	r := checkpoint.Record
+	if original.BootID != current.BootID {
+		if checkDesktopLinuxEmptyRecoveryCreator(original, current) != nil || r.Validate() != nil || r.Controller != original {
+			return nil, errors.New("prior-boot journal lost its captured original creator and bytes")
+		}
+		return nil, nil
+	}
 	if checkDesktopLinuxEmptyRecoveryCreator(original, current) != nil || checkpoint.Incomplete ||
 		r.Validate() != nil || r.Controller != original {
 		return nil, errors.New("Linux recovery requires its complete original controller checkpoint")
@@ -274,6 +289,18 @@ func (r *desktopLinuxEmptyJournalRecovery) current(ctx context.Context, retiring
 }
 
 func (r *desktopLinuxEmptyJournalRecovery) removalCurrent(ctx context.Context, retiring bool) error {
+	if r != nil && r.session != nil && r.original.BootID != r.session.parent.record.BootID {
+		if err := r.current(ctx, retiring); err != nil {
+			return err
+		}
+		if _, err := checkDesktopLinuxEmptyRecoveryCheckpoint(r.original, r.session.parent.record, r.checkpoint); err != nil {
+			return err
+		}
+		if err := mobiletor.ReadDesktopLinuxPriorBootJournalAbsence(ctx); err != nil {
+			return err
+		}
+		return r.current(ctx, retiring)
+	}
 	if err := r.observeExitedProcesses(ctx, retiring); err != nil {
 		return err
 	}
@@ -366,7 +393,7 @@ func (r *desktopLinuxEmptyJournalRecovery) removeLocked(ctx context.Context, ret
 			return err
 		}
 		selection, body, err := j.readSelection()
-		if err != nil || selection.Incomplete || selection.SHA256 != j.current.SHA256 || selection.Slot != j.current.Slot || !bytes.Equal(body, j.currentBytes) {
+		if err != nil || selection.Incomplete && r.original.BootID == r.session.parent.record.BootID || selection.Incomplete != r.checkpoint.Incomplete || selection.SHA256 != j.current.SHA256 || selection.Slot != j.current.Slot || !bytes.Equal(body, j.currentBytes) {
 			return errors.Join(err, errors.New("Linux empty recovery changed its captured complete checkpoint"))
 		}
 		if err := r.removalCurrent(ctx, retiring); err != nil {

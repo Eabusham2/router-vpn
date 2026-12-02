@@ -132,6 +132,9 @@ func legacyExitWriteState(ctx context.Context, l *legacyExitMutationLease, expec
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err = linuxStandardRestartStateChange(ctx, l, expected, file, body, false); err != nil {
+		return nil, err
+	}
 	if err = syscall.Renameat(int(l.run.Fd()), leaf, int(l.run.Fd()), "kill-switch.json"); err != nil {
 		return nil, err
 	}
@@ -154,6 +157,9 @@ func legacyExitRemoveState(ctx context.Context, l *legacyExitMutationLease, expe
 		return false, expected.Current(l)
 	}
 	if err := expected.Current(l); err != nil {
+		return false, err
+	}
+	if err := linuxStandardRestartStateChange(ctx, l, expected, nil, nil, true); err != nil {
 		return false, err
 	}
 	if err := syscall.Unlinkat(int(l.run.Fd()), "kill-switch.json"); err != nil {

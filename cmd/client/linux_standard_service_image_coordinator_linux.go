@@ -32,6 +32,7 @@ type linuxStandardImageCoordinator struct {
 	sequence                         uint64
 	last                             []byte
 	reply                            *linuxStandardImageUpgradeControlReply
+	replyFiles                       []*os.File
 }
 
 func linuxStandardImageWriteFiles(c *net.UnixConn, value any, files []*os.File) error {
@@ -93,6 +94,15 @@ func reflectImageEnvelope(a, b linuxStandardImageUpgradeEnvelope) bool {
 	return linuxStandardImageDigest(a) == linuxStandardImageDigest(b)
 }
 func (r *linuxStandardImageCoordinator) action(ctx context.Context, q linuxStandardImageUpgradeControl) (*linuxStandardServiceImageUpgradeResponse, error) {
+	if q.RetainedPins && q.Action != "status" && q.Action != "abort" && q.Action != "code-restored" && q.Action != "commit" && q.Action != "activation-published" && q.Action != "settle" {
+		return r.state, errors.New("retained installer pins cannot request new forward work")
+	}
+	if r.state != nil && r.state.Unreserved {
+		if (q.Action != "status" && q.Action != "abort") || q.DeadlineNS != r.admittedDeadline || q.Envelope != nil || q.NewGeneration != nil {
+			return nil, errors.New("unreserved image cleanup cannot enter new work")
+		}
+		return r.state, nil
+	}
 	if q.Action == "prepare" {
 		if r.envelope != nil || q.NewGeneration == nil || q.Envelope != nil || q.CleanupDeadlineNS != 0 || q.DeadlineNS <= time.Now().UnixNano() || time.Until(time.Unix(0, q.DeadlineNS)) > linuxStandardImageUpgradeWorkLimit {
 			return nil, errors.New("image prepare changed original staged admission")
@@ -123,6 +133,13 @@ func (r *linuxStandardImageCoordinator) action(ctx context.Context, q linuxStand
 		}
 		if err != nil {
 			return nil, err
+		}
+		if reply.Unreserved {
+			if reply.Phase != "aborted" || reply.SourceRemoved || reply.Frozen || reply.Ready || reply.OldJoined || reply.RollbackAllowed || reply.ActivationAllowed || reply.Source != nil || reply.Destination != nil || reply.NewPeer != nil || reply.CleanupDeadlineNS != 0 || !reflectImageEnvelope(reply.Envelope, linuxStandardImageUpgradeEnvelope{}) {
+				return nil, errors.New("unreserved image response supplied native authority")
+			}
+			r.state = reply
+			return reply, nil
 		}
 		r.envelope = &reply.Envelope
 		r.state = reply
@@ -302,6 +319,62 @@ func (r *linuxStandardImageCoordinator) decorate(ctx context.Context, v *linuxSt
 	v.CoordinatorPeer = &self
 	return nil
 }
+
+func (r *linuxStandardImageCoordinator) cleanupPins(ctx context.Context, q linuxStandardImageUpgradeControl, v *linuxStandardServiceImageUpgradeResponse) ([]*os.File, error) {
+	if v == nil {
+		return nil, nil
+	}
+	v.RecoveryPeers = nil
+	if !q.RetainedPins {
+		return nil, nil
+	}
+	if v.Unreserved || r.envelope == nil || !reflectImageEnvelope(v.Envelope, *r.envelope) {
+		return nil, errors.New("installer cleanup pins lost original accepted envelope")
+	}
+	switch q.Action {
+	case "status", "abort", "code-restored", "commit", "activation-published", "settle":
+	default:
+		return nil, errors.New("installer pin replacement cannot admit forward work")
+	}
+	var files []*os.File
+	for i, client := range []*linuxStandardImageClient{r.old, r.next} {
+		if client == nil || client.peer == nil || client.peer.recovery == nil {
+			continue
+		}
+		peer := client.peer
+		scope := linuxStandardServiceRequest{Session: r.envelope.ID, ImageUpgrade: &linuxStandardServiceImageUpgradeRequest{Envelope: r.envelope}}
+		if !linuxStandardServiceRecoverySession(peer, scope) || peer.recovery.PreviousService.Validate() != nil {
+			return nil, errors.New("installer cleanup peer lost original service proof")
+		}
+		dead, err := peer.Retired()
+		if err != nil {
+			return nil, err
+		}
+		if dead {
+			if i == 0 && !v.SourceRemoved || i == 1 && v.Phase != "aborted" {
+				return nil, errors.New("installer cleanup peer exited before its terminal role")
+			}
+		} else if err = peer.Current(ctx); err != nil {
+			return nil, err
+		}
+		info, err := peer.pidfd.Stat()
+		if err != nil || !os.SameFile(info, peer.pidfdInfo) {
+			return nil, errors.New("installer cleanup replaced its actual service pidfd")
+		}
+		identity, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || identity.Ino == 0 {
+			return nil, errors.New("installer cleanup omitted native pidfd identity")
+		}
+		role := "old"
+		if i == 1 {
+			role = "new"
+		}
+		v.RecoveryPeers = append(v.RecoveryPeers, linuxStandardImageRecoveryPeer{Role: role, Creator: peer.recovery.PreviousService, PIDFDInode: identity.Ino, Retired: dead})
+		files = append(files, peer.pidfd)
+	}
+	return files, ctx.Err()
+}
+
 func (r *linuxStandardImageCoordinator) serve(ctx context.Context, c *net.UnixConn) error {
 	for {
 		body, files, err := linuxStandardServiceRead(c)
@@ -357,9 +430,21 @@ func (r *linuxStandardImageCoordinator) serve(ctx context.Context, c *net.UnixCo
 			if result != nil {
 				failure = errors.Join(failure, r.decorate(call, result))
 			}
+			var rights []*os.File
+			if failure == nil {
+				if q.Action == "freeze" {
+					rights = []*os.File{r.old.peer.pidfd, r.next.peer.pidfd, r.selfPIDFD}
+				} else {
+					rights, failure = r.cleanupPins(call, q, result)
+				}
+			}
 			stop()
 			reply := &linuxStandardImageUpgradeControlReply{Schema: 1, Sequence: q.Sequence, Action: q.Action, Complete: failure == nil, Upgrade: result}
 			if failure != nil {
+				rights = nil
+				if result != nil {
+					result.RecoveryPeers = nil
+				}
 				reply.Error = "original image operation incomplete: " + failure.Error()
 				if len(reply.Error) > 2048 {
 					reply.Error = "original image operation incomplete"
@@ -368,6 +453,7 @@ func (r *linuxStandardImageCoordinator) serve(ctx context.Context, c *net.UnixCo
 			r.sequence = q.Sequence
 			r.last = append(r.last[:0], body...)
 			r.reply = reply
+			r.replyFiles = rights
 		}
 		if duplicate && r.caller != nil {
 			observation, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -377,11 +463,7 @@ func (r *linuxStandardImageCoordinator) serve(ctx context.Context, c *net.UnixCo
 				return failure
 			}
 		}
-		var rights []*os.File
-		if r.reply.Complete && q.Action == "freeze" {
-			rights = []*os.File{r.old.peer.pidfd, r.next.peer.pidfd, r.selfPIDFD}
-		}
-		if err = linuxStandardImageWriteFiles(c, r.reply, rights); err != nil {
+		if err = linuxStandardImageWriteFiles(c, r.reply, r.replyFiles); err != nil {
 			return err
 		}
 	}

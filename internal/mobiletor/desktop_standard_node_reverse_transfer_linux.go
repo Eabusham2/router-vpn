@@ -19,6 +19,7 @@ import (
 // observing its table constructs a creator or authorizes deletion.
 type DesktopLinuxClosedTransferSnapshot struct {
 	Standard        bool                 `json:"standard"`
+	BootClosed      bool                 `json:"boot_closed,omitempty"`
 	NamespaceDevice uint64               `json:"namespace_device"`
 	NamespaceInode  uint64               `json:"namespace_inode"`
 	Capture         DesktopSocketCapture `json:"capture"`
@@ -30,6 +31,9 @@ type DesktopLinuxClosedTransferSnapshot struct {
 func (s DesktopLinuxClosedTransferSnapshot) inventory() (*desktopLinuxNFT, error) {
 	if !s.Capture.valid() || s.NamespaceInode == 0 || len(s.Inventory) == 0 || len(s.Inventory) > 24<<10 {
 		return nil, errors.New("reverse transfer omitted its bounded original inventory")
+	}
+	if s.Standard && s.BootClosed != (len(s.Endpoints) == 0) || !s.Standard && s.BootClosed {
+		return nil, errors.New("closed transfer changed its captured boot or endpoint policy")
 	}
 	var n desktopLinuxNFT
 	d := json.NewDecoder(bytes.NewReader(s.Inventory))
@@ -64,6 +68,19 @@ func (s DesktopLinuxClosedTransferSnapshot) inventory() (*desktopLinuxNFT, error
 			if rule, ok := add["rule"].(map[string]any); ok {
 				expected = append(expected, rule["expr"])
 			}
+		}
+	}
+	// New native creators use scalar equivalents so every original object
+	// has a retained kernel echo. Previously created anonymous-set guards
+	// keep their complete original inventory; never mix the two variants.
+	if s.Standard && len(n.Baseline) != len(expected) {
+		scalar, err := desktopLinuxStandardScalarRequest(s.Capture, s.Endpoints, s.HomeLAN)
+		if err != nil {
+			return nil, err
+		}
+		expected = nil
+		for _, row := range scalar[2:] {
+			expected = append(expected, row["add"].(map[string]any)["rule"].(map[string]any)["expr"])
 		}
 	}
 	if len(n.Baseline) != len(expected) {
@@ -202,7 +219,7 @@ func desktopLinuxClosedSnapshot(b *DesktopLinuxNodeBaseline, endpoints []netip.A
 	if err != nil {
 		return DesktopLinuxClosedTransferSnapshot{}, err
 	}
-	s := DesktopLinuxClosedTransferSnapshot{Standard: b.standard, NamespaceDevice: uint64(v.Dev), NamespaceInode: v.Ino, Capture: b.nft.Capture, HomeLAN: b.homeLAN, Endpoints: append([]netip.Addr(nil), endpoints...), Inventory: raw}
+	s := DesktopLinuxClosedTransferSnapshot{Standard: b.standard, BootClosed: b.bootClosed, NamespaceDevice: uint64(v.Dev), NamespaceInode: v.Ino, Capture: b.nft.Capture, HomeLAN: b.homeLAN, Endpoints: append([]netip.Addr(nil), endpoints...), Inventory: raw}
 	return s, s.Validate()
 }
 func (b *DesktopLinuxNodeBaseline) ReserveStandardTransfer(ctx context.Context, id string) (*DesktopLinuxNodeStandardTransfer, error) {
@@ -213,7 +230,7 @@ func (b *DesktopLinuxNodeBaseline) ReserveStandardTransfer(ctx context.Context, 
 		return nil, err
 	}
 	defer func() { b.gate <- struct{}{} }()
-	if !desktopSocketHex(id, 32) || b.standard || !b.complete || b.removed || b.successor != nil || b.crossTransfer != "" {
+	if !desktopSocketHex(id, 32) || b.standard || b.nodeBootstrap != nil || !b.complete || b.removed || b.successor != nil || b.crossTransfer != "" {
 		return nil, errors.New("reverse source requires its unused original closed creator")
 	}
 	runtime.LockOSThread()
@@ -256,6 +273,9 @@ func (t *DesktopLinuxNodeStandardTransfer) Snapshot(ctx context.Context) (Deskto
 	return s, nil
 }
 func (p *DesktopLinuxStandardProtection) PinNodePredecessor(ctx context.Context, id string, endpoints []netip.Addr, lease *os.File) (*DesktopLinuxStandardSuccessorPin, error) {
+	if p == nil || p.nodeBootstrapLease != nil {
+		return nil, errors.New("Node DNS bootstrap cannot acquire successor authority")
+	}
 	if err := desktopLinuxReverseCaller(ctx); err != nil {
 		return nil, err
 	}

@@ -44,7 +44,8 @@ func validateDesktopMacOSExternalSources(profile, entry common.RouterProfile, la
 		return validateDesktopWindowsExternalSource(profile, launch)
 	}
 	owner := launch.external
-	if !desktopExternalRetainedEntryOwner(owner) || profile.ID != launch.policyProfileID || entry.ID != launch.profileID ||
+	linuxEntry := owner.physical != nil && owner.physical.Metadata().TargetOS == "linux" && desktopExternalLinuxEntryOwner(owner)
+	if !desktopExternalRetainedEntryOwner(owner) && !linuxEntry || profile.ID != launch.policyProfileID || entry.ID != launch.profileID ||
 		profile.ID != owner.profile.ID || entry.ID != owner.entry.ID {
 		return errors.New("macOS entry source lost its two original saved profiles")
 	}
@@ -75,11 +76,15 @@ func validateDesktopRetainedExternalSourcesLocked(profile, entry common.RouterPr
 	selected.MultihopEnabled, selected.MultihopEntryID, selected.MultihopExitID = true, entry.ID, profile.ID
 	selected.MultihopExecution, selected.MultihopEntryMode = "local", ""
 	server := desktopWindowsExternalRouterPairedOwner(owner)
+	linuxRouter := owner.physical.Metadata().TargetOS == "linux" && owner.predecessor != "" && desktopExternalLinuxEntryOwner(owner)
 	if server && (profile.MultihopExecution != owner.profile.MultihopExecution || !desktopWindowsExternalRouterPairedGraph(profile, entry, owner.selection)) {
 		return errors.New("retained Router source changed its captured execution or entry")
 	}
 	if server {
 		selected.MultihopExecution, selected.MultihopEntryMode = owner.profile.MultihopExecution, "wg"
+	}
+	if linuxRouter {
+		selected.MultihopEntryMode = "wg"
 	}
 	selected, err = freezeDesktopExternalProfile(selected, owner.profile.Endpoint)
 	if err != nil || desktopOwnedNodeProfileToken(selected) != desktopOwnedNodeProfileToken(owner.profile) ||
@@ -87,7 +92,7 @@ func validateDesktopRetainedExternalSourcesLocked(profile, entry common.RouterPr
 		return errors.Join(err, errors.New("retained external entry path replaced its captured final policy"))
 	}
 	var frozen common.RouterProfile
-	if server {
+	if server || linuxRouter {
 		frozen = cloneRouterProfile(entry)
 		if frozen.NodeKind == "" {
 			frozen.NodeKind = "router-vpn"
@@ -121,30 +126,28 @@ func desktopExternalPathProfileID(launch *desktopNodeLaunch) string {
 	if launch == nil {
 		return ""
 	}
+	if launch.external != nil && launch.external.standard != nil {
+		return launch.external.standard.control.ID
+	}
 	if launch.external != nil || launch.candidatePrefix != nil {
 		return launch.policyProfileID
 	}
 	return launch.profileID
 }
 
-// Linux retains this bounded ordinary pair through its original Node session.
-// The final peer never becomes a physical root or a replacement entry owner.
+// Linux admits the original Local graph to its complete native validator.
+// Shape eligibility supplies no lower-socket or predecessor authority.
 func desktopExternalLinuxEntryOwner(owner *desktopExternalRuntime) bool {
-	// A retained SS2022 entry carries SS2022, HTTP(S) CONNECT or plain HY2 finals.
-	// The original graph determines TCP-only CONNECT and its final-routed DNS.
-	if desktopExternalSSEntryOwner(owner) || desktopExternalOpenVPNEntryOwner(owner) {
-		return true
-	}
-	if !desktopExternalPacketEntryOwner(owner) || owner.entry.External.Protocol != "wireguard" {
+	if owner == nil || owner.direct || owner.selection != "local" || owner.profile.NodeKind != "external" || owner.profile.External == nil ||
+		!desktopExternalPacketEntryExitProtocol(owner.profile.External.Protocol) || owner.entry.ID == "" || owner.entry.ID == owner.profile.ID ||
+		owner.profile.MultihopExecution != "" && owner.profile.MultihopExecution != "local" {
 		return false
 	}
-	switch owner.profile.External.Protocol {
-	case "shadowsocks":
-		return desktopExternalSS2022Profile(owner.profile)
-	case "http-connect", "https-connect", "hysteria2":
-		return true
+	if owner.entry.NodeKind == "" || owner.entry.NodeKind == "router-vpn" {
+		return owner.entry.External == nil && owner.predecessor != "" && owner.profile.MultihopEntryMode == "wg"
 	}
-	return false
+	return owner.entry.NodeKind == "external" && owner.entry.External != nil && owner.predecessor == "" && owner.profile.MultihopEntryMode == "" &&
+		desktopExternalPacketEntryExitProtocol(owner.entry.External.Protocol)
 }
 
 func desktopExternalRetainedEntryForOS(owner *desktopExternalRuntime, target string) bool {

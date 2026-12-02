@@ -81,6 +81,14 @@ func withDesktopLinuxNodeMTUHost(ctx context.Context, a *app, action func(*deskt
 	if h == nil {
 		return false, nil
 	}
+	if h.tor != nil {
+		owner, ok := h.launch.tor.retained.(*desktopLinuxTorConnection)
+		indexed, present := desktopNodeOwners.Load(a)
+		if !ok || owner == nil || owner.host != h || owner.session != s || !present || indexed != h.launch {
+			return true, errors.New("Linux Tor MTU capture lost its original indexed native owner")
+		}
+		return false, nil // Tor's original leased TUN reader serves this native family.
+	}
 	if _, conflict := desktopNodeOwners.Load(a); conflict {
 		return true, errors.New("Linux MTU capture has conflicting native process ownership")
 	}

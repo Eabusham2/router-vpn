@@ -16,13 +16,13 @@ func (o *linuxBootBootstrapExchange) PreflightResolvedName(ctx context.Context, 
 	if err := o.Current(ctx); err != nil {
 		return nil, false, err
 	}
-	resolver := o.original.resolver
+	resolver := o.resolverCapture()
 	if !resolver.policy.ResolvedStub() {
 		return nil, false, errors.New("resolved preflight has no captured original stub")
 	}
 	if resolver.helper == nil {
 		var err error
-		resolver.helper, err = startLinuxResolvedHelper(o.operation, o.service.root, o.original.session, name)
+		resolver.helper, err = startLinuxResolvedHelper(o.operation, o.sourceRoot(), o.sessionID(), name)
 		if err != nil {
 			return nil, false, err
 		}
@@ -125,7 +125,7 @@ func resolvedRouteTransport(route standardengine.ResolvedRoute, network string) 
 }
 
 func (o *linuxBootBootstrapExchange) exchangeResolved(ctx context.Context, network string, server netip.AddrPort, question []byte) ([]byte, error) {
-	resolver := o.original.resolver
+	resolver := o.resolverCapture()
 	if server != netip.MustParseAddrPort("127.0.0.53:53") || resolver.helper == nil || o.resolvedName == "" || !systembootstrap.QuestionMatchesName(question, o.resolvedName) {
 		return nil, errors.New("resolved exchange escaped original source question")
 	}
@@ -134,7 +134,7 @@ func (o *linuxBootBootstrapExchange) exchangeResolved(ctx context.Context, netwo
 }
 
 func (o *linuxBootBootstrapExchange) exchangeResolvedPlain(ctx context.Context, policy standardengine.ResolvedPolicy, name, network string, question []byte) ([]byte, error) {
-	resolver := o.original.resolver
+	resolver := o.resolverCapture()
 	upstreams, err := resolvedSelectedUpstreams(policy, name, network)
 	if err != nil {
 		return nil, err

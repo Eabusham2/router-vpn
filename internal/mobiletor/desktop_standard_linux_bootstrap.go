@@ -54,6 +54,107 @@ type desktopLinuxBootstrapRoute struct {
 	Decision  string
 }
 
+// BeginClosedBootstrap borrows only this original Node creator's finite DNS
+// grant machinery. The caller retains its original session/transaction gate,
+// proves engine retirement, and supplies its unchanged endpoint operation.
+// No table, creator, transfer receipt, or process authority is constructed.
+// Close retires this borrow after its original sockets and grants are joined;
+// it never closes or removes the Node baseline.
+func (b *DesktopLinuxNodeBaseline) BeginClosedBootstrap(ctx context.Context, lease *os.File) (*DesktopLinuxStandardProtection, error) {
+	if ctx == nil || ctx.Err() != nil {
+		return nil, errors.New("Node bootstrap requires its original live operation")
+	}
+	deadline, bounded := ctx.Deadline()
+	if !bounded {
+		return nil, errors.New("Node bootstrap requires its original finite deadline")
+	}
+	if err := desktopLinuxStandardLease(lease); err != nil {
+		return nil, err
+	}
+	if err := b.enter(ctx); err != nil {
+		return nil, err
+	}
+	defer func() { b.gate <- struct{}{} }()
+	if b.standard || b.bootClosed || !b.complete || b.removed || b.closed || b.nft == nil || b.nft.HostProtectionOff || b.nodeBootstrap != nil || b.successor != nil || b.crossTransfer != "" {
+		return nil, errors.New("Node bootstrap requires its unused original closed deny owner")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if _, err := b.observe(ctx, false); err != nil {
+		return nil, err
+	}
+	p := &DesktopLinuxStandardProtection{baseline: b, nodeBootstrapLease: lease, nodeBootstrapContext: ctx, nodeBootstrapDeadline: deadline}
+	b.nodeBootstrap = p
+	return p, nil
+}
+
+// Called only while the original baseline gate is held, including a group's
+// retained reservation. Cleanup can outlive query cancellation, but it cannot
+// replace the original lease or start another operation.
+func (p *DesktopLinuxStandardProtection) bootstrapIdentityLocked(lease *os.File) error {
+	if p.nodeBootstrapLease == nil {
+		return nil
+	}
+	b := p.baseline
+	if lease != p.nodeBootstrapLease || p.nodeBootstrapClosed || b == nil || b.nodeBootstrap != p || b.standard || b.bootClosed || !b.complete || b.closed || b.removed || b.successor != nil || b.crossTransfer != "" && b.crossTransfer != "bootstrap" {
+		return errors.New("Node bootstrap lost its original borrowed owner or lease")
+	}
+	return desktopLinuxStandardLease(lease)
+}
+
+func (p *DesktopLinuxStandardProtection) currentNodeBootstrap(ctx context.Context, lease *os.File) error {
+	if ctx == nil || ctx.Err() != nil || p.nodeBootstrapContext == nil || p.nodeBootstrapContext.Err() != nil {
+		return errors.New("Node bootstrap original operation has ended")
+	}
+	deadline, bounded := ctx.Deadline()
+	if !bounded || deadline.After(p.nodeBootstrapDeadline) {
+		return errors.New("Node bootstrap changed its original operation deadline")
+	}
+	b := p.baseline
+	if err := b.enter(ctx); err != nil {
+		return err
+	}
+	defer func() { b.gate <- struct{}{} }()
+	if err := p.bootstrapIdentityLocked(lease); err != nil {
+		return err
+	}
+	if p.bootstrap != nil || p.bootstrapGroup.Load() != nil || b.crossTransfer != "" {
+		return errors.New("Node bootstrap retains its original pending exchange")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_, err := b.observe(ctx, false)
+	return err
+}
+
+func (p *DesktopLinuxStandardProtection) closeNodeBootstrap(ctx context.Context) error {
+	if err := p.CleanupBootstrap(ctx, p.nodeBootstrapLease); err != nil {
+		return err
+	}
+	b := p.baseline
+	if err := b.enter(ctx); err != nil {
+		return err
+	}
+	defer func() { b.gate <- struct{}{} }()
+	if p.nodeBootstrapClosed {
+		return nil
+	}
+	if err := p.bootstrapIdentityLocked(p.nodeBootstrapLease); err != nil {
+		return err
+	}
+	if p.bootstrap != nil || p.bootstrapGroup.Load() != nil || b.crossTransfer != "" {
+		return errors.New("Node bootstrap retains its original grant cleanup")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if _, err := b.observe(ctx, false); err != nil {
+		return err
+	}
+	b.nodeBootstrap = nil
+	p.nodeBootstrapClosed = true
+	return nil
+}
+
 func desktopLinuxBootstrapRouteFor(ctx context.Context, remote netip.Addr, mark uint32, local netip.AddrPort, networks ...string) (desktopLinuxBootstrapRoute, error) {
 	network := "udp"
 	if len(networks) > 0 {
@@ -283,6 +384,12 @@ func (t *desktopLinuxStandardBootstrap) observeGeneration(ctx context.Context, b
 	return present, after, nil
 }
 func (p *DesktopLinuxStandardProtection) cleanupBootstrapLocked(ctx context.Context, lease *os.File) error {
+	if p.nodeBootstrapClosed {
+		return nil
+	}
+	if err := p.bootstrapIdentityLocked(lease); err != nil {
+		return err
+	}
 	t, b := p.bootstrap, p.baseline
 	if t == nil {
 		return nil
@@ -386,7 +493,7 @@ func (t *desktopLinuxStandardBootstrap) closeSocket() error {
 func (p *DesktopLinuxStandardProtection) CleanupBootstrap(ctx context.Context, lease *os.File) error {
 	if p != nil {
 		if group := p.bootstrapGroup.Load(); group != nil {
-			if lease != group.lease {
+			if lease != group.lease || p.nodeBootstrapLease != nil && lease != p.nodeBootstrapLease {
 				return errors.New("bootstrap group cleanup replaced original lease")
 			}
 			return group.Close(ctx)
@@ -440,6 +547,10 @@ func (p *DesktopLinuxStandardProtection) bootstrapDNSExchangeScoped(original, qu
 	}
 	ctx, cancel := context.WithDeadline(original, queryDeadline)
 	defer cancel()
+	if p != nil && p.nodeBootstrapContext != nil {
+		stop := context.AfterFunc(p.nodeBootstrapContext, cancel)
+		defer stop()
+	}
 	joined := make(chan struct{})
 	stopQuery := context.AfterFunc(query, func() { cancel(); close(joined) })
 	defer func() {
@@ -476,6 +587,9 @@ func (p *DesktopLinuxStandardProtection) bootstrapDNSExchangeScoped(original, qu
 	defer runtime.UnlockOSThread()
 	if p.bootstrap != nil || b.crossTransfer != "" || b.successor != nil || b.removed {
 		return nil, errors.New("bootstrap creator already has pending work")
+	}
+	if e := p.bootstrapIdentityLocked(lease); e != nil {
+		return nil, e
 	}
 	if e := desktopLinuxStandardLease(lease); e != nil {
 		return nil, e

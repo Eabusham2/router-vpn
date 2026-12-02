@@ -10,6 +10,8 @@ import (
 	"errors"
 	"io"
 	"time"
+
+	"router-vpn/internal/desktopnetwork"
 )
 
 // The versioned record's spare bytes carry commands and settlement. The fixed
@@ -392,6 +394,265 @@ func (o *OperationFile) readResult(ctx context.Context, r OperationReservation) 
 		return result, errors.New("native result changed during observation")
 	}
 	return decodeOperationResult(b), ctx.Err()
+}
+
+// RetiredHistory is a cleanup-only read of the original inherited FD11. The
+// caller must first prove the original child retired and FD10 completed its
+// cleanup. Historical current readers retire in a later transaction or FD10;
+// neither a failed MTU attempt nor an unacknowledged observer is a live reader.
+// The startup frame stores its Ready digest, not the original Ready bytes.
+func (o *OperationFile) RetiredHistory(ctx context.Context, finalLedger string) (string, []desktopnetwork.DesktopNetworkRetirementReceipt, error) {
+	unlock, err := o.lock(ctx, false)
+	if err != nil {
+		return "", nil, err
+	}
+	defer unlock()
+	final, err := desktopnetwork.ParseDesktopNetworkRetirementReceipt(finalLedger)
+	if err != nil {
+		return "", nil, err
+	}
+	launch, err := o.rawRead(ctx, 0, operationControlFrameSize)
+	if err != nil {
+		return "", nil, err
+	}
+	startup := ""
+	if !bytes.Equal(launch, make([]byte, len(launch))) {
+		body, err := o.read(ctx, 1, 0, operationControlFrameSize)
+		if err != nil || len(body) != 64 || hex.EncodeToString(body[:32]) != o.capture || !digest(hex.EncodeToString(body[32:]), 32) || !final.Created {
+			return "", nil, errors.New("retired history changed original startup acknowledgement")
+		}
+		startup = hex.EncodeToString(body[32:])
+	}
+	history := []desktopnetwork.DesktopNetworkRetirementReceipt{final}
+	known := []desktopnetwork.DesktopNetworkReceipt{}
+	var current ReaderBinding
+	var sequence uint64
+	ended, gap := false, false
+	for slot := uint32(0); slot < OperationTransactions; slot++ {
+		frame, err := o.rawRead(ctx, recordOffset(slot), operationRecordSize)
+		if err != nil {
+			return "", nil, err
+		}
+		if bytes.Equal(frame, make([]byte, len(frame))) {
+			gap = true
+			if err := o.unsubmittedPagesAbsent(ctx, OperationReservation{Slot: slot}); err != nil {
+				return "", nil, err
+			}
+			continue
+		}
+		body, err := operationBody(frame, 4)
+		if err != nil || len(body) != operationRecordBodySize || gap || ended || startup == "" {
+			return "", nil, errors.New("retired history has an incomplete original reservation sequence")
+		}
+		r := OperationReservation{Slot: slot, Key: decodeOperationKey(body[4:140])}
+		body, err = o.record(ctx, r)
+		if err != nil {
+			return "", nil, err
+		}
+		if r.Key.Sequence <= sequence || sequence == 0 && r.Key.Original.InitialReceiptSHA256 != startup || sequence != 0 && r.Key.Original != current {
+			return "", nil, errors.New("retired history replaced its original adopted reader")
+		}
+		sequence, current = r.Key.Sequence, r.Key.Original
+		if body[368] == 0 {
+			// A service can die before the child accepts the final command.
+			// With actual child retirement and complete FD10, no extra reader
+			// was acquired when every original evidence header is still absent.
+			if body[140] != 1 {
+				return "", nil, errors.New("retired history retained an unpublished acquired reader")
+			}
+			if err := o.unsubmittedPagesAbsent(ctx, r); err != nil {
+				return "", nil, err
+			}
+			ended = body[360] != 2 || body[374] != 1
+			continue
+		}
+		result, err := o.readResult(ctx, r)
+		if err != nil || !result.WorkerJoined || result.Pending {
+			return "", nil, errors.Join(err, errors.New("retired history retains an unjoined native operation"))
+		}
+		for role := OperationRole(0); role < OperationReaders; role++ {
+			if result.ReadyMask&(1<<role) != 0 {
+				raw, err := o.ReadEvidence(ctx, r, role, ReadyEvidence)
+				if err != nil {
+					return "", nil, err
+				}
+				ready, err := desktopnetwork.ParseDesktopNetworkReceipt(string(raw))
+				if err != nil || ready.TargetOS != "linux" {
+					return "", nil, errors.New("retired history has invalid original Ready evidence")
+				}
+				known = append(known, ready)
+			}
+			if result.RetirementMask&(1<<role) != 0 {
+				raw, err := o.ReadEvidence(ctx, r, role, RetirementEvidence)
+				if err != nil {
+					return "", nil, err
+				}
+				retired, err := desktopnetwork.ParseDesktopNetworkRetirementReceipt(string(raw))
+				if err != nil {
+					return "", nil, err
+				}
+				history = append(history, retired)
+			}
+		}
+		ended = result.CurrentRole == NoReader
+		if !ended {
+			current, err = o.ReadBinding(ctx, r, result.CurrentRole)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	byIncarnation := make(map[string]desktopnetwork.DesktopNetworkRetirementReceipt)
+	canonical := make(map[string]string)
+	unique := history[:0]
+	for _, retired := range history {
+		raw, err := desktopnetwork.CanonicalDesktopNetworkRetirementReceipt(retired)
+		if err != nil {
+			return "", nil, err
+		}
+		if old, exists := canonical[retired.Incarnation]; exists {
+			if old != raw {
+				return "", nil, errors.New("retired history changed an original constructor ledger")
+			}
+			continue
+		}
+		canonical[retired.Incarnation], byIncarnation[retired.Incarnation] = raw, retired
+		unique = append(unique, retired)
+	}
+	for _, ready := range known {
+		retired, ok := byIncarnation[ready.Incarnation]
+		if !ok || !retired.Created || retired.Unindexed || retired.Name != ready.Name || retired.Index != ready.Index {
+			return "", nil, errors.New("retired history omitted an acquired original reader")
+		}
+		objects, addresses := map[string]bool{}, map[string]bool{}
+		for _, object := range retired.Objects {
+			objects[object.Key()] = true
+		}
+		for _, address := range retired.Addresses {
+			addresses[address] = true
+		}
+		for _, object := range ready.Objects {
+			if !objects[object.Key()] {
+				return "", nil, errors.New("retired history omitted acknowledged routing")
+			}
+		}
+		for _, address := range ready.Addresses {
+			if !addresses[address] {
+				return "", nil, errors.New("retired history omitted an acknowledged address")
+			}
+		}
+	}
+	return startup, unique, errors.Join(ctx.Err(), o.Current())
+}
+
+// RetiredOperation reads one exact original intent after RetiredHistory and
+// actual child death were proved. ErrNoOperation means no reader-acquiring
+// worker accepted that intent, including a final published but unread command.
+// It never settles observers, acknowledges a run or manufactures a result.
+func (o *OperationFile) RetiredOperation(ctx context.Context, id string, deadline int64, expected ReaderBinding) (command OperationCommand, report *OperationReport, runSHA256 string, failure error) {
+	unlock, err := o.lock(ctx, false)
+	if err != nil {
+		return command, nil, "", err
+	}
+	defer unlock()
+	key := OperationKey{CaptureSHA256: o.capture, ID: id, Sequence: 1, DeadlineNS: deadline, Original: expected}
+	if _, err := key.canonical(); err != nil {
+		return command, nil, "", err
+	}
+	launch, err := o.read(ctx, 1, 0, operationControlFrameSize)
+	if err != nil || len(launch) != 64 || hex.EncodeToString(launch[:32]) != o.capture {
+		return command, nil, "", errors.New("retired operation omitted original startup acknowledgement")
+	}
+	startup := hex.EncodeToString(launch[32:])
+	var current ReaderBinding
+	seen := false
+	for slot := uint32(0); slot < OperationTransactions; slot++ {
+		frame, err := o.rawRead(ctx, recordOffset(slot), operationRecordSize)
+		if err != nil {
+			return command, nil, "", err
+		}
+		if bytes.Equal(frame, make([]byte, len(frame))) {
+			continue
+		}
+		body, err := operationBody(frame, 4)
+		if err != nil || len(body) != operationRecordBodySize {
+			return command, nil, "", errors.New("retired operation has a torn original reservation")
+		}
+		r := OperationReservation{Slot: slot, Key: decodeOperationKey(body[4:140])}
+		body, err = o.record(ctx, r)
+		if err != nil {
+			return command, nil, "", err
+		}
+		current = r.Key.Original
+		seen = true
+		if r.Key.ID == id {
+			if r.Key.DeadlineNS != deadline || r.Key.Original != expected {
+				return command, nil, "", errors.New("retired operation changed its exact original intent")
+			}
+			command = OperationCommand{Reservation: r, MTU: int(binary.LittleEndian.Uint32(body[364:368]))}
+			runSHA256 = recordRunSHA(body)
+			if body[368] == 0 {
+				if body[140] != 1 {
+					return command, nil, runSHA256, errors.New("unaccepted operation acquired another native reader")
+				}
+				if err := o.unsubmittedPagesAbsent(ctx, r); err != nil {
+					return command, nil, runSHA256, err
+				}
+				return command, nil, runSHA256, ErrNoOperation
+			}
+			result, err := o.readResult(ctx, r)
+			if err != nil || !result.WorkerJoined || result.Pending {
+				return command, nil, runSHA256, errors.Join(err, errors.New("retired operation has no complete original worker result"))
+			}
+			report = &OperationReport{Command: command, Result: result}
+			for role := OperationRole(0); role < OperationReaders; role++ {
+				binding, err := o.ReadBinding(ctx, r, role)
+				if err != nil {
+					return command, nil, runSHA256, err
+				}
+				if binding == (ReaderBinding{}) {
+					continue
+				}
+				evidence := &OperationReaderEvidence{Binding: binding}
+				if result.ReadyMask&(1<<role) != 0 {
+					evidence.Ready, err = o.ReadEvidence(ctx, r, role, ReadyEvidence)
+					if err != nil {
+						return command, nil, runSHA256, err
+					}
+				}
+				if result.RetirementMask&(1<<role) != 0 {
+					evidence.Retirement, err = o.ReadEvidence(ctx, r, role, RetirementEvidence)
+					if err != nil {
+						return command, nil, runSHA256, err
+					}
+				}
+				report.Readers[role] = evidence
+			}
+			digest, err := OperationResultDigest(*report)
+			if err != nil || digest != result.Digest {
+				return command, nil, runSHA256, errors.Join(err, errors.New("retired operation changed original raw evidence"))
+			}
+			return command, report, runSHA256, ctx.Err()
+		}
+		if body[368] != 0 {
+			result, err := o.readResult(ctx, r)
+			if err != nil || result.Pending || !result.WorkerJoined {
+				return command, nil, "", errors.Join(err, errors.New("retired operation history retains unresolved native work"))
+			}
+			if result.CurrentRole == NoReader {
+				current = ReaderBinding{}
+			} else {
+				current, err = o.ReadBinding(ctx, r, result.CurrentRole)
+				if err != nil {
+					return command, nil, "", err
+				}
+			}
+		}
+	}
+	if current != expected && (seen || expected.Generation != 1 || expected.InitialReceiptSHA256 != startup) {
+		return command, nil, "", errors.New("unaccepted operation changed its original reader")
+	}
+	return command, nil, "", ErrNoOperation
 }
 
 func (o *OperationFile) Acknowledge(ctx context.Context, r OperationReservation, role ObserverRole, digest string) error {

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/netip"
 
 	"router-vpn/internal/common"
 )
@@ -14,6 +15,14 @@ func (*app) startDesktopLinuxNodeConnection(context.Context, common.RouterProfil
 }
 
 func (*app) guardDesktopLinuxNodeLegacyTransition() error { return nil }
+
+func prepareDesktopRetainedTor(context.Context, *app, torBridgeRuntime) (desktopTorRetainedRuntime, error) {
+	return nil, nil
+}
+
+func lookupDesktopLinuxBootEndpoint(context.Context, *app, common.RouterProfile, string, string, *desktopStandardExternalSelection) ([]netip.Addr, bool, error) {
+	return nil, false, nil
+}
 
 func (*app) guardDesktopLinuxNodeLegacyTransitionContext(ctx context.Context) error {
 	if ctx == nil {

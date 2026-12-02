@@ -192,13 +192,18 @@ func (a *app) torBridgeConnectSelectionOwned(w http.ResponseWriter, profile comm
 		return
 	}
 	err = prelaunch.startContext(ctx, check)
+	cmd = prelaunch.command
 	if err != nil {
-		sessionTrackerFor(a).markRequestFailure(err.Error())
+		message := err.Error()
+		if cmd != nil && cmd.Process != nil && a.ownsConnectionRuntime(cmd) {
+			message, _ = a.torBridgeStopFailure(cmd, message)
+		}
+		sessionTrackerFor(a).markRequestFailure(message)
 		status := http.StatusInternalServerError
 		if errors.Is(err, errTorPrelaunchRejected) {
 			status = http.StatusConflict
 		}
-		http.Error(w, err.Error(), status)
+		http.Error(w, message, status)
 		return
 	}
 	a.mu.Lock()

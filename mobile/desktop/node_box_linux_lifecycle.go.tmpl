@@ -19,6 +19,54 @@ type RouterVPNDesktopLinuxNodePreparation struct {
 	policy  mobilemultihop.DesktopPhysicalPolicy
 }
 
+type RouterVPNDesktopLinuxTorPreparation struct {
+	network *routervpndesktoppt.NetworkOwner
+	policy  *mobiletor.DesktopBridgePolicy
+}
+
+func (s *Box) RouterVPNDesktopLinuxTorPreparePhysicalOwned(ctx context.Context, policy *mobiletor.DesktopBridgePolicy) (*RouterVPNDesktopLinuxTorPreparation, error) {
+	if policy == nil || policy.ValidateLinuxControlledAdmission() != nil {
+		return nil, errors.New("Linux Tor preparation lost its original sealed policy")
+	}
+	if err := s.RouterVPNDesktopTorPreparePhysicalContext(ctx, policy); err != nil {
+		return nil, err
+	}
+	raw, found := s.service.Get(routervpndesktoppt.NetworkOwnerTag)
+	network, ok := raw.(*routervpndesktoppt.NetworkOwner)
+	if !found || !ok || network == nil || !network.Matches(policy.Metadata().SessionID, policy.SourceSHA256()) {
+		return nil, errors.New("Linux Tor preparation replaced its native network owner")
+	}
+	return &RouterVPNDesktopLinuxTorPreparation{network: network, policy: policy}, nil
+}
+func (p *RouterVPNDesktopLinuxTorPreparation) CheckAdmission() error {
+	if p == nil || p.network == nil || p.policy == nil {
+		return errors.New("Linux Tor admission lost its retained source")
+	}
+	return p.network.CheckLinuxTorPhysicalAdmission(p.policy)
+}
+func (p *RouterVPNDesktopLinuxTorPreparation) JoinedSource(ctx context.Context) (*mobiletor.DesktopLinuxSourceJoinRecord, bool, error) {
+	if p == nil || p.network == nil || p.policy == nil {
+		return nil, false, errors.New("Linux Tor cleanup lost its retained source")
+	}
+	return p.network.JoinedLinuxTorPhysicalSource(ctx, p.policy)
+}
+func (p *RouterVPNDesktopLinuxTorPreparation) CloseSource(ctx context.Context) error {
+	if p == nil || p.network == nil || p.policy == nil || ctx == nil || ctx.Err() != nil {
+		return errors.New("Linux Tor cleanup lost its original request")
+	}
+	if err := p.network.Close(); err != nil {
+		return err
+	}
+	_, _, err := p.network.JoinedLinuxTorPhysicalSource(ctx, p.policy)
+	return err
+}
+func (p *RouterVPNDesktopLinuxTorPreparation) CloseProtection(ctx context.Context) error {
+	if p == nil || p.network == nil || p.policy == nil {
+		return errors.New("Linux Tor protection cleanup lost its source")
+	}
+	return p.network.CloseLinuxTorPhysicalProtection(ctx, p.policy)
+}
+
 func routerVPNDesktopLinuxNodeLifecycleAvailable(policy *mobilemultihop.DesktopNodePolicy) bool {
 	if policy == nil || policy.Validate() != nil {
 		return false

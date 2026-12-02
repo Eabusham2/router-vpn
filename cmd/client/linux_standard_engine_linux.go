@@ -249,7 +249,7 @@ func (n *linuxStandardEngine) prepareStart(ctx context.Context) error {
 	}
 	operationDevice, operationInode := n.operations.Identity()
 	device, inode := n.cleanup.Identity()
-	body, err := (standardengine.Capture{Schema: 1, Session: n.owner.session, ConfigSHA256: n.owner.digest, Mode: n.owner.runtimeMode, DeadlineNS: deadline.UnixNano(), CleanupDevice: device, CleanupInode: inode, OperationDevice: operationDevice, OperationInode: operationInode, OperationSize: standardengine.OperationSize, OperationLayout: standardengine.OperationLayout}).Canonical()
+	body, err := (standardengine.Capture{Schema: standardengine.CaptureSchema, Session: n.owner.session, ConfigSHA256: n.owner.digest, Mode: n.owner.runtimeMode, DeadlineNS: deadline.UnixNano(), CleanupDevice: device, CleanupInode: inode, OperationDevice: operationDevice, OperationInode: operationInode, OperationSize: standardengine.OperationSize, OperationLayout: standardengine.OperationLayout}).Canonical()
 	if err != nil {
 		return err
 	}

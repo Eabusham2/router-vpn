@@ -46,6 +46,7 @@ type desktopDNSSnapshot struct {
 	launch       *desktopNodeLaunch
 	session      string
 	profileID    string
+	nodeID       string
 	profileToken string
 	stateToken   string
 	baseline     string
@@ -103,7 +104,8 @@ func captureDesktopDNSSnapshot(a *app) (desktopDNSSnapshot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	profile, entry, ok := a.dnsPolicySelectionLocked()
-	if !ok || !externalDNSProfile(profile) || profile.ID != identity.node {
+	standard := launch.external != nil && launch.external.standard != nil && launch.external.standard.control.ID == profile.ID && launch.external.standard.exit.ID == identity.node
+	if !ok || !standard && (!externalDNSProfile(profile) || profile.ID != identity.node) {
 		return snapshot, errors.New("select the connected external node and its captured entry before DNS Retest")
 	}
 	if launch.tor != nil {
@@ -117,7 +119,7 @@ func captureDesktopDNSSnapshot(a *app) (desktopDNSSnapshot, error) {
 	} else if entry.ID != launch.external.expected.EntryID {
 		return snapshot, errors.New("DNS Retest entry differs from its captured graph")
 	}
-	snapshot = desktopDNSSnapshot{launch: launch, session: identity.session, profileID: profile.ID, profileToken: dnsPolicySelectionToken(profile, entry), stateToken: mtuStateSnapshotToken(a.state), baseline: baseline.profileToken, entryID: baseline.entryID, entryToken: baseline.entryToken}
+	snapshot = desktopDNSSnapshot{launch: launch, session: identity.session, profileID: profile.ID, nodeID: identity.node, profileToken: dnsPolicySelectionToken(profile, entry), stateToken: mtuStateSnapshotToken(a.state), baseline: baseline.profileToken, entryID: baseline.entryID, entryToken: baseline.entryToken}
 	return snapshot, snapshot.currentLocked(a)
 }
 
@@ -179,7 +181,7 @@ func writeDesktopDNSJSON(w http.ResponseWriter, code int, value any) {
 
 func desktopDNSInitialView(snapshot desktopDNSSnapshot) desktopDNSView {
 	session := snapshot.session
-	return desktopDNSView{ProfileID: snapshot.profileID, ProfileToken: snapshot.profileToken, SessionID: session, Status: dnsmeasure.Status{Schema: 1, NodeID: snapshot.profileID, SessionID: session, Stage: "idle", Complete: true, Drained: true, Results: []dnsmeasure.Result{}}}
+	return desktopDNSView{ProfileID: snapshot.profileID, ProfileToken: snapshot.profileToken, SessionID: session, Status: dnsmeasure.Status{Schema: 1, NodeID: snapshot.nodeID, SessionID: session, Stage: "idle", Complete: true, Drained: true, Results: []dnsmeasure.Result{}}}
 }
 
 func (a *app) desktopDNSMeasurement(w http.ResponseWriter, r *http.Request) {
@@ -265,7 +267,7 @@ func (a *app) desktopDNSMeasurement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Second)
-	operation := &desktopDNSOperation{snapshot: snapshot, request: request.Request, transport: request.Transport, cancel: cancel, done: make(chan struct{}), status: dnsmeasure.Status{Schema: 1, Request: request.Request, NodeID: request.ProfileID, SessionID: request.SessionID, PublicTransport: request.Transport, Stage: "preparing", Results: []dnsmeasure.Result{}}}
+	operation := &desktopDNSOperation{snapshot: snapshot, request: request.Request, transport: request.Transport, cancel: cancel, done: make(chan struct{}), status: dnsmeasure.Status{Schema: 1, Request: request.Request, NodeID: snapshot.nodeID, SessionID: request.SessionID, PublicTransport: request.Transport, Stage: "preparing", Results: []dnsmeasure.Result{}}}
 	slot.used[request.Request], slot.current = true, operation
 	slot.mu.Unlock()
 	go a.runDesktopDNSMeasurement(ctx, operation)
@@ -552,7 +554,7 @@ func (a *app) captureDesktopDNSDraftRequest(request dnsPolicyRequest, profile, e
 	if request.MeasurementID == "" && request.ResultID == "" {
 		return nil, nil
 	}
-	if !externalDNSProfile(profile) || !desktopMTURequestPattern.MatchString(request.MeasurementID) || request.ResultID == "" {
+	if !desktopMTURequestPattern.MatchString(request.MeasurementID) || request.ResultID == "" {
 		return nil, errors.New("invalid measured DNS draft identity")
 	}
 	operation, err := a.desktopDNSOperationFor(request.MeasurementID)
@@ -561,6 +563,11 @@ func (a *app) captureDesktopDNSDraftRequest(request dnsPolicyRequest, profile, e
 	}
 	if err := operation.draftCurrent(a); err != nil {
 		return nil, err
+	}
+	launch := operation.snapshot.launch
+	standard := launch != nil && launch.external != nil && launch.external.standard != nil && launch.external.standard.control.ID == profile.ID
+	if !externalDNSProfile(profile) && !standard {
+		return nil, errors.New("measured DNS draft lost its original external or standard source")
 	}
 	expected, _, err := operation.draft(request.ResultID)
 	if err != nil {

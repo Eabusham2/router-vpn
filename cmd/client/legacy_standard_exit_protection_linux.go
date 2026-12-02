@@ -47,6 +47,17 @@ func createLegacyExitNativeProtection(ctx context.Context, session, digest strin
 	return &legacyExitNativeProtection{created}, err
 }
 
+func createLegacyExitBootProtection(ctx context.Context, session, digest string, endpoints []netip.Addr, lan bool, lease *os.File) (legacyExitKernelProtection, error) {
+	if len(endpoints) != 0 {
+		return nil, errors.New("closed boot protection cannot grant a physical endpoint")
+	}
+	created, err := mobiletor.NewDesktopLinuxBootProtection(ctx, session, digest, lan, lease)
+	if created == nil {
+		return nil, err
+	}
+	return &legacyExitNativeProtection{created}, err
+}
+
 var legacyStandardProtectionOwners sync.Map // map[*app]*legacyExitProtectionSlot
 
 type legacyExitProtectionMarker struct {
@@ -65,6 +76,7 @@ type legacyExitProtectionState struct {
 	Enforced        bool                                  `json:"enforced"`
 	Transfer        *linuxStandardServiceTransferResponse `json:"standard_node_transfer,omitempty"`
 	Owner           legacyExitProtectionMarker            `json:"linux_standard_owner"`
+	BootPolicy      *linuxStandardBootPolicy              `json:"boot_policy,omitempty"`
 }
 type legacyExitProtectionSlot struct {
 	app                                                            *app
@@ -75,6 +87,7 @@ type legacyExitProtectionSlot struct {
 	receipt                                                        mobiletor.DesktopLinuxStandardProtectionReceipt
 	expected, saved                                                *legacyExitStateToken
 	prior                                                          *legacyExitProtectionSlot
+	bootPolicy                                                     *linuxStandardBootPolicy
 	body                                                           []byte
 	superseded, persisted, detached, removed, stateRemoved, closed bool
 }
@@ -197,6 +210,12 @@ func (p *legacyExitProtectionSlot) publish(ctx context.Context, l *legacyExitMut
 			return err
 		}
 		state := legacyExitProtectionState{Policy: p.policy, ProfileID: p.profileID, PolicyProfileID: p.profileID, Endpoint: p.endpoint, EndpointIPs: []string{p.endpoint}, HomeLAN: p.homeLAN, Platform: "linux", Enforced: true, Owner: legacyExitProtectionMarker{Schema: 1, BootID: p.boot, Receipt: receipt}}
+		if p.bootPolicy != nil {
+			if err := p.bootPolicy.validate(p.profileID); err != nil || p.endpoint != "" || p.policy != "always" {
+				return errors.Join(err, errors.New("closed boot policy changed its original selection"))
+			}
+			state.ProfileID, state.EndpointIPs, state.BootPolicy = p.bootPolicy.RuntimeProfileID, []string{}, p.bootPolicy.clone()
+		}
 		p.body, err = json.Marshal(state)
 		if err != nil {
 			return err
@@ -369,7 +388,7 @@ func (o *linuxLegacyStandardExitOwner) applyProtection(ctx context.Context) erro
 		if o.protectionFactory == nil {
 			return errors.New("standard protection lost its original native factory")
 		}
-		p.kernel, err = o.protectionFactory(ctx, o.session, o.digest, []netip.Addr{endpoint}, o.protectionLAN, l.lock)
+		p.kernel, err = o.protectionFactory(linuxStandardProtectionRestartContext(ctx, p), o.session, o.digest, []netip.Addr{endpoint}, o.protectionLAN, l.lock)
 		if p.kernel == nil {
 			// The native factory returns no object only before any creation
 			// attempt. Preserve any predecessor and discard this unstarted slot.

@@ -550,7 +550,7 @@ func (c *desktopTorComparisonClient) nativeJoinedContext(ctx context.Context) (b
 	if err := mobilemtu.LockContext(ctx, &owner.mu); err != nil {
 		return false, err
 	}
-	acknowledged := owner.stopAcknowledged
+	acknowledged := owner.stopAcknowledged || owner.prelaunchAcknowledged
 	owner.mu.Unlock()
 	if acknowledged {
 		return true, nil

@@ -242,7 +242,14 @@ func (j *desktopLinuxNodeJournal) finishEmptyCheckpointRemoval(ctx context.Conte
 		}
 		return j.removalParent(ctx)
 	}
-	if err := mobiletor.ReadDesktopLinuxProtectionAbsence(ctx); err != nil {
+	absence := mobiletor.ReadDesktopLinuxProtectionAbsence
+	if recovery != nil {
+		// The captured recovery validates its exact original boot and files.
+		// Prior-boot file retirement can coexist with a fresh boot guard;
+		// same-boot cleanup keeps its full process and native absence proof.
+		absence = func(ctx context.Context) error { return recovery.removalCurrent(ctx, retiring) }
+	}
+	if err := absence(ctx); err != nil {
 		return err
 	}
 	for index := range j.removal.files {
@@ -285,7 +292,7 @@ func (j *desktopLinuxNodeJournal) finishEmptyCheckpointRemoval(ctx context.Conte
 	if err := j.removalObjects(); err != nil {
 		return err
 	}
-	if err := mobiletor.ReadDesktopLinuxProtectionAbsence(ctx); err != nil {
+	if err := absence(ctx); err != nil {
 		return err
 	}
 	if err := current(); err != nil {

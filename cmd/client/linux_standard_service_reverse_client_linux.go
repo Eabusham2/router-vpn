@@ -394,6 +394,11 @@ func (t *linuxStandardNodeReverseTransfer) resolveLocked(ctx context.Context) er
 		t.session.gate <- struct{}{}
 		t.committed.Store(true)
 	}
+	ack, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	if t.serviceAttempted {
+		_, _ = t.rpcLocked(ack, "reverse-ack")
+	}
+	done()
 	t.resolved.Store(true)
 	return ctx.Err()
 }

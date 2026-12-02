@@ -7,3 +7,7 @@ import "context"
 func routerVPNRunLinuxExternalControlled(context.Context, string, string, string, string, string, routerVPNNodeLinuxParentOptions) error {
 	return routerVPNExternalFailure
 }
+
+func routerVPNRunLinuxTorControlled(context.Context, string, string, string, string, string, string, routerVPNNodeLinuxParentOptions) error {
+	return routerVPNTorFailure
+}

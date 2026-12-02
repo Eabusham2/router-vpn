@@ -251,7 +251,7 @@ func verifyBundledNativeVersion(ctx context.Context, binary, directory, policy s
 	cmd := exec.CommandContext(ctx, binary, "version")
 	cmd.Dir = directory
 	cmd.Env = nativeLibraryEnvironment(os.Environ(), directory)
-	output, err := cmd.Output()
+	output, err := bundledNativeVersionOutput(cmd)
 	if err != nil || ctx.Err() != nil || len(output) > 8192 || !strings.HasPrefix(string(output), "sing-box version 1.14.1-routervpn-native."+policy+"\n") {
 		return "", errors.New("native engine failed its exact build version check")
 	}

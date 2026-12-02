@@ -9,6 +9,7 @@ import (
 
 	"router-vpn/internal/linuxprotection"
 	"router-vpn/internal/mobilemultihop"
+	"router-vpn/internal/mobiletor"
 )
 
 // Only Activate creates this one-shot capability after the actual routed
@@ -23,6 +24,8 @@ type desktopLinuxNodeActivation struct {
 	transaction   *desktopLinuxNodeTransaction
 	policy        *mobilemultihop.DesktopNodePolicy
 	external      *mobilemultihop.DesktopExternalPolicy
+	tor           *mobiletor.DesktopBridgePolicy
+	torProof      *desktopTorProof
 	imported      *mobilemultihop.DesktopImportedPolicy
 	chain         *mobilemultihop.DesktopNodeChainPolicy
 	socksChain    *mobilemultihop.DesktopNodeChainSOCKSPolicy
@@ -60,6 +63,9 @@ func validateDesktopLinuxNodeActivationProof(proof *desktopLinuxNodeProof, ready
 // the original native process, journal, running-policy and readiness checks.
 // A finished startup context is deliberately not a lifetime failure here.
 func (active *desktopLinuxNodeActivation) matches(h *desktopLinuxNodeHost) error {
+	if active != nil && active.tor != nil {
+		return active.matchesTor(h)
+	}
 	if active != nil && active.external != nil {
 		return active.matchesExternal(h)
 	}

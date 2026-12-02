@@ -41,6 +41,8 @@ type routerVPNTorNative struct {
 	tor             *box.RouterVPNDesktopTor
 	mtu             *routerVPNDesktopMTU
 	partial         []io.Closer
+	boxStartUsed    bool
+	boxStarted      bool
 	boxClosed       bool
 	boxCloseFailure error
 	stage           atomic.Value
@@ -48,6 +50,10 @@ type routerVPNTorNative struct {
 }
 
 func routerVPNNewTorNative(ctx context.Context, files *routerVPNTorFiles, binary *routerVPNTorBinary) (routerVPNTorOwner, error) {
+	return routerVPNNewTorNativeWithPreparation(ctx, files, binary, nil)
+}
+
+func routerVPNNewTorNativeWithPreparation(ctx context.Context, files *routerVPNTorFiles, binary *routerVPNTorBinary, prepare func(*box.Box) error) (*routerVPNTorNative, error) {
 	if ctx == nil || files == nil || files.current() != nil || (files.inputs.Policy().ServerPolicy() == nil) != (binary != nil) {
 		return nil, routerVPNTorFailure
 	}
@@ -88,7 +94,11 @@ func routerVPNNewTorNative(ctx context.Context, files *routerVPNTorFiles, binary
 		}
 		return n, routerVPNTorFailure
 	}
-	if runtime.GOOS == "linux" {
+	if prepare != nil {
+		if err := prepare(n.box); err != nil {
+			return n, err
+		}
+	} else if runtime.GOOS == "linux" {
 		if err := n.box.RouterVPNDesktopTorPreparePhysicalContext(n.startup, files.inputs.Policy()); err != nil {
 			return n, errors.Join(routerVPNTorFailure, err)
 		}
@@ -96,6 +106,38 @@ func routerVPNNewTorNative(ctx context.Context, files *routerVPNTorFiles, binary
 		return n, routerVPNTorFailure
 	}
 	return n, nil
+}
+
+// The controlled Linux owner calls this before launching its standalone Tor
+// child. Initialize establishes the original parent baseline and admission;
+// the original Box then owns every TUN and eager predecessor socket. Other
+// platforms retain their existing process-before-Box order.
+func (n *routerVPNTorNative) startBox() error {
+	if n == nil || n.box == nil || n.ctx == nil || n.ctx.Err() != nil || n.startup == nil || n.startup.Err() != nil || n.files.current() != nil {
+		return routerVPNTorFailure
+	}
+	if err := desktopnetwork.LockContext(n.startup, &n.mu); err != nil {
+		return err
+	}
+	if n.boxStartUsed || n.boxClosed {
+		n.mu.Unlock()
+		return routerVPNTorFailure
+	}
+	n.boxStartUsed = true
+	n.mu.Unlock()
+	n.stage.Store("starting-tun")
+	if runtime.GOOS == "linux" {
+		if err := n.box.RouterVPNDesktopStartupContext(n.startup); err != nil {
+			return err
+		}
+	}
+	if err := n.box.RouterVPNStrategyStart(); err != nil {
+		return errors.Join(routerVPNTorFailure, err)
+	}
+	n.mu.Lock()
+	n.boxStarted = true
+	n.mu.Unlock()
+	return n.startup.Err()
 }
 
 func (n *routerVPNTorNative) Start() error {
@@ -120,14 +162,13 @@ func (n *routerVPNTorNative) Start() error {
 	if n.ctx.Err() != nil || n.processExited() || n.files.current() != nil {
 		return routerVPNTorFailure
 	}
-	n.stage.Store("starting-tun")
-	if runtime.GOOS == "linux" {
-		if err := n.box.RouterVPNDesktopStartupContext(n.startup); err != nil {
+	n.mu.Lock()
+	boxStarted := n.boxStarted
+	n.mu.Unlock()
+	if !boxStarted {
+		if err := n.startBox(); err != nil {
 			return err
 		}
-	}
-	if err := n.box.RouterVPNStrategyStart(); err != nil {
-		return routerVPNTorFailure
 	}
 	if err := n.startup.Err(); err != nil {
 		return err
@@ -321,3 +362,5 @@ func (n *routerVPNTorNative) Close(ctx context.Context) error {
 	n.stage.Store("closed")
 	return nil
 }
+
+func (n *routerVPNTorNative) CloseContext(ctx context.Context) error { return n.Close(ctx) }

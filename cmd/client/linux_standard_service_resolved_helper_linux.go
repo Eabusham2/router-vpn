@@ -121,21 +121,13 @@ func startLinuxResolvedHelper(ctx context.Context, root, session, name string) (
 	if err = h.sources.sourcesCurrent(); err != nil {
 		return h, err
 	}
-	pidfd := -1
 	h.command = exec.Command("/proc/self/fd/3", "routervpn-resolved-policy", "--capture-sha256", h.captureSHA)
 	h.command.Env = h.sources.environment([]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"})
 	h.command.ExtraFiles = []*os.File{h.image, h.padding, h.padding, h.sources.library, h.childChannel, h.parentDirectory, h.capture}
 	h.command.Stdout, h.command.Stderr = io.Discard, io.Discard
-	h.command.SysProcAttr = &syscall.SysProcAttr{PidFD: &pidfd}
-	if err = h.command.Start(); err != nil {
+	if err = h.startReadOnly(); err != nil {
 		return h, err
 	}
-	h.joined = make(chan struct{})
-	go func() { h.waitErr = h.command.Wait(); close(h.joined) }()
-	if pidfd < 0 {
-		return h, errors.New("resolved child omitted original creation pidfd")
-	}
-	h.pidfd = os.NewFile(uintptr(pidfd), "resolved-original-creation-pidfd")
 	duplicate, _, errno := syscall.Syscall(syscall.SYS_FCNTL, h.pidfd.Fd(), 1030, 0)
 	var duplicateErr error
 	if errno != 0 {
@@ -156,6 +148,45 @@ func startLinuxResolvedHelper(ctx context.Context, root, session, name string) (
 		}
 	}
 	return h, nil
+}
+
+// These helpers own only process-local readers. The service's persistent
+// native cleanup children survive a service crash; these readers must not.
+// Linux binds Pdeathsig to the creating thread, retained through actual Wait.
+func (h *linuxResolvedHelper) startReadOnly() error {
+	if h == nil || h.command == nil || h.joined != nil {
+		return errors.New("read-only native helper lost its original launch")
+	}
+	pidfd := -1
+	h.command.SysProcAttr = &syscall.SysProcAttr{PidFD: &pidfd, Pdeathsig: syscall.SIGKILL}
+	h.joined = make(chan struct{})
+	started := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		err := h.command.Start()
+		started <- err
+		if err == nil {
+			h.waitErr = h.command.Wait()
+		} else {
+			h.waitErr = err
+		}
+		close(h.joined)
+	}()
+	if err := <-started; err != nil {
+		<-h.joined
+		return err
+	}
+	if pidfd < 0 {
+		return errors.New("read-only native child omitted original creation pidfd")
+	}
+	h.pidfd = os.NewFile(uintptr(pidfd), "resolved-original-creation-pidfd")
+	if service, _ := h.original.Value(linuxStandardRestartContextKey{}).(*linuxStandardService); service != nil {
+		if err := service.publishRestartHelper(h.original, h); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // retainCompleted transfers only the read-only observation owner from a

@@ -46,6 +46,8 @@ type CleanupResult struct {
 	Authority     string `json:"authority"`
 	Complete      bool   `json:"complete"`
 	StartupFailed bool   `json:"startup_failed"`
+	Unadmitted    bool   `json:"unadmitted,omitempty"`
+	Construction  bool   `json:"construction,omitempty"`
 	Ledger        string `json:"ledger"`
 	Error         string `json:"error,omitempty"`
 }
@@ -229,12 +231,22 @@ func (r CleanupResult) valid() bool {
 	if r.Schema != 1 || !digest(r.CaptureSHA256, 32) || r.DeadlineNS <= 0 || r.StartedNS <= 0 || r.Complete != (r.Error == "") || len(r.Error) > 256 || len(r.Ledger) > 48<<10 || r.Complete && (r.Ledger == "" || r.StartedNS > r.DeadlineNS) {
 		return false
 	}
+	if r.Construction {
+		return r.Sequence == 0 && !r.StartupFailed && !r.Unadmitted && !r.Complete && r.Ledger == "" && r.Authority == "construction" &&
+			r.DeadlineNS > r.StartedNS && r.DeadlineNS-r.StartedNS <= int64(2*time.Minute)
+	}
 	authority, bound := "request", 15*time.Second
 	if r.Sequence == 0 {
 		authority, bound = "signal", 4*time.Second
 		if r.StartupFailed {
 			authority = "startup"
 		}
+	}
+	if r.Unadmitted {
+		if r.Sequence != 0 || !r.StartupFailed {
+			return false
+		}
+		authority = "unadmitted"
 	}
 	return r.Authority == authority && (r.DeadlineNS <= r.StartedNS || r.DeadlineNS-r.StartedNS <= int64(bound))
 }
@@ -265,6 +277,15 @@ func (c *CleanupFile) WriteResult(r CleanupResult) error {
 		return errors.New("native cleanup result has no actual complete disposition")
 	}
 	return c.write(r, cleanupRequestSize, cleanupSize-cleanupRequestSize)
+}
+
+// MarkConstruction is written by the authenticated native child after its
+// signal handler/result transport exists and before Box/TUN construction. A
+// dead schema-two child with an entirely empty result/history never reached
+// native construction; process disappearance alone is still insufficient.
+func (c *CleanupFile) MarkConstruction(expected string, deadline int64) error {
+	return c.WriteResult(CleanupResult{Schema: 1, CaptureSHA256: expected, DeadlineNS: deadline, StartedNS: time.Now().UnixNano(),
+		Authority: "construction", Construction: true, Error: "original native construction admitted"})
 }
 func (c *CleanupFile) ReadResult(expected string) (CleanupResult, error) {
 	var r CleanupResult

@@ -19,6 +19,7 @@ const CaptureFD = 9
 const ConfigFD = 4
 const DirectoryFD = 5
 const MaxConfig = 8 << 20
+const CaptureSchema = 2 // Native construction is preceded by its original FD10 marker.
 
 type Capture struct {
 	Schema          int    `json:"schema"`
@@ -40,7 +41,7 @@ func digest(value string, size int) bool {
 }
 
 func (c Capture) Canonical() ([]byte, error) {
-	if c.Schema != 1 || !digest(c.Session, 16) || !digest(c.ConfigSHA256, 32) || c.DeadlineNS < 1 || c.CleanupDevice == 0 || c.CleanupInode == 0 || c.OperationDevice == 0 || c.OperationInode == 0 || c.OperationSize != OperationSize || c.OperationLayout != OperationLayout {
+	if c.Schema != CaptureSchema || !digest(c.Session, 16) || !digest(c.ConfigSHA256, 32) || c.DeadlineNS < 1 || c.CleanupDevice == 0 || c.CleanupInode == 0 || c.OperationDevice == 0 || c.OperationInode == 0 || c.OperationSize != OperationSize || c.OperationLayout != OperationLayout {
 		return nil, errors.New("standard engine has no exact original bounded capture")
 	}
 	switch c.Mode {

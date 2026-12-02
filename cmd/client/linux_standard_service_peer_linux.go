@@ -20,14 +20,17 @@ import (
 // This peer is obtained from an actual connected Unix socket. Neither a
 // request's process number nor persistent service metadata can construct it.
 type linuxStandardServicePeer struct {
-	image      os.FileInfo
-	generation *linuxStandardServiceGeneration
-	pidfd      *os.File
-	pidfdInfo  os.FileInfo
-	task       *linuxprocess.Witness
-	record     linuxprocess.Observation
-	command    *os.File
-	arguments  []byte
+	recovery      *linuxStandardServiceRecoveryProof
+	recoveryImage *linuxStandardImageUpgradeEnvelope // Original reservation returned by authenticated cleanup lookup.
+	predecessor   *linuxStandardServicePeer          // Retained only until its original descriptions close.
+	image         os.FileInfo
+	generation    *linuxStandardServiceGeneration
+	pidfd         *os.File
+	pidfdInfo     os.FileInfo
+	task          *linuxprocess.Witness
+	record        linuxprocess.Observation
+	command       *os.File
+	arguments     []byte
 }
 
 func linuxStandardPeerProcID(fd *os.File, peerPID int) (int, error) {
@@ -234,6 +237,12 @@ func (p *linuxStandardServicePeer) CloseContext(ctx context.Context) error {
 	}
 	if ctx == nil {
 		return errors.New("service peer close omitted its caller")
+	}
+	if p.predecessor != nil {
+		if err := p.predecessor.CloseContext(ctx); err != nil {
+			return err
+		}
+		p.predecessor = nil
 	}
 	if p.task != nil {
 		if err := p.task.Close(ctx); err != nil {

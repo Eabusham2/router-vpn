@@ -158,7 +158,7 @@ func (o *linuxBootBootstrapExchange) exchangeResolvedPrivateTLD(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	resolver := o.original.resolver
+	resolver := o.resolverCapture()
 	validate := func(work context.Context, row resolvedPrivateCandidate) (standardengine.DNSSECVerdict, error) {
 		var zero standardengine.DNSSECVerdict
 		deadline, ok := work.Deadline()
@@ -166,13 +166,13 @@ func (o *linuxBootBootstrapExchange) exchangeResolvedPrivateTLD(ctx context.Cont
 			return zero, errors.New("private-TLD omitted original deadline")
 		}
 		inputs := row.proof.Inputs()
-		capture := standardengine.DNSSECCapture{Schema: 1, Session: o.original.session, DeadlineNS: deadline.UnixNano(), PlanSHA256: standardengine.SHA256(row.proof.Canonical()), Name: row.proof.TLD(), Type: 1, Anchors: inputs.TrustAnchors, Insecure: inputs.InsecureDomains}
+		capture := standardengine.DNSSECCapture{Schema: 1, Session: o.sessionID(), DeadlineNS: deadline.UnixNano(), PlanSHA256: standardengine.SHA256(row.proof.Canonical()), Name: row.proof.TLD(), Type: 1, Anchors: inputs.TrustAnchors, Insecure: inputs.InsecureDomains}
 		raw, err := capture.Canonical()
 		if err != nil {
 			return zero, err
 		}
 		captureSHA := standardengine.SHA256(raw)
-		child, err := resolver.startDNSSECChild(work, o.service.root, capture)
+		child, err := resolver.startDNSSECChild(work, o.sourceRoot(), capture)
 		if err != nil {
 			return zero, err
 		}

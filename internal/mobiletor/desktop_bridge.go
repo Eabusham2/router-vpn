@@ -127,6 +127,31 @@ func (p *DesktopBridgePolicy) Plan() (Plan, error) {
 	return NewPlan(common.ExternalTorBridgeConfig{Transport: "custom", Bridges: append([]string(nil), p.bridges...)})
 }
 
+// ValidateLinuxControlledAdmission rederives this sealed Tor source for the
+// inherited Linux parent protocol. A staged graph or metadata alone cannot
+// stand in for its original bridge credentials, predecessor and device policy.
+func (p *DesktopBridgePolicy) ValidateLinuxControlledAdmission() error {
+	if p == nil || p.metadata.TargetOS != "linux" || !p.metadata.PhysicalBroker {
+		return errors.New("Linux Tor admission requires its original controlled policy")
+	}
+	var fixed *DesktopDeviceFixedMTU
+	if p.metadata.DeviceFixedMTU != 0 || p.metadata.DeviceMTURevision != "" {
+		fixed = &DesktopDeviceFixedMTU{Revision: p.metadata.DeviceMTURevision, MTU: p.metadata.DeviceFixedMTU}
+	}
+	var expected *DesktopBridgePolicy
+	var err error
+	if p.server != nil {
+		expected, err = desktopServerTorPolicyWithDeviceMTU(p.source, p.metadata.SessionID, p.isolation, "linux", p.predecessor, fixed)
+	} else {
+		expected, err = newDesktopBridgePolicy(p.source, p.metadata.SessionID, p.isolation, "linux", p.predecessor, fixed)
+	}
+	if err != nil || expected == nil || expected.metadata != p.metadata || expected.config != p.config || expected.mode != p.mode ||
+		(p.server != nil && expected.server.Source() != p.server.Source()) {
+		return errors.Join(err, errors.New("Linux Tor admission changed its complete original compiler source"))
+	}
+	return nil
+}
+
 // ValidateDesktopBridgeProfile checks idle saved preferences, including a
 // desktop-owned fixed SOCKS port. Unresolved Home may remain saved; it does not
 // become runnable or acquire a substitute public resolver. No shipping desktop
@@ -235,7 +260,9 @@ func newDesktopBridgePolicy(source, sessionID, isolationSecret, targetOS string,
 	if err != nil {
 		return nil, err
 	}
-	physicalBroker := kill != "off" && (predecessor == nil || appProfile != nil)
+	// Linux always retains its parent-owned per-session baseline and guardian.
+	// Off keeps only the isolated source's closed policy, not host-wide denial.
+	physicalBroker := targetOS == "linux" || kill != "off" && (predecessor == nil || appProfile != nil)
 	if kill != "off" && !physicalBroker && (predecessor != nil || !desktopBridgeDirectProtection(plan)) &&
 		!predecessor.IsRouter() && !predecessor.IsExternal() {
 		return nil, errors.New("strict desktop Tor protection has no captured typed predecessor")

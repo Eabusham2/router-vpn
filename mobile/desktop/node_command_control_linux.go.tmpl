@@ -31,7 +31,8 @@ type routerVPNLinuxNodeControl struct {
 	selection     linuxprotection.NodeSelection
 	policy        mobilemultihop.DesktopPhysicalPolicy
 	external      *mobilemultihop.DesktopExternalPolicy
-	native        *routerVPNExternalNative
+	tor           *mobiletor.DesktopBridgePolicy
+	native        interface{ CloseContext(context.Context) error }
 	preparation   routerVPNLinuxPhysicalPreparation
 	commandHash   string
 	selectionHash string
