@@ -33,10 +33,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           test "$GITHUB_REF" = refs/heads/main
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" \
-            --jq '.workflow_runs[0] | select(.status == "completed" and .conclusion == "success") | .head_sha' | grep -Fx "$GITHUB_SHA"
+          # GitHub's filtered search can lag a completed run; match the recent runs locally.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=100" |
+            jq -er --arg sha "$GITHUB_SHA" '
+              first(.workflow_runs[] | select(.head_sha == $sha and .event == "push" and
+                .head_branch == "main" and .path == ".github/workflows/ci.yml")) |
+              select(.status == "completed" and .conclusion == "success") | .head_sha' |
+            grep -Fx "$GITHUB_SHA"
       - name: Archive source and Android version metadata
         working-directory: ${{ runner.temp }}
         run: |
