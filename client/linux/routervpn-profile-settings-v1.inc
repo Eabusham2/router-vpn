@@ -115,7 +115,7 @@ static gboolean linux_multihop_draw_v7(GtkWidget *widget, cairo_t *cr, gpointer 
     if (plotted == 0) {
         cairo_set_source_rgb(cr, 0.75, 0.78, 0.84);
         cairo_move_to(cr, 24, height / 2.0);
-        cairo_show_text(cr, "No real node coordinates - Router VPN never invents map locations.");
+        cairo_show_text(cr, "No real node coordinates - AI-Board-VPN never invents map locations.");
     }
     return FALSE;
 }
@@ -362,7 +362,7 @@ static void linux_multihop_refresh_button_v7(GtkButton *button, gpointer data) {
 static void linux_multihop_connect_v7(GtkButton *button, gpointer data) {
     (void)button;
     LinuxMultihopDialogV7 *state = data;
-    if (!routervpn_require_mutation_idle(state->app, "starting multihop")) { linux_multihop_update_summary_v7(state, "Disconnect Router VPN or let the active transition finish before changing the live route graph."); return; }
+    if (!routervpn_require_mutation_idle(state->app, "starting multihop")) { linux_multihop_update_summary_v7(state, "Disconnect AI-Board-VPN or let the active transition finish before changing the live route graph."); return; }
     const char *entry = gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->entry));
     const char *exit = gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->exit));
     const char *mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->mode));
@@ -411,7 +411,7 @@ static void on_linux_multihop_v7(GtkButton *button, gpointer data) {
     state.app = app;
     state.nodes = g_ptr_array_new_with_free_func(linux_multihop_node_free_v7);
     state.dialog = gtk_dialog_new_with_buttons(
-        "Router VPN multihop / map", GTK_WINDOW(app->window),
+        "AI-Board-VPN multihop / map", GTK_WINDOW(app->window),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "Close", GTK_RESPONSE_CLOSE, NULL);
     gtk_window_set_default_size(GTK_WINDOW(state.dialog), 760, 650);
@@ -504,7 +504,7 @@ static void on_linux_forwarding_rules(GtkButton *button, gpointer data) {
     gtk_window_set_default_size(GTK_WINDOW(dialog), 560, 350);
     GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(box), 18); gtk_box_set_spacing(GTK_BOX(box), 10);
-    GtkWidget *note = gtk_label_new("Connect a routable Router VPN path first. Rules belong to this tunnel peer; reserved service ports are rejected. Protected DMZ is managed by an administrator in the private Setup Center.");
+    GtkWidget *note = gtk_label_new("Connect a routable AI-Board-VPN path first. Rules belong to this tunnel peer; reserved service ports are rejected. Protected DMZ is managed by an administrator in the private Setup Center.");
     gtk_label_set_line_wrap(GTK_LABEL(note), TRUE); gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
     gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 0);
     GtkWidget *grid = gtk_grid_new(); gtk_grid_set_row_spacing(GTK_GRID(grid), 8); gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
@@ -533,7 +533,7 @@ static void on_linux_forwarding_rules(GtkButton *button, gpointer data) {
         if (action == 1 && (last < first || last - first > 4096 || (destination != 0 && first != last))) {
             gtk_label_set_text(GTK_LABEL(status), "Use at most 4097 ports. Target 0 preserves a range; remapping requires one external port.");
         } else if (action != 3 && (router == NULL || path_token == NULL)) {
-            gtk_label_set_text(GTK_LABEL(status), "Refresh the connected Router VPN path first.");
+            gtk_label_set_text(GTK_LABEL(status), "Refresh the connected AI-Board-VPN path first.");
         } else {
             if (action == 3) { g_clear_pointer(&router, g_free); g_clear_pointer(&path_token, g_free); }
             else {
@@ -627,7 +627,7 @@ static gboolean profile_external_startup_dialog_v7(App *app) {
     GtkWidget *mode = profile_settings_combo_v7(labels, ids, G_N_ELEMENTS(ids),
         g_strcmp0(saved_mode, "smart-auto") == 0 ? "auto" : saved_mode);
     gtk_box_pack_start(GTK_BOX(box), mode, FALSE, FALSE, 8);
-    GtkWidget *automatic = gtk_check_button_new_with_label("Auto-connect when Router VPN starts");
+    GtkWidget *automatic = gtk_check_button_new_with_label("Auto-connect when AI-Board-VPN starts");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(automatic), json_object_has_member(captured, "auto_connect") && json_object_get_boolean_member(captured, "auto_connect"));
     gtk_box_pack_start(GTK_BOX(box), automatic, FALSE, FALSE, 8);
     gtk_widget_set_sensitive(mode, !busy); gtk_widget_set_sensitive(automatic, !busy);
@@ -686,7 +686,7 @@ static void on_profile_settings_v7(GtkButton *button, gpointer data) {
     gboolean mutation_busy = routervpn_mutation_busy(app);
 
     GtkWidget *dialog = gtk_dialog_new_with_buttons(
-        "Router VPN profile settings", GTK_WINDOW(app->window),
+        "AI-Board-VPN profile settings", GTK_WINDOW(app->window),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "Cancel", GTK_RESPONSE_CANCEL,
         "Save for next connection", GTK_RESPONSE_OK,
@@ -772,7 +772,7 @@ static void on_profile_settings_v7(GtkButton *button, gpointer data) {
 
     GtkWidget *startup = profile_settings_combo_v7(startup_labels, startup_ids, G_N_ELEMENTS(startup_ids), obj_string(settings, "startup_mode"));
     profile_settings_grid_row_v7(grid, 6, "Startup behavior", startup);
-    GtkWidget *autoconnect = gtk_check_button_new_with_label("Auto-connect when Router VPN starts");
+    GtkWidget *autoconnect = gtk_check_button_new_with_label("Auto-connect when AI-Board-VPN starts");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(autoconnect), json_object_has_member(settings, "auto_connect") && json_object_get_boolean_member(settings, "auto_connect"));
     gtk_box_pack_start(GTK_BOX(box), autoconnect, FALSE, FALSE, 0);
 
@@ -790,7 +790,7 @@ static void on_profile_settings_v7(GtkButton *button, gpointer data) {
     GtkWidget *mutable_widgets[] = {multihop, lan, kill, ipv6, base, fallback, mtu, manual, daita, jumbo, socks, startup, autoconnect};
     for (guint i = 0; i < G_N_ELEMENTS(mutable_widgets); i++) gtk_widget_set_sensitive(mutable_widgets[i], !mutation_busy);
     if (save_button != NULL) gtk_widget_set_sensitive(save_button, !mutation_busy);
-    if (mutation_busy) gtk_label_set_text(GTK_LABEL(note), "Connected/transitioning: settings are read-only. Disconnect Router VPN or let the active transition finish before saving persistent node policy.");
+    if (mutation_busy) gtk_label_set_text(GTK_LABEL(note), "Connected/transitioning: settings are read-only. Disconnect AI-Board-VPN or let the active transition finish before saving persistent node policy.");
 
     gtk_container_add(GTK_CONTAINER(scroll), box);
     gtk_box_pack_start(GTK_BOX(content), scroll, TRUE, TRUE, 0);

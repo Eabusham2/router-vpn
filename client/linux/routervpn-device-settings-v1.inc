@@ -447,7 +447,7 @@ static gboolean linux_device_build_v1(LinuxDeviceSettingsV1 *s, App *app, JsonOb
     gtk_label_set_xalign(GTK_LABEL(cover_detail), 0.0f); gtk_label_set_line_wrap(GTK_LABEL(cover_detail), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(cover_detail), 65);
     gtk_box_pack_start(GTK_BOX(cover_box), cover_detail, FALSE, FALSE, 0);
-    s->automatic = gtk_check_button_new_with_label("Auto-connect when Router VPN starts");
+    s->automatic = gtk_check_button_new_with_label("Auto-connect when AI-Board-VPN starts");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(s->automatic), automatic);
     gtk_box_pack_start(GTK_BOX(box), s->automatic, FALSE, FALSE, 0);
     gint64 effective = 0;

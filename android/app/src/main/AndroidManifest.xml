@@ -17,7 +17,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Router VPN"
+        android:label="AI-Board-VPN"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">

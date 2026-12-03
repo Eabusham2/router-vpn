@@ -2,14 +2,14 @@
 
 No home-router address is embedded in the app. Router nodes/profiles are linked or imported at runtime and stored per node.
 
-## Native Router VPN app
+## Native AI-Board-VPN app
 
 The SwiftUI iOS/iPadOS app ships a real Packet Tunnel target. Current source includes:
 
 - private home-LAN linking/import and per-node bundle storage
 - exact selected-node identity proof
 - native pinned WireGuardKit PacketTunnel for raw WireGuard
-- pinned Libbox Apple bridge for supported Router VPN layered profiles
+- pinned Libbox Apple bridge for supported AI-Board-VPN layered profiles
 - external WireGuard, SOCKS5, Shadowsocks and Hysteria2 through the Libbox PacketTunnel path
 - expected-public-exit proof before external Connected state
 - strict NetworkExtension route-lockdown handling using `includeAllNetworks` + `enforceRoutes`
@@ -36,7 +36,7 @@ Saved connection profiles refer to private nodes by ID. Speed Lab can measure th
 
 ## Setup Center profiles
 
-The private Setup Center can still provide compatible protocol material for independent/native apps when that is useful, including WireGuard and supported compatible-method profiles. These are alternative interoperability paths, not evidence that a Router VPN app capability passed its physical-device release gate.
+The private Setup Center can still provide compatible protocol material for independent/native apps when that is useful, including WireGuard and supported compatible-method profiles. These are alternative interoperability paths, not evidence that a AI-Board-VPN app capability passed its physical-device release gate.
 
 ## GitHub Actions IPA builds
 

@@ -121,7 +121,7 @@ func (a *app) resolveNativeMultihopRequestLocked(q multihopConnectRequest) (mult
 	store := cloneRouterProfileStore(a.profiles)
 	control, ok := profileByID(store.Profiles, store.SelectedID)
 	if !ok {
-		return multihopSelection{}, errors.New("select a Router VPN control profile first")
+		return multihopSelection{}, errors.New("select a AI-Board-VPN control profile first")
 	}
 	if control.NodeKind == "external" {
 		return multihopSelection{}, errors.New("selected node is external; use External Connect for its captured path")
@@ -143,7 +143,7 @@ func (a *app) resolveLegacyMultihopRequestLocked(q multihopConnectRequest) (mult
 	store := cloneRouterProfileStore(a.profiles)
 	control, ok := profileByID(store.Profiles, store.SelectedID)
 	if !ok {
-		return multihopSelection{}, errors.New("select a Router VPN control profile first")
+		return multihopSelection{}, errors.New("select a AI-Board-VPN control profile first")
 	}
 	selection, err := resolveMultihopSelection(control, store.Profiles, q)
 	if err == nil && q.present() {

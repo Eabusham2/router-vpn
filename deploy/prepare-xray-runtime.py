@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply Router VPN transport corrections to one exact disposable Xray checkout.
+"""Apply AI-Board-VPN transport corrections to one exact disposable Xray checkout.
 
 Shared by native Apple, Android and packaged server/desktop builders. This does
 not replace cryptography, disable pointer/race checks or mutate the module cache.

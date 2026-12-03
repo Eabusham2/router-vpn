@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail CI if a public generic Router VPN package contains linked-node material or stale product shape."""
+"""Fail CI if a public generic AI-Board-VPN package contains linked-node material or stale product shape."""
 from __future__ import annotations
 import argparse, json, re, stat
 from pathlib import Path, PurePosixPath
@@ -166,7 +166,7 @@ def scan_tgz(path:Path)->None:
 def main()->int:
  ap=argparse.ArgumentParser();ap.add_argument("package_dir");args=ap.parse_args();scan_source_tree();root=Path(args.package_dir)
  archives=sorted(root.glob("RouterVPN-*.zip"))+sorted(root.glob("RouterVPN-*.tar.gz"))
- if not archives: raise SystemExit("no generic Router VPN packages found to scan")
+ if not archives: raise SystemExit("no generic AI-Board-VPN packages found to scan")
  for path in archives:
   scan_zip(path) if path.suffix==".zip" else scan_tgz(path)
   print(f"secret-free, node-agnostic, schema-current package OK: {path.name}")

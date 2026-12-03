@@ -32,7 +32,7 @@ enum RouterVPNMultihopGraph {
               let exitProof = exitProfile["node_proof_id"] as? String,
               fullMatch(entryProof, "[0-9a-f]{64}"), fullMatch(exitProof, "[0-9a-f]{64}"),
               entryProof != exitProof else {
-            throw issue("Multihop requires two different paired Router VPN nodes and a supported exit transport.")
+            throw issue("Multihop requires two different paired AI-Board-VPN nodes and a supported exit transport.")
         }
         // No saved setting is silently dropped when building the smaller graph.
         for profile in [entryProfile, exitProfile] {

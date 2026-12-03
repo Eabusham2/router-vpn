@@ -95,7 +95,7 @@ static void linux_telemetry_apply_fastest_v9(LinuxTelemetryV9 *t, JsonObject *ob
 static void linux_telemetry_fastest_changed_v9(GtkComboBox *combo, gpointer data) {
     LinuxTelemetryV9 *t=data; if(t==NULL||t->syncing)return; const char *id=gtk_combo_box_get_active_id(combo); if(id==NULL||id[0]=='\0')return;
     if(strcmp(id,"external-comparison")==0){linux_external_comparison_open(t->app);linux_telemetry_refresh_fastest_v9(t);return;}
-    if(!routervpn_require_mutation_idle(t->app,"selecting a Router VPN node")){linux_telemetry_refresh_fastest_v9(t);return;}
+    if(!routervpn_require_mutation_idle(t->app,"selecting a AI-Board-VPN node")){linux_telemetry_refresh_fastest_v9(t);return;}
     char *body = NULL;
     if (!strcmp(id, "fastest")) {
         LinuxUnifiedV8 *base = g_object_get_data(G_OBJECT(t->app->window), "linux-unified-v8");
@@ -165,8 +165,8 @@ static void linux_telemetry_set_forward_label_v9(LinuxTelemetryV9 *t, JsonObject
                            (GDestroyNotify)json_object_unref);
     gtk_widget_set_sensitive(t->forward, known);
     gtk_button_set_label(GTK_BUTTON(t->forward), known ? (linux_ec_bool(state,"enabled") ? "Forward ON" : "Forward OFF") : "Forward ?");
-    gtk_widget_set_tooltip_text(t->forward, known ? "Server forwarding master on the active Router VPN home node." :
-                               "Connect a Router VPN home-node path to verify the forwarding master.");
+    gtk_widget_set_tooltip_text(t->forward, known ? "Server forwarding master on the active AI-Board-VPN home node." :
+                               "Connect a AI-Board-VPN home-node path to verify the forwarding master.");
 }
 
 static void linux_telemetry_forward_v9(GtkButton *button, gpointer data) {
@@ -638,7 +638,7 @@ static void linux_install_telemetry_v9(App *app){
         gtk_box_reorder_child(row, base->connect, 1);
         t->forward = linux_telemetry_button_v9("Forward ?", G_CALLBACK(linux_telemetry_forward_v9), t);
         gtk_widget_set_sensitive(t->forward, FALSE);
-        gtk_widget_set_tooltip_text(t->forward, "Forwarding master on the active Router VPN home node.");
+        gtk_widget_set_tooltip_text(t->forward, "Forwarding master on the active AI-Board-VPN home node.");
         gtk_box_pack_start(row, t->forward, FALSE, FALSE, 0);
         gtk_box_reorder_child(row, t->forward, 2);
         t->fastest = gtk_combo_box_text_new();

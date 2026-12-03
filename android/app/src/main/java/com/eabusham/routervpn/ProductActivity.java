@@ -713,7 +713,7 @@ public final class ProductActivity extends Activity {
         multiRow.addView(multihopToggle);multihopHint=text("Off",11,false);multihopHint.setTextColor(Color.rgb(173,190,214));multiRow.addView(multihopHint,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));hopsButton=smallButton("Edit hops");hopsButton.setOnClickListener(v->{if(connection.isConnected())showLiveRoute();else configureMultihop();});multiRow.addView(hopsButton);sheet.addView(multiRow,margins(0,dp(8),0,0));
         multihopTotal=text("",12,true);multihopTotal.setOnClickListener(v->showLiveRoute());sheet.addView(multihopTotal);
 
-        updateNotice=text("Router VPN update available • View",13,true);
+        updateNotice=text("AI-Board-VPN update available • View",13,true);
         updateNotice.setOnClickListener(v->AndroidUpdateDialog.show(this));sheet.addView(updateNotice);
         updateNotice.setVisibility(View.GONE);
         LinearLayout settingsRow=controlRow("Settings");Button settings=smallButton("Open settings");settings.setOnClickListener(v->showSettings());settingsRow.addView(settings);Button connectionProfiles=smallButton("Profiles");connectionProfiles.setContentDescription("Add, load, update or delete a whole non-secret connection profile");connectionProfiles.setOnClickListener(v->showConnectionProfiles());settingsRow.addView(connectionProfiles);performanceButton=smallButton("Performance");performanceButton.setOnClickListener(v->showPerformance());settingsRow.addView(performanceButton);Button mtu=smallButton("MTU");mtu.setOnClickListener(v->showMtuHelp());settingsRow.addView(mtu);sheet.addView(settingsRow,margins(0,dp(7),0,0));autoRequirementsHint=text("AUTO requirements: Off",11,false);autoRequirementsHint.setTextColor(Color.rgb(145,160,184));autoRequirementsHint.setPadding(dp(72),0,0,0);sheet.addView(autoRequirementsHint);
@@ -723,7 +723,7 @@ public final class ProductActivity extends Activity {
             public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){selectHomeDns(position);}
         });
         LinearLayout speedRow=controlRow("Speed");Button speedLabButton=smallButton("Speed Lab");speedLabButton.setContentDescription("Run the dedicated current-path or temporary-config Speed Lab with idle and loaded latency, download/upload Mbps, and proved multihop hop metrics.");speedLabButton.setOnClickListener(v->new AndroidSpeedLabDialog(this,nodeStore,connection,new AndroidSpeedLabController(this,connection)).show());speedRow.addView(speedLabButton,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));sheet.addView(speedRow,margins(0,dp(7),0,0));
-        LinearLayout footer=row();Button nodes=smallButton("Nodes");nodes.setContentDescription("Add / manage nodes");nodes.setOnClickListener(v->showNodes());footer.addView(nodes);Button profiles=smallButton("Router nodes");profiles.setContentDescription("Manage linked Router VPN node records");profiles.setOnClickListener(v->showProfileManager());footer.addView(profiles);Button pair=smallButton("Add Router");pair.setOnClickListener(v->showAddRouter());footer.addView(pair);Button custom=smallButton("Add custom");custom.setOnClickListener(v->openStandardExits());footer.addView(custom);Button help=smallButton("Help");help.setOnClickListener(v->showHelp());footer.addView(help);sheet.addView(footer,margins(0,dp(8),0,0));return root;
+        LinearLayout footer=row();Button nodes=smallButton("Nodes");nodes.setContentDescription("Add / manage nodes");nodes.setOnClickListener(v->showNodes());footer.addView(nodes);Button profiles=smallButton("Router nodes");profiles.setContentDescription("Manage linked AI-Board-VPN node records");profiles.setOnClickListener(v->showProfileManager());footer.addView(profiles);Button pair=smallButton("Add Router");pair.setOnClickListener(v->showAddRouter());footer.addView(pair);Button custom=smallButton("Add custom");custom.setOnClickListener(v->openStandardExits());footer.addView(custom);Button help=smallButton("Help");help.setOnClickListener(v->showHelp());footer.addView(help);sheet.addView(footer,margins(0,dp(8),0,0));return root;
     }
 
     private void applySheetWeight(){sheetHandle.setContentDescription(sheetExpanded?"Collapse connection controls":"Expand connection controls");((View)sheetScroll.getParent()).requestLayout();}
@@ -953,7 +953,7 @@ public final class ProductActivity extends Activity {
             if(w==0){showLiveTelemetry();
             }else if(w==1){
                 if(isExternalSelected()){runExternalBenchmark();return;}
-                try{AndroidNodeStore.Node n=nodeById(nodeStore.activeId());if(n==null)throw new IllegalStateException("Select a Router VPN node first.");toast("Running 50 direct TCP samples…");
+                try{AndroidNodeStore.Node n=nodeById(nodeStore.activeId());if(n==null)throw new IllegalStateException("Select a AI-Board-VPN node first.");toast("Running 50 direct TCP samples…");
                     telemetry.measureNode(n,50,(r,e)->runOnUiThread(()->{if(isFinishing()||isDestroyed())return;try{if(e!=null)throw new IllegalStateException(safe(e));r.requireCurrent();dialog("50-sample node benchmark",r.detail()+"\n\n"+(r.samples==50&&r.failed==0?"Saved with this exact node source. Lowest latency uses only complete successful 50-sample records.":"Incomplete run was not saved. The previous complete 50-sample benchmark is retained."));refreshMap();}catch(Exception stale){toast(safe(stale));}}));
                 }catch(Exception e){toast(safe(e));}
             }else if(w==2){
@@ -965,12 +965,12 @@ public final class ProductActivity extends Activity {
             else if(w==8){showExternalComparison(true);}
             else if(w==9){runCandidateTimes();}
             else if(w==10){runOrderedLatency();}
-            else{JSONObject p=activeRouterProfile();if(p==null){toast("Select a Router VPN node first.");return;}double mbps=p.optDouble("effective_mtu_mbps",0),rtt=p.optDouble("effective_mtu_median_rtt_ms",0);int mtu=p.optInt("effective_mtu",0);String value=mbps>0?String.format(Locale.US,"Last MTU-path optimizer result: %.1f Mbps • MTU %d • RTT %.1f ms\n\nThis is separate from the real 8 MiB down/up path speed test.",mbps,mtu,rtt):"No proven Auto-MTU optimizer result is stored for this path yet. Open Settings / MTU to configure Auto or Fixed MTU. Real path Mbps is a separate Performance action.";dialog("Path throughput / Auto MTU",value);}
+            else{JSONObject p=activeRouterProfile();if(p==null){toast("Select a AI-Board-VPN node first.");return;}double mbps=p.optDouble("effective_mtu_mbps",0),rtt=p.optDouble("effective_mtu_median_rtt_ms",0);int mtu=p.optInt("effective_mtu",0);String value=mbps>0?String.format(Locale.US,"Last MTU-path optimizer result: %.1f Mbps • MTU %d • RTT %.1f ms\n\nThis is separate from the real 8 MiB down/up path speed test.",mbps,mtu,rtt):"No proven Auto-MTU optimizer result is stored for this path yet. Open Settings / MTU to configure Auto or Fixed MTU. Real path Mbps is a separate Performance action.";dialog("Path throughput / Auto MTU",value);}
         }).setNegativeButton("Close",null).show();
     }
 
     private void runCurrentSpeed(){
-        if(!connection.isConnected()){toast("Connect Router VPN before testing current path speed.");return;}
+        if(!connection.isConnected()){toast("Connect AI-Board-VPN before testing current path speed.");return;}
         if(connection.isOrderedConnected()){runRoutedHopSpeeds();return;}
         if(currentSpeedDialog!=null){toast("Finish or cancel the current speed test first.");return;}
         AlertDialog progress=new AlertDialog.Builder(this).setTitle("Current VPN path speed").setMessage("Verifying the exact private Router identity, then transferring 8 MiB down and 8 MiB up through its captured VPN network. MTU work remains paused until all test sockets have drained.").setNegativeButton("Cancel test",(d,w)->telemetry.cancelCurrent()).create();
@@ -988,7 +988,7 @@ public final class ProductActivity extends Activity {
                 dialog("Saved HTTPS statistics • "+exit.name,result==null?"No complete 50-sample routed HTTPS result is saved for this external node and its exact saved path sources. Connect this node, then use Performance → 50-sample selected node. Direct TCP rankings are separate.":result.detail());
             }catch(Exception error){toast(safe(error));}return;
         }
-        try{AndroidNodeStore.Node node=nodeById(nodeStore.activeId());if(node==null)throw new IllegalStateException("Select a Router VPN node first.");AndroidNodeStatistics.Record result=telemetry.savedStatistics(node);
+        try{AndroidNodeStore.Node node=nodeById(nodeStore.activeId());if(node==null)throw new IllegalStateException("Select a AI-Board-VPN node first.");AndroidNodeStatistics.Record result=telemetry.savedStatistics(node);
             dialog("Saved node statistics • "+node.name,result==null?"No valid 50-attempt direct benchmark is saved for this exact node source. Run Performance → 50-sample selected node while disconnected. Reimported or changed sources invalidate their previous statistics.":result.detail());
         }catch(Exception error){toast(safe(error));}
     }
@@ -1162,13 +1162,13 @@ public final class ProductActivity extends Activity {
             List<String> layers = AndroidCustomPresetCommit.editableLayers(catalog, editing == null ? Collections.emptyList() : editing.layers);
             List<String> layerLabels = new ArrayList<>();
             for (String layer : layers) layerLabels.add(catalog.contains(layer) ? layer : layer + " — not in this catalog");
-            if (layers.isEmpty()) { toast("No mode layers are available in the selected Router VPN bundle."); return; }
+            if (layers.isEmpty()) { toast("No mode layers are available in the selected AI-Board-VPN bundle."); return; }
             LinearLayout body = new LinearLayout(this); body.setOrientation(LinearLayout.VERTICAL);
             body.setPadding(dp(18), dp(8), dp(18), 0);
             EditText name = new EditText(this); name.setHint("Preset name");
             if (editing != null) name.setText(editing.name);
             body.addView(name);
-            body.addView(text("Choose exact required layers. Save never connects. Save & Connect requires a Router VPN node with Multihop off; incompatible stacks fail closed.", 12, false));
+            body.addView(text("Choose exact required layers. Save never connects. Save & Connect requires a AI-Board-VPN node with Multihop off; incompatible stacks fail closed.", 12, false));
             Button delete = smallButton("Delete preset");
             if (editing != null) body.addView(delete);
             boolean[] checked = new boolean[layers.size()];
@@ -1211,11 +1211,11 @@ public final class ProductActivity extends Activity {
         if (isFinishing() || isDestroyed() || mutationBusy()) { toast("Preset saved; VPN state changed, so no new connection was started."); return; }
         AndroidUnifiedNodeCatalog.Item node = selectedCatalogItem();
         if (node == null || !node.isRouterVpn() || multihopToggle.isChecked()) {
-            toast("Preset saved. Save & Connect requires a Router VPN node with Multihop off; no other graph was substituted."); return;
+            toast("Preset saved. Save & Connect requires a AI-Board-VPN node with Multihop off; no other graph was substituted."); return;
         }
         try {
             AndroidNodeStore.Node target = nodeById(node.id);
-            if (target == null) throw new IllegalStateException("The selected Router VPN node is no longer available.");
+            if (target == null) throw new IllegalStateException("The selected AI-Board-VPN node is no longer available.");
             statusView.setText("Preparing CUSTOM • " + preset.name + "…");
             connection.connectNode(target, "custom:" + preset.name, new ArrayList<>(preset.layers), callback());
         } catch (Exception error) { toast("Preset saved; connection not started: " + safe(error)); }
@@ -1413,8 +1413,8 @@ public final class ProductActivity extends Activity {
         AndroidConnectionProfilesDialog.show(this,nodeStore,exitStore,this::refreshAll);
     }
 
-    private void showProfileManager(){try{List<AndroidNodeStore.Node>nodes=nodeStore.list();if(nodes.isEmpty()){new AlertDialog.Builder(this).setTitle("Profiles").setMessage("No Router VPN profiles are stored. Pair/import one, or open Custom exits for standard external profiles.").setPositiveButton("Add Router",(d,w)->showAddRouter()).setNeutralButton("Custom exits",(d,w)->openStandardExits()).setNegativeButton("Close",null).show();return;}String[]labels=new String[nodes.size()];for(int i=0;i<nodes.size();i++)labels[i]=(nodes.get(i).id.equals(nodeStore.activeId())?"✓ ":"")+nodes.get(i).name+(telemetry.cachedMedian(nodes.get(i).id)>0?String.format(Locale.US," • %.1f ms",telemetry.cachedMedian(nodes.get(i).id)):"");choiceDialog("Router profiles","Select, update/re-pair, benchmark or delete. Re-pairing the same stable node identity updates its stored profile rather than creating a duplicate. Live sessions freeze profile identity until disconnect.").setItems(labels,(d,w)->showProfileActions(nodes.get(w))).setPositiveButton("Add / update Router",(d,w)->showAddRouter()).setNeutralButton("Custom profiles",(d,w)->openStandardExits()).setNegativeButton("Close",null).show();}catch(Exception e){toast(safe(e));}}
-    private void showProfileActions(AndroidNodeStore.Node node){String[]a={"Select","50-sample benchmark","Update / re-pair","Delete"};new AlertDialog.Builder(this).setTitle(node.name).setItems(a,(d,w)->{try{if(w==0){if(mutationBusy()){toast("Disconnect/finish before selecting another Router profile.");return;}synchronized(prefs()){nodeStore.select(node.id);AndroidConnectionProfileStore.applySelection(prefs(),prefs().edit().putString(SELECTED_KIND,"router-vpn").putString(SELECTED_ID,node.id));}refreshAll();}else if(w==1){toast("Running 50 samples…");telemetry.measureNode(node,50,(r,e)->runOnUiThread(()->{if(isFinishing()||isDestroyed())return;try{if(e!=null)throw new IllegalStateException(safe(e));r.requireCurrent();dialog("Profile benchmark",r.detail()+"\n\n"+(r.samples==50&&r.failed==0?"Complete benchmark saved for Lowest latency.":"Incomplete run was not saved; the previous complete benchmark is retained."));refreshAll();}catch(Exception stale){toast(safe(stale));}}));}else if(w==2)showPairDialog();else new AlertDialog.Builder(this).setTitle("Delete "+node.name+"?").setMessage("Only this app-private Router VPN profile is removed.").setPositiveButton("Delete",(x,y)->{if(mutationBusy()){toast("Disconnect/finish before deleting a Router profile.");return;}try{nodeStore.remove(node.id);refreshAll();}catch(Exception e){toast(safe(e));}}).setNegativeButton("Cancel",null).show();}catch(Exception e){toast(safe(e));}}).setNegativeButton("Close",null).show();}
+    private void showProfileManager(){try{List<AndroidNodeStore.Node>nodes=nodeStore.list();if(nodes.isEmpty()){new AlertDialog.Builder(this).setTitle("Profiles").setMessage("No AI-Board-VPN profiles are stored. Pair/import one, or open Custom exits for standard external profiles.").setPositiveButton("Add Router",(d,w)->showAddRouter()).setNeutralButton("Custom exits",(d,w)->openStandardExits()).setNegativeButton("Close",null).show();return;}String[]labels=new String[nodes.size()];for(int i=0;i<nodes.size();i++)labels[i]=(nodes.get(i).id.equals(nodeStore.activeId())?"✓ ":"")+nodes.get(i).name+(telemetry.cachedMedian(nodes.get(i).id)>0?String.format(Locale.US," • %.1f ms",telemetry.cachedMedian(nodes.get(i).id)):"");choiceDialog("Router profiles","Select, update/re-pair, benchmark or delete. Re-pairing the same stable node identity updates its stored profile rather than creating a duplicate. Live sessions freeze profile identity until disconnect.").setItems(labels,(d,w)->showProfileActions(nodes.get(w))).setPositiveButton("Add / update Router",(d,w)->showAddRouter()).setNeutralButton("Custom profiles",(d,w)->openStandardExits()).setNegativeButton("Close",null).show();}catch(Exception e){toast(safe(e));}}
+    private void showProfileActions(AndroidNodeStore.Node node){String[]a={"Select","50-sample benchmark","Update / re-pair","Delete"};new AlertDialog.Builder(this).setTitle(node.name).setItems(a,(d,w)->{try{if(w==0){if(mutationBusy()){toast("Disconnect/finish before selecting another Router profile.");return;}synchronized(prefs()){nodeStore.select(node.id);AndroidConnectionProfileStore.applySelection(prefs(),prefs().edit().putString(SELECTED_KIND,"router-vpn").putString(SELECTED_ID,node.id));}refreshAll();}else if(w==1){toast("Running 50 samples…");telemetry.measureNode(node,50,(r,e)->runOnUiThread(()->{if(isFinishing()||isDestroyed())return;try{if(e!=null)throw new IllegalStateException(safe(e));r.requireCurrent();dialog("Profile benchmark",r.detail()+"\n\n"+(r.samples==50&&r.failed==0?"Complete benchmark saved for Lowest latency.":"Incomplete run was not saved; the previous complete benchmark is retained."));refreshAll();}catch(Exception stale){toast(safe(stale));}}));}else if(w==2)showPairDialog();else new AlertDialog.Builder(this).setTitle("Delete "+node.name+"?").setMessage("Only this app-private AI-Board-VPN profile is removed.").setPositiveButton("Delete",(x,y)->{if(mutationBusy()){toast("Disconnect/finish before deleting a Router profile.");return;}try{nodeStore.remove(node.id);refreshAll();}catch(Exception e){toast(safe(e));}}).setNegativeButton("Cancel",null).show();}catch(Exception e){toast(safe(e));}}).setNegativeButton("Close",null).show();}
 
     private void chooseMultihopExecution(AndroidNodeStore.Node entry,AndroidNodeStore.Node exit,String mode,AndroidViaEntryLatencyProbe.Result selection){
         try{selection.requireCurrent();}catch(Exception stale){toast(safe(stale));return;}
@@ -1719,7 +1719,7 @@ public final class ProductActivity extends Activity {
             List<String> labels=new ArrayList<>();
             for(AndroidNodeStore.Node node:nodes)labels.add("Router • "+node.name+(telemetry.cachedMedian(node.id)>0?String.format(Locale.US," • direct %.1f ms",telemetry.cachedMedian(node.id)):""));
             for(AndroidStandardExitStore.Entry entry:imports)labels.add("Custom • "+entry.name+" • "+entry.protocol);
-            choiceDialog("Multihop entry","Choose hop 1, then the final Router node. For a Router entry, Router VPN will then briefly establish and prove this entry, measure candidates through it, and disconnect. Imported entries use Local execution. HTTP/HTTPS CONNECT supports paired SS2022, REALITY, Naive HTTP/2 and complete MAX TLS finals. Both keep the entry's independently provisioned Off, AES-256-GCM or AES+XOR layer. REALITY carries TCP and UDP and keeps the final node's independently provisioned layer; QUIC or DNS-over-HTTP/3 on port 443 requires that final node's UDP 443 option. With SS2022, selected TCP, DNS-over-TLS and DNS-over-HTTPS are supported; UDP and final AES or AES+XOR additionally require that final node's UDP-over-TCP service configuration. Otherwise SS2022 is TCP-only with the final layer Off. If your DNS server uses a hostname, its saved lookup resolver must also use a supported transport. Saved DNS is never changed automatically. Imported Shadowsocks 2022, Hysteria2, WireGuard, AmneziaWG and OpenVPN entries can use a complete paired final transport. Packet finals require the captured entry capacity to fit their data and handshake envelope; Auto may reduce the final endpoint MTU, while Fixed overflow is refused. These configured bounds are not a measured path MTU. Save the path, then press Connect.")
+            choiceDialog("Multihop entry","Choose hop 1, then the final Router node. For a Router entry, AI-Board-VPN will then briefly establish and prove this entry, measure candidates through it, and disconnect. Imported entries use Local execution. HTTP/HTTPS CONNECT supports paired SS2022, REALITY, Naive HTTP/2 and complete MAX TLS finals. Both keep the entry's independently provisioned Off, AES-256-GCM or AES+XOR layer. REALITY carries TCP and UDP and keeps the final node's independently provisioned layer; QUIC or DNS-over-HTTP/3 on port 443 requires that final node's UDP 443 option. With SS2022, selected TCP, DNS-over-TLS and DNS-over-HTTPS are supported; UDP and final AES or AES+XOR additionally require that final node's UDP-over-TCP service configuration. Otherwise SS2022 is TCP-only with the final layer Off. If your DNS server uses a hostname, its saved lookup resolver must also use a supported transport. Saved DNS is never changed automatically. Imported Shadowsocks 2022, Hysteria2, WireGuard, AmneziaWG and OpenVPN entries can use a complete paired final transport. Packet finals require the captured entry capacity to fit their data and handshake envelope; Auto may reduce the final endpoint MTU, while Fixed overflow is refused. These configured bounds are not a measured path MTU. Save the path, then press Connect.")
                 .setItems(labels.toArray(new CharSequence[0]),(d,w)->{
                     if(w<nodes.size())prepareViaEntryExitMeasurement(nodes.get(w),nodes);
                     else chooseImportedRouterFinal(imports.get(w-nodes.size()),nodes);
@@ -1857,7 +1857,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
                 switch(w){case 0:showNodeSettings();break;case 1:showForwarding();break;case 2:showMtuHelp();break;case 3:showPerformance();break;default:showConnectionProfiles();}
             }).setNegativeButton("Close",null).show();
     }
-    private void showNodeSettings(){if(openSelectedExternal(false))return;JSONObject p=activeRouterProfile();if(p==null){toast("Select a Router VPN node first.");return;}AndroidProfileSettingsDialog.show(this,nodeStore,this::refreshAll,this::showForwarding);}
+    private void showNodeSettings(){if(openSelectedExternal(false))return;JSONObject p=activeRouterProfile();if(p==null){toast("Select a AI-Board-VPN node first.");return;}AndroidProfileSettingsDialog.show(this,nodeStore,this::refreshAll,this::showForwarding);}
     private void setQuickMultihop(boolean enabled) {
         if (mutationBusy()) {
             toast("Finish/disconnect the current VPN operation before changing multihop configuration.");
@@ -1967,10 +1967,10 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         if (measuring || !connection.isConnected() || !forwardingMaster.isCurrent(home)) {
             forwardButton.setText("Forward");
             if (showControls) {
-                String reason = "Connect a Router VPN home-node path first to manage its forwarding master and your tunnel’s port rules. Protected DMZ is managed separately in the authenticated private Setup Center.";
+                String reason = "Connect a AI-Board-VPN home-node path first to manage its forwarding master and your tunnel’s port rules. Protected DMZ is managed separately in the authenticated private Setup Center.";
                 if (measuring) reason = "Via-entry candidate measurement is using a temporary tunnel. Wait for it to disconnect before managing forwarding.";
                 else if (home.connected && "external".equals(home.logicalMode))
-                    reason = "A direct external exit has no Router VPN home-node forwarding policy. Connect a Router VPN home-node path first.";
+                    reason = "A direct external exit has no AI-Board-VPN home-node forwarding policy. Connect a AI-Board-VPN home-node path first.";
                 dialog("Master port forwarding", reason);
             }
             return;
@@ -1996,7 +1996,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
             forwardButton.setText(verified.enabled ? "Forward ON" : "Forward OFF");
             if (showControls) new AlertDialog.Builder(this)
                     .setTitle("Master port forwarding • " + (verified.enabled ? "ON" : "OFF"))
-                    .setMessage("This changes existing WAN→tunnel forwarding rules and Protected DMZ on the active Router VPN home node. The Setup Center admin token never leaves the server.")
+                    .setMessage("This changes existing WAN→tunnel forwarding rules and Protected DMZ on the active AI-Board-VPN home node. The Setup Center admin token never leaves the server.")
                     .setPositiveButton(verified.enabled ? "Turn OFF" : "Turn ON", (d, w) -> setForwardingMaster(verified))
                     .setNeutralButton("Port rules…", (d, w) -> showForwardingRules(verified))
                     .setNegativeButton("Close", null).show();
@@ -2088,9 +2088,9 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         if(mutationBusy()){toast("Disconnect/finish before changing DNS.");refreshDnsSelection();return;}
         try{
             AndroidNodeStore.SelectionSnapshot source=nodeStore.snapshotSelection();
-            if(source.activeBundle==null)throw new IllegalStateException("Select a Router VPN node first.");
+            if(source.activeBundle==null)throw new IllegalStateException("Select a AI-Board-VPN node first.");
             JSONObject root=new JSONObject(new String(source.activeBundle,StandardCharsets.UTF_8)),p=selectedProfile(root);
-            if(p==null)throw new IllegalStateException("Select a Router VPN node first.");
+            if(p==null)throw new IllegalStateException("Select a AI-Board-VPN node first.");
             if("fastest".equals(mode)&&AndroidDNSResolverCatalog.measuredFastestHost(p).isEmpty()){
                 AndroidProductParity.showDNS(this,nodeStore,mode,this::refreshDnsSelection);
                 return;
@@ -2106,7 +2106,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
 
     private void showAddRouter(){
         if(mutationBusy()){toast("Disconnect/finish before adding or updating Router profiles.");return;}
-        choiceDialog("Add / update Router node","Use secure one-time LAN pairing or import a complete Router VPN JSON bundle. Import validates and stores the node, then selects it; Connect remains a separate action.")
+        choiceDialog("Add / update Router node","Use secure one-time LAN pairing or import a complete AI-Board-VPN JSON bundle. Import validates and stores the node, then selects it; Connect remains a separate action.")
             .setItems(new String[]{"Pair on LAN","Import Router bundle file","Add custom / external exit"},(d,w)->{if(w==0)showPairDialog();else if(w==1)chooseRouterBundle();else openStandardExits();}).setNegativeButton("Cancel",null).show();
     }
 
@@ -2154,9 +2154,9 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
     }
 
     private void openStandardExits(){if(mutationBusy()){toast("Disconnect/finish before adding, deleting, or selecting Custom / external exits.");return;}startActivity(new Intent(this,StandardExitActivity.class));}
-    private void showHelp(){new AlertDialog.Builder(this).setTitle("Router VPN").setMessage("Map-first daily app: choose one Router or Custom node, or use ⚡ Fastest; Connect becomes Disconnect with live private-path RTT beside it. Multihop hop-2 candidates are measured through a real temporary proven hop-1 tunnel, then that probe tunnel is disconnected before selection. Live multihop map roles, path RTT and routed hop Mbps bind to the actual frozen runtime graph. Swipe up for Settings, Performance, Mode, DNS, Profiles and the real server forwarding master. Only real stored coordinates/measurements are rendered.").setPositiveButton("Run onboarding again",(d,w)->AndroidProductOnboarding.show(this,true)).setNeutralButton("More",(d,w)->AndroidUpdateDialog.showHelpActions(this)).setNegativeButton("Close",null).show();}
+    private void showHelp(){new AlertDialog.Builder(this).setTitle("AI-Board-VPN").setMessage("Map-first daily app: choose one Router or Custom node, or use ⚡ Fastest; Connect becomes Disconnect with live private-path RTT beside it. Multihop hop-2 candidates are measured through a real temporary proven hop-1 tunnel, then that probe tunnel is disconnected before selection. Live multihop map roles, path RTT and routed hop Mbps bind to the actual frozen runtime graph. Swipe up for Settings, Performance, Mode, DNS, Profiles and the real server forwarding master. Only real stored coordinates/measurements are rendered.").setPositiveButton("Run onboarding again",(d,w)->AndroidProductOnboarding.show(this,true)).setNeutralButton("More",(d,w)->AndroidUpdateDialog.showHelpActions(this)).setNegativeButton("Close",null).show();}
 
-    private JSONObject activeBundle()throws Exception{String active=nodeStore.activeId();if(active==null||active.isEmpty())throw new IllegalStateException("Select a Router VPN node first.");try(FileInputStream in=new FileInputStream(nodeStore.file(active));ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[]buf=new byte[8192];int n,total=0;while((n=in.read(buf))!=-1){total+=n;if(total>AndroidNodeStore.MAX_BUNDLE)throw new IllegalStateException("Bundle exceeds safety limit.");out.write(buf,0,n);}return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));}}
+    private JSONObject activeBundle()throws Exception{String active=nodeStore.activeId();if(active==null||active.isEmpty())throw new IllegalStateException("Select a AI-Board-VPN node first.");try(FileInputStream in=new FileInputStream(nodeStore.file(active));ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[]buf=new byte[8192];int n,total=0;while((n=in.read(buf))!=-1){total+=n;if(total>AndroidNodeStore.MAX_BUNDLE)throw new IllegalStateException("Bundle exceeds safety limit.");out.write(buf,0,n);}return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));}}
     private JSONObject activeRouterProfile(){try{return selectedProfile(activeBundle());}catch(Exception ignored){return null;}}
     private static JSONObject selectedProfile(JSONObject bundle){return AndroidProfileSelection.selectedRouterProfile(bundle);}
     private List<String> allCatalogLayers()throws Exception{JSONObject root=activeBundle();JSONArray modes=root.optJSONArray("modes");Set<String>set=new LinkedHashSet<>();if(modes!=null)for(int i=0;i<modes.length();i++){JSONObject m=modes.optJSONObject(i);JSONArray l=m==null?null:m.optJSONArray("layers");if(l!=null)for(int j=0;j<l.length();j++){String v=l.optString(j,"").trim().toLowerCase(Locale.US);if(!v.isEmpty())set.add(v);}}return new ArrayList<>(set);}
@@ -2291,6 +2291,6 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
     private GradientDrawable round(int color,int radius){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));return d;}
     private LinearLayout.LayoutParams margins(int l,int t,int r,int b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);p.setMargins(l,t,r,b);return p;}
     private int dp(float value){return Math.round(value*getResources().getDisplayMetrics().density);}
-    private static String safe(Throwable error){String value=error==null?"":error.getMessage();return value==null||value.trim().isEmpty()?"Router VPN error":value.trim();}
-    private void toast(String message){Toast.makeText(this,message==null?"Router VPN":message,Toast.LENGTH_LONG).show();}
+    private static String safe(Throwable error){String value=error==null?"":error.getMessage();return value==null||value.trim().isEmpty()?"AI-Board-VPN error":value.trim();}
+    private void toast(String message){Toast.makeText(this,message==null?"AI-Board-VPN":message,Toast.LENGTH_LONG).show();}
 }

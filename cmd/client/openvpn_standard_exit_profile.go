@@ -61,7 +61,7 @@ func parseOpenVPNRemote(fields []string, fallbackProto string) (host string, por
 }
 
 // sanitizeOpenVPNConfig treats imported .ovpn text strictly as untrusted data.
-// Router VPN can run an OpenVPN client with elevated networking privileges, so
+// AI-Board-VPN can run an OpenVPN client with elevated networking privileges, so
 // an import may not execute scripts/plugins, include arbitrary host files,
 // create management listeners, choose its own proxy/DNS/routing policy, or use
 // a Layer-2 TAP device. Certificate/key material must be inline.
@@ -140,12 +140,12 @@ func sanitizeOpenVPNConfig(raw string) (openVPNParsed, error) {
 			return openVPNParsed{}, errors.New("OpenVPN <connection> blocks are not accepted; import one deterministic remote endpoint")
 		}
 		if strings.HasPrefix(lower, "<") {
-			return openVPNParsed{}, fmt.Errorf("OpenVPN inline block %q is not allowed in Router VPN imports", line)
+			return openVPNParsed{}, fmt.Errorf("OpenVPN inline block %q is not allowed in AI-Board-VPN imports", line)
 		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 { continue }
 		directive := strings.ToLower(fields[0])
-		if blocked[directive] { return openVPNParsed{}, fmt.Errorf("OpenVPN directive %q is not allowed in Router VPN imports", directive) }
+		if blocked[directive] { return openVPNParsed{}, fmt.Errorf("OpenVPN directive %q is not allowed in AI-Board-VPN imports", directive) }
 		switch directive {
 		case "proto":
 			if len(fields) != 2 { return openVPNParsed{}, errors.New("OpenVPN proto directive is invalid") }
@@ -202,7 +202,7 @@ func checkOpenVPN27(path string) error {
 	out, err := exec.Command(path, "--version").CombinedOutput()
 	if err != nil { return fmt.Errorf("OpenVPN runtime check failed: %w", err) }
 	first := strings.SplitN(string(out), "\n", 2)[0]
-	if !strings.Contains(first, "OpenVPN 2.7.") { return fmt.Errorf("Router VPN OpenVPN adapter requires stable OpenVPN 2.7.x; found %q", strings.TrimSpace(first)) }
+	if !strings.Contains(first, "OpenVPN 2.7.") { return fmt.Errorf("AI-Board-VPN OpenVPN adapter requires stable OpenVPN 2.7.x; found %q", strings.TrimSpace(first)) }
 	return nil
 }
 

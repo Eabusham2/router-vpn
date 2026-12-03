@@ -49,7 +49,7 @@ private struct ConnectView: View {
                     NativeCard {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(model.iosCandidateTesting ? "Testing" : model.connected ? "Connected" : "Router VPN").font(.title2.bold())
+                                Text(model.iosCandidateTesting ? "Testing" : model.connected ? "Connected" : "AI-Board-VPN").font(.title2.bold())
                                 Text(model.endpoint.isEmpty ? "No node selected" : model.endpoint).font(.caption).foregroundStyle(.secondary)
                                 if model.connected && !model.iosCandidateTesting { Text("Engine: \(model.activeEngine) • raw profile: \(model.activeRawProfile)").font(.caption2).foregroundStyle(.secondary) }
                             }
@@ -162,7 +162,7 @@ private struct MethodsView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("This is the native Router VPN mode catalog, not Setup Center's simple third-party Methods list. A mode is iOS Ready only when the imported node contains a real WireGuardKit or self-contained Libbox runtime that can also enforce the current DNS policy.")
+                    Text("This is the native AI-Board-VPN mode catalog, not Setup Center's simple third-party Methods list. A mode is iOS Ready only when the imported node contains a real WireGuardKit or self-contained Libbox runtime that can also enforce the current DNS policy.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(model.logicalModes) { mode in
@@ -207,10 +207,10 @@ private struct SetupView: View {
                     Label("Hysteria2", systemImage: "bolt.horizontal.circle")
                     Label("SOCKS5 — internal/LAN only", systemImage: "arrow.left.arrow.right")
                     Label("SOCKS5 + TLS / OverTLS", systemImage: "lock.shield")
-                    Text("Setup Center exposes only simple external-app Methods with truthful import/QR metadata. Complex Router VPN stacks stay in the Router VPN app.").font(.caption).foregroundStyle(.secondary)
+                    Text("Setup Center exposes only simple external-app Methods with truthful import/QR metadata. Complex AI-Board-VPN stacks stay in the AI-Board-VPN app.").font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Apple distribution truth") {
-                    Text("CI artifacts are unsigned/re-signable. Long-term iOS distribution still requires Apple signing/provisioning. Router VPN does not recommend globally disabling Apple platform security.").font(.caption).foregroundStyle(.secondary)
+                    Text("CI artifacts are unsigned/re-signable. Long-term iOS distribution still requires Apple signing/provisioning. AI-Board-VPN does not recommend globally disabling Apple platform security.").font(.caption).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Setup")
@@ -273,7 +273,7 @@ private struct NativeOnboardingView: View {
         case 4:
             OnboardingPage(title: "Connect on iPhone or iPad", text: "Choose a linked node and tap Connect. AUTO checks the modes available in that node’s saved configuration with your DNS and network settings. WireGuard, AmneziaWG, Xray, MAX and multihop use their validated saved paths. The app stays Connecting until the tunnel is running and the selected node identities are verified through it.")
         case 5:
-            OnboardingPage(title: "Simple external methods vs Router VPN modes", text: "Setup Center is for simple, proven external/native-compatible Methods and exact setup instructions. The Router VPN app owns complex layered modes. A Setup Center QR/config being available does not imply every third-party app supports it, and a Router VPN mode being listed does not make it iOS Ready without a real imported runtime profile.")
+            OnboardingPage(title: "Simple external methods vs AI-Board-VPN modes", text: "Setup Center is for simple, proven external/native-compatible Methods and exact setup instructions. The AI-Board-VPN app owns complex layered modes. A Setup Center QR/config being available does not imply every third-party app supports it, and a AI-Board-VPN mode being listed does not make it iOS Ready without a real imported runtime profile.")
         case 6:
             OnboardingPage(title: "DNS, LAN, forwarding and safety", text: "The DNS tab supports Home, measured Fastest, Custom UDP/TCP, DoT, DoH, DoH3 and Rescue. WireGuardKit is eligible only for plain IP DNS it can enforce; Libbox receives typed DNS detoured through the selected non-direct outbound with DNS hijacking. Retest uses real DNS queries over the active VPN route. Strict policy configures includeAllNetworks + enforceRoutes, on-demand reconnect and LAN exclusion, then fails closed on mismatch. Physical Wi‑Fi/cellular/reconnect/sleep leak testing is still required before final release.")
         default:

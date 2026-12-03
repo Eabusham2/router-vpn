@@ -3,11 +3,13 @@ set -euo pipefail
 
 SHA="${ROUTER_VPN_SOURCE_SHA:-}"
 REPO="${ROUTER_VPN_SOURCE_REPOSITORY:-Eabusham2/router-vpn}"
+# Keep the serialized provenance identity readable by installed packages.
+if [[ "$REPO" == "Eabusham2/AI-Board-VPN" ]]; then REPO="Eabusham2/router-vpn"; fi
 FAMILY="${ROUTER_VPN_ARTIFACT_FAMILY:-}"
 
-[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Router VPN source provenance requires an exact 40-character SHA" >&2; exit 1; }
-[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "Router VPN source repository is invalid" >&2; exit 1; }
-[[ "$FAMILY" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || { echo "Router VPN artifact family is invalid" >&2; exit 1; }
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "AI-Board-VPN source provenance requires an exact 40-character SHA" >&2; exit 1; }
+[[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo "AI-Board-VPN source repository is invalid" >&2; exit 1; }
+[[ "$FAMILY" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || { echo "AI-Board-VPN artifact family is invalid" >&2; exit 1; }
 
 PLIST="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
 [[ -f "$PLIST" ]] || { echo "Generated target Info.plist is missing: $PLIST" >&2; exit 1; }

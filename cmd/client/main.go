@@ -232,7 +232,7 @@ func main() {
 	a.state.RouterID = a.profiles.SelectedID
 	if err := a.initializeDesktopNodeRecovery(); err != nil {
 		a.state.Phase, a.state.LastError = "failed", "Protection recovery is pending: "+err.Error()
-		log.Printf("Router VPN startup protection recovery remains pending: %v", err)
+		log.Printf("AI-Board-VPN startup protection recovery remains pending: %v", err)
 	}
 
 	h := http.NewServeMux()
@@ -258,7 +258,7 @@ func main() {
 	if ownedController != nil && ownedController.pinnedTLS != nil {
 		scheme = "https"
 	}
-	log.Printf("Router VPN client UI: %s://%s", scheme, c.Listen)
+	log.Printf("AI-Board-VPN client UI: %s://%s", scheme, c.Listen)
 	if err := runClientHTTP(a, c.Listen, h); err != nil {
 		log.Fatal(err) // All owned runtimes have completed checked cleanup.
 	}
@@ -818,7 +818,7 @@ func (a *app) activeProfile() (common.RouterProfile, error) {
 func applyProfileDefaults(p *common.RouterProfile) {
 	if strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") || p.External != nil {
 		// External exits own their own transport/DNS/proof semantics. Never inject
-		// this home Router VPN node's private API, AdGuard, SOCKS, DAITA, base
+		// this home AI-Board-VPN node's private API, AdGuard, SOCKS, DAITA, base
 		// tunnel, or path-probe defaults when an external profile is reloaded.
 		if p.Location == "" {
 			p.Location = p.Name
@@ -1098,7 +1098,7 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 	}
 	var native *desktopNodeLaunch
 	if p.DNSParallel && !a.desktopNodeConnectionSelected(id) {
-		return errors.New("parallel DNS requires a captured native Router VPN node")
+		return errors.New("parallel DNS requires a captured native AI-Board-VPN node")
 	}
 	if a.desktopNodeConnectionSelected(id) {
 		p.DAITAEnabled, p.JumboTUN, p.SocksEnabled = daita, jumbo, socks
@@ -1108,7 +1108,7 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 		}
 	}
 	if native == nil {
-		return errors.New("the selected mode needs the native Router VPN package to verify its tunnel, selected DNS and public exit; install or update the native app for this operating system")
+		return errors.New("the selected mode needs the native AI-Board-VPN package to verify its tunnel, selected DNS and public exit; install or update the native app for this operating system")
 	}
 	nativeStarted := false
 	defer func() {

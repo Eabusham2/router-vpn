@@ -1,4 +1,4 @@
-name: Router VPN Release
+name: AI-Board-VPN Release
 
 on:
   workflow_dispatch:
@@ -654,7 +654,7 @@ jobs:
           push: false
           tags: ghcr.io/eabusham2/${{ matrix.image }}:${{ github.sha }}
           labels: |
-            org.opencontainers.image.source=https://github.com/Eabusham2/router-vpn
+            org.opencontainers.image.source=https://github.com/Eabusham2/AI-Board-VPN
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source-tree=${{ env.SOURCE_TREE_SHA }}
       - name: Run ARM64 init end to end
@@ -813,14 +813,14 @@ jobs:
           cd dist/exact-sha-release
           android=$(jq -r '.android_delivery | "\(.label), version \(.version_code), certificate SHA-256 \(.certificate_sha256)"' RouterVPN-RELEASE.json)
           cat > "$RUNNER_TEMP/notes" <<EOF
-          Router VPN packages for commit \`$GITHUB_SHA\`. Verify your download with SHA256SUMS.
+          AI-Board-VPN packages for commit \`$GITHUB_SHA\`. Verify your download with SHA256SUMS.
           Android: $android. An upgrade requires the same signing identity.
           The unsigned iOS IPA requires signing and provisioning. Physical-device VPN and production approval are separate.
           EOF
           tagged=$(git ls-remote --refs origin "refs/tags/$TAG" | cut -f1)
           [[ -z "$tagged" || "$tagged" == "$GITHUB_SHA" ]]
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "Router VPN $GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes"
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AI-Board-VPN $GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes"
           fi
           test "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" = "$GITHUB_SHA"
           release_api=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)

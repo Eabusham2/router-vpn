@@ -39,9 +39,9 @@ Three-node paired Local routes also support WG/AWG → Shadowsocks 2022 or Hyste
 <a id="section-desktop-imported-router-path"></a>
 <a id="section-mobile-imported-router-path"></a>
 
-## Imported entry to a paired Router VPN final
+## Imported entry to a paired AI-Board-VPN final
 
-On Windows, macOS, Linux, Android or iOS, select the independently paired Router VPN final as the main node. In multihop choose the original imported entry, the same paired final, **Local** and the final transport. The native compiler checks the captured credentials, original paired files, selected DNS, Start Layers and transport capacity. The matrix describes the shared compiler for this two-hop direction.
+On Windows, macOS, Linux, Android or iOS, select the independently paired AI-Board-VPN final as the main node. In multihop choose the original imported entry, the same paired final, **Local** and the final transport. The native compiler checks the captured credentials, original paired files, selected DNS, Start Layers and transport capacity. The matrix describes the shared compiler for this two-hop direction.
 
 Protected Linux uses the existing sealed physical broker for WireGuard, AmneziaWG, SS2022, Hysteria2 and HTTP/HTTPS CONNECT entries with compatible finals and independent layers. SOCKS5 requires a fixed physical carrier: a TCP-only direct path or its captured authenticated SS Start Layer. The parent and native child must derive identical physical destinations and one original outer carrier before firewall staging. Negotiated SOCKS UDP and imported OpenVPN remain outside this static owner; they need their own remote-observation lifecycle. The existing entry/public-exit, final/private-node, selected-DNS and firewall-monitor proofs remain required.
 
@@ -201,4 +201,4 @@ MTU and restoration capture the live TUN reader, interface, generation and effec
 
 Source graph tests can construct and restore original captures and refuse missing credentials, unsupported carriers or insufficient MTU. The release workflow builds the shipping packages. Hosted macOS builds, signs and launches both architectures. Protected macOS networking needs isolated hardware. Physical iOS requires a signed/provisioned app and extension, VPN permission and observation of routing, DNS, fail-closed transitions and teardown. The current candidate's native traffic and physical-device results are tracked separately. [Current status](CURRENT-STATUS.md) · [Builds and acceptance](BUILDS.md)
 
-Earlier qualification receipts, per-commit counts, timings, diagnostic pins and detailed historical provisioning examples are preserved with their exact source. [Historical execution guide](https://github.com/Eabusham2/router-vpn/blob/76ddda679022308e5db051597e1dac8a6b3f3df7/docs/MULTIHOP-EXECUTION.md)
+Earlier qualification receipts, per-commit counts, timings, diagnostic pins and detailed historical provisioning examples are preserved with their exact source. [Historical execution guide](https://github.com/Eabusham2/AI-Board-VPN/blob/76ddda679022308e5db051597e1dac8a6b3f3df7/docs/MULTIHOP-EXECUTION.md)

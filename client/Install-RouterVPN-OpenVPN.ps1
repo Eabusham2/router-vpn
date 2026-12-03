@@ -52,7 +52,7 @@ function Resolve-Installer {
         Arch = 'ARM64'
       }
     }
-    default { throw "Router VPN OpenVPN setup supports modern Windows x64 and ARM64; detected $arch." }
+    default { throw "AI-Board-VPN OpenVPN setup supports modern Windows x64 and ARM64; detected $arch." }
   }
 }
 
@@ -72,7 +72,7 @@ if ($existingVersion -and $existingVersion -match '^2\.7\.') {
   exit 0
 }
 if ($CheckOnly) {
-  throw 'OpenVPN 2.7.x is not installed. Router VPN can install the pinned official OpenVPN 2.7.5 MSI with a normal Windows UAC prompt.'
+  throw 'OpenVPN 2.7.x is not installed. AI-Board-VPN can install the pinned official OpenVPN 2.7.5 MSI with a normal Windows UAC prompt.'
 }
 
 if (-not (Test-Administrator)) {

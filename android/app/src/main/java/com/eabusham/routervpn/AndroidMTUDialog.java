@@ -37,7 +37,7 @@ final class AndroidMTUDialog {
     private final Runnable poll = () -> { if (!closed) refresh(); };
     private void operate(String operation) {
         try {
-            if (session.isEmpty()) throw new IllegalStateException("Connect a proved Router VPN path first.");
+            if (session.isEmpty()) throw new IllegalStateException("Connect a proved AI-Board-VPN path first.");
             if ("start".equals(operation)) request = UUID.randomUUID().toString().replace("-", "");
             render(new JSONObject(LayeredVpnService.mtuRequest(operation, session, request)));
         } catch (Exception error) { text.setText(error.getMessage()); }

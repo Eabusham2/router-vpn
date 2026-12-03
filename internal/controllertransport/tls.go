@@ -47,7 +47,7 @@ func NewIdentity() (*Identity, error) {
 	now := time.Now()
 	template := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "Router VPN local controller"},
+		Subject:      pkix.Name{CommonName: "AI-Board-VPN local controller"},
 		NotBefore:    now.Add(-time.Minute), NotAfter: now.AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},

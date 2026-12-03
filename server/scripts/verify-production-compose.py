@@ -12,7 +12,7 @@ import stat
 from pathlib import Path
 
 SHA = r"[0-9a-f]{40}"
-HEADER_RE = re.compile(rf"^# GENERATED exact-SHA Router VPN production compose: ({SHA})$", re.M)
+HEADER_RE = re.compile(rf"^# GENERATED exact-SHA AI-Board-VPN production compose: ({SHA})$", re.M)
 BROKER_RE = re.compile(rf"(?m)^\s*ROUTER_VPN_GITHUB_SHA:\s*({SHA})\s*$")
 IMAGE_RE = re.compile(rf"ghcr\.io/eabusham2/router-vpn-(init|agent|wireguard|awg2|rosenpass|naive|ss-v2ray|aux|updater):({SHA})")
 EXPECTED = {
@@ -28,7 +28,7 @@ EXPECTED = {
 }
 
 MAX_COMPOSE_BYTES = 4 << 20
-REPOSITORY = "Eabusham2/router-vpn"
+REPOSITORY = "Eabusham2/AI-Board-VPN"
 
 
 def _read_compose(path: Path) -> str:
@@ -72,13 +72,13 @@ def verify(path: Path, approved_copy: Path | None = None) -> str:
     if re.search(r"(?m)^\s*context:\s*https?://", text):
         fail("production release compose contains a remote Git build context")
     if re.search(r"ghcr\.io/eabusham2/router-vpn-[^\s:]+:(?:latest|main|arm64-main)\b", text):
-        fail("production release compose contains a moving Router VPN image tag")
+        fail("production release compose contains a moving AI-Board-VPN image tag")
     if "/var/run/docker.sock" in text:
         fail("production release compose must not grant Docker socket access")
 
     header = HEADER_RE.search(text)
     if not header:
-        fail("not a generated exact-SHA Router VPN production compose")
+        fail("not a generated exact-SHA AI-Board-VPN production compose")
     target = header.group(1)
 
     counts = {name: 0 for name in EXPECTED}
@@ -87,9 +87,9 @@ def verify(path: Path, approved_copy: Path | None = None) -> str:
         counts[name] += 1
         shas.add(sha)
     if counts != EXPECTED:
-        fail(f"unexpected Router VPN custom-image reference counts: {counts}")
+        fail(f"unexpected AI-Board-VPN custom-image reference counts: {counts}")
     if shas != {target}:
-        fail(f"Router VPN custom image SHAs do not equal generated release SHA {target}: {sorted(shas)}")
+        fail(f"AI-Board-VPN custom image SHAs do not equal generated release SHA {target}: {sorted(shas)}")
 
     brokers = BROKER_RE.findall(text)
     if brokers != [target]:
@@ -182,7 +182,7 @@ def approved_compose(text: str, target: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify one generated exact-SHA Router VPN production compose.")
+    parser = argparse.ArgumentParser(description="Verify one generated exact-SHA AI-Board-VPN production compose.")
     parser.add_argument("compose")
     parser.add_argument("--approved-copy", type=Path, metavar="PATH",
                         help="verify GitHub production approval and write the exact checked bytes to a new private deployment copy")

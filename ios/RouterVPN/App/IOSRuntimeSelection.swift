@@ -313,7 +313,7 @@ enum IOSRuntimeSelector {
 
     static func normalizedStartLayer(in bundle: ClientBundle) throws -> String {
         guard let profile = IOSDNSRuntimePolicy.selectedProfile(in: bundle) else {
-            throw IOSRuntimeSelectionError.unsupportedMode("The selected Router VPN profile is missing or ambiguous.")
+            throw IOSRuntimeSelectionError.unsupportedMode("The selected AI-Board-VPN profile is missing or ambiguous.")
         }
         let raw = (profile.startLayer ?? "off").trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "_", with: "-").replacingOccurrences(of: " ", with: "")
         switch raw {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify source identity embedded inside Router VPN mobile artifacts."""
+"""Verify source identity embedded inside AI-Board-VPN mobile artifacts."""
 from __future__ import annotations
 
 import argparse
@@ -68,7 +68,8 @@ def _normalize_repo(value: str) -> str:
     value = str(value or "").strip()
     if not REPO_RE.fullmatch(value):
         raise RuntimeError("mobile artifact provenance repository is invalid")
-    return value
+    # Keep the existing embedded identity across the public repository rename.
+    return "Eabusham2/router-vpn" if value == "Eabusham2/AI-Board-VPN" else value
 
 
 def _safe_zip_name(name: str) -> str:
@@ -191,11 +192,11 @@ def verify(name: str, path: Path, expected_sha: str, expected_repo: str) -> None
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Verify embedded Router VPN mobile artifact source provenance.")
+    ap = argparse.ArgumentParser(description="Verify embedded AI-Board-VPN mobile artifact source provenance.")
     ap.add_argument("--name", required=True)
     ap.add_argument("--path", required=True)
     ap.add_argument("--sha", required=True)
-    ap.add_argument("--repo", default="Eabusham2/router-vpn")
+    ap.add_argument("--repo", default="Eabusham2/AI-Board-VPN")
     args = ap.parse_args()
     try:
         verify(args.name, Path(args.path), args.sha, args.repo)

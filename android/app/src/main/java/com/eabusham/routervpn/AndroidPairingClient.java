@@ -96,7 +96,7 @@ final class AndroidPairingClient {
         while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
         if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
         if (host.isEmpty() || host.contains("/") || host.contains("?") || host.contains("#") || host.contains("@")) throw new IllegalArgumentException("Enter only the AI Board LAN IP or hostname");
-        if (host.indexOf(':') >= 0 && host.indexOf(':') == host.lastIndexOf(':')) throw new IllegalArgumentException("Do not include a port; Router VPN pairing uses private port 8786");
+        if (host.indexOf(':') >= 0 && host.indexOf(':') == host.lastIndexOf(':')) throw new IllegalArgumentException("Do not include a port; AI-Board-VPN pairing uses private port 8786");
         return host;
     }
 

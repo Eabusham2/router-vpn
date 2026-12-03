@@ -175,7 +175,7 @@ func verifyKernelDNSRuntimeContext(ctx context.Context, root, profileID, mode st
 		}
 	}
 	if configFound {
-		return errors.New("active kernel tunnel config does not force DNS to Router VPN local proxy")
+		return errors.New("active kernel tunnel config does not force DNS to AI-Board-VPN local proxy")
 	}
 	return errors.New("active kernel tunnel DNS config was not found")
 
@@ -216,7 +216,7 @@ func probeLocalDNSProxyContext(ctx context.Context, endpoint string) error {
 	// datagram. Match the randomized IN A question and complete record framing.
 	_, err := common.ProbeDNSUDP(ctx, endpoint, 1, 2*time.Second)
 	if err != nil {
-		return fmt.Errorf("Router VPN local DNS proxy proof failed: %w", err)
+		return fmt.Errorf("AI-Board-VPN local DNS proxy proof failed: %w", err)
 	}
 	return nil
 }
@@ -470,6 +470,6 @@ func proveSelectedDNSWithClock(parent context.Context, a *app, s observedConnect
 	}
 	result.Status = "passed"
 	result.LatencyMs = elapsed
-	result.Reason = fmt.Sprintf("selected DNS %s://%s:%d is enforced by the active %s runtime and an OS resolver query succeeded through the connected Router VPN path", selected.Protocol, selected.Host, selected.Port, runtimeID)
+	result.Reason = fmt.Sprintf("selected DNS %s://%s:%d is enforced by the active %s runtime and an OS resolver query succeeded through the connected AI-Board-VPN path", selected.Protocol, selected.Host, selected.Port, runtimeID)
 	return result
 }

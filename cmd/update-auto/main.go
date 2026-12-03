@@ -279,7 +279,7 @@ func (u *autoUpdater) cycle() {
 
 func main() {
 	if !envBool("ROUTER_VPN_AUTO_UPDATE", true) {
-		log.Printf("Router VPN automatic exact-SHA updates are disabled")
+		log.Printf("AI-Board-VPN automatic exact-SHA updates are disabled")
 		select {}
 	}
 	interval := envDuration("ROUTER_VPN_AUTO_UPDATE_INTERVAL", defaultInterval, 5*time.Minute, 24*time.Hour)
@@ -288,7 +288,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("automatic updater configuration: %v", err)
 	}
-	log.Printf("Router VPN automatic exact-SHA updater enabled; first check in %s, interval %s", startDelay, interval)
+	log.Printf("AI-Board-VPN automatic exact-SHA updater enabled; first check in %s, interval %s", startDelay, interval)
 	time.Sleep(startDelay)
 	updater.cycle()
 	ticker := time.NewTicker(interval)

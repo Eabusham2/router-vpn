@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source-SHA and artifact provenance helpers for Router VPN release workflows."""
+"""Source-SHA and artifact provenance helpers for AI-Board-VPN release workflows."""
 from __future__ import annotations
 
 import argparse
@@ -25,7 +25,7 @@ MANIFEST = "ROUTER-VPN-SOURCE.json"
 MAX_MANIFEST = 64 << 10
 MAX_FILE_BYTES = 512 << 20
 PUBLIC_MODE = 0o644
-DEFAULT_REPOSITORY = "Eabusham2/router-vpn"
+DEFAULT_REPOSITORY = "Eabusham2/AI-Board-VPN"
 
 
 def validate_sha(value: str, label: str) -> str:
@@ -78,7 +78,9 @@ def validate_repo(value: str) -> str:
     repo = str(value or "").strip()
     if not repo or not REPO_RE.fullmatch(repo):
         raise RuntimeError("invalid source provenance repository")
-    return repo
+    # The serialized identity is an upgrade contract for already installed
+    # clients. Network URLs use the renamed repository, not this wire value.
+    return "Eabusham2/router-vpn" if repo == DEFAULT_REPOSITORY else repo
 
 
 def resolve_repo(explicit: str = "") -> str:

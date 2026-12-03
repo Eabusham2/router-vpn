@@ -145,7 +145,7 @@ func (a *app) speedLabOptions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("cache-control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok":                     true,
-		"name":                   "Router VPN Speed Lab",
+		"name":                   "AI-Board-VPN Speed Lab",
 		"provider":               "Cloudflare Speed Test edge",
 		"current":                current,
 		"nodes":                  nodes,
@@ -158,9 +158,9 @@ func (a *app) speedLabOptions(w http.ResponseWriter, r *http.Request) {
 			{"id": "local", "name": "Local"}, {"id": "server", "name": "Server"}, {"id": "auto", "name": "Compare both"},
 		},
 		"topologies": []map[string]any{
-			{"id": "system-direct", "name": "System direct / no Router VPN", "temporary": true},
-			{"id": "router", "name": "Direct Router VPN node", "temporary": true},
-			{"id": "multihop", "name": "Router VPN multihop", "temporary": true},
+			{"id": "system-direct", "name": "System direct / no AI-Board-VPN", "temporary": true},
+			{"id": "router", "name": "Direct AI-Board-VPN node", "temporary": true},
+			{"id": "multihop", "name": "AI-Board-VPN multihop", "temporary": true},
 			{"id": "external", "name": "External direct or hopped exit", "temporary": true},
 		},
 		"duration": map[string]any{
@@ -193,12 +193,12 @@ func (a *app) speedLabSystemDirect(r *http.Request, q speedLabRequest, duration 
 	if connected || profileSettingsBusy(connected, phase) {
 		return speedLabPath{}, speedLabMeasurement{}, errors.New("disconnect before a system-direct Speed Lab test")
 	}
-	path := speedLabPath{Scope: scope, Topology: "system-direct", Temporary: scope == "temporary", Description: "raw system Internet path with Router VPN disconnected"}
+	path := speedLabPath{Scope: scope, Topology: "system-direct", Temporary: scope == "temporary", Description: "raw system Internet path with AI-Board-VPN disconnected"}
 	measurement, err := measureSpeedLab(r.Context(), duration, minDuration, maxDuration, func() error {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.state.Connected || profileSettingsBusy(a.state.Connected, a.state.Phase) {
-			return errors.New("Router VPN state changed during the system-direct Speed Lab test")
+			return errors.New("AI-Board-VPN state changed during the system-direct Speed Lab test")
 		}
 		return nil
 	})

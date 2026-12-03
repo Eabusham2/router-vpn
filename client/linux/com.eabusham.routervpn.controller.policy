@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <vendor>Router VPN</vendor>
+  <vendor>AI-Board-VPN</vendor>
   <action id="com.eabusham.routervpn.controller">
-    <description>Start the Router VPN connection controller</description>
+    <description>Start the AI-Board-VPN connection controller</description>
     <message>Administrator authentication is required to manage this device's VPN tunnel and protection.</message>
     <icon_name>router-vpn</icon_name>
     <defaults>

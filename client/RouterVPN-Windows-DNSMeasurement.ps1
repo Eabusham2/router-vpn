@@ -258,7 +258,7 @@ function global:Show-RouterVPNDNSMeasurement {
     if($null-ne(Get-Variable RouterVPNDNSView -Scope Global -ErrorAction SilentlyContinue)){$Old=$global:RouterVPNDNSView;if($null-ne$Old-and-not$Old.Closed){if($null-ne$Old.Window){[void]$Old.Window.Activate()};if($Old.Displayed-cne$DisplayedProfileID){throw 'The open DNS view still owns another captured node. Close it after cleanup before testing this node.'};return}}
     $State=New-RouterVPNDNSState $BaseUrl $DisplayedProfileID;$State.Client=New-RouterVPNDNSClient;$State.Owner=$Owner;$State.AutoStart=$true;$State.Transport=$PublicTransport
     [xml]$Xaml=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Router VPN DNS measurements" Width="1000" Height="650" MinWidth="720" MinHeight="480" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="AI-Board-VPN DNS measurements" Width="1000" Height="650" MinWidth="720" MinHeight="480" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
 <Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <TextBlock Text="DNS on the connected external path" FontSize="23" FontWeight="Bold"/>
 <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,8,0,12" Text="Three fresh DNS questions measure each resolver through this captured native connection. The selected resolver keeps its saved transport and route. Public comparisons use the transport below; failed rows receive no score. Disconnect remains available in the main window."/>
@@ -269,7 +269,7 @@ function global:Show-RouterVPNDNSMeasurement {
 <WrapPanel Grid.Row="6" HorizontalAlignment="Right"><ComboBox Name="Transport" Width="110" Margin="4" SelectedIndex="2"><ComboBoxItem Content="TCP" Tag="tcp"/><ComboBoxItem Content="DoT" Tag="tls"/><ComboBoxItem Content="DoH" Tag="https"/></ComboBox><Button Name="Retest" Content="Retest" Padding="10,7" Margin="4"/><Button Name="CancelTest" Content="Cancel test" Padding="10,7" Margin="4"/><Button Name="Choose" Content="Stage selected" Padding="10,7" Margin="4"/><Button Name="Fastest" Content="Stage fastest" Padding="10,7" Margin="4"/><Button Name="Save" Content="Save after Disconnect" Padding="10,7" Margin="4"/><Button Name="Close" Content="Close" Padding="10,7" Margin="4"/></WrapPanel>
 </Grid></Window>
 '@
-    $Reader=[Xml.XmlNodeReader]::new($Xaml);$W=[Windows.Markup.XamlReader]::Load($Reader);$Reader.Dispose();$State.Window=$W;$W.Title='Router VPN DNS - '+$DisplayedProfileID;if($null-ne$Owner){$W.Owner=$Owner}
+    $Reader=[Xml.XmlNodeReader]::new($Xaml);$W=[Windows.Markup.XamlReader]::Load($Reader);$Reader.Dispose();$State.Window=$W;$W.Title='AI-Board-VPN DNS - '+$DisplayedProfileID;if($null-ne$Owner){$W.Owner=$Owner}
     $W.FindName('Transport').SelectedIndex=@('tcp','tls','https').IndexOf($PublicTransport)
     $State.Timer=[Windows.Threading.DispatcherTimer]::new();$State.Timer.Interval=[TimeSpan]::FromMilliseconds(50)
     $State.Timer.Add_Tick({Update-RouterVPNDNSView $State}.GetNewClosure())

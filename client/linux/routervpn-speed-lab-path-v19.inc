@@ -328,10 +328,10 @@ static const char *linux_speed_lab_path_error_v19(LinuxSpeedLabV12 *s) {
     JsonObject *node = linux_speed_lab_find_v19(s, "nodes", linux_speed_lab_active_id_v12(s->node));
     JsonObject *entry = linux_speed_lab_find_v19(s, "nodes", linux_speed_lab_active_id_v12(s->entry));
     const char *execution = linux_speed_lab_active_id_v12(s->execution);
-    if (strcmp(top, "router") == 0) return strcmp(linux_speed_lab_kind_v19(node), "router-vpn") == 0 ? NULL : "Select a linked Router VPN node.";
+    if (strcmp(top, "router") == 0) return strcmp(linux_speed_lab_kind_v19(node), "router-vpn") == 0 ? NULL : "Select a linked AI-Board-VPN node.";
     if (strcmp(top, "multihop") == 0) {
         JsonObject *exit = linux_speed_lab_find_v19(s, "nodes", linux_speed_lab_active_id_v12(s->exit));
-        if (entry == NULL || strcmp(linux_speed_lab_kind_v19(exit), "router-vpn") != 0 || entry == exit) return "Select a linked entry and a different paired Router VPN final.";
+        if (entry == NULL || strcmp(linux_speed_lab_kind_v19(exit), "router-vpn") != 0 || entry == exit) return "Select a linked entry and a different paired AI-Board-VPN final.";
         if (!linux_multihop_exit_advertised_v22(linux_speed_lab_catalog_v19(s, "supported_exit_modes"), linux_speed_lab_active_id_v12(s->exit_mode))) return "Select an exit transport supported by this controller; an unavailable saved choice is never replaced automatically.";
         const char *mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(s->entry_mode));
         if (strcmp(linux_speed_lab_kind_v19(entry), "router-vpn") == 0) {

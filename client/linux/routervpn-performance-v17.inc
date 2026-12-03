@@ -213,7 +213,7 @@ static void linux_performance_action_v17(GtkButton *button, gpointer data) {
 static void linux_telemetry_performance_v9(GtkButton *button, gpointer data) {
     (void)button;LinuxTelemetryV9 *t=data;if(t==NULL)return;
     LinuxPerformanceV17 *p=g_new0(LinuxPerformanceV17,1);p->app=t->app;
-    p->dialog=gtk_dialog_new_with_buttons("Router VPN Performance",GTK_WINDOW(t->app->window),GTK_DIALOG_DESTROY_WITH_PARENT,
+    p->dialog=gtk_dialog_new_with_buttons("AI-Board-VPN Performance",GTK_WINDOW(t->app->window),GTK_DIALOG_DESTROY_WITH_PARENT,
         "Cancel test",6,"Close",GTK_RESPONSE_CLOSE,NULL);
     gtk_window_set_default_size(GTK_WINDOW(p->dialog),760,470);
     gtk_widget_set_size_request(p->dialog,640,400);

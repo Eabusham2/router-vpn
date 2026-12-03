@@ -6,7 +6,7 @@ $script:RouterVPNPrivateAclWatch=[Diagnostics.Stopwatch]::StartNew()
 
 function Write-RouterVPNPrivateAclStage([string]$Stage) {
   if($TraceSetup){
-    [Console]::WriteLine(('Router VPN private ACL setup: {0} ({1} ms)' -f $Stage,$script:RouterVPNPrivateAclWatch.ElapsedMilliseconds))
+    [Console]::WriteLine(('AI-Board-VPN private ACL setup: {0} ({1} ms)' -f $Stage,$script:RouterVPNPrivateAclWatch.ElapsedMilliseconds))
   }
 }
 
@@ -45,7 +45,7 @@ function New-RouterVPNPrivateAcl([bool]$Directory) {
       [void]$acl.AddAccessRule($rule)
     }
   }
-  # Remove inherited grants instead of copying them. Router VPN private state is
+  # Remove inherited grants instead of copying them. AI-Board-VPN private state is
   # intentionally accessible only to this user, SYSTEM, and Administrators.
   $acl.SetAccessRuleProtection($true,$false)
   $acl.SetOwner($user)
@@ -66,20 +66,20 @@ function Get-RouterVPNPrivateAclRuleSet([Security.AccessControl.FileSystemSecuri
 function Assert-RouterVPNPrivateAcl([string]$Path,[Security.AccessControl.FileSystemSecurity]$Expected) {
   $actual=Microsoft.PowerShell.Security\Get-Acl -LiteralPath $Path -ErrorAction Stop
   if(-not$actual.AreAccessRulesProtected-or$actual.GetOwner([Security.Principal.SecurityIdentifier]).Value-cne$Expected.GetOwner([Security.Principal.SecurityIdentifier]).Value){
-    throw "Router VPN private ACL owner or inheritance readback differs: $Path"
+    throw "AI-Board-VPN private ACL owner or inheritance readback differs: $Path"
   }
   $wanted=Get-RouterVPNPrivateAclRuleSet $Expected
   $observed=Get-RouterVPNPrivateAclRuleSet $actual
-  if($wanted.Count-ne$observed.Count){throw "Router VPN private ACL grant readback differs: $Path"}
+  if($wanted.Count-ne$observed.Count){throw "AI-Board-VPN private ACL grant readback differs: $Path"}
   foreach($key in $wanted.Keys){
-    if(-not$observed.ContainsKey($key)){throw "Router VPN private ACL grant readback differs: $Path"}
+    if(-not$observed.ContainsKey($key)){throw "AI-Board-VPN private ACL grant readback differs: $Path"}
   }
 }
 
 function Protect-RouterVPNPrivateItem([string]$Path,[bool]$RootItem=$false) {
   $item=Microsoft.PowerShell.Management\Get-Item -LiteralPath $Path -Force -ErrorAction Stop
   if(($item.Attributes-band[IO.FileAttributes]::ReparsePoint)-ne0){
-    throw "Refusing reparse-point/junction in Router VPN private tree: $Path"
+    throw "Refusing reparse-point/junction in AI-Board-VPN private tree: $Path"
   }
   if($RootItem){Write-RouterVPNPrivateAclStage 'root captured'}
   $expected=New-RouterVPNPrivateAcl ([bool]$item.PSIsContainer)
@@ -92,7 +92,7 @@ function Protect-RouterVPNPrivateItem([string]$Path,[bool]$RootItem=$false) {
 
 Write-RouterVPNPrivateAclStage 'helper entered'
 $Root=[IO.Path]::GetFullPath($Root)
-if(-not(Microsoft.PowerShell.Management\Test-Path -LiteralPath $Root -PathType Container)){throw "Router VPN private root is missing: $Root"}
+if(-not(Microsoft.PowerShell.Management\Test-Path -LiteralPath $Root -PathType Container)){throw "AI-Board-VPN private root is missing: $Root"}
 Protect-RouterVPNPrivateItem $Root $true
 
 # Do not use Get-ChildItem -Recurse: explicitly refuse junctions/reparse points
@@ -105,9 +105,9 @@ while($stack.Count-gt0){
   $dir=$stack.Pop()
   foreach($item in @(Microsoft.PowerShell.Management\Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)){
     $visited++
-    if($visited-gt32768){throw 'Router VPN private tree exceeds ACL hardening safety limit.'}
+    if($visited-gt32768){throw 'AI-Board-VPN private tree exceeds ACL hardening safety limit.'}
     if(($item.Attributes-band[IO.FileAttributes]::ReparsePoint)-ne0){
-      throw "Refusing reparse-point/junction in Router VPN private tree: $($item.FullName)"
+      throw "Refusing reparse-point/junction in AI-Board-VPN private tree: $($item.FullName)"
     }
     Protect-RouterVPNPrivateItem $item.FullName
     if($item.PSIsContainer){$stack.Push($item.FullName)}
@@ -115,4 +115,4 @@ while($stack.Count-gt0){
 }
 
 Write-RouterVPNPrivateAclStage 'tree verified'
-Microsoft.PowerShell.Utility\Write-Output "Hardened Router VPN Windows private ACLs for $visited child items."
+Microsoft.PowerShell.Utility\Write-Output "Hardened AI-Board-VPN Windows private ACLs for $visited child items."

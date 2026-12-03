@@ -1,6 +1,6 @@
-# Router VPN Speed Lab
+# AI-Board-VPN Speed Lab
 
-Router VPN includes a dedicated **Speed Lab** for full path testing. It is separate from lightweight live telemetry and from the Auto-MTU optimizer.
+AI-Board-VPN includes a dedicated **Speed Lab** for full path testing. It is separate from lightweight live telemetry and from the Auto-MTU optimizer.
 
 Speed Lab measures real public Internet transfer performance and latency. It never converts RTT into Mbps and never copies one hop's result onto another hop.
 
@@ -17,7 +17,7 @@ A completed test reports:
 - exact path identity used for the result;
 - for supported multihop paths, independently measured entry/exit response times and download/upload Mbps, labeled by the actual node or public endpoint measured.
 
-Public transfer measurement uses Router VPN's built-in HTTPS Speed Lab against Cloudflare's fixed speed-test edge. Requests disable caching/compression, refuse provider redirects, verify byte counts, and use multiple adaptive transfer streams so fast paths are not artificially capped by one TCP flow.
+Public transfer measurement uses AI-Board-VPN's built-in HTTPS Speed Lab against Cloudflare's fixed speed-test edge. Requests disable caching/compression, refuse provider redirects, verify byte counts, and use multiple adaptive transfer streams so fast paths are not artificially capped by one TCP flow.
 
 Loaded latency is sampled independently while the corresponding download or upload traffic is running. The reported Mbps value is always computed from transferred bytes and transfer time.
 
@@ -25,11 +25,11 @@ Loaded latency is sampled independently while the corresponding download or uplo
 
 **Current config** is the default test mode.
 
-If Router VPN is connected, Speed Lab measures the path that is actually running. It captures the live session/node/runtime/base/multihop graph and re-validates that identity between measurement phases. Selecting another node in the UI does not relabel the current path.
+If AI-Board-VPN is connected, Speed Lab measures the path that is actually running. It captures the live session/node/runtime/base/multihop graph and re-validates that identity between measurement phases. Selecting another node in the UI does not relabel the current path.
 
 If the active session or graph changes during the test, the result is discarded instead of being attributed to the wrong path.
 
-If Router VPN is disconnected, Current config measures the raw system Internet path.
+If AI-Board-VPN is disconnected, Current config measures the raw system Internet path.
 
 ## Temporary config
 
@@ -39,10 +39,10 @@ disconnected after restoration. Depending on the platform's real dataplane,
 choices include:
 
 - system direct;
-- one Router VPN node;
-- Router VPN multihop;
+- one AI-Board-VPN node;
+- AI-Board-VPN multihop;
 - direct external/custom exit;
-- Router VPN entry to a supported external exit;
+- AI-Board-VPN entry to a supported external exit;
 - logical mode including SMART AUTO, AUTO and CUSTOM;
 - WireGuard/AmneziaWG base choice where applicable;
 - multihop exit transport where supported;
@@ -68,11 +68,11 @@ The desktop controller also restores the previous private profile store before m
 ### Desktop path choices
 
 Windows, macOS and Linux load the entry-mode and execution catalogs from the
-controller. For a Router VPN entry to an external exit, the form retains the
+controller. For a AI-Board-VPN entry to an external exit, the form retains the
 saved raw entry mode and offers Local, Server and Compare both. Server/Compare
 requires the exit's valid pairing and response-proof configuration. A direct
 external path or an ordinary external entry uses its supported Local execution;
-a Router entry mode is not attached to either path. Router VPN multihop has its
+a Router entry mode is not attached to either path. AI-Board-VPN multihop has its
 own execution selector. For an original imported entry to a paired Router final,
 that selector offers Local only and the entry selector offers the exact original
 protocol. Its complete graph, final-owned policy, physical sockets and native
@@ -87,10 +87,10 @@ direct requests omit unrelated entry/exit and execution fields. Cancel or
 closing the window cancels that window's owned request; stale completions cannot
 update a replacement window or start another connection.
 
-Native ordinary-node, compatible Router VPN multihop and external paths capture
+Native ordinary-node, compatible AI-Board-VPN multihop and external paths capture
 the live effective system-TUN MTU before a temporary test. Auto-MTU is held
 while Speed Lab owns the path, and the captured value is restored and re-proved
-with the original execution. For Router VPN multihop this changes only the
+with the original execution. For AI-Board-VPN multihop this changes only the
 system TUN: independent entry values, both nodes, DNS and credentials stay in
 the captured graph. A historical saved MTU or the initial configuration's MTU
 is not substituted for that live readback. Holds that interrupt Auto before
@@ -99,7 +99,7 @@ See [DESKTOP-MTU.md](NETWORKING-REFERENCE.md#section-desktop-mtu).
 
 ### iPhone/iPad
 
-iOS/iPadOS has a native Speed Lab for the actual PacketTunnel path plus supported temporary system-direct, Router VPN and external paths. It also has a private recovery journal so interrupted temporary tests can restore persistent state on next launch.
+iOS/iPadOS has a native Speed Lab for the actual PacketTunnel path plus supported temporary system-direct, AI-Board-VPN and external paths. It also has a private recovery journal so interrupted temporary tests can restore persistent state on next launch.
 
 **Saved multihop graph** tests the saved entry mode, exit and execution choice,
 including supported external and Tor exits. The runner uses the same
@@ -132,7 +132,7 @@ Longer windows are useful when testing unstable high-speed paths, long multihop 
 
 ## Multihop per-hop proof
 
-Router VPN nodes normally reuse private addresses such as `10.77.0.1`, so an ordinary request to an entry node's `10.77.0.1` and an exit node's `10.77.0.1` is **not enough to prove which hop answered**. Speed Lab therefore uses two loopback-only proof lanes inside the already-running multihop dataplane:
+AI-Board-VPN nodes normally reuse private addresses such as `10.77.0.1`, so an ordinary request to an entry node's `10.77.0.1` and an exit node's `10.77.0.1` is **not enough to prove which hop answered**. Speed Lab therefore uses two loopback-only proof lanes inside the already-running multihop dataplane:
 
 ```text
 127.0.0.1:1098  -> entry-only lane
@@ -141,7 +141,7 @@ Router VPN nodes normally reuse private addresses such as `10.77.0.1`, so an ord
 
 These are local runtime inbounds, not WAN services and not user-facing forwarding ports. On Linux, the entry lane is routed through the existing private entry SOCKS hop while the exit lane is routed through the final exit proxy. On Windows/macOS and Android, the entry lane uses a dedicated private SOCKS outbound whose dial is detoured through the `entry-wg` endpoint; the exit lane uses the final `proxy` outbound. Normal TUN traffic keeps its existing route behavior.
 
-Before accepting a paired-node HTTP response time or Mbps, Router VPN requests that hop's private `/health` endpoint through the corresponding lane and validates the exact cryptographic Router VPN node identity (`node_id` + proof kind derived from the saved WireGuard server identity). Throughput is then measured against the same hop's authenticated private benchmark service through that same lane, and the node is proved again after loaded transfer. This prevents two nodes with identical private IPs from being mislabeled as separate hop measurements.
+Before accepting a paired-node HTTP response time or Mbps, AI-Board-VPN requests that hop's private `/health` endpoint through the corresponding lane and validates the exact cryptographic AI-Board-VPN node identity (`node_id` + proof kind derived from the saved WireGuard server identity). Throughput is then measured against the same hop's authenticated private benchmark service through that same lane, and the node is proved again after loaded transfer. This prevents two nodes with identical private IPs from being mislabeled as separate hop measurements.
 
 An ordinary imported desktop entry has no private Router API. Its independent
 entry measurement instead uses the original entry-only lane to the existing
@@ -153,11 +153,11 @@ use its authenticated private-node measurement. A public entry-routed response
 is not a measurement to the entry server itself, and neither HTTP measurement
 is an ICMP ping.
 
-For every hop Router VPN re-checks the original live session, source profiles,
+For every hop AI-Board-VPN re-checks the original live session, source profiles,
 graph and caller before and after measurement. Entry and exit values are
 independent observations; replacement or cancellation discards the old result.
 
-Router VPN does **not**:
+AI-Board-VPN does **not**:
 
 - subtract pings to invent hop latency;
 - copy exit Mbps to the entry;

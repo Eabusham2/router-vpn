@@ -213,13 +213,13 @@ private final class MacConnectionProfileControls: NSObject {
         name.isEnabled = !busy
         popup.isEnabled = !busy
         mutationButtons.forEach { $0.isEnabled = !busy }
-        if busy { status.stringValue = "Disconnect Router VPN or let the active transition finish before Add / Load / Update / Delete. Refresh remains available." }
+        if busy { status.stringValue = "Disconnect AI-Board-VPN or let the active transition finish before Add / Load / Update / Delete. Refresh remains available." }
         return busy
     }
 
     private func requireIdle(_ action: String) throws {
         if syncMutationState() {
-            throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 3, userInfo: [NSLocalizedDescriptionKey: "Disconnect Router VPN before \(action)."])
+            throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 3, userInfo: [NSLocalizedDescriptionKey: "Disconnect AI-Board-VPN before \(action)."])
         }
     }
 
@@ -265,7 +265,7 @@ private final class MacConnectionProfileControls: NSObject {
     private func currentMultihopSnapshot() throws -> (enabled: Bool, entry: String, exit: String, exitMode: String, execution: String, entryMode: String) {
         let enabled = UserDefaults.standard.bool(forKey: macConnectionMultihopEnabledKey)
         guard let owner else {
-            throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 6, userInfo: [NSLocalizedDescriptionKey: "Reopen Settings from the current Router VPN window."])
+            throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 6, userInfo: [NSLocalizedDescriptionKey: "Reopen Settings from the current AI-Board-VPN window."])
         }
         try owner.requireMutationIdle("saving a connection profile")
         try owner.requireResolvedConnectionProfileSelection()
@@ -290,7 +290,7 @@ private final class MacConnectionProfileControls: NSObject {
         try requireIdle(updating ? "updating a connection profile" : "adding a connection profile")
         let clean = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 2, userInfo: [NSLocalizedDescriptionKey: "Enter a profile name."]) }
-        guard let owner else { throw RouterVPNOrderedNodes.issue("Reopen Settings from the current Router VPN window.") }
+        guard let owner else { throw RouterVPNOrderedNodes.issue("Reopen Settings from the current AI-Board-VPN window.") }
         let selection = owner.captureConnectionProfileSelection()
         let external = owner.profiles.first(where: { $0["id"] as? String == selection.selectedNodeID })?["node_kind"] as? String == "external"
         if external || (selection.multihopEnabled && !selection.orderedNodes.isEmpty) {
@@ -324,7 +324,7 @@ private final class MacConnectionProfileControls: NSObject {
             try requireIdle("loading a connection profile")
             let id = try selectedID()
             guard let owner else {
-                throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 6, userInfo: [NSLocalizedDescriptionKey: "Reopen Settings from the current Router VPN window."])
+                throw NSError(domain: "RouterVPN.ConnectionProfiles", code: 6, userInfo: [NSLocalizedDescriptionKey: "Reopen Settings from the current AI-Board-VPN window."])
             }
             try owner.requireMutationIdle("loading a connection profile")
             guard let displayed = popup.selectedItem?.representedObject as? [String: String], let mode = displayed["mode"] else {
@@ -456,7 +456,7 @@ extension ProductWindowController {
                 let alert = NSAlert()
                 alert.messageText = "Settings"
                 if supportsStartupSettings && settingsMutationBusy {
-                    alert.informativeText = "Disconnect Router VPN or let the active transition finish before editing persistent node settings. Saved values are preferences, not runtime proof."
+                    alert.informativeText = "Disconnect AI-Board-VPN or let the active transition finish before editing persistent node settings. Saved values are preferences, not runtime proof."
                 } else {
                     alert.informativeText = supportsNodeSettings
                         ? "Selected Router node • persistent defaults for the next connection. Unsupported runtime features stay unavailable; saved values are not runtime proof."
@@ -549,7 +549,7 @@ extension ProductWindowController {
                     ? [("Saved connection","auto"),("Last proven connection","last"),("Manual / stay disconnected","manual")]
                     : [("SMART AUTO — recommended","smart-auto"),("AUTO","auto"),("Last proven mode","last"),("Manual / stay disconnected","manual")]
                 let startup = popup("Default mode on startup", values: startupValues, selected: settings.startupMode)
-                let auto = check("Auto-connect when Router VPN starts", value: settings.autoConnect)
+                let auto = check("Auto-connect when AI-Board-VPN starts", value: settings.autoConnect)
                 let forwarding = NSButton(title: "Port forwarding rules…", target: self, action: #selector(self.openUnifiedForwarding)); forwarding.bezelStyle = .rounded; form.addArrangedSubview(forwarding)
                 let retest = NSButton(title: "Retest MTU for current config/path", target: self, action: #selector(self.retestMTU)); retest.bezelStyle = .rounded; form.addArrangedSubview(retest)
 
@@ -627,7 +627,7 @@ extension ProductWindowController {
             semaphore.wait()
             if !validationError.isEmpty { throw NSError(domain: "RouterVPN.Settings", code: 1, userInfo: [NSLocalizedDescriptionKey: validationError]) }
             if !supportsStartupSettings { return "Connection profile manager closed; node settings are unchanged." }
-            if !save { return settingsMutationBusy ? "Settings locked until Router VPN is fully disconnected." : "Settings unchanged." }
+            if !save { return settingsMutationBusy ? "Settings locked until AI-Board-VPN is fully disconnected." : "Settings unchanged." }
             if MacViaEntryCandidateReservation.shared.active { throw MacProfileDeviceSettings.issue("Finish Save or Cancel in the original candidate test before saving Settings.") }
             if let capturedDevice, supportsDeviceSettings, let deviceEdits {
                 try capturedDevice.save(edits: deviceEdits, displayedProfileID: {

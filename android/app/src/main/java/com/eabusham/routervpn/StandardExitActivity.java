@@ -135,7 +135,7 @@ public final class StandardExitActivity extends Activity {
         addButton=button("Add custom exit"); addButton.setOnClickListener(v->chooseProtocol()); root.addView(addButton);
         Button manage=button("Manage saved exits"); manage.setOnClickListener(v->showSavedExits(false,false)); root.addView(manage,margins(0,dp(8),0,0));
         directButton=button(selectionOnly()?"Select direct external path":"Connect direct external exit"); directButton.setOnClickListener(v->showSavedExits(true,true)); root.addView(directButton,margins(0,dp(8),0,0));
-        hoppedButton=button(selectionOnly()?"Select Router VPN entry → external exit":"Connect via Router VPN entry → external exit"); hoppedButton.setOnClickListener(v->showSavedExits(true,false)); root.addView(hoppedButton,margins(0,dp(8),0,0));
+        hoppedButton=button(selectionOnly()?"Select AI-Board-VPN entry → external exit":"Connect via AI-Board-VPN entry → external exit"); hoppedButton.setOnClickListener(v->showSavedExits(true,false)); root.addView(hoppedButton,margins(0,dp(8),0,0));
         Button compareDNS=button("Compare DNS on connected external path");compareDNS.setOnClickListener(v->showDNSComparison(AndroidHomeStateStore.snapshot(this).activeExternalId));root.addView(compareDNS,margins(0,dp(8),0,0));
         Button disconnect=button("Disconnect custom exit"); disconnect.setOnClickListener(v->{
             clearPending();statusView.setText("Disconnecting; waiting for the captured runtime to stop…");disconnect.setEnabled(false);
@@ -168,7 +168,7 @@ public final class StandardExitActivity extends Activity {
     private String capabilityText() {
         StringBuilder s=new StringBuilder("Supported now:");
         for(AndroidStandardExitStore.Capability c:AndroidStandardExitStore.capabilities()) s.append("\n").append(c.supported?"✓ ":"— ").append(c.protocol).append(c.supported?"":" — "+c.reason);
-        s.append("\n\nHTTP is HTTP CONNECT. HTTPS uses certificate-verified TLS/SNI. Saved default direct custom exits and Tor paths require Android Always-on VPN plus ‘Block connections without VPN’. Settings can save an explicit exit protection choice; a strict entry and Android system lockdown remain independent. Tor uses one embedded VPN runtime with ordinary Tor, obfs4, meek, Snowflake, WebTunnel or a supported custom bridge block. Its exit can change; the native circuit and selected DNS are proved before Connected. Tor carries TCP; UDP and DoH3 DNS are rejected. Other supported native external exits retain their saved DNS, IPv6, LAN and MTU settings and prove the selected public exit before Connected. Choose the exact Router VPN entry mode and Start Layer for either path; the entry's private authenticated identity is also required. OpenVPN preserves its complete saved remote list and inline TLS settings within the same VPN. Secrets remain in app-private storage. Direct external servers use literal IPs. An unlayered Shadowsocks 2022 hostname can be saved for an ordered middle hop with an explicit Custom TCP resolver IP and port. A selected DNS hostname requires the explicit bootstrap saved in its settings. Tor transport hostnames use captured protected networking.");
+        s.append("\n\nHTTP is HTTP CONNECT. HTTPS uses certificate-verified TLS/SNI. Saved default direct custom exits and Tor paths require Android Always-on VPN plus ‘Block connections without VPN’. Settings can save an explicit exit protection choice; a strict entry and Android system lockdown remain independent. Tor uses one embedded VPN runtime with ordinary Tor, obfs4, meek, Snowflake, WebTunnel or a supported custom bridge block. Its exit can change; the native circuit and selected DNS are proved before Connected. Tor carries TCP; UDP and DoH3 DNS are rejected. Other supported native external exits retain their saved DNS, IPv6, LAN and MTU settings and prove the selected public exit before Connected. Choose the exact AI-Board-VPN entry mode and Start Layer for either path; the entry's private authenticated identity is also required. OpenVPN preserves its complete saved remote list and inline TLS settings within the same VPN. Secrets remain in app-private storage. Direct external servers use literal IPs. An unlayered Shadowsocks 2022 hostname can be saved for an ordered middle hop with an explicit Custom TCP resolver IP and port. A selected DNS hostname requires the explicit bootstrap saved in its settings. Tor transport hostnames use captured protected networking.");
         return s.toString();
     }
 
@@ -233,7 +233,7 @@ public final class StandardExitActivity extends Activity {
             if(saved!=null){for(int i=0;i<AndroidTorProfile.TRANSPORTS.length;i++)if(AndroidTorProfile.TRANSPORTS[i].equals(saved.torTransport))transport.setSelection(i);bridges.setText(android.text.TextUtils.join("\n",saved.torBridges));}
             form.addView(text("Paste the complete supplied bridge block. Custom accepts supported bridge lines; it cannot run transport programs or scripts.",13,false));
         }
-        Spinner dns=choice(new String[]{"Home AdGuard through captured Router VPN entry","Rescue DoH (Cloudflare)","Custom TCP DNS","Custom DoT","Custom DoH"});
+        Spinner dns=choice(new String[]{"Home AdGuard through captured AI-Board-VPN entry","Rescue DoH (Cloudflare)","Custom TCP DNS","Custom DoT","Custom DoH"});
         String dnsMode=policy.optString("dns_mode","home"),protocolDNS=policy.optString("dns_protocol",dnsMode);
         dns.setSelection("home".equals(dnsMode)?0:"rescue".equals(dnsMode)?1:"tcp".equals(protocolDNS)?2:("dot".equals(protocolDNS)||"tls".equals(protocolDNS))?3:4);
         form.addView(text("DNS policy",14,true));form.addView(dns);
@@ -275,7 +275,7 @@ public final class StandardExitActivity extends Activity {
         final JSONObject initialEditor;
         try{initialEditor=readTorEditorPolicy(dns,homeDNS,dnsHost,dnsPort,dnsName,dnsPath,ipv6,blockLAN,lan,mtu,jumbo,padding,paddingRate);}
         catch(Exception invalid){toast("The saved Tor settings could not be restored safely.");return;}
-        form.addView(text("Home AdGuard uses the paired Router VPN entry you select; leave its address blank to use that entry's saved AdGuard. Direct Tor needs an explicitly selected TCP, DoT, DoH or Rescue resolver. Application traffic stays on Tor. Saved default Tor protection requires Android Always-on VPN and Block connections without VPN.",13,false));
+        form.addView(text("Home AdGuard uses the paired AI-Board-VPN entry you select; leave its address blank to use that entry's saved AdGuard. Direct Tor needs an explicitly selected TCP, DoT, DoH or Rescue resolver. Application traffic stays on Tor. Saved default Tor protection requires Android Always-on VPN and Block connections without VPN.",13,false));
         TextView error=text("",13,false);form.addView(error);ScrollView scroll=new ScrollView(this);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(saved==null?"Add "+protocol:"Edit "+saved.name).setView(scroll).setPositiveButton("Save",null).setNegativeButton("Cancel",null).create();
         dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -379,7 +379,7 @@ public final class StandardExitActivity extends Activity {
             List<AndroidStandardExitStore.Entry> exits=exitStore.list();
             if(exits.isEmpty()){new AlertDialog.Builder(this).setTitle("No custom exits").setMessage("Add Tor, Tor bridges, WireGuard/AmneziaWG, SOCKS5, HTTP/HTTPS CONNECT, Shadowsocks, Hysteria2 or OpenVPN first.").setPositiveButton("Add",(d,w)->chooseProtocol()).setNegativeButton("Cancel",null).show();return;}
             String[] labels=new String[exits.size()];for(int i=0;i<exits.size();i++){AndroidStandardExitStore.Entry e=exits.get(i);labels[i]=e.name+"\n"+exitSummary(e);}
-            String title=!connect?"Manage custom exits":direct?"Choose direct external exit":"Choose external exit after Router VPN entry";
+            String title=!connect?"Manage custom exits":direct?"Choose direct external exit":"Choose external exit after AI-Board-VPN entry";
             new AlertDialog.Builder(this).setTitle(title).setItems(labels,(d,w)->{if(connect){if(direct)requestDirect(exits.get(w));else chooseEntry(exits.get(w));}else showExitActions(exits.get(w));}).setPositiveButton(connect?"Cancel":"Add new",(d,w)->{if(!connect)chooseProtocol();}).setNegativeButton("Close",null).show();
         } catch(Exception e){toast(safe(e));}
     }
@@ -387,7 +387,7 @@ public final class StandardExitActivity extends Activity {
     private void showExitActions(AndroidStandardExitStore.Entry e) {
         boolean tor=AndroidTorProfile.isTor(e.protocol);
         boolean ordinary=AndroidExternalPolicy.supports(e.protocol);
-        String[] actions=tor?new String[]{"Connect direct","Connect through Router VPN entry","Edit saved Tor settings","Compare DNS on this connected path","Location on map","Delete"}:ordinary?new String[]{"Connect direct","Connect through Router VPN entry","Edit DNS, network and MTU settings","Compare DNS on this connected path","Location on map","Delete"}:new String[]{"Connect direct","Connect through Router VPN entry","Location on map","Delete"};
+        String[] actions=tor?new String[]{"Connect direct","Connect through AI-Board-VPN entry","Edit saved Tor settings","Compare DNS on this connected path","Location on map","Delete"}:ordinary?new String[]{"Connect direct","Connect through AI-Board-VPN entry","Edit DNS, network and MTU settings","Compare DNS on this connected path","Location on map","Delete"}:new String[]{"Connect direct","Connect through AI-Board-VPN entry","Location on map","Delete"};
         List<String> menu=new ArrayList<>(java.util.Arrays.asList(actions));
         final int exportIndex=AndroidPrivateCaptureExport.eligible(e)?menu.size()-2:-1;
         if(exportIndex>=0)menu.add(exportIndex,"Export private capture…");
@@ -545,7 +545,7 @@ public final class StandardExitActivity extends Activity {
         catch(Exception invalid){toast("The saved external policy could not be restored safely.");return;}
         LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);int pad=dp(12);form.setPadding(pad,pad,pad,pad);
         if(AndroidStandardExitStore.importedHostname(captured))form.addView(text("Use this Shadowsocks 2022 hostname as the middle of an ordered route. Choose Custom TCP DNS with the resolver IP and port reachable through the preceding node. The final node keeps its own DNS settings.",13,false));
-        Spinner dns=choice(new String[]{"Home AdGuard through captured Router VPN entry","Rescue DoH (Cloudflare)","Custom UDP DNS","Custom TCP DNS","Custom DoT","Custom DoH","Custom DoH3","Previously saved legacy Fastest setting"});
+        Spinner dns=choice(new String[]{"Home AdGuard through captured AI-Board-VPN entry","Rescue DoH (Cloudflare)","Custom UDP DNS","Custom TCP DNS","Custom DoT","Custom DoH","Custom DoH3","Previously saved legacy Fastest setting"});
         String mode=policy.optString("dns_mode","home"),protocol="custom".equals(mode)?policy.optString("dns_protocol",""):mode;
         int selected="home".equals(mode)?0:"rescue".equals(mode)?1:"fastest".equals(mode)?7:("dot".equals(protocol)||"tls".equals(protocol))?4:("doh".equals(protocol)||"https".equals(protocol))?5:("doh3".equals(protocol)||"h3".equals(protocol))?6:"tcp".equals(protocol)?3:2;
         dns.setSelection(selected);form.addView(text("DNS for this external connection",14,true));form.addView(dns);
@@ -586,12 +586,12 @@ public final class StandardExitActivity extends Activity {
             if(captured.startLayer!=null){try{JSONObject transport=captured.startLayer.getJSONObject("transport");layerAPI.setText(captured.startLayer.getString("api"));layerPort.setText(Integer.toString(transport.getInt("server_port")));layerKey.setText(transport.getString("password"));}catch(Exception invalid){toast("The saved exit layer could not be restored; its settings were not changed.");return;}}
             exitLayer.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(android.widget.AdapterView<?> parent){}public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){layerAPI.setEnabled(position!=0);layerPort.setEnabled(position!=0);layerKey.setEnabled(position!=0);}});
         }
-        form.addView(text("Home uses the selected Router VPN entry's private AdGuard and requires that entry's authenticated proof. Direct connections need an explicit reachable resolver. Resolver hostnames use only the bootstrap you save here, through this path. Auto MTU is an unmeasured baseline until this external exit provides an authenticated packet-probe owner; saved measurements are not reused. A TCP-only transport rejects unsupported UDP and DoH3 settings.",13,false));
+        form.addView(text("Home uses the selected AI-Board-VPN entry's private AdGuard and requires that entry's authenticated proof. Direct connections need an explicit reachable resolver. Resolver hostnames use only the bootstrap you save here, through this path. Auto MTU is an unmeasured baseline until this external exit provides an authenticated packet-probe owner; saved measurements are not reused. A TCP-only transport rejects unsupported UDP and DoH3 settings.",13,false));
         EditText responseURL=field("This server's HTTPS response URL (required for Server / Compare both)",false),responseName=field("Response TLS server name (optional)",false);
         if(AndroidStandardExitStore.serverExecutionProtocol(captured.protocol)){
             responseURL.setText(captured.responseProbe.optString("url",""));responseName.setText(captured.responseProbe.optString("server_name",""));
             form.addView(text("Server / Compare both",14,true));form.addView(responseURL);form.addView(responseName);
-            form.addView(text("Enter the HTTPS endpoint provided on this saved server's own public address. Its certificate is verified. Server execution also needs this exit paired in the Router VPN entry's private registry; Compare both measures Local and Server before choosing a proved path.",13,false));
+            form.addView(text("Enter the HTTPS endpoint provided on this saved server's own public address. Its certificate is verified. Server execution also needs this exit paired in the AI-Board-VPN entry's private registry; Compare both measures Local and Server before choosing a proved path.",13,false));
         }
         EditText serverPeer=field("Public Server peer descriptor JSON (optional for Local)",false);
         if(AndroidStandardExitStore.packetExecutionProtocol(captured.protocol)){
@@ -684,7 +684,7 @@ public final class StandardExitActivity extends Activity {
     }
 
     private void requestDirect(AndroidStandardExitStore.Entry exit) {
-        if(AndroidStandardExitStore.importedHostname(exit)){dialog("Ordered middle node","Add this saved Shadowsocks 2022 node in Multihop between a WireGuard or AmneziaWG entry and a Router VPN exit.");return;}
+        if(AndroidStandardExitStore.importedHostname(exit)){dialog("Ordered middle node","Add this saved Shadowsocks 2022 node in Multihop between a WireGuard or AmneziaWG entry and a AI-Board-VPN exit.");return;}
         if(activeOrTransitioning()){toast("Disconnect the current VPN session before starting another custom exit.");return;}
         try{capturePending(null,exit,true,"external");rememberExternalPath(null,exit,"wg");}catch(Exception invalid){clearPending();toast(safe(invalid));return;}
         if(selectionOnly()){clearPending();toast("External path selected. Press Connect when ready.");finish();return;}
@@ -693,13 +693,13 @@ public final class StandardExitActivity extends Activity {
     }
 
     private void chooseEntry(AndroidStandardExitStore.Entry exit) {
-        if(AndroidStandardExitStore.importedHostname(exit)){dialog("Ordered middle node","Add this saved Shadowsocks 2022 node in Multihop between a WireGuard or AmneziaWG entry and a Router VPN exit.");return;}
+        if(AndroidStandardExitStore.importedHostname(exit)){dialog("Ordered middle node","Add this saved Shadowsocks 2022 node in Multihop between a WireGuard or AmneziaWG entry and a AI-Board-VPN exit.");return;}
         if(activeOrTransitioning()){toast("Disconnect the current VPN session before starting another custom exit.");return;}
         try{
             List<AndroidNodeStore.Node> nodes=nodeStore.list();List<AndroidStandardExitStore.Entry> ordinary=new ArrayList<>();List<String>labels=new ArrayList<>();
-            for(AndroidNodeStore.Node node:nodes)labels.add(node.name+" • Router VPN"+(node.endpoint.isEmpty()?"":" — "+node.endpoint));
+            for(AndroidNodeStore.Node node:nodes)labels.add(node.name+" • AI-Board-VPN"+(node.endpoint.isEmpty()?"":" — "+node.endpoint));
             if(AndroidTorProfile.isTor(exit.protocol))for(AndroidStandardExitStore.Entry node:exitStore.list())if(!node.id.equals(exit.id)&&AndroidExternalPolicy.supports(node.protocol)){ordinary.add(node);labels.add(node.name+" • "+node.protocol+" • Local");}
-            if(labels.isEmpty()){dialog("Saved entry required",AndroidTorProfile.isTor(exit.protocol)?"Save an ordinary external entry or link a Router VPN node, then choose it before this Tor exit.":"Link a Router VPN node, then select its exact encrypted mode for this external exit.");return;}
+            if(labels.isEmpty()){dialog("Saved entry required",AndroidTorProfile.isTor(exit.protocol)?"Save an ordinary external entry or link a AI-Board-VPN node, then choose it before this Tor exit.":"Link a AI-Board-VPN node, then select its exact encrypted mode for this external exit.");return;}
             new AlertDialog.Builder(this).setCustomTitle(choiceHeader("Choose entry","Path: this device → selected entry → "+exit.name+" → Internet"))
                     .setItems(labels.toArray(new String[0]),(d,w)->{if(w>=nodes.size())requestOrdinaryTor(ordinary.get(w-nodes.size()),exit);else if(AndroidTorProfile.isTor(exit.protocol)||AndroidExternalPolicy.supports(exit.protocol))chooseNativeEntryMode(nodes.get(w),exit);else requestConnect(nodes.get(w),exit,"wg");}).setNegativeButton("Cancel",null).show();
         }catch(Exception e){toast(safe(e));}
@@ -729,14 +729,14 @@ public final class StandardExitActivity extends Activity {
             JSONObject profiles=bundle.getJSONObject("profiles");JSONArray modes=bundle.getJSONArray("modes");List<String> ids=new ArrayList<>(),labels=new ArrayList<>();
             for(int i=0;i<modes.length();i++){JSONObject mode=modes.getJSONObject(i);String id=mode.optString("id");if(NativeSingBoxController.nativeMultihopEntry(id)&&profiles.optJSONObject(id)!=null&&!ids.contains(id)){ids.add(id);labels.add(mode.optString("name",id)+" ["+id+"]");}}
             if(ids.isEmpty())throw new IllegalStateException("This saved entry has no supported native encrypted mode.");
-            new AlertDialog.Builder(this).setCustomTitle(choiceHeader("Exact Router VPN entry mode","The complete selected encryption and Start Layer will be retained before "+exit.name+". Both entry identity and the selected external path must pass proof."))
+            new AlertDialog.Builder(this).setCustomTitle(choiceHeader("Exact AI-Board-VPN entry mode","The complete selected encryption and Start Layer will be retained before "+exit.name+". Both entry identity and the selected external path must pass proof."))
                     .setItems(labels.toArray(new String[0]),(d,w)->chooseExecution(entry,exit,ids.get(w))).setNegativeButton("Cancel",null).show();
         }catch(Exception error){toast("The saved entry cannot provide a captured native external path.");}
     }
 
     private void chooseExecution(AndroidNodeStore.Node entry,AndroidStandardExitStore.Entry exit,String mode){
         if(AndroidTorProfile.isTor(exit.protocol)){
-            new AlertDialog.Builder(this).setCustomTitle(choiceHeader("Tor execution","Local runs Tor on this device. Server uses an isolated session on the selected Router VPN entry with its matching private Tor source and DNS policy. Compare both measures each path's last relay and the same external HTTPS endpoint, then repeats both checks before keeping the lower valid average."))
+            new AlertDialog.Builder(this).setCustomTitle(choiceHeader("Tor execution","Local runs Tor on this device. Server uses an isolated session on the selected AI-Board-VPN entry with its matching private Tor source and DNS policy. Compare both measures each path's last relay and the same external HTTPS endpoint, then repeats both checks before keeping the lower valid average."))
                     .setItems(new String[]{"Local","Server","Compare both"},(d,w)->requestConnect(entry,exit,mode,new String[]{"local","server","auto"}[w])).setNegativeButton("Cancel",null).show();return;
         }
         if(!AndroidStandardExitStore.serverExecutionProtocol(exit.protocol)){requestConnect(entry,exit,mode);return;}
@@ -816,7 +816,7 @@ public final class StandardExitActivity extends Activity {
                     ||!entryDigest.equals(AndroidTorProfile.digest(AndroidStandardExitStore.snapshot(ordinary).getBytes(StandardCharsets.UTF_8)))
                     ||!entryDigest.equals(AndroidTorProfile.digest(AndroidStandardExitStore.snapshot(exitStore.get(ordinary.id)).getBytes(StandardCharsets.UTF_8)))))throw new IllegalStateException("Ordinary entry changed.");
         }catch(Exception changed){toast("A captured node changed while Android permission was open. Select the path again.");refresh();return;}
-        busy=true;statusView.setText(direct?"Preparing direct external exit…":ordinary!=null?"Preparing ordinary entry → Local Tor…":"Preparing Router VPN entry → external exit…");
+        busy=true;statusView.setText(direct?"Preparing direct external exit…":ordinary!=null?"Preparing ordinary entry → Local Tor…":"Preparing AI-Board-VPN entry → external exit…");
         AndroidStandardExitRuntime.Callback cb=new AndroidStandardExitRuntime.Callback(){public void owned(String session){if(usage!=null)usage.usage.owned(StandardExitActivity.this,session);}public void progress(String m){runOnUiThread(()->{if(!isFinishing())statusView.setText(m);});}public void finished(boolean ok,String m){String result=m+(usage==null?"":usage.usage.finished(StandardExitActivity.this,usage.nonce,ok));runOnUiThread(()->{busy=false;if(!isFinishing()){statusView.setText(result);String warning=AndroidNodeUsage.saveWarning(result);if(!ok)toast(result);else if(!warning.isEmpty())toast(warning);refresh();}});}};
         if(ordinary!=null)runtime.connectOrdinary(ordinary,exit,execution,cb);else if(direct)runtime.connectDirect(exit,cb);else runtime.connect(entry.file,exit,entryMode,execution,cb);
     }
@@ -830,8 +830,8 @@ public final class StandardExitActivity extends Activity {
     private static int parseInt(EditText e,String label){String v=e.getText().toString().trim();if(v.isEmpty())throw new IllegalArgumentException(label+" is required.");return Integer.parseInt(v);}
     private static List<String> csv(String text){List<String>r=new ArrayList<>();for(String p:text.split(",")){p=p.trim();if(!p.isEmpty())r.add(p);}return r;}
     private void dialog(String title,String message){new AlertDialog.Builder(this).setTitle(title).setMessage(message).setPositiveButton("OK",null).show();}
-    private void toast(String m){Toast.makeText(this,m==null?"Router VPN":m,Toast.LENGTH_LONG).show();}
-    private static String safe(Throwable e){String m=e==null?"":e.getMessage();return m==null||m.trim().isEmpty()?"Router VPN custom exit error":m.trim();}
+    private void toast(String m){Toast.makeText(this,m==null?"AI-Board-VPN":m,Toast.LENGTH_LONG).show();}
+    private static String safe(Throwable e){String m=e==null?"":e.getMessage();return m==null||m.trim().isEmpty()?"AI-Board-VPN custom exit error":m.trim();}
     private TextView text(String v,int sp,boolean bold){TextView x=new TextView(this);x.setText(v);x.setTextSize(sp);x.setTextColor(0xff14213d);if(bold)x.setTypeface(x.getTypeface(),android.graphics.Typeface.BOLD);return x;}
     private Button button(String v){Button b=new Button(this);b.setText(v);b.setAllCaps(false);return b;}
     private LinearLayout.LayoutParams margins(int l,int t,int r,int b){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);p.setMargins(l,t,r,b);return p;}

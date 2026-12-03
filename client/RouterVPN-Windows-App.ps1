@@ -10,7 +10,7 @@ $SelfTestReportDirectory=[IO.Directory]::GetCurrentDirectory()
 function Write-RouterVPNConnectionSelfTestStage([string]$Stage){
     if(-not$SelfTest-or$env:ROUTERVPN_CONNECTION_SELF_TEST-cne'1'-or$env:ROUTERVPN_CAPTURE_SELF_TEST_LAYOUT-cne'1'){return}
     if($Stage-cnotin @('controller-module','controller-handoff','controller-status','wpf-assemblies','load-mtu','load-dns','load-profile-settings','load-session-mutation','load-unified-shell','load-telemetry','load-speed-lab','load-tor-bridge','product-composition','self-test-contract','product-layout')){return}
-    try{[Console]::Error.WriteLine('Router VPN Windows app stage: '+$Stage)}catch{} # Diagnostic output cannot replace the original operation or error.
+    try{[Console]::Error.WriteLine('AI-Board-VPN Windows app stage: '+$Stage)}catch{} # Diagnostic output cannot replace the original operation or error.
 }
 $SelfTestStage='controller-module'
 Write-RouterVPNConnectionSelfTestStage 'controller-module'
@@ -68,7 +68,7 @@ $SelfTestStage='controller-status'
 Write-RouterVPNConnectionSelfTestStage 'controller-status'
 if(-not$PSBoundParameters.ContainsKey('BaseUrl')){$BaseUrl=$CapturedBase}
 $BaseUrl=$BaseUrl.TrimEnd('/')
-if($BaseUrl-cne$CapturedBase){throw 'Router VPN requires the fixed local controller captured by this UI owner.'}
+if($BaseUrl-cne$CapturedBase){throw 'AI-Board-VPN requires the fixed local controller captured by this UI owner.'}
 Assert-RouterVPNControllerBaseUrl $BaseUrl
 if($SelfTest-and$CapturedBase-ceq'https://127.0.0.1:8788'){
     $CapturedStatus=Invoke-RouterVPNControllerRequest -Uri ($BaseUrl+'/api/status') -Method Get -TimeoutSec 10
@@ -93,50 +93,50 @@ Add-Type -AssemblyName WindowsBase
 $SelfTestStage='load-mtu'
 Write-RouterVPNConnectionSelfTestStage 'load-mtu'
 $MTUHelpers=Microsoft.PowerShell.Management\Join-Path $PSScriptRoot 'RouterVPN-Windows-MTU.ps1'
-if(-not(Test-Path -LiteralPath $MTUHelpers)){throw "Router VPN MTU helpers are missing: $MTUHelpers"}
+if(-not(Test-Path -LiteralPath $MTUHelpers)){throw "AI-Board-VPN MTU helpers are missing: $MTUHelpers"}
 $MTUSource=Get-Content -LiteralPath $MTUHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($MTUSource))
 $SelfTestStage='load-dns'
 Write-RouterVPNConnectionSelfTestStage 'load-dns'
 $DNSMeasurementHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-DNSMeasurement.ps1'
-if(-not(Test-Path -LiteralPath $DNSMeasurementHelpers)){throw "Router VPN DNS measurement helpers are missing: $DNSMeasurementHelpers"}
+if(-not(Test-Path -LiteralPath $DNSMeasurementHelpers)){throw "AI-Board-VPN DNS measurement helpers are missing: $DNSMeasurementHelpers"}
 $DNSMeasurementSource=Get-Content -LiteralPath $DNSMeasurementHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($DNSMeasurementSource))
 $SelfTestStage='load-profile-settings'
 Write-RouterVPNConnectionSelfTestStage 'load-profile-settings'
 $ProfileSettingsHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-ProfileSettings.ps1'
-if(-not(Test-Path -LiteralPath $ProfileSettingsHelpers)){throw "Router VPN profile settings helpers are missing: $ProfileSettingsHelpers"}
+if(-not(Test-Path -LiteralPath $ProfileSettingsHelpers)){throw "AI-Board-VPN profile settings helpers are missing: $ProfileSettingsHelpers"}
 $ProfileSettingsSource=Get-Content -LiteralPath $ProfileSettingsHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($ProfileSettingsSource))
 $SelfTestStage='load-session-mutation'
 Write-RouterVPNConnectionSelfTestStage 'load-session-mutation'
 $SessionMutationHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-SessionMutation.ps1'
-if(-not(Test-Path -LiteralPath $SessionMutationHelpers)){throw "Router VPN Windows session-mutation helpers are missing: $SessionMutationHelpers"}
+if(-not(Test-Path -LiteralPath $SessionMutationHelpers)){throw "AI-Board-VPN Windows session-mutation helpers are missing: $SessionMutationHelpers"}
 $SessionMutationSource=Get-Content -LiteralPath $SessionMutationHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($SessionMutationSource))
 $SelfTestStage='load-unified-shell'
 Write-RouterVPNConnectionSelfTestStage 'load-unified-shell'
 $UnifiedShellHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-UnifiedShell.ps1'
-if(-not(Test-Path -LiteralPath $UnifiedShellHelpers)){throw "Router VPN unified shell helpers are missing: $UnifiedShellHelpers"}
+if(-not(Test-Path -LiteralPath $UnifiedShellHelpers)){throw "AI-Board-VPN unified shell helpers are missing: $UnifiedShellHelpers"}
 $UnifiedShellSource=Get-Content -LiteralPath $UnifiedShellHelpers -Raw -Encoding UTF8
 $UnifiedShellSource=Convert-RouterVPNWindowsUnifiedSessionMutation -Source $UnifiedShellSource
 . ([ScriptBlock]::Create($UnifiedShellSource))
 $SelfTestStage='load-telemetry'
 Write-RouterVPNConnectionSelfTestStage 'load-telemetry'
 $TelemetryHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-Telemetry.ps1'
-if(-not(Test-Path -LiteralPath $TelemetryHelpers)){throw "Router VPN telemetry helpers are missing: $TelemetryHelpers"}
+if(-not(Test-Path -LiteralPath $TelemetryHelpers)){throw "AI-Board-VPN telemetry helpers are missing: $TelemetryHelpers"}
 $TelemetrySource=Get-Content -LiteralPath $TelemetryHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($TelemetrySource))
 $SelfTestStage='load-speed-lab'
 Write-RouterVPNConnectionSelfTestStage 'load-speed-lab'
 $SpeedLabHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-SpeedLab.ps1'
-if(-not(Test-Path -LiteralPath $SpeedLabHelpers)){throw "Router VPN Speed Lab helpers are missing: $SpeedLabHelpers"}
+if(-not(Test-Path -LiteralPath $SpeedLabHelpers)){throw "AI-Board-VPN Speed Lab helpers are missing: $SpeedLabHelpers"}
 $SpeedLabSource=Get-Content -LiteralPath $SpeedLabHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($SpeedLabSource))
 $SelfTestStage='load-tor-bridge'
 Write-RouterVPNConnectionSelfTestStage 'load-tor-bridge'
 $TorBridgeHelpers=Join-Path $PSScriptRoot 'RouterVPN-Windows-TorBridge.ps1'
-if(-not(Test-Path -LiteralPath $TorBridgeHelpers)){throw "Router VPN Tor bridge UI helpers are missing: $TorBridgeHelpers"}
+if(-not(Test-Path -LiteralPath $TorBridgeHelpers)){throw "AI-Board-VPN Tor bridge UI helpers are missing: $TorBridgeHelpers"}
 $TorBridgeSource=Get-Content -LiteralPath $TorBridgeHelpers -Raw -Encoding UTF8
 . ([ScriptBlock]::Create($TorBridgeSource))
 
@@ -154,8 +154,8 @@ $UnifiedControllerContract=@(
 $LegacyAutoAuditMarker='/api/auto'
 
 $OnboardingSteps=@(
-    @{Title='Welcome to Router VPN';Body='The map is the daily app. Setup Center remains the separate authenticated deployment/admin surface. Install this native app once, then securely add/select Router nodes or compatible Custom/external exits.'},
-    @{Title='Map and nodes';Body='One normal node is selected by default. Router and Custom/external nodes share one catalog. Only real stored coordinates are plotted; Router VPN never fabricates a map pin from an IP address. The connect-side dropdown can live-test Router nodes and choose the fastest measured median RTT.'},
+    @{Title='Welcome to AI-Board-VPN';Body='The map is the daily app. Setup Center remains the separate authenticated deployment/admin surface. Install this native app once, then securely add/select Router nodes or compatible Custom/external exits.'},
+    @{Title='Map and nodes';Body='One normal node is selected by default. Router and Custom/external nodes share one catalog. Only real stored coordinates are plotted; AI-Board-VPN never fabricates a map pin from an IP address. The connect-side dropdown can live-test Router nodes and choose the fastest measured median RTT.'},
     @{Title='Connect and proof';Body='The main button changes Connect <-> Disconnect. Connected is asserted only after the selected-node private path proof. Live RTT beside the button measures the current private tunnel path; runtime/base/fallback, DNS proof and real public exit remain separate truth signals.'},
     @{Title='Modes';Body='SMART AUTO is the default mode. AUTO is a first-class mode. All logical presets remain discoverable and unavailable ones keep their exact readiness reason. CUSTOM orders one to eight complete native transports from application to outer network while keeping their protocol internals intact. Older required-layer presets retain catalog selection. Incompatible paths fail with a reason.'},
     @{Title='DNS and Settings';Body='DNS is changed from the control dock and detailed resolver setup/retest drills in. Settings contains kill switch, IPv6 On default, LAN policy, WireGuard / AmneziaWG base preference, Auto measured/fixed MTU, DAITA-like traffic padding, Jumbo TUN, AUTO encryption/obfuscation filters, forwarding ownership and Speed Lab with real throughput plus idle/download-loaded/upload-loaded latency.'},
@@ -180,7 +180,7 @@ function global:Show-RouterVPNProductOnboarding{
     $state=Get-OnboardingState;$step=0;$keepDone=[bool]$state.done
     while($true){
         [xml]$X=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Router VPN setup" Width="700" Height="470" MinWidth="540" MinHeight="400" WindowStartupLocation="CenterScreen" ResizeMode="CanResize" Background="#0B1020" Foreground="#F5F7FF"><Grid Margin="24"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Name="Progress" Foreground="#93A4C7"/><TextBlock Name="Title" Grid.Row="1" FontSize="26" FontWeight="Bold" Margin="0,8,0,14" TextWrapping="Wrap"/><ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"><TextBlock Name="Body" FontSize="15" LineHeight="24" TextWrapping="Wrap" Foreground="#E8ECF8"/></ScrollViewer><Grid Grid.Row="3" Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Button Name="Back" Content="Back" Padding="14,8" Margin="0,0,8,0"/><Button Name="Close" Grid.Column="1" Content="Close and resume later" Padding="14,8"/><Button Name="Next" Grid.Column="3" Content="Next" Padding="18,8" IsDefault="True"/></Grid></Grid></Window>
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="AI-Board-VPN setup" Width="700" Height="470" MinWidth="540" MinHeight="400" WindowStartupLocation="CenterScreen" ResizeMode="CanResize" Background="#0B1020" Foreground="#F5F7FF"><Grid Margin="24"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Name="Progress" Foreground="#93A4C7"/><TextBlock Name="Title" Grid.Row="1" FontSize="26" FontWeight="Bold" Margin="0,8,0,14" TextWrapping="Wrap"/><ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"><TextBlock Name="Body" FontSize="15" LineHeight="24" TextWrapping="Wrap" Foreground="#E8ECF8"/></ScrollViewer><Grid Grid.Row="3" Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><Button Name="Back" Content="Back" Padding="14,8" Margin="0,0,8,0"/><Button Name="Close" Grid.Column="1" Content="Close and resume later" Padding="14,8"/><Button Name="Next" Grid.Column="3" Content="Next" Padding="18,8" IsDefault="True"/></Grid></Grid></Window>
 '@
         $reader=New-Object System.Xml.XmlNodeReader $X;$d=[Windows.Markup.XamlReader]::Load($reader);$d.FindName('Progress').Text="Step $($step+1) of $($OnboardingSteps.Count) - app onboarding is separate from Setup Center";$d.FindName('Title').Text=[string]$OnboardingSteps[$step].Title;$d.FindName('Body').Text=[string]$OnboardingSteps[$step].Body;$d.FindName('Back').IsEnabled=$step-gt0;$d.FindName('Next').Content=if($step-eq$OnboardingSteps.Count-1){'Finish'}else{'Next'};$d.FindName('Back').Add_Click({$d.Tag='back';$d.Close()});$d.FindName('Close').Add_Click({$d.Tag='close';$d.Close()});$d.FindName('Next').Add_Click({$d.Tag='next';$d.Close()});[void]$d.ShowDialog();$choice=[string]$d.Tag
         if($choice-eq'back'){$step=[Math]::Max(0,$step-1);Save-OnboardingState $step $keepDone;continue};if($choice-eq'next'){if($step-ge$OnboardingSteps.Count-1){Save-OnboardingState 0 $true;return};$step++;Save-OnboardingState $step $keepDone;continue};Save-OnboardingState $step $keepDone;return
@@ -201,10 +201,10 @@ function Set-RouterVPNProductHelpBinding {
         $Node.Member.Value -eq 'Add_Click' -and
         $Node.Expression.Extent.Text -match '^\(\s*Control\s+[''"]TutorialButton[''"]\s*\)$'
     },$true))
-    if($Bindings.Count -ne 1){throw 'Router VPN Windows full-onboarding Help seam drifted: expected exactly one Help binding.'}
+    if($Bindings.Count -ne 1){throw 'AI-Board-VPN Windows full-onboarding Help seam drifted: expected exactly one Help binding.'}
     $Binding=$Bindings[0]
     if($Binding.Arguments.Count -ne 1 -or $Binding.Arguments[0] -isnot [System.Management.Automation.Language.ScriptBlockExpressionAst]){
-        throw 'Router VPN Windows full-onboarding Help seam drifted: expected one callback script block.'
+        throw 'AI-Board-VPN Windows full-onboarding Help seam drifted: expected one callback script block.'
     }
     $Callback=$Binding.Arguments[0].Extent
     # PowerShell AST offsets and .NET Substring both count UTF-16 code units;
@@ -217,7 +217,7 @@ function Set-RouterVPNProductHelpBinding {
 $SelfTestStage='product-composition'
 Write-RouterVPNConnectionSelfTestStage 'product-composition'
 $Product=Join-Path $PSScriptRoot 'RouterVPN-Windows-Product-v2.ps1'
-if(-not(Test-Path -LiteralPath $Product)){throw "Router VPN native Windows product shell is missing: $Product"}
+if(-not(Test-Path -LiteralPath $Product)){throw "AI-Board-VPN native Windows product shell is missing: $Product"}
 $ProductSource=Get-Content -LiteralPath $Product -Raw -Encoding UTF8
 $ProductSource=Convert-RouterVPNWindowsProductSessionMutation -Source $ProductSource
 
@@ -227,11 +227,11 @@ $AdaptiveLayout=@(
     @('TextWrapping="Wrap" Width="760" Margin="8,4,0,0"','TextWrapping="Wrap" MaxWidth="760" Margin="8,4,0,0"'),
     @('<TextBox Name="DiagnosticsBox" Height="380"','<TextBox Name="DiagnosticsBox" MinHeight="180"')
 )
-foreach($pair in $AdaptiveLayout){if(-not$ProductSource.Contains($pair[0])){throw "Router VPN adaptive Windows layout contract drifted before: $($pair[0])"};$ProductSource=$ProductSource.Replace($pair[0],$pair[1])}
+foreach($pair in $AdaptiveLayout){if(-not$ProductSource.Contains($pair[0])){throw "AI-Board-VPN adaptive Windows layout contract drifted before: $($pair[0])"};$ProductSource=$ProductSource.Replace($pair[0],$pair[1])}
 
 $SelfTestSourceRead='$Source=Get-Content -LiteralPath $MyInvocation.MyCommand.Path -Raw'
 $SelfTestSourceReadFixed='$Source=Get-Content -LiteralPath $env:ROUTER_VPN_PRODUCT_SOURCE -Raw -Encoding UTF8'
-if(-not$ProductSource.Contains($SelfTestSourceRead)){throw 'Router VPN Windows product self-test source-path contract drifted.'}
+if(-not$ProductSource.Contains($SelfTestSourceRead)){throw 'AI-Board-VPN Windows product self-test source-path contract drifted.'}
 $ProductSource=$ProductSource.Replace($SelfTestSourceRead,$SelfTestSourceReadFixed)
 
 $ProductSource=Add-RouterVPNUnifiedWindowsShell -ProductSource $ProductSource
@@ -257,7 +257,7 @@ try{
         Write-RouterVPNConnectionSelfTestStage 'product-layout'
         & $ProductScript -BaseUrl $BaseUrl -SelfTest
     }else{Show-RouterVPNProductOnboarding;& $ProductScript -BaseUrl $BaseUrl}
-    if(-not$?){throw 'Router VPN native Windows product shell failed.'}
+    if(-not$?){throw 'AI-Board-VPN native Windows product shell failed.'}
 }finally{if($null-eq$PreviousProductSource){Remove-Item Env:ROUTER_VPN_PRODUCT_SOURCE -ErrorAction SilentlyContinue}else{$env:ROUTER_VPN_PRODUCT_SOURCE=$PreviousProductSource}}
 
 # Native shipping contract: map-first WPF daily app; one Connect/Disconnect action;

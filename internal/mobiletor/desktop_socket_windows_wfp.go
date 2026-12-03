@@ -395,7 +395,7 @@ func (e *desktopWFPEngine) AddSublayer(key syscall.GUID, metadata []byte) error 
 }
 func (e *desktopWFPEngine) addSublayer(key syscall.GUID, metadata []byte, persistent bool, weight uint16) error {
 	arena := &desktopWFPArena{}
-	value := desktopWFPSubLayer{Key: key, Weight: weight, Metadata: arena.blob(metadata), Display: desktopWFPDisplay{Name: arena.text("Router VPN captured physical protection"), Description: arena.text("Persistent fail-closed baseline with owned dynamic socket permits")}}
+	value := desktopWFPSubLayer{Key: key, Weight: weight, Metadata: arena.blob(metadata), Display: desktopWFPDisplay{Name: arena.text("AI-Board-VPN captured physical protection"), Description: arena.text("Persistent fail-closed baseline with owned dynamic socket permits")}}
 	if persistent {
 		value.Flags = 1
 	}
@@ -486,7 +486,7 @@ func (e *desktopWFPEngine) SublayerAbsent(key syscall.GUID) error {
 
 func (e *desktopWFPEngine) Add(rule *desktopWFPRule) error {
 	arena := &desktopWFPArena{}
-	value := desktopWFPFilter{Key: rule.Key, Layer: rule.Layer, Sublayer: rule.Sublayer, Weight: desktopWFPValue{Type: 4, Data: arena.number(rule.Weight)}, Metadata: arena.blob(rule.Metadata), Display: desktopWFPDisplay{Name: arena.text("Router VPN " + rule.Name)}}
+	value := desktopWFPFilter{Key: rule.Key, Layer: rule.Layer, Sublayer: rule.Sublayer, Weight: desktopWFPValue{Type: 4, Data: arena.number(rule.Weight)}, Metadata: arena.blob(rule.Metadata), Display: desktopWFPDisplay{Name: arena.text("AI-Board-VPN " + rule.Name)}}
 	if rule.Persistent {
 		value.Flags = 1
 	}

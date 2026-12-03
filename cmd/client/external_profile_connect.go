@@ -104,7 +104,7 @@ func (a *app) externalProfileCapabilities(w http.ResponseWriter, r *http.Request
 		"external_entry_hop":           true,
 		"external_entry_protocols":     []string{"wireguard", "amneziawg", "socks5", "http-connect", "https-connect", "shadowsocks", "hysteria2", "openvpn"},
 		"router_vpn_entry_modes":       a.externalRouterEntryModes(),
-		"entry_requirement":            "captured native Router VPN entry with its selected mode, base and Start Layer, or a supported external standard entry",
+		"entry_requirement":            "captured native AI-Board-VPN entry with its selected mode, base and Start Layer, or a supported external standard entry",
 		"profile_source_preconditions": true,
 	})
 }
@@ -141,7 +141,7 @@ func externalDNSPolicyForPath(policy, entry common.RouterProfile, direct bool) (
 	routerEntry := !direct && entry.ID != "" && (entry.NodeKind == "" || entry.NodeKind == "router-vpn") && entry.External == nil
 	if policy.DNSMode == "home" || strings.TrimSpace(policy.DNSMode) == "" {
 		if !routerEntry {
-			return common.RouterProfile{}, errors.New("Home AdGuard is selected; choose a Router VPN entry or explicitly choose another DNS policy in DNS settings before connecting this external path")
+			return common.RouterProfile{}, errors.New("Home AdGuard is selected; choose a AI-Board-VPN entry or explicitly choose another DNS policy in DNS settings before connecting this external path")
 		}
 		policy.AdGuardIPv4, policy.AdGuardIPv6 = entry.AdGuardIPv4, entry.AdGuardIPv6
 	}
@@ -381,7 +381,7 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 			}
 			policy.MultihopEntryMode = mode
 			if strings.TrimSpace(entry.Endpoint) == "" {
-				http.Error(w, "entry Router VPN node has no public endpoint", http.StatusBadRequest)
+				http.Error(w, "entry AI-Board-VPN node has no public endpoint", http.StatusBadRequest)
 				return
 			}
 		case "external":
@@ -853,9 +853,9 @@ func (a *app) externalProfileConnectOwned(w http.ResponseWriter, q externalProfi
 		if entryKind == "external" {
 			route = "client TUN -> external " + entry.External.Protocol + " entry -> external " + exit.Protocol + " exit -> Internet"
 		} else {
-			route = "client TUN -> Router VPN " + policy.MultihopEntryMode + " entry -> external " + exit.Protocol + " exit -> Internet"
+			route = "client TUN -> AI-Board-VPN " + policy.MultihopEntryMode + " entry -> external " + exit.Protocol + " exit -> Internet"
 			if chosenExecution == "server" {
-				route = "client TUN -> Router VPN " + policy.MultihopEntryMode + " entry -> owned server relay -> external " + exit.Protocol + " exit -> Internet"
+				route = "client TUN -> AI-Board-VPN " + policy.MultihopEntryMode + " entry -> owned server relay -> external " + exit.Protocol + " exit -> Internet"
 			}
 		}
 		entryID = entry.ID

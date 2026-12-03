@@ -1,4 +1,4 @@
-# Shared read-only access to controller-owned Router VPN profile state.
+# Shared read-only access to controller-owned AI-Board-VPN profile state.
 # This file intentionally exposes no profile-store writer. Durable profile
 # mutation belongs to the Go controller transaction layer. The only write
 # primitive below is create-only and scoped to ephemeral process-ownership
@@ -25,7 +25,7 @@ function Assert-RouterVPNNoReparseAncestors([string]$Path) {
     if (Test-Path -LiteralPath $cursor) {
       $item = Get-Item -LiteralPath $cursor -Force
       if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Refusing reparse-point/junction Router VPN private path: $cursor"
+        throw "Refusing reparse-point/junction AI-Board-VPN private path: $cursor"
       }
     }
     $parent = Split-Path -Parent $cursor
@@ -43,11 +43,11 @@ function Resolve-RouterVPNPrivateRoot([string]$RootText) {
   $root = [IO.Path]::GetFullPath($RootText)
   Assert-RouterVPNNoReparseAncestors $root
   if (-not (Test-Path -LiteralPath $root -PathType Container)) {
-    throw "Router VPN private root is missing: $root"
+    throw "AI-Board-VPN private root is missing: $root"
   }
   $item = Get-Item -LiteralPath $root -Force
   if (-not $item.PSIsContainer -or (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-    throw "Router VPN private root is not a real directory: $root"
+    throw "AI-Board-VPN private root is not a real directory: $root"
   }
   return $root
 }
@@ -61,7 +61,7 @@ function Resolve-RouterVPNPrivateChild([string]$RootText, [string]$ChildPath) {
   }
   $prefix = $root.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
   if ($full -ne $root -and -not $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Refusing Router VPN path outside private root: $full"
+    throw "Refusing AI-Board-VPN path outside private root: $full"
   }
   Assert-RouterVPNNoReparseAncestors $full
   return $full
@@ -69,7 +69,7 @@ function Resolve-RouterVPNPrivateChild([string]$RootText, [string]$ChildPath) {
 
 function Read-RouterVPNPrivateJson(
   [string]$Path,
-  [string]$Label = 'Router VPN private JSON',
+  [string]$Label = 'AI-Board-VPN private JSON',
   [int]$Limit = 4194304
 ) {
   Assert-RouterVPNNoReparseAncestors $Path
@@ -132,7 +132,7 @@ function Read-RouterVPNPrivateJson(
 
 function Get-RouterVPNPrivateFileSHA256(
   [string]$Path,
-  [string]$Label = 'Router VPN private file',
+  [string]$Label = 'AI-Board-VPN private file',
   [int]$Limit = 4194304
 ) {
   Assert-RouterVPNNoReparseAncestors $Path
@@ -194,14 +194,14 @@ function Get-RouterVPNSelectedProfile($Store, [string]$ProfileId) {
     $selected = ([string]$Store.selected_id).Trim()
   }
   if ($selected -notmatch '^[A-Za-z0-9_.-]{1,128}$') {
-    throw 'A valid Router VPN profile is not selected.'
+    throw 'A valid AI-Board-VPN profile is not selected.'
   }
   foreach ($item in @($Store.profiles)) {
     if ($item -and [string]$item.id -eq $selected) {
       return $item
     }
   }
-  throw "Selected Router VPN profile '$selected' was not found."
+  throw "Selected AI-Board-VPN profile '$selected' was not found."
 }
 
 function Get-RouterVPNHomeDnsField($Profile, [string]$Name, [string]$Default = '') {
@@ -241,11 +241,11 @@ function ConvertTo-RouterVPNHomeDnsAddress([string]$Value, [string]$Family = '')
 }
 
 function Get-RouterVPNHomeDnsSelection($Profile) {
-  if ($null -eq $Profile) { throw 'Selected Router VPN profile is unavailable for Home DNS policy.' }
+  if ($null -eq $Profile) { throw 'Selected AI-Board-VPN profile is unavailable for Home DNS policy.' }
   $kind = Get-RouterVPNHomeDnsField $Profile 'node_kind' 'router-vpn'
   $mode = (Get-RouterVPNHomeDnsField $Profile 'dns_mode' 'home').ToLowerInvariant()
   if ($kind -cne 'router-vpn' -or $mode -ne 'home') {
-    throw 'Home DNS requires the captured Router VPN node policy.'
+    throw 'Home DNS requires the captured AI-Board-VPN node policy.'
   }
   $addresses = @()
   foreach ($family in @('ipv4', 'ipv6')) {
@@ -306,11 +306,11 @@ function Write-RouterVPNPrivateTextAtomic([string]$Path,[string]$Text) {
   Assert-RouterVPNNoReparseAncestors $full
   $parent=Split-Path -Parent $full
   if([string]::IsNullOrWhiteSpace($parent) -or -not (Test-Path -LiteralPath $parent -PathType Container)){
-    throw "Router VPN private parent is missing: $parent"
+    throw "AI-Board-VPN private parent is missing: $parent"
   }
   Assert-RouterVPNNoReparseAncestors $parent
   if(Test-Path -LiteralPath $full){
-    throw "Refusing to overwrite existing Router VPN process ownership record: $full"
+    throw "Refusing to overwrite existing AI-Board-VPN process ownership record: $full"
   }
   $leaf=Split-Path -Leaf $full
   $tmp=Join-Path $parent ('.'+$leaf+'.tmp-'+[Guid]::NewGuid().ToString('N'))
@@ -331,7 +331,7 @@ function Write-RouterVPNPrivateTextAtomic([string]$Path,[string]$Text) {
     }
     Assert-RouterVPNNoReparseAncestors $parent
     if(Test-Path -LiteralPath $full){
-      throw "Router VPN process ownership target appeared before adoption: $full"
+      throw "AI-Board-VPN process ownership target appeared before adoption: $full"
     }
     # Two-argument File.Move is intentionally non-overwriting. If a foreign
     # target wins the race after the check, adoption fails rather than replacing
@@ -343,17 +343,17 @@ function Write-RouterVPNPrivateTextAtomic([string]$Path,[string]$Text) {
 }
 
 function Get-RouterVPNProcessIdentity($Process) {
-  if($null-eq$Process){throw 'Router VPN process handle is missing.'}
+  if($null-eq$Process){throw 'AI-Board-VPN process handle is missing.'}
   try{$Process.Refresh()}catch{}
   $pidValue=[int]$Process.Id
-  if($pidValue-le0){throw 'Router VPN process id is invalid.'}
-  try{$start=[Int64]$Process.StartTime.ToUniversalTime().Ticks}catch{throw "Cannot read Router VPN process start identity for PID $pidValue."}
+  if($pidValue-le0){throw 'AI-Board-VPN process id is invalid.'}
+  try{$start=[Int64]$Process.StartTime.ToUniversalTime().Ticks}catch{throw "Cannot read AI-Board-VPN process start identity for PID $pidValue."}
   $exe=''
   try{$exe=[string]$Process.Path}catch{}
   if([string]::IsNullOrWhiteSpace($exe)){
     try{$exe=[string]$Process.MainModule.FileName}catch{}
   }
-  if([string]::IsNullOrWhiteSpace($exe)){throw "Cannot read Router VPN process executable identity for PID $pidValue."}
+  if([string]::IsNullOrWhiteSpace($exe)){throw "Cannot read AI-Board-VPN process executable identity for PID $pidValue."}
   $exe=[IO.Path]::GetFullPath($exe)
   return [pscustomobject]@{
     version=1
@@ -371,7 +371,7 @@ function Write-RouterVPNProcessRecord([string]$Path,$Process) {
 
 function Get-RouterVPNVerifiedRecordedProcess([string]$Path) {
   if(-not(Test-Path -LiteralPath $Path)){return $null}
-  $record=Read-RouterVPNPrivateJson $Path 'Router VPN process record' 65536
+  $record=Read-RouterVPNPrivateJson $Path 'AI-Board-VPN process record' 65536
   if($null-eq$record -or [int]$record.version -ne 1){return $null}
   $pidValue=0
   if(-not [int]::TryParse(([string]$record.pid),[ref]$pidValue) -or $pidValue -le 0){return $null}
@@ -398,7 +398,7 @@ function Remove-RouterVPNProcessRecord([string]$Path) {
   Assert-RouterVPNNoReparseAncestors $Path
   $item=Get-Item -LiteralPath $Path -Force
   if($item.PSIsContainer -or (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)){
-    throw "Refusing unsafe Router VPN process-record target: $Path"
+    throw "Refusing unsafe AI-Board-VPN process-record target: $Path"
   }
   Remove-Item -LiteralPath $Path -Force
 }

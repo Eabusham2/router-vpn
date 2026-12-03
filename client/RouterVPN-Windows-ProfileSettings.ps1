@@ -157,7 +157,7 @@ function global:Save-RouterVPNProfileDevice {
     param([string]$BaseUrl,$Captured,[string]$DisplayedProfileID,$HomeLANAccess,[string]$KillSwitchPolicy,[string]$IPv6Mode,[string]$MTUPolicy,$ManualMTU,$StartupMode,$AutoConnect,$JumboTUN,$DAITAEnabled,$DAITARateKbps,$DNSParallel,$DNSUpstreams,$SplitMode,$SplitApps)
     $arguments=@{};foreach($key in $PSBoundParameters.Keys){if($key -cne 'BaseUrl'){$arguments[$key]=$PSBoundParameters[$key]}}
     $body=New-RouterVPNProfileDevicePayload @arguments
-    if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){throw 'Disconnect Router VPN before saving device settings.'}
+    if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){throw 'Disconnect AI-Board-VPN before saving device settings.'}
     $saved=Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/profile/device') -Method Post -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 5 -Compress) -TimeoutSec 8
     Assert-RouterVPNProfileDeviceCapture -Captured $saved -DisplayedProfileID $DisplayedProfileID
     if(-not $saved.device_policy_supported){throw 'The controller did not confirm native device support.'}
@@ -1016,7 +1016,7 @@ function global:Get-RouterVPNSetupViewKey {
 
 function global:Get-RouterVPNSetupCapture {
     param($Owner,$Graph,[bool]$Loading)
-    if($null-eq$Owner){throw 'Reopen Settings from the current Router VPN window.'}
+    if($null-eq$Owner){throw 'Reopen Settings from the current AI-Board-VPN window.'}
     $selected=$Owner.FindName('UnifiedNodeCombo')
     if($null-eq$selected-or$null-eq$selected.Tag){throw 'Refresh the selected node before changing a connection profile.'}
     $id=[string]$selected.SelectedValue;$store=$selected.Tag
@@ -1383,7 +1383,7 @@ function global:Show-RouterVPNForwardingDialog {
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Port forwarding" Width="540" Height="490" MinWidth="440" MinHeight="440" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
 <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="20">
 <TextBlock Text="Forward ports to this device" FontSize="21" FontWeight="Bold"/>
-<TextBlock Text="Connect a routable Router VPN path first. Each rule belongs to your tunnel peer. Reserved service ports are rejected by the router. Protected DMZ is managed by an administrator in the private Setup Center." TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,8,0,14"/>
+<TextBlock Text="Connect a routable AI-Board-VPN path first. Each rule belongs to your tunnel peer. Reserved service ports are rejected by the router. Protected DMZ is managed by an administrator in the private Setup Center." TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,8,0,14"/>
 <TextBlock Text="Protocol"/><ComboBox Name="Protocol" SelectedIndex="0" Margin="0,3,0,10"><ComboBoxItem Content="TCP" Tag="tcp"/><ComboBoxItem Content="UDP" Tag="udp"/><ComboBoxItem Content="TCP and UDP" Tag="both"/></ComboBox>
 <TextBlock Text="External port / range start (1–65535)"/><TextBox Name="From" Margin="0,3,0,8"/>
 <TextBlock Text="Range end (empty uses the same port; at most 4097 ports)"/><TextBox Name="To" Margin="0,3,0,8"/>
@@ -1405,7 +1405,7 @@ function global:Show-RouterVPNForwardingDialog {
         }catch{$status.Text=$_.Exception.Message}
     }.GetNewClosure()
     $submit={param([bool]$clearRules)
-        if($null-eq$state.Capture){$status.Text='Refresh the connected Router VPN path first.';return}
+        if($null-eq$state.Capture){$status.Text='Refresh the connected AI-Board-VPN path first.';return}
         $capture=$state.Capture;$body=@{router_id=[string]$capture.router_id;path_token=[string]$capture.path_token};$path='/api/forward/clear'
         try {
             if(-not$clearRules){
@@ -1452,7 +1452,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
     [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Settings" Width="720" Height="850" MinWidth="560" MinHeight="620" WindowStartupLocation="CenterOwner" ResizeMode="CanResize" Background="#0B1020" Foreground="#F5F7FF">
 <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel Margin="20">
-<TextBlock Text="Selected Router VPN node" FontSize="22" FontWeight="Bold"/><TextBlock Name="SettingsNote" Text="Disconnect before saving. SMART AUTO, IPv6 On and Auto MTU are the unified defaults. These are persistent node preferences for the next supported connection; a saved value is not runtime proof." TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,4,0,14"/>
+<TextBlock Text="Selected AI-Board-VPN node" FontSize="22" FontWeight="Bold"/><TextBlock Name="SettingsNote" Text="Disconnect before saving. SMART AUTO, IPv6 On and Auto MTU are the unified defaults. These are persistent node preferences for the next supported connection; a saved value is not runtime proof." TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,4,0,14"/>
 <Button Name="DeviceWideMTU" Content="MTU for all connections on this device…" HorizontalAlignment="Left" Padding="8,5" Margin="0,5,0,8"/>
 <StackPanel Name="NodeSettings">
 <CheckBox Name="LAN" Content="Allow home LAN access" Margin="0,5"/>
@@ -1512,9 +1512,9 @@ function global:Show-RouterVPNProfileSettingsDialog {
         if($null -eq $startCaps){$startLayer.IsEnabled=$false;$startLayerTruth.Text='Start Layer capability check failed closed: '+$startCapsError}
         elseif(-not[bool]$startCaps.selected_node_supported){$startLayer.IsEnabled=$false;$startLayerTruth.Text=[string]$startCaps.selected_node_reason}
         else{$startLayer.IsEnabled=$true;$startLayer.ToolTip='Proved raw-mode composition: '+(@($startCaps.supported_raw_modes)-join ', ')}
-        if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){$nodeSettings.IsEnabled=$false;$settingsSave.IsEnabled=$false;$settingsNote.Text='Disconnect Router VPN or let the active transition finish before editing persistent node settings. Saved values are preferences, not runtime proof.'}
+        if(Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl){$nodeSettings.IsEnabled=$false;$settingsSave.IsEnabled=$false;$settingsNote.Text='Disconnect AI-Board-VPN or let the active transition finish before editing persistent node settings. Saved values are preferences, not runtime proof.'}
     }else{
-        $nodeSettings.IsEnabled=$false;$settingsSave.IsEnabled=$false;$settingsNote.Text='Selected node does not expose Router VPN node settings here (for example, a Custom/external node). Connection-profile Add / Load / Update / Delete remains available.';$effective.Text=$settingsError
+        $nodeSettings.IsEnabled=$false;$settingsSave.IsEnabled=$false;$settingsNote.Text='Selected node does not expose AI-Board-VPN node settings here (for example, a Custom/external node). Connection-profile Add / Load / Update / Delete remains available.';$effective.Text=$settingsError
     }
     if($null -ne $externalDevice){
         $dialog.FindName('RouterTransportSettings').Visibility='Collapsed';$dialog.FindName('RouterFeatureSettings').Visibility='Collapsed'
@@ -1586,7 +1586,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
     $syncProfileMutationState={
         $busy=Test-RouterVPNConnectionProfileBusy -BaseUrl $BaseUrl
         $profileName.IsEnabled=-not$busy;$profileCombo.IsEnabled=-not$busy;$profileAdd.IsEnabled=-not$busy;$profileLoad.IsEnabled=-not$busy;$profileUpdate.IsEnabled=-not$busy;$profileDelete.IsEnabled=-not$busy
-        if($busy){$profileStatus.Text='Disconnect Router VPN or let the active transition finish before Add / Load / Update / Delete. Refresh remains available.'}
+        if($busy){$profileStatus.Text='Disconnect AI-Board-VPN or let the active transition finish before Add / Load / Update / Delete. Refresh remains available.'}
         return $busy
     }
     $refreshProfiles={
@@ -1607,11 +1607,11 @@ function global:Show-RouterVPNProfileSettingsDialog {
     }
     $profileCombo.Add_SelectionChanged({if($profileCombo.SelectedItem){$profileName.Text=[string]$profileCombo.SelectedItem.name}})
     $dialog.FindName('ProfileRefresh').Add_Click({& $refreshProfiles})
-    $profileAdd.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect Router VPN before adding a connection profile.'};$name=$profileName.Text.Trim();if(-not$name){throw 'Enter a profile name.'};$body=& $makeSetupBody $name '';$r=Invoke-RouterVPNConnectionSetup -BaseUrl $BaseUrl -Owner $Owner -Operation 'save' -Body $body;$profileStatus.Text="Added $($r.profile.name) • $($r.profile.mode) • exact hop setup saved";& $refreshProfiles}catch{$profileStatus.Text='Add failed: '+$_.Exception.Message}})
-    $profileUpdate.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect Router VPN before updating a connection profile.'};if(-not$profileCombo.SelectedValue){throw 'Select a saved profile.'};$name=$profileName.Text.Trim();if(-not$name){throw 'Enter a profile name.'};$body=& $makeSetupBody $name ([string]$profileCombo.SelectedValue);$r=Invoke-RouterVPNConnectionSetup -BaseUrl $BaseUrl -Owner $Owner -Operation 'update' -Body $body;$profileStatus.Text="Updated $($r.profile.name) • exact hop setup refreshed";& $refreshProfiles}catch{$profileStatus.Text='Update failed: '+$_.Exception.Message}})
+    $profileAdd.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect AI-Board-VPN before adding a connection profile.'};$name=$profileName.Text.Trim();if(-not$name){throw 'Enter a profile name.'};$body=& $makeSetupBody $name '';$r=Invoke-RouterVPNConnectionSetup -BaseUrl $BaseUrl -Owner $Owner -Operation 'save' -Body $body;$profileStatus.Text="Added $($r.profile.name) • $($r.profile.mode) • exact hop setup saved";& $refreshProfiles}catch{$profileStatus.Text='Add failed: '+$_.Exception.Message}})
+    $profileUpdate.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect AI-Board-VPN before updating a connection profile.'};if(-not$profileCombo.SelectedValue){throw 'Select a saved profile.'};$name=$profileName.Text.Trim();if(-not$name){throw 'Enter a profile name.'};$body=& $makeSetupBody $name ([string]$profileCombo.SelectedValue);$r=Invoke-RouterVPNConnectionSetup -BaseUrl $BaseUrl -Owner $Owner -Operation 'update' -Body $body;$profileStatus.Text="Updated $($r.profile.name) • exact hop setup refreshed";& $refreshProfiles}catch{$profileStatus.Text='Update failed: '+$_.Exception.Message}})
     $profileLoad.Add_Click({
         try{
-            if(& $syncProfileMutationState){throw 'Disconnect Router VPN before loading a connection profile.'}
+            if(& $syncProfileMutationState){throw 'Disconnect AI-Board-VPN before loading a connection profile.'}
             if(-not $profileCombo.SelectedValue){throw 'Select a saved profile.'}
             $expectedMode=[string]$profileCombo.SelectedItem.mode
             if(-not $expectedMode){throw 'Refresh the saved profile before loading it.'}
@@ -1629,7 +1629,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
             try{& $OnConnectionProfileLoaded $r}catch{$profileStatus.Text+=' Refresh failed: '+$_.Exception.Message}
         }
     })
-    $profileDelete.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect Router VPN before deleting a connection profile.'};if(-not$profileCombo.SelectedValue){throw 'Select a saved profile.'};$body=@{id=[string]$profileCombo.SelectedValue};[void](Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/connection-profile/setup/delete') -Method Post -ContentType 'application/json' -Body ($body|ConvertTo-Json -Compress) -TimeoutSec 10);$profileStatus.Text='Deleted saved connection profile and setup metadata.';& $refreshProfiles}catch{$profileStatus.Text='Delete failed: '+$_.Exception.Message}})
+    $profileDelete.Add_Click({try{if(& $syncProfileMutationState){throw 'Disconnect AI-Board-VPN before deleting a connection profile.'};if(-not$profileCombo.SelectedValue){throw 'Select a saved profile.'};$body=@{id=[string]$profileCombo.SelectedValue};[void](Invoke-RouterVPNControllerRequest -Uri ($BaseUrl.TrimEnd('/') + '/api/connection-profile/setup/delete') -Method Post -ContentType 'application/json' -Body ($body|ConvertTo-Json -Compress) -TimeoutSec 10);$profileStatus.Text='Deleted saved connection profile and setup metadata.';& $refreshProfiles}catch{$profileStatus.Text='Delete failed: '+$_.Exception.Message}})
     & $refreshProfiles
     $dialog.FindName('MtuRetest').Add_Click({Show-RouterVPNMTUDialog -BaseUrl $BaseUrl -Owner $dialog})
     $dialog.FindName('Forwarding').Add_Click({Show-RouterVPNForwardingDialog -BaseUrl $BaseUrl -Owner $dialog}.GetNewClosure())

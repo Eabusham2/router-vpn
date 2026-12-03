@@ -3,14 +3,14 @@ package com.eabusham.routervpn;
 import java.net.InetAddress;
 import java.net.URI;
 
-/** Validates the literal private origin shared by owned Router VPN HTTP paths. */
+/** Validates the literal private origin shared by owned AI-Board-VPN HTTP paths. */
 final class AndroidPrivateBenchmarkHttp {
     private AndroidPrivateBenchmarkHttp() {}
 
     static String requireBase(String input) throws Exception {
         String value = input == null ? "" : input.trim();
         if (value.isEmpty() || value.length() > 4096) {
-            throw new IllegalArgumentException("A private Router VPN benchmark API is required.");
+            throw new IllegalArgumentException("A private AI-Board-VPN benchmark API is required.");
         }
         URI uri = new URI(value);
         String path = uri.getRawPath();

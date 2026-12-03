@@ -146,7 +146,7 @@ static gboolean linux_mtu_start_job_v20(LinuxMTUV20 *s,int kind,const char *path
 }
 static gboolean linux_mtu_start_v20(LinuxMTUV20 *s) {
     if(s->detaching||s->closing||s->retired||!s->optimization_allowed||s->session==NULL||!s->run_done||s->jobs[LINUX_MTU_RUN_V20]!=NULL||s->jobs[LINUX_MTU_CANCEL_V20]!=NULL||(s->request!=NULL&&!s->terminal))return FALSE;
-    if(s->app!=NULL&&linux_async_busy_v16(s->app)){linux_mtu_message_v20(s,"Another Router VPN action is running. Wait for it to finish.");return FALSE;}
+    if(s->app!=NULL&&linux_async_busy_v16(s->app)){linux_mtu_message_v20(s,"Another AI-Board-VPN action is running. Wait for it to finish.");return FALSE;}
     rv_http_cancel_v16(s->jobs[LINUX_MTU_POLL_V20]);s->generation++;
     char *uuid=g_uuid_string_random();GString *id=g_string_new(NULL);for(char *p=uuid;*p;p++)if(*p!='-')g_string_append_c(id,*p);g_free(uuid);
     g_free(s->request);s->request=g_string_free(id,FALSE);s->seen=FALSE;s->own=TRUE;s->terminal=FALSE;s->cancelled=FALSE;s->cancel_ack=FALSE;s->committed=FALSE;s->run_done=FALSE;
@@ -279,7 +279,7 @@ static void linux_mtu_dialog_v20(App *app) {
     if(existing!=NULL&&existing->dialog!=NULL){gtk_window_present(GTK_WINDOW(existing->dialog));return;}
     LinuxMTUV20 *s=g_new0(LinuxMTUV20,1);s->app=app;s->parent=app->window;s->generation=1;s->run_done=TRUE;
     linux_mtu_message_v20(s,"Checking MTU on the connected path...");
-    s->dialog=gtk_dialog_new_with_buttons("Router VPN MTU",GTK_WINDOW(app->window),GTK_DIALOG_DESTROY_WITH_PARENT,
+    s->dialog=gtk_dialog_new_with_buttons("AI-Board-VPN MTU",GTK_WINDOW(app->window),GTK_DIALOG_DESTROY_WITH_PARENT,
         "Retest MTU",1,"Cancel test",2,"Close",GTK_RESPONSE_CLOSE,NULL);
     gtk_window_set_default_size(GTK_WINDOW(s->dialog),690,460);gtk_widget_set_size_request(s->dialog,540,330);
     GtkWidget *area=gtk_dialog_get_content_area(GTK_DIALOG(s->dialog));gtk_container_set_border_width(GTK_CONTAINER(area),16);

@@ -9,7 +9,7 @@ import Foundation
     init(model: RouterVPNModel, network: UInt64) throws {
         guard model.connected, !model.iosCandidateTesting, let bundle = model.bundle,
               IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.normalizedNodeKind == "router-vpn" else {
-            throw IOSTelemetryProtocol.issue("Connect a proved Router VPN node before measuring its private path.")
+            throw IOSTelemetryProtocol.issue("Connect a proved AI-Board-VPN node before measuring its private path.")
         }
         var source = try IOSDNSMeasurementCapture(model: model)
         source.network = network; self.source = source
@@ -49,7 +49,7 @@ import Foundation
 }
 
 /// The exact stored record and current selection are captured before any await.
-/// A public endpoint benchmark is always direct while Router VPN is idle.
+/// A public endpoint benchmark is always direct while AI-Board-VPN is idle.
 @MainActor struct IOSDirectTelemetryCapture {
     let selection: Data
     let records: [String: Data]

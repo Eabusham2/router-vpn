@@ -1,4 +1,4 @@
-name: Router VPN CI
+name: AI-Board-VPN CI
 
 on:
   push:

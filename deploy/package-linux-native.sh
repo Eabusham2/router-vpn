@@ -76,8 +76,8 @@ chmod 755 "$dir/start-router-vpn.sh"
 cat > "$dir/router-vpn.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Router VPN
-Comment=Native Router VPN client
+Name=AI-Board-VPN
+Comment=Native AI-Board-VPN client
 TryExec=/usr/local/bin/router-vpn
 Exec=/usr/local/bin/router-vpn
 Icon=router-vpn
@@ -98,10 +98,10 @@ SH
 chmod 755 "$dir/install-router-vpn.sh"
 
 cat > "$dir/README-LINUX.txt" <<'TXT'
-Router VPN for Linux
+AI-Board-VPN for Linux
 ====================
-Run sudo ./install-router-vpn.sh for normal desktop application integration, then open Router VPN
-from your application menu. The installer adds the Router VPN icon/desktop entry and preserves any
+Run sudo ./install-router-vpn.sh for normal desktop application integration, then open AI-Board-VPN
+from your application menu. The installer adds the AI-Board-VPN icon/desktop entry and preserves any
 existing /opt/router-vpn-client/routers.json + generated node state on upgrades.
 
 The package includes router-vpn-start-layer-relay for the optional authenticated AES-256-GCM start
@@ -111,7 +111,7 @@ layer's XOR whitening mode. XOR is obfuscation only; authenticated encryption re
 The installed launcher starts a short-lived router-vpn-update helper before the native GTK app. It
 accepts only immutable exact-SHA releases whose RouterVPN-RELEASE.json package digest matches, stages
 a newer archive, and never overwrites the currently running installation. Distribution package
-managers remain authoritative when Router VPN is installed through one.
+managers remain authoritative when AI-Board-VPN is installed through one.
 
 The installed GUI stays under your desktop user. Its administrator request starts only the fixed,
 root-owned controller; credentials travel through an anonymous pipe, and every privileged API call
@@ -121,13 +121,13 @@ Always protection is reasserted before network managers start. The installer sup
 early systemd service and dependency drop-ins; it does not start an unauthenticated boot controller.
 For local emergency recovery, run sudo router-vpn-killswitch-recovery and review the saved policy.
 
-This is a native GTK3 application that talks only to the loopback Router VPN controller API. It does not
+This is a native GTK3 application that talks only to the loopback AI-Board-VPN controller API. It does not
 open or embed a website/WebView.
 
 The app verifies its own controller identity before sending API credentials to 127.0.0.1:8788.
 An unrelated listener is rejected. The generic archive contains no linked home node; link/import
 node data separately. Installation/upgrade stages verified files before promotion, preserves private
-node state, and refuses an upgrade while the application is still running. Router VPN is MIT-licensed; see LICENSE.
+node state, and refuses an upgrade while the application is still running. AI-Board-VPN is MIT-licensed; see LICENSE.
 
 The installer checks the actual native GUI's linked libraries and the system tools required for
 networking and strict protection before replacing application files. On Debian/Ubuntu it installs
@@ -175,4 +175,4 @@ python3 "$ROOT/deploy/check-generic-package-secrets.py" "$OUT"
   sha256sum -c "$name.sha256"
 )
 rm -rf "$work"
-echo "Packaged native Linux Router VPN app: $OUT/$name.tar.gz"
+echo "Packaged native Linux AI-Board-VPN app: $OUT/$name.tar.gz"

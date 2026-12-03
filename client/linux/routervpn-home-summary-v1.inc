@@ -140,7 +140,7 @@ static void on_strategy_custom_v7(GtkButton *button, gpointer data) {
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "Cancel", GTK_RESPONSE_CANCEL, "Connect", GTK_RESPONSE_ACCEPT, NULL);
     GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-    GtkWidget *label = gtk_label_new("Exact required layers, comma-separated. Router VPN tries only validated compatible stacks and minimizes extra layers, base mismatch, overhead and latency.");
+    GtkWidget *label = gtk_label_new("Exact required layers, comma-separated. AI-Board-VPN tries only validated compatible stacks and minimizes extra layers, base mismatch, overhead and latency.");
     gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
     gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
     GtkWidget *entry = gtk_entry_new();
@@ -150,7 +150,7 @@ static void on_strategy_custom_v7(GtkButton *button, gpointer data) {
     gtk_widget_show_all(dialog);
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
         char *body = strategy_custom_body_v7(gtk_entry_get_text(GTK_ENTRY(entry)), opened_id);
-        if (body == NULL) append_diag(app, "CUSTOM requires a selected Router VPN node and at least one exact layer.");
+        if (body == NULL) append_diag(app, "CUSTOM requires a selected AI-Board-VPN node and at least one exact layer.");
         else {
             post_and_log(app, "/api/strategy/custom", body, 240000, "CUSTOM");
             g_free(body);

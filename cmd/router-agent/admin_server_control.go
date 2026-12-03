@@ -187,8 +187,8 @@ func (s *adminServerControl) require(w http.ResponseWriter, r *http.Request, met
 	return true
 }
 
-// Infrastructure/control-plane listeners remain reachable while Router VPN is
-// paused. Router VPN transport/service listeners, including private SOCKS5,
+// Infrastructure/control-plane listeners remain reachable while AI-Board-VPN is
+// paused. AI-Board-VPN transport/service listeners, including private SOCKS5,
 // internal transport backends and cover-traffic sinks, are deliberately not in
 // this set and are fail-closed by Stop/Emergency Stop on the ingress interface.
 var serverControlInfrastructurePorts = map[int]bool{
@@ -318,7 +318,7 @@ func (s *adminServerControl) status(w http.ResponseWriter, r *http.Request) {
 		"emergency":             state.Emergency,
 		"updated_at":            state.UpdatedAt,
 		"blocked_service_ports": ports,
-		"semantics":             "Stop pauses Router VPN transport/service ingress while preserving Setup Center/admin/recovery infrastructure. Emergency Stop is marked complete only after both wg and awg control sources re-enumerate with zero remaining peers. Resume restores ingress without rotating keys or deleting configuration.",
+		"semantics":             "Stop pauses AI-Board-VPN transport/service ingress while preserving Setup Center/admin/recovery infrastructure. Emergency Stop is marked complete only after both wg and awg control sources re-enumerate with zero remaining peers. Resume restores ingress without rotating keys or deleting configuration.",
 	})
 }
 

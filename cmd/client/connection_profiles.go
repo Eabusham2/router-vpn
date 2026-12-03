@@ -479,7 +479,7 @@ func (a *app) writeConnectionProfile(w http.ResponseWriter, q connectionProfileS
 	}
 	node, ok := a.profileByIDLocked(a.profiles.SelectedID)
 	if !ok {
-		http.Error(w, "select a Router VPN or external node first", http.StatusBadRequest)
+		http.Error(w, "select a AI-Board-VPN or external node first", http.StatusBadRequest)
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(node.NodeKind), "external") || node.External != nil {
@@ -616,7 +616,7 @@ func (a *app) loadConnectionProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if saved.Prefs != nil {
 		if strings.EqualFold(strings.TrimSpace(node.NodeKind), "external") || node.External != nil {
-			http.Error(w, "saved Router VPN preferences cannot be applied to an external node", http.StatusConflict)
+			http.Error(w, "saved AI-Board-VPN preferences cannot be applied to an external node", http.StatusConflict)
 			return
 		}
 		p := saved.Prefs
@@ -631,7 +631,7 @@ func (a *app) loadConnectionProfile(w http.ResponseWriter, r *http.Request) {
 					hop.NodeKind == "external" && hop.External != nil && desktopImportedEntryProtocol(hop.External.Protocol) &&
 					(p.MultihopEntryMode == "" || p.MultihopEntryMode == hop.External.Protocol)
 				if !exists || !importedEntry && (strings.EqualFold(strings.TrimSpace(hop.NodeKind), "external") || hop.External != nil) {
-					http.Error(w, "saved multihop profile references a missing or non-Router VPN hop", http.StatusConflict)
+					http.Error(w, "saved multihop profile references a missing or non-AI-Board-VPN hop", http.StatusConflict)
 					return
 				}
 			}

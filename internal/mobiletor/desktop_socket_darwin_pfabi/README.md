@@ -22,8 +22,8 @@ the newest published Darwin-24 family source. This does not prove that a later
 OS binary has the same private ABI. Each target must execute the scoped
 single-FILTER commit/rollback and exact rule/namespace readback; its receipt
 also records the actual `kern.version`. Selecting a target is not acceptance.
-The Intel `24G830` probe passed at Router VPN commit `7c3784e9362110357e8c6af73d8db895690a4657`,
-[job 124096237888](https://github.com/Eabusham2/router-vpn/actions/runs/41065656538/job/124096237888).
+The Intel `24G830` probe passed at AI-Board-VPN commit `7c3784e9362110357e8c6af73d8db895690a4657`,
+[job 124096237888](https://github.com/Eabusham2/AI-Board-VPN/actions/runs/41065656538/job/124096237888).
 The ARM `24H232` probe had been rejected before `/dev/pf` by the former build
 bound, so its transaction acceptance remains pending this qualification.
 Other build/architecture pairs are rejected before the private adapter opens `/dev/pf`. OS updates require fresh

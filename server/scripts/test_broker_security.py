@@ -34,7 +34,7 @@ def request(port: int, method: str, path: str, *, headers: dict | None = None, b
 def test_github_redirect_credentials() -> None:
     handler = b._SafeGitHubRedirect()
     original = b.urllib.request.Request(
-        "https://api.github.com/repos/Eabusham2/router-vpn/actions/artifacts/1/zip",
+        "https://api.github.com/repos/Eabusham2/AI-Board-VPN/actions/artifacts/1/zip",
         headers={"Authorization": "Bearer super-secret", "Cookie": "private-cookie"},
     )
     cross = handler.redirect_request(
@@ -47,7 +47,7 @@ def test_github_redirect_credentials() -> None:
 
     same = handler.redirect_request(
         original, None, 302, "Found", {},
-        "https://api.github.com/repos/Eabusham2/router-vpn/actions/artifacts/2/zip",
+        "https://api.github.com/repos/Eabusham2/AI-Board-VPN/actions/artifacts/2/zip",
     )
     assert same is not None
     assert same.get_header("Authorization") == "Bearer super-secret"

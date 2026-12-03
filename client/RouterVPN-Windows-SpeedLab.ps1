@@ -17,10 +17,10 @@ function Add-RouterVPNSpeedLabWindowsShell {
 function ShowUnifiedPerformance{ShowUnifiedSpeedLab}
 function ShowUnifiedSpeedLab{
  [xml]$SX=@"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Router VPN Speed Lab" Width="940" Height="760" MinWidth="760" MinHeight="620" WindowStartupLocation="CenterOwner" Background="#08101F" Foreground="#F5F7FF">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="AI-Board-VPN Speed Lab" Width="940" Height="760" MinWidth="760" MinHeight="620" WindowStartupLocation="CenterOwner" Background="#08101F" Foreground="#F5F7FF">
  <Grid Margin="22">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <StackPanel><TextBlock Text="SPEED LAB" Foreground="#66D9EF" FontWeight="SemiBold"/><TextBlock Text="Router VPN path performance" FontSize="28" FontWeight="Bold"/><TextBlock Text="Real HTTPS throughput + idle and loaded latency. Current path is default; Temporary builds a proven test-only path and restores your saved setup afterward." Foreground="#9EB0CE" TextWrapping="Wrap" Margin="0,5,0,0"/></StackPanel>
+  <StackPanel><TextBlock Text="SPEED LAB" Foreground="#66D9EF" FontWeight="SemiBold"/><TextBlock Text="AI-Board-VPN path performance" FontSize="28" FontWeight="Bold"/><TextBlock Text="Real HTTPS throughput + idle and loaded latency. Current path is default; Temporary builds a proven test-only path and restores your saved setup afterward." Foreground="#9EB0CE" TextWrapping="Wrap" Margin="0,5,0,0"/></StackPanel>
   <Grid Grid.Row="1" Margin="0,16,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
    <Border Background="#101D33" CornerRadius="14" Margin="0,0,8,0" Padding="14"><StackPanel><TextBlock Text="IDLE LATENCY" Foreground="#92A5C5"/><TextBlock Name="IdleBig" Text="-- ms" FontSize="30" FontWeight="Bold"/><TextBlock Name="IdleDetail" Text="median • p90/max/jitter after test" Foreground="#7890B3"/></StackPanel></Border>
    <Border Grid.Column="1" Background="#10243A" CornerRadius="14" Margin="4,0" Padding="14"><StackPanel><TextBlock Text="DOWNLOAD" Foreground="#63D7FF"/><TextBlock Name="DownBig" Text="-- Mbps" FontSize="30" FontWeight="Bold"/><TextBlock Name="DownDetail" Text="loaded -- ms" Foreground="#8FC9E8"/></StackPanel></Border>
@@ -28,7 +28,7 @@ function ShowUnifiedSpeedLab{
   </Grid>
   <Border Grid.Row="2" Background="#0D1729" CornerRadius="14" Margin="0,12,0,0" Padding="12"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="160"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="180"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
    <TextBlock Text="Test" VerticalAlignment="Center"/><ComboBox Name="Scope" Grid.Column="1" Margin="8,3"><ComboBoxItem Content="Current path" Tag="current" IsSelected="True"/><ComboBoxItem Content="Temporary config" Tag="temporary"/></ComboBox>
-   <TextBlock Grid.Column="2" Text="Topology" VerticalAlignment="Center" Margin="12,0,0,0"/><ComboBox Name="Topology" Grid.Column="3" Margin="8,3"><ComboBoxItem Content="System direct" Tag="system-direct"/><ComboBoxItem Content="Router VPN node" Tag="router" IsSelected="True"/><ComboBoxItem Content="Multihop" Tag="multihop"/><ComboBoxItem Content="External exit / hop" Tag="external"/></ComboBox>
+   <TextBlock Grid.Column="2" Text="Topology" VerticalAlignment="Center" Margin="12,0,0,0"/><ComboBox Name="Topology" Grid.Column="3" Margin="8,3"><ComboBoxItem Content="System direct" Tag="system-direct"/><ComboBoxItem Content="AI-Board-VPN node" Tag="router" IsSelected="True"/><ComboBoxItem Content="Multihop" Tag="multihop"/><ComboBoxItem Content="External exit / hop" Tag="external"/></ComboBox>
    <TextBlock Grid.Column="4" Text="Mode" VerticalAlignment="Center" Margin="12,0,0,0"/><ComboBox Name="Mode" Grid.Column="5" Margin="8,3" DisplayMemberPath="name" SelectedValuePath="id"/>
    <TextBlock Grid.Row="1" Text="Node / exit" VerticalAlignment="Center"/><ComboBox Name="Node" Grid.Row="1" Grid.Column="1" Margin="8,3" DisplayMemberPath="display" SelectedValuePath="id"/>
    <TextBlock Grid.Row="1" Grid.Column="2" Text="Entry" VerticalAlignment="Center" Margin="12,0,0,0"/><ComboBox Name="Entry" Grid.Row="1" Grid.Column="3" Margin="8,3" DisplayMemberPath="display" SelectedValuePath="id"/>
@@ -92,7 +92,7 @@ function ShowUnifiedSpeedLab{
  function ApplySpeedLabSelection{
   if(-not$CapturedSpeedLabSelection.multihopEnabled){return}
   $selected=SpeedLabFind 'nodes' $CapturedSpeedLabSelection.selectedNodeID
-  if($null-eq$selected-or(SpeedLabKind $selected)-ne'router-vpn'){throw 'The captured multihop profile no longer belongs to a linked Router VPN node.'}
+  if($null-eq$selected-or(SpeedLabKind $selected)-ne'router-vpn'){throw 'The captured multihop profile no longer belongs to a linked AI-Board-VPN node.'}
   $SpeedLabOptions.updating=$true
   try{
    SelectSpeedLabTag $Topology 'multihop';SelectSpeedLabChoice $Node $CapturedSpeedLabSelection.selectedNodeID
@@ -222,12 +222,12 @@ function ShowUnifiedSpeedLab{
   if($top-eq'system-direct'){return CompleteSpeedLabRequest $payload}
   $n=SpeedLabFind 'nodes' ([string]$Node.SelectedValue);$entryValue=SpeedLabFind 'nodes' ([string]$Entry.SelectedValue);$executionValue=[string]$Execution.SelectedValue
   if($top-eq'router'){
-   if($null-eq$n-or(SpeedLabKind $n)-ne'router-vpn'){throw 'Select a linked Router VPN node.'}
+   if($null-eq$n-or(SpeedLabKind $n)-ne'router-vpn'){throw 'Select a linked AI-Board-VPN node.'}
    $payload.node_id=[string]$Node.SelectedValue;$payload.mode=[string]$Mode.SelectedValue;$payload.base=SelectedTag $Base
    if($payload.mode-eq'custom'){$values=@(([string]$Layers.Text).Split(',')|ForEach-Object{$_.Trim()});if((SelectedTag $CustomKind)-eq'transports'){$fields=Get-RouterVPNCustomFields @{transports=$values};$payload.custom_transports=@($fields.transports)}else{$payload.custom_layers=@($values|Where-Object{$_})}}
   }elseif($top-eq'multihop'){
    $exitValue=SpeedLabFind 'nodes' ([string]$Exit.SelectedValue)
-   if($null-eq$entryValue-or$null-eq$exitValue-or(SpeedLabKind $exitValue)-ne'router-vpn'-or([string]$Entry.SelectedValue)-ceq([string]$Exit.SelectedValue)){throw 'Select a linked entry and a different paired Router VPN final.'}
+   if($null-eq$entryValue-or$null-eq$exitValue-or(SpeedLabKind $exitValue)-ne'router-vpn'-or([string]$Entry.SelectedValue)-ceq([string]$Exit.SelectedValue)){throw 'Select a linked entry and a different paired AI-Board-VPN final.'}
    $paired=(SpeedLabKind $entryValue)-eq'router-vpn';$modeValue=[string]$EntryMode.SelectedValue
    if((SelectedTag $ExitMode)-cnotin@($SpeedLabOptions.supported_exit_modes)){throw 'Select an exit transport supported by the installed runtime.'}
    if($paired){
@@ -295,7 +295,7 @@ function ShowUnifiedSpeedLab{
  $Run.Add_Click({
   if([string]$D.Tag-ne'ready'){return}
   try{
-   if(UnifiedAsyncBusy){throw 'Another Router VPN action is still running.'}
+   if(UnifiedAsyncBusy){throw 'Another AI-Board-VPN action is still running.'}
    $Run.IsEnabled=$false;$Advanced.IsEnabled=$false;$Ordered.IsEnabled=$false;$D.Tag='owned-run';$Status.Text='Building/proving path and running download + upload…';$Detail.Text='Speed Lab running. Temporary paths are transactional and will be torn down/restored when the test completes or is cancelled.'
    $payload=NewSpeedLabRequest;$duration=SelectedTag $DurationMode
    $timeout=SpeedLabRequestTimeout $payload
@@ -767,7 +767,7 @@ function global:Show-RouterVPNOrderedLatency {
     if(-not(Get-Command New-RouterVPNControllerClient -ErrorAction SilentlyContinue)){Import-Module (Join-Path $PSScriptRoot 'RouterVPN-Windows-ControllerTransport.psm1') -Global -ErrorAction Stop}
     $State=New-RouterVPNOrderedState $BaseUrl $DisplayedProfileID;$State.Client=New-RouterVPNControllerClient -TimeoutMilliseconds 6000 -ResponseLimit 1048576;$State.Owner=$Owner;$State.SelectionCurrent=$SelectionCurrent
     [xml]$Xaml=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Router VPN hop response times" Width="800" Height="460" MinWidth="600" MinHeight="400" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="AI-Board-VPN hop response times" Width="800" Height="460" MinWidth="600" MinHeight="400" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
 <Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <TextBlock Text="50 responses through each hop" FontSize="23" FontWeight="Bold"/>
 <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,10,0,12" Text="Select a hop on the connected route. Private-node HTTP timing includes connection setup; the public middle is timed after TLS. Saved results are historical and keep their measurement date."/>

@@ -1,6 +1,6 @@
-# Router VPN automatic updates
+# AI-Board-VPN automatic updates
 
-Router VPN uses **exact-source identity**, not a moving `latest` branch or mutable artifact name. Server and app updates have different ownership because replacing a Portainer stack is not the same operation as replacing a running native application.
+AI-Board-VPN uses **exact-source identity**, not a moving `latest` branch or mutable artifact name. Server and app updates have different ownership because replacing a Portainer stack is not the same operation as replacing a running native application.
 
 ## Release identity
 
@@ -68,7 +68,7 @@ The helper:
 9. writes private durable `app-update-state.json`; and
 10. shows one native notification for a newly staged target.
 
-The helper does **not** replace files underneath a running VPN app. The notification tells the user to close Router VPN and use the staged verified package. Windows uses a nonblocking system-tray notification, macOS uses Notification Center, and Linux uses `notify-send` when available. If desktop notification delivery is unavailable, the durable state still records the staged package and exact digest.
+The helper does **not** replace files underneath a running VPN app. The notification tells the user to close AI-Board-VPN and use the staged verified package. Windows uses a nonblocking system-tray notification, macOS uses Notification Center, and Linux uses `notify-send` when available. If desktop notification delivery is unavailable, the durable state still records the staged package and exact digest.
 
 Installed and Portable Windows remain separate package types. Portable update staging never converts the product into PortableApps/PAF and must not leave a background process holding the portable folder after exit.
 
@@ -101,7 +101,7 @@ A dismissed or destroyed screen cannot adopt a late discovery result.
 
 Download opens the verified release asset in Android's browser. The verified
 digest here is published metadata, not a claim that this app has downloaded
-and hashed the APK. Router VPN does not request silent-install authority or
+and hashed the APK. AI-Board-VPN does not request silent-install authority or
 bypass Android package-signature and user-confirmation controls. In-place
 installation still requires a compatible signing identity; a CI debug APK is
 a release candidate, not evidence of production signing or a successful
@@ -118,7 +118,7 @@ notification delivery, browser download and installation remain device gates.
 
 The Apple app performs the equivalent exact tag/target, strict-descendant, release-manifest and IPA size/digest checks. It presents the exact release page only after verification.
 
-Router VPN never silently replaces its own Apple bundle. TestFlight, App Store or explicitly managed sideload signing remains the installation authority. A source-built unsigned/resignable IPA is not represented as a production-signed App Store update.
+AI-Board-VPN never silently replaces its own Apple bundle. TestFlight, App Store or explicitly managed sideload signing remains the installation authority. A source-built unsigned/resignable IPA is not represented as a production-signed App Store update.
 
 ## Optional signed native-update controller
 
@@ -136,7 +136,7 @@ Mobile download through this controller fails closed; Android and Apple installa
 
 ## Fail-closed rules
 
-Update discovery or download failure must not interrupt normal VPN startup. However, a malformed trust input is never treated as success. Router VPN rejects:
+Update discovery or download failure must not interrupt normal VPN startup. However, a malformed trust input is never treated as success. AI-Board-VPN rejects:
 
 - moving `/releases/latest`, branch or `latest.zip` fallbacks;
 - draft releases;

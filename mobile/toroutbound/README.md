@@ -50,7 +50,7 @@ never consults a mutable host service or cancels a replacement session. Run
 returns JSON containing
 `session_id`, `ip`, `is_tor`, and `checked_at`. The caller must pass its frozen
 session ID and final outbound tag. WithPredecessor first verifies the immutable
-private Router VPN entry through that same captured lower graph; entry tokens
+private AI-Board-VPN entry through that same captured lower graph; entry tokens
 are not copied into Tor profiles or proof JSON. The fixed HTTPS Tor exit check
 uses verified synchronous TLS/HTTP and joins its physical read/write/close work.
 `Healthy` checks the same native/session/state/transport owners without making a

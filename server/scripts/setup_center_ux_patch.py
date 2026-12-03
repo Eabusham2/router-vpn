@@ -39,7 +39,7 @@ UX_PATCH = r'''
   <div class="rvpn-job-history" id="rvpn-job-history"></div>
   <div class="rvpn-job-actions"><button id="rvpn-job-cancel" class="rvpn-cancel" type="button">Cancel</button><button id="rvpn-job-retry" type="button" style="display:none">Retry</button></div>
 </div>
-<iframe id="rvpn-job-download-frame" title="Router VPN package download" hidden></iframe>
+<iframe id="rvpn-job-download-frame" title="AI-Board-VPN package download" hidden></iframe>
 <script>
 (async()=>{
  const btn=document.getElementById('rvpn-device-download'),note=document.getElementById('rvpn-device-download-note');
@@ -69,7 +69,7 @@ UX_PATCH = r'''
  function clearPersisted(){try{sessionStorage.removeItem(persistedJobKey)}catch(_){}}
  function persistActive(){try{if(!active||(terminal(active)&&!retained(active))){clearPersisted();return}const status=safeSameOriginPath(active.status_url,'/api/download-jobs/');if(!status){clearPersisted();return}sessionStorage.setItem(persistedJobKey,JSON.stringify({status_url:status,name:active.name||'',direct_href:safeSameOriginPath(lastRequest&&lastRequest.directHref,'/'),saved_at:Date.now()}))}catch(_){}}
  function render(j){
-   active=j;panel.style.display='block';title.textContent=j.name||'Router VPN package';
+   active=j;panel.style.display='block';title.textContent=j.name||'AI-Board-VPN package';
    const pct=Math.max(0,Math.min(100,Number(j.progress||0)));phase.textContent=`${labelPhase(j.phase)} • ${pct}%`;fill.style.width=`${pct}%`;
    const bytes=Number(j.bytes_total||0)?`${fmtBytes(j.bytes_sent||0)} / ${fmtBytes(j.bytes_total||0)}`:(Number(j.size||0)?fmtBytes(j.size):'size pending');
    const keep=retained(j)?`Temporary package deletes in ${fmtTime(j.expires_in_seconds)}${j.retained_until?` • ${j.retained_until}`:''}`:'';
@@ -98,7 +98,7 @@ UX_PATCH = r'''
  if(found){btn.dataset.href=found.href;btn.title=`Detected ${family}${arch==='arm64'?' ARM64':arch==='amd64'?' x64':''}; uses the best matching generic/native Setup Center package link with real job progress.`}
  else if(['windows','macos','linux'].includes(family)&&arch==='unknown'){btn.title=`Detected ${family}, but CPU architecture is not safely exposed by this browser. Choose the x64/Intel or ARM64/Apple Silicon package explicitly.`}
  else{btn.title='No matching platform package link is currently published by this node.'}
- btn.addEventListener('click',()=>{const a=best();if(a){const name=packageName(a);if(name){startJob(name,a.href);return}a.click();return}note.textContent=(['windows','macos','linux'].includes(family)&&arch==='unknown')?`Detected ${family}, but this browser does not safely reveal whether the CPU is x64/Intel or ARM64/Apple Silicon. Choose the matching platform package below; Router VPN will not guess the wrong architecture.`:`No ${family==='unknown'?'detected-platform':family} package is currently published. Use the platform package section or retry after exact-SHA artifacts finish publishing.`;note.style.display='block';setTimeout(()=>note.style.display='none',7000)});
+ btn.addEventListener('click',()=>{const a=best();if(a){const name=packageName(a);if(name){startJob(name,a.href);return}a.click();return}note.textContent=(['windows','macos','linux'].includes(family)&&arch==='unknown')?`Detected ${family}, but this browser does not safely reveal whether the CPU is x64/Intel or ARM64/Apple Silicon. Choose the matching platform package below; AI-Board-VPN will not guess the wrong architecture.`:`No ${family==='unknown'?'detected-platform':family} package is currently published. Use the platform package section or retry after exact-SHA artifacts finish publishing.`;note.style.display='block';setTimeout(()=>note.style.display='none',7000)});
  document.addEventListener('click',e=>{const a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;const name=packageName(a);if(!name)return;e.preventDefault();startJob(name,a.href)},true);
  cancel.addEventListener('click',async()=>{if(!active||!active.status_url)return;cancel.disabled=true;phase.textContent=retained(active)?'Deleting temporary package now…':'Cancellation requested…';try{const d=await json(active.status_url,{method:'DELETE'});render(d.job);if(!settled(d.job))poll()}catch(e){phase.textContent=`Cancel failed: ${e.message}`;cancel.disabled=false}});
  retry.addEventListener('click',()=>{if(retained(active)){downloadExisting(active);return}if(lastRequest)startJob(lastRequest.name,lastRequest.directHref)});
@@ -107,7 +107,7 @@ UX_PATCH = r'''
  document.addEventListener('visibilitychange',()=>{if(active&&!document.hidden)schedulePoll(0)});
  window.addEventListener('online',()=>{if(active){phase.textContent='Back online; resuming authenticated download progress…';schedulePoll(0)}});
  window.addEventListener('offline',()=>{if(active){stopPoll();phase.textContent='Offline. The authenticated download job is preserved for this tab.';persistActive()}});
- try{const saved=JSON.parse(sessionStorage.getItem(persistedJobKey)||'null');const status=safeSameOriginPath(saved&&saved.status_url,'/api/download-jobs/');if(status&&Date.now()-Number(saved.saved_at||0)<6*60*60*1000){active={status_url:status,name:String(saved.name||'Router VPN package')};const direct=safeSameOriginPath(saved&&saved.direct_href,'/');lastRequest={name:active.name,directHref:direct||''};panel.style.display='block';title.textContent=active.name;phase.textContent='Resuming authenticated download job…';poll()}else clearPersisted()}catch(_){clearPersisted()}
+ try{const saved=JSON.parse(sessionStorage.getItem(persistedJobKey)||'null');const status=safeSameOriginPath(saved&&saved.status_url,'/api/download-jobs/');if(status&&Date.now()-Number(saved.saved_at||0)<6*60*60*1000){active={status_url:status,name:String(saved.name||'AI-Board-VPN package')};const direct=safeSameOriginPath(saved&&saved.direct_href,'/');lastRequest={name:active.name,directHref:direct||''};panel.style.display='block';title.textContent=active.name;phase.textContent='Resuming authenticated download job…';poll()}else clearPersisted()}catch(_){clearPersisted()}
 
  // A method with a missing prerequisite is still a method, not a reason to hide
  // the entire lane. Keep SOCKS5, OverTLS and Shadowsocks cards/details expanded
@@ -122,7 +122,7 @@ UX_PATCH = r'''
    container.dataset.routerVpnNoServers='open';
    if(!container.querySelector('.rvpn-no-server-help')){
      const msg=document.createElement('div');msg.className='rvpn-no-server-help';msg.style.cssText='margin:8px 0;padding:9px 10px;border-left:3px solid #f59e0b;background:#3a2a12;border-radius:7px;color:#fde68a;font:12px/1.4 system-ui';
-     msg.textContent='No server/config is currently published for this method. The method stays open: check node health/finalization and its generated method prerequisites, then refresh. Router VPN will not substitute a different protocol and call it ready.';
+     msg.textContent='No server/config is currently published for this method. The method stays open: check node health/finalization and its generated method prerequisites, then refresh. AI-Board-VPN will not substitute a different protocol and call it ready.';
      container.appendChild(msg);
    }
  }

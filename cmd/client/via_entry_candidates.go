@@ -242,7 +242,7 @@ func captureViaEntrySnapshot(ctx context.Context, a *app, q viaEntryRequest, net
 		p, exists := a.profileByIDLocked(id)
 		if !exists || p.External != nil || (p.NodeKind != "" && p.NodeKind != "router-vpn") {
 			a.mu.Unlock()
-			return fail(errors.New("candidate tests require exact saved Router VPN nodes"))
+			return fail(errors.New("candidate tests require exact saved AI-Board-VPN nodes"))
 		}
 		snap.profiles[id] = liveMeasurementProfileToken(p)
 		p = cloneRouterProfile(p)
@@ -280,7 +280,7 @@ func captureViaEntrySnapshot(ctx context.Context, a *app, q viaEntryRequest, net
 	}
 	snap.assets = append(snap.assets, viaEntryAsset{entry.ID, snap.mode, viaEntryAssetDigest(files)})
 	if snap.mode != "wg" {
-		// Router VPN identity is anchored to the saved standard WG peer even
+		// AI-Board-VPN identity is anchored to the saved standard WG peer even
 		// though an AWG handshake uses a separate transport public key.
 		identityAssets, err := readDesktopNodeAssets(root, entry.ID, "wg")
 		if err != nil {

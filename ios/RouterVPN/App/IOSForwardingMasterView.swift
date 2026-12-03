@@ -6,7 +6,7 @@ import Foundation
 final class IOSForwardingMaster: ObservableObject {
     @Published private(set) var enabled: Bool?
     @Published private(set) var busy = false
-    @Published private(set) var detail = "Connect a Router VPN node to read its forwarding master."
+    @Published private(set) var detail = "Connect a AI-Board-VPN node to read its forwarding master."
     @Published private(set) var ruleResult = ""
     private var sessionID: String?
     private var verifiedNodeID: String?
@@ -57,7 +57,7 @@ final class IOSForwardingMaster: ObservableObject {
         guard !Task.isCancelled, !busy else { return }
         guard model.connected, !model.tunnelTransitioning,
               let node = model.unifiedSelectedProfile, node.normalizedNodeKind == "router-vpn" else {
-            invalidate(); detail = "Connect a Router VPN node with a proved peer path to manage its forwarding."; return
+            invalidate(); detail = "Connect a AI-Board-VPN node with a proved peer path to manage its forwarding."; return
         }
         if let intent {
             guard intent.generation == generation, intent.nodeID == node.id,
@@ -107,7 +107,7 @@ final class IOSForwardingMaster: ObservableObject {
                   let active = try? JSONDecoder().decode(ClientBundle.self, from: data),
                   active.selectedRouterID == nodeID,
                   active.routerProfiles.contains(where: { $0.id == nodeID && $0.normalizedNodeKind == "router-vpn" }) else {
-                throw Self.issue("No single proved Router VPN tunnel owns this selected node.")
+                throw Self.issue("No single proved AI-Board-VPN tunnel owns this selected node.")
             }
             var message: [String: Any] = ["version": 1, "action": action, "node_id": nodeID]
             if let expectedSession { message["session_id"] = expectedSession }

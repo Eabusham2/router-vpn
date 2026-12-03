@@ -8,7 +8,7 @@ import (
 	"router-vpn/internal/mobilemultihop"
 )
 
-var errPairedMultihopEntryMode = errors.New("paired Router VPN entry requires its own exact native transport")
+var errPairedMultihopEntryMode = errors.New("paired AI-Board-VPN entry requires its own exact native transport")
 
 func desktopMultihopEntryModes() []string {
 	if runtime.GOOS == "linux" && !retainedNativeMultihopSelected() {

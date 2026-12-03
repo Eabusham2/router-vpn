@@ -26,7 +26,7 @@ const (
 	defaultListen         = "127.0.0.1:8793"
 	defaultPortainerURL   = "https://127.0.0.1:9443"
 	defaultStackName      = "router-vpn"
-	defaultRepo           = "Eabusham2/router-vpn"
+	defaultRepo           = "Eabusham2/AI-Board-VPN"
 	defaultBranch         = "main"
 	releaseWorkflow       = "release.yml"
 	productionApprovalJob = "Approve production deployment"
@@ -769,10 +769,10 @@ func ownedImageSHAs(content string) (map[string]string, error) {
 	for _, match := range ownedImageRE.FindAllStringSubmatch(content, -1) {
 		repo, tag := match[1], match[2]
 		if !allowed[repo] {
-			return nil, fmt.Errorf("production compose contains unrecognized Router VPN image %s", repo)
+			return nil, fmt.Errorf("production compose contains unrecognized AI-Board-VPN image %s", repo)
 		}
 		if !shaRE.MatchString(tag) {
-			return nil, fmt.Errorf("production compose Router VPN image %s is not pinned to a full SHA", repo)
+			return nil, fmt.Errorf("production compose AI-Board-VPN image %s is not pinned to a full SHA", repo)
 		}
 		if prior, ok := seen[repo]; ok && prior != tag {
 			return nil, fmt.Errorf("production compose image %s has mixed SHAs", repo)
@@ -781,7 +781,7 @@ func ownedImageSHAs(content string) (map[string]string, error) {
 	}
 	for _, repo := range requiredCustomImageRepos {
 		if seen[repo] == "" {
-			return nil, fmt.Errorf("production compose is missing required Router VPN image %s", repo)
+			return nil, fmt.Errorf("production compose is missing required AI-Board-VPN image %s", repo)
 		}
 	}
 	return seen, nil
@@ -823,7 +823,7 @@ func validateAndMaterializeTemplate(text, target string) (string, error) {
 	if !strings.Contains(out, "ROUTER_VPN_GITHUB_SHA: "+target) {
 		return "", errors.New("materialized compose broker SHA mismatch")
 	}
-	header := "# GENERATED exact-SHA Router VPN production compose: " + target + "\n# Update controller verified exact-source production approval before materialization.\n"
+	header := "# GENERATED exact-SHA AI-Board-VPN production compose: " + target + "\n# Update controller verified exact-source production approval before materialization.\n"
 	return header + out, nil
 }
 
@@ -963,7 +963,7 @@ func composeSHA(content string) string {
 	// exactly one broker provenance value, both agreeing with the complete owned
 	// image set. Raw tracked baselines therefore never masquerade as deployed,
 	// rollback-safe exact compose state.
-	headerRE := regexp.MustCompile(`(?m)^# GENERATED exact-SHA Router VPN production compose: ([0-9a-f]{40})$`)
+	headerRE := regexp.MustCompile(`(?m)^# GENERATED exact-SHA AI-Board-VPN production compose: ([0-9a-f]{40})$`)
 	headers := headerRE.FindAllStringSubmatch(content, -1)
 	if len(headers) != 1 || headers[0][1] != imageSHA {
 		return "unknown"
@@ -1321,7 +1321,7 @@ func main() {
 		go c.reconcileFinalizing()
 	}
 	server := &http.Server{Addr: c.listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
-	log.Printf("Router VPN exact-SHA update controller listening on %s", c.listen)
+	log.Printf("AI-Board-VPN exact-SHA update controller listening on %s", c.listen)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

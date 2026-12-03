@@ -92,7 +92,7 @@ func (a *app) proveHomeExit(w http.ResponseWriter, r *http.Request) {
 	}
 	targetID := strings.TrimSpace(before.RouterID)
 	if targetID == "" {
-		http.Error(w, "active Router VPN session has no node identity; refusing to substitute the mutable selected node", http.StatusConflict)
+		http.Error(w, "active AI-Board-VPN session has no node identity; refusing to substitute the mutable selected node", http.StatusConflict)
 		return
 	}
 	a.mu.Lock()
@@ -101,7 +101,7 @@ func (a *app) proveHomeExit(w http.ResponseWriter, r *http.Request) {
 	stateToken := mtuStateSnapshotToken(a.state)
 	a.mu.Unlock()
 	if !ok {
-		http.Error(w, "active Router VPN node disappeared before public-exit proof", http.StatusConflict)
+		http.Error(w, "active AI-Board-VPN node disappeared before public-exit proof", http.StatusConflict)
 		return
 	}
 
@@ -238,9 +238,9 @@ func (a *app) homeSummaryValue() (homeSummaryResponse, error) {
 	a.mu.Unlock()
 	if !ok {
 		if busy && targetID != selectedID {
-			return homeSummaryResponse{}, errors.New("active Router VPN node disappeared from the linked profile store")
+			return homeSummaryResponse{}, errors.New("active AI-Board-VPN node disappeared from the linked profile store")
 		}
-		return homeSummaryResponse{}, errors.New("add and select a Router VPN node first")
+		return homeSummaryResponse{}, errors.New("add and select a AI-Board-VPN node first")
 	}
 	return buildHomeSummary(a, profile, session, lastError), nil
 }

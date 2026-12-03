@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Router VPN Setup Center server with authenticated admin proxy/UI.
+"""AI-Board-VPN Setup Center server with authenticated admin proxy/UI.
 
 The browser talks only to authenticated same-origin Setup Center routes on LAN
 port 8786. Router-agent administration remains server-side on loopback:
@@ -65,7 +65,7 @@ button:disabled,.btn:disabled{opacity:.55;cursor:not-allowed;background-color:#1
   <div class="card"><h2>Connected clients</h2><p class="small">WireGuard/AmneziaWG peer state uses real handshake age and transfer counters. <b>Ban</b> is reversible network blocking. <b>Revoke</b> also removes the live WireGuard-family peer and persists that revocation; it is intentionally harder to undo.</p><div id="adminClients" class="scroll"><div class="small">Loading…</div></div></div>
   <div class="card"><h2>Individually enrolled devices</h2><p class="small">Enroll a device, download its private bundle, and import that bundle on that device. Each enrollment has independent WG/AWG peers and native protocol instances. Ban pauses it, Unban restores it, Disconnect restarts only its sessions, and Revoke permanently disables this enrollment. Existing shared profiles remain working; previously held shared credentials retain access and cannot be revoked by naming a device.</p><div class="row"><label class="grow">Device name<input id="enrollmentName" maxlength="96" placeholder="Living room laptop"></label><button class="btn primary" id="enrollmentCreate">Enroll device</button><button class="btn" onclick="refreshEnrolledDevices()">Refresh devices</button></div><p id="enrollmentFeedback" class="small" role="status"></p><p class="small">At most 32 active devices. Only active enrollments run native processes. Dedicated public ports shown below must be forwarded to this server when it is behind another router. A bundle becomes available after all required native owners confirm its source and listeners.</p><div id="enrolledDevices" class="scroll"><p class="small">Loading…</p></div></div>
   <div class="card"><h2>Proxy connections</h2><p class="small">Native Shadowsocks 2022, Hysteria2 and private SOCKS5 flows report source endpoints and payload counters. One device can open many flows. Shared credentials and source addresses do not identify a device. <b>Disconnect</b> closes only the selected flow, and the client can reconnect.</p><div id="adminProxyCoverage" class="small" aria-live="polite">Loading observation coverage…</div><p id="adminProxyAction" class="small" role="status"></p><div id="adminProxyFlows" class="scroll"></div><h3>Other proxy TCP activity</h3><p class="small">These are established TCP transport observations on the configured Xray, Naive, V2Ray, OverTLS and SSR listener ports. Authentication is unknown. Socket bytes include transport framing. UDP clients and device identities are unavailable through this observation.</p><div id="adminProxyTransports" class="scroll"></div></div>
-  <div class="card"><h2>Persistent port forwarding</h2><p class="small">Rules here are server-owned and survive router-agent restarts. Reserved Router VPN/management ports cannot be selected, and target IP must be a tunnel peer.</p>
+  <div class="card"><h2>Persistent port forwarding</h2><p class="small">Rules here are server-owned and survive router-agent restarts. Reserved AI-Board-VPN/management ports cannot be selected, and target IP must be a tunnel peer.</p>
     <div class="admin-form">
       <label>Protocol<select id="adminFwdProto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP + UDP</option></select></label>
       <label>External from<input id="adminFwdFrom" type="number" min="1" max="65535" placeholder="25565"></label>
@@ -75,7 +75,7 @@ button:disabled,.btn:disabled{opacity:.55;cursor:not-allowed;background-color:#1
       <button class="btn primary" onclick="addAdminForwardRule()">Add rule</button>
     </div><div id="adminForwardRules" class="scroll" style="margin-top:12px"></div>
   </div>
-  <div class="card"><h2>Protected ports & listeners</h2><p class="small">Reserved Router VPN/management ports stay protected from generic forwarding. This view reports listeners the node can actually see.</p><div id="adminListeners" class="scroll"><div class="small">Loading…</div></div></div>
+  <div class="card"><h2>Protected ports & listeners</h2><p class="small">Reserved AI-Board-VPN/management ports stay protected from generic forwarding. This view reports listeners the node can actually see.</p><div id="adminListeners" class="scroll"><div class="small">Loading…</div></div></div>
   <div class="card"><h2>Administration capability boundary</h2><div id="adminCapabilities" class="small">Loading…</div><p class="small">Authenticated exact-SHA update is available from Release & recovery. Portainer preserves the existing stack environment, core health is revalidated after apply, and a failed update automatically restores the prior stack; Emergency Stop/Resume remains a separate runtime safety control.</p></div>
 </section>
 '''
@@ -334,7 +334,7 @@ def main() -> int:
     static = _broker.validate_private_directory(base / "downloads")
     _broker.cleanup_stale_temp()
     server = Server((args.bind, args.port), Handler, base, static)
-    print(f"Router VPN Setup Center on {args.bind}:{args.port}; authenticated downloads + loopback read/mutation admin proxy", flush=True)
+    print(f"AI-Board-VPN Setup Center on {args.bind}:{args.port}; authenticated downloads + loopback read/mutation admin proxy", flush=True)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

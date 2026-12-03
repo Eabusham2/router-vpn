@@ -245,7 +245,7 @@ func compileProfileWithEntryProofPolicy(profileJSON, sessionID, predecessorJSON,
 	selected["tag"], selected["detour"] = profileDNS, ProfileOutboundTag
 	if home {
 		if predecessor == "" || entryProof == nil || !entryProof.privateRouter() {
-			return "", errors.New("Home AdGuard requires its captured private Router VPN entry")
+			return "", errors.New("Home AdGuard requires its captured private AI-Board-VPN entry")
 		}
 		selected["detour"] = predecessor
 	}
@@ -693,7 +693,7 @@ func torSelectedDNS(profile, entry map[string]any, idle bool) (map[string]any, b
 			return nil, true, errors.New("Home AdGuard requires its authenticated private Router entry; an ordinary external provider cannot acquire that DNS authority")
 		}
 		if entry == nil && !idle {
-			return nil, true, errors.New("Home AdGuard requires the exact paired Router VPN entry; choose that entry or explicitly select a reachable TCP, DoT or DoH resolver for direct Tor")
+			return nil, true, errors.New("Home AdGuard requires the exact paired AI-Board-VPN entry; choose that entry or explicitly select a reachable TCP, DoT or DoH resolver for direct Tor")
 		}
 		if entry != nil {
 			addresses := []string{}

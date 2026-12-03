@@ -1,13 +1,13 @@
-# Router VPN builds
+# AI-Board-VPN builds
 
 GitHub Actions is the normal compile/test environment. The AI Board is not the routine cross-platform build farm; its bounded local toolchain exists only as a fallback for one requested generic client package when the matching artifact is unavailable, and only where the finished product can be assembled truthfully from same-image components.
 
 ## CI and release
 
-[Router VPN CI](../.github/workflows/ci.yml) runs on `main` pushes. It checks
+[AI-Board-VPN CI](../.github/workflows/ci.yml) runs on `main` pushes. It checks
 shared Go behavior, VPN policy, router and Setup Center security, and source syntax.
 
-[Router VPN Release](../.github/workflows/release.yml) is a manual workflow. Leave
+[AI-Board-VPN Release](../.github/workflows/release.yml) is a manual workflow. Leave
 both optional inputs empty for a hosted build. It requires successful push CI
 for the same commit. It produces ten client packages, builds nine ARM64 images,
 runs the init/finalize preflight, and generates image-only Portainer Compose.
@@ -40,8 +40,8 @@ The native desktop release package matrix contains:
 
 - Windows x64
 - Windows ARM64
-- Router VPN Portable ZIP x64
-- Router VPN Portable ZIP ARM64
+- AI-Board-VPN Portable ZIP x64
+- AI-Board-VPN Portable ZIP ARM64
 - macOS Intel
 - macOS Apple Silicon
 - Linux x64
@@ -49,13 +49,13 @@ The native desktop release package matrix contains:
 
 The manual release also produces a separate `RouterVPN-Unix-helpers-<sha>` Actions artifact with controller, DNS and relay packages for Linux ARMv7, FreeBSD, OpenBSD, NetBSD, DragonFly BSD and illumos. These command-line packages have no native desktop UI. The job cross-compiles and verifies the archives. Running them on the target systems requires separate qualification.
 
-**PortableApps.com / PAF is not produced.** Use the normal Router VPN Portable ZIP.
+**PortableApps.com / PAF is not produced.** Use the normal AI-Board-VPN Portable ZIP.
 
 ## Windows
 
 Windows package CI builds the native WPF product and executes normal installed-package plus Portable amd64/arm64 self-test/relocation gates. The normal package includes `RouterVPN.exe`, Start Menu/icon integration and the WPF daily-use app. Windows source includes native full-device runtime paths; WSL is not counted as the native Windows VPN implementation.
 
-The AI Board can assemble the complete requested Windows/Portable package from same-image prebuilt Go components plus the shipped WPF/runtime sources and deterministic Router VPN icons. If one supported Windows Go component is unexpectedly absent, only that requested component may be rebuilt with the bounded, patch-pinned Go 1.26.3 toolchain carried by the init image.
+The AI Board can assemble the complete requested Windows/Portable package from same-image prebuilt Go components plus the shipped WPF/runtime sources and deterministic AI-Board-VPN icons. If one supported Windows Go component is unexpectedly absent, only that requested component may be rebuilt with the bounded, patch-pinned Go 1.26.3 toolchain carried by the init image.
 
 CI execution still does not replace physical Windows full-device routing, DNS/IPv4/IPv6, leak-negative, reconnect/network-change and custom-exit testing.
 

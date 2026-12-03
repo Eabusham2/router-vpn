@@ -293,7 +293,7 @@ class LaunchIntegration(FILES.SystemIntegration):
         # launchd connection. Do not interpret arbitrary errors as inactivity.
         if result.returncode == 113 and 'Could not find service' in result.stderr and LABEL in result.stderr:
             return False
-        raise RuntimeError('Cannot determine the existing Router VPN launchd owner')
+        raise RuntimeError('Cannot determine the existing AI-Board-VPN launchd owner')
 
     def prepare(self, root):
         self.loaded_before = self.loaded()
@@ -302,9 +302,9 @@ class LaunchIntegration(FILES.SystemIntegration):
             FILES.ordinary(existing, trusted=True)
             definition = plistlib.loads(existing.read_bytes())
             if definition.get('Label') != LABEL or definition.get('ProgramArguments') != launch_definition_arguments():
-                raise RuntimeError('Stop and remove the legacy Router VPN controller service before native installation; its live tunnel cannot be adopted by this installer.')
+                raise RuntimeError('Stop and remove the legacy AI-Board-VPN controller service before native installation; its live tunnel cannot be adopted by this installer.')
         elif self.loaded_before:
-            raise RuntimeError('An unrecognized launchd service owns the Router VPN label')
+            raise RuntimeError('An unrecognized launchd service owns the AI-Board-VPN label')
         self.prepared = True
         if self.loaded_before:
             # The caller holds installation EX. A valid new supervisor cannot
@@ -618,7 +618,7 @@ def running_executables_once(generation=None):
 def reject_running_previous(root, process_reader=running_executables):
     for executable in process_reader():
         if executable.startswith(str(root) + '/') or executable == '/usr/local/bin/router-vpn-client':
-            raise RuntimeError('Close Router VPN and its previous owned native processes before upgrading.')
+            raise RuntimeError('Close AI-Board-VPN and its previous owned native processes before upgrading.')
 
 
 def stage_application(source, root, stage, installing_uid, python):
@@ -779,7 +779,7 @@ if __name__ == '__main__':
         FILES.ordinary(Path('/opt'), directory=True, trusted=True)
         install(arguments.source.resolve(), arguments.caller_uid, arguments.python)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
-        print('Router VPN installation failed: ' + str(error), file=sys.stderr)
+        print('AI-Board-VPN installation failed: ' + str(error), file=sys.stderr)
         raise SystemExit(1)
-    print('Router VPN installed. Its fixed native app is /opt/router-vpn-client/RouterVPN.app.')
+    print('AI-Board-VPN installed. Its fixed native app is /opt/router-vpn-client/RouterVPN.app.')
     print('Private nodes and settings were preserved; the user-owned GUI uses its authenticated supervisor.')

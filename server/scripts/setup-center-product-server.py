@@ -437,7 +437,7 @@ def main() -> int:
     _ai._core._broker.cleanup_stale_temp()
     server = Server((args.bind, args.port), Handler, base, static)
     print(
-        f"Router VPN Setup Center on {args.bind}:{args.port}; authenticated admin/downloads + exact-SHA Release-first delivery + one-package local fallback + 30-minute retained package retry + Full Guide + verified onboarding + device UX + Stop/Emergency/Resume server control + exact-SHA Portainer update + forwarding ownership/Protected DMZ + release/recovery status + server-side AI Help",
+        f"AI-Board-VPN Setup Center on {args.bind}:{args.port}; authenticated admin/downloads + exact-SHA Release-first delivery + one-package local fallback + 30-minute retained package retry + Full Guide + verified onboarding + device UX + Stop/Emergency/Resume server control + exact-SHA Portainer update + forwarding ownership/Protected DMZ + release/recovery status + server-side AI Help",
         flush=True,
     )
     def terminate(_signum, _frame):

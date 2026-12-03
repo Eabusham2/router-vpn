@@ -93,7 +93,7 @@ func resolveNativeMultihopSelection(control common.RouterProfile, profiles []com
 		}
 	}
 	if (entry.NodeKind != "" && entry.NodeKind != "router-vpn") || (exit.NodeKind != "" && exit.NodeKind != "router-vpn") {
-		return multihopSelection{}, errors.New("Router VPN node-to-node multihop requires Router VPN entry and exit profiles; use External Connect when the exit is a custom external node")
+		return multihopSelection{}, errors.New("AI-Board-VPN node-to-node multihop requires AI-Board-VPN entry and exit profiles; use External Connect when the exit is a custom external node")
 	}
 	if strings.TrimSpace(entry.Endpoint) == "" || strings.TrimSpace(exit.Endpoint) == "" {
 		return multihopSelection{}, errors.New("both multihop nodes need public endpoints")
@@ -546,7 +546,7 @@ func (a *app) nativeMultihopConnectLocalOwned(w http.ResponseWriter, r *http.Req
 	}
 	if sel.Native.chain != nil {
 		if err := a.saveNodeChainStartupSelection(operation, native, sel); err != nil {
-			log.Printf("Router VPN could not persist the proved ordered startup selection: %v", err)
+			log.Printf("AI-Board-VPN could not persist the proved ordered startup selection: %v", err)
 		}
 	}
 	a.startRouterNodeAutomaticMTU()

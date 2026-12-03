@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and seal the complete pinned desktop Router VPN transport engine.
+"""Build and seal the complete pinned desktop AI-Board-VPN transport engine.
 
 The Rust protocol has no socket owner. Its existing C ABI is linked into the
 same process as WG/AWG, native Xray, Naive, authenticated Start Layers and the
@@ -1194,7 +1194,7 @@ class AndroidConnectionQualification:
             archive.write(dex/'classes.dex','classes.dex')
         signing_env=self.env.copy();signing_env['ROUTERVPN_PROBE_KEY_PASSWORD']=os.urandom(32).hex()
         self.command(['keytool','-genkeypair','-keystore',key,'-alias','qualification','-keyalg','RSA',
-                      '-keysize','2048','-validity','1','-dname','CN=Router VPN traffic qualification',
+                      '-keysize','2048','-validity','1','-dname','CN=AI-Board-VPN traffic qualification',
                       '-storepass:env','ROUTERVPN_PROBE_KEY_PASSWORD','-keypass:env','ROUTERVPN_PROBE_KEY_PASSWORD'],60,env=signing_env)
         self.command([build_tools/'zipalign','-f','4',unsigned,aligned],60,env=self.env)
         self.command([build_tools/'apksigner','sign','--ks',key,'--ks-key-alias','qualification',
@@ -2308,13 +2308,16 @@ try {
         target = ('linux/' if android else 'windows/' if windows else 'darwin/') + ('arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'amd64')
         payload_root = package/'App/RouterVPN' if family == 'portable-windows' else package
         if android:
-            if not re.fullmatch('[0-9a-f]{40}',os.environ.get('GITHUB_SHA','')) or os.environ.get('GITHUB_REPOSITORY')!='Eabusham2/router-vpn':
+            if not re.fullmatch('[0-9a-f]{40}',os.environ.get('GITHUB_SHA','')) or os.environ.get('GITHUB_REPOSITORY')!='Eabusham2/AI-Board-VPN':
                 raise ValueError('The Android gate requires the exact same-run source identity')
             provenance={'source_sha':os.environ['GITHUB_SHA']}
             native=package
         else:
             provenance = json.loads(regular(package/'ROUTER-VPN-SOURCE.json', 32768))
-            if provenance.get('source_sha') != os.environ.get('GITHUB_SHA') or provenance.get('repository') != os.environ.get('GITHUB_REPOSITORY'):
+            repository = os.environ.get('GITHUB_REPOSITORY')
+            if repository == 'Eabusham2/AI-Board-VPN':
+                repository = 'Eabusham2/router-vpn'  # Stable package wire identity.
+            if provenance.get('source_sha') != os.environ.get('GITHUB_SHA') or provenance.get('repository') != repository:
                 raise ValueError('The connection gate requires the exact same-run package')
             native = payload_root/'runtime/native'
         if (family == 'macos' and os.environ.get('GITHUB_ACTIONS') == 'true'

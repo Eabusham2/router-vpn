@@ -65,7 +65,7 @@ func ownedWindowsModeCommand(id, action string, original []string, powerShell, h
 		if len(original) == 0 {
 			return nil, nil
 		}
-		message := fmt.Sprintf("Mode '%s' has no native Windows adapter yet. Router VPN will not pretend this mode is ready through a compatibility layer.", id)
+		message := fmt.Sprintf("Mode '%s' has no native Windows adapter yet. AI-Board-VPN will not pretend this mode is ready through a compatibility layer.", id)
 		generated = append([]string(nil), original...)
 		if strings.HasPrefix(original[0], "./") {
 			generated = []string{"cmd.exe", "/d", "/c", "echo " + message + " 1>&2 & exit /b 127"}

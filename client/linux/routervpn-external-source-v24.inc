@@ -64,7 +64,7 @@ static char *external_captured_body_v24(const char *body, JsonNode *opened, Json
             const char *kind = external_path_string_v4(source, "node_kind");
             if (source == NULL || (kind[0] && g_strcmp0(kind, "router-vpn") != 0) || json_object_has_member(source, "external") ||
                 (!external_path_string_v4(request, "entry_id")[0] && (!external_path_flag_v4(exit, "multihop_enabled") || g_strcmp0(external_path_string_v4(exit, "multihop_exit_id"), id) != 0)))
-                message = "Tor Server / Compare requires the captured private Router VPN entry. Direct and ordinary entries use Local.";
+                message = "Tor Server / Compare requires the captured private AI-Board-VPN entry. Direct and ordinary entries use Local.";
         }
     }
     JsonObject *tokens = json_object_new();

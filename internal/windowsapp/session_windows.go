@@ -353,7 +353,7 @@ func (s *Session) RunUI(selfTest bool) error {
 	}
 	reportConnectionStage := func(stage string) {
 		if selfTest && os.Getenv("ROUTERVPN_CONNECTION_SELF_TEST") == "1" && os.Getenv("ROUTERVPN_CAPTURE_SELF_TEST_LAYOUT") == "1" {
-			fmt.Fprintln(os.Stderr, "Router VPN native connection stage:", stage)
+			fmt.Fprintln(os.Stderr, "AI-Board-VPN native connection stage:", stage)
 		}
 	}
 	reportConnectionStage("entry")
@@ -512,7 +512,7 @@ func (s *Session) Close(ctx context.Context) error {
 			failures = append(failures, closeErr)
 			if closeErr == nil && !g.outputReported {
 				if report := g.child.SelfTestOutput(); report != "" {
-					fmt.Fprintln(os.Stderr, "Router VPN native App output:", report)
+					fmt.Fprintln(os.Stderr, "AI-Board-VPN native App output:", report)
 					g.outputReported = true
 				}
 			}

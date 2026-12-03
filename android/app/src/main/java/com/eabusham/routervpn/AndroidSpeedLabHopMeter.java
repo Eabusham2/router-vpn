@@ -38,7 +38,7 @@ final class AndroidSpeedLabHopMeter {
         final int bytes=boundedBytes(requestedBytes);
         new Thread(()->{
             try{
-                if(entry==null||exit==null||entry.id.equals(exit.id))throw new IllegalArgumentException("Choose different Router VPN entry and exit nodes for per-hop Speed Lab metrics.");
+                if(entry==null||exit==null||entry.id.equals(exit.id))throw new IllegalArgumentException("Choose different AI-Board-VPN entry and exit nodes for per-hop Speed Lab metrics.");
                 AndroidHomeStateStore.Snapshot identity=requireGraph(entry.id,exit.id,null);
                 List<Hop>out=new ArrayList<>(2);
                 out.add(measureHop("entry",entry,identity,ENTRY_PROOF_PORT,bytes));
@@ -54,7 +54,7 @@ final class AndroidSpeedLabHopMeter {
         final int bytes=boundedBytes(requestedBytes);
         new Thread(()->{
             try{
-                if(entry==null||exit==null||requested==null||entry.id.equals(exit.id))throw new IllegalArgumentException("Active Router VPN entry/exit nodes are required for routed hop metrics.");
+                if(entry==null||exit==null||requested==null||entry.id.equals(exit.id))throw new IllegalArgumentException("Active AI-Board-VPN entry/exit nodes are required for routed hop metrics.");
                 final String role;
                 final int proofPort;
                 if(requested.id.equals(entry.id)){role="entry";proofPort=ENTRY_PROOF_PORT;}
@@ -109,8 +109,8 @@ final class AndroidSpeedLabHopMeter {
         String token=profile.optString("api_token","").trim();
         if(token.isEmpty())token=bundle.optString("apiToken","").trim();
         String expected=AndroidNodeStore.stableNodeIdentity(bundle);
-        if(api.isEmpty()||token.isEmpty())throw new IllegalStateException("Router VPN "+node.name+" has no private benchmark API/token.");
-        if(!expected.matches("[0-9a-f]{64}"))throw new IllegalStateException("Router VPN "+node.name+" has no valid stable node proof identity.");
+        if(api.isEmpty()||token.isEmpty())throw new IllegalStateException("AI-Board-VPN "+node.name+" has no private benchmark API/token.");
+        if(!expected.matches("[0-9a-f]{64}"))throw new IllegalStateException("AI-Board-VPN "+node.name+" has no valid stable node proof identity.");
         return new PrivateNode(AndroidPrivateBenchmarkHttp.requireBase(api),token,expected);
     }
 

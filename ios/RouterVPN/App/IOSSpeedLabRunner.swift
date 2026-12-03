@@ -250,7 +250,7 @@ final class IOSSpeedLabRunner: ObservableObject {
             let node = model.selectedNodeProfile
             path = "Current VPN • \(node?.name ?? token.nodeID) • \(model.selectedLogicalMode) • \(token.engine) / \(token.rawProfile)"
         } else {
-            path = "Current system direct • Router VPN disconnected"
+            path = "Current system direct • AI-Board-VPN disconnected"
         }
         progress = token.connected ? "Measuring current proven VPN path…" : "Measuring current system-direct path…"
         let measurement = try await guardedMeasurement(request.duration, model: model, token: token)
@@ -302,7 +302,7 @@ final class IOSSpeedLabRunner: ObservableObject {
             try Task.checkCancellation()
             switch request.topology {
             case .systemDirect:
-                path = "Temporary system direct • Router VPN disconnected"
+                path = "Temporary system direct • AI-Board-VPN disconnected"
             case .multihop:
                 guard !request.nodeID.isEmpty else { throw error("Choose an exit with a saved multihop graph.") }
                 model.selectNode(request.nodeID)
@@ -328,23 +328,23 @@ final class IOSSpeedLabRunner: ObservableObject {
                 }
                 path = "Temporary multihop • \(selected.multihopEntryID ?? "") / \(selected.multihopEntryMode ?? "wg") → \(selected.id) • \(selected.multihopExecution ?? "local") • \(model.activeRawProfile)"
             case .router:
-                guard !request.nodeID.isEmpty else { throw error("Choose a Router VPN node for the temporary test.") }
+                guard !request.nodeID.isEmpty else { throw error("Choose a AI-Board-VPN node for the temporary test.") }
                 model.selectNode(request.nodeID)
                 try IOSSpeedLabPersistenceJournal.reassertOriginalPersistentState()
                 try applyTemporaryAutoRequirements(request, model: model)
                 guard let selected = model.selectedNodeProfile, selected.id == request.nodeID, selected.normalizedNodeKind == "router-vpn" else {
-                    throw error("The requested temporary Router VPN node could not be selected.")
+                    throw error("The requested temporary AI-Board-VPN node could not be selected.")
                 }
                 guard selected.multihopEnabled != true else {
                     throw error("This node has multihop enabled; choose the Multihop topology to test its saved graph.")
                 }
-                progress = "Starting temporary Router VPN path…"
+                progress = "Starting temporary AI-Board-VPN path…"
                 try await connectTemporaryRouter(request, model: model)
                 try model.iosSpeedLabOwnership.require(owner)
                 try IOSSpeedLabPersistenceJournal.reassertOriginalPersistentState()
                 let filters = "encrypted=\(request.requireEncrypted ? "required" : "off") • obfuscation=\(request.requireObfuscation ? "required" : "off")"
                 let chosen = request.mode == "custom" ? request.customTransports.joined(separator: " → ") : request.mode
-                path = "Temporary Router VPN • \(selected.name) • \(chosen) • \(filters) • \(model.activeEngine) / \(model.activeRawProfile)"
+                path = "Temporary AI-Board-VPN • \(selected.name) • \(chosen) • \(filters) • \(model.activeEngine) / \(model.activeRawProfile)"
             case .external:
                 guard !request.nodeID.isEmpty else { throw error("Choose an external node for the temporary test.") }
                 model.selectNode(request.nodeID)
@@ -372,7 +372,7 @@ final class IOSSpeedLabRunner: ObservableObject {
             try Task.checkCancellation()
             let token = pathToken(model)
             if request.topology == .systemDirect {
-                guard !token.connected else { throw error("Router VPN connected while the system-direct test was being prepared.") }
+                guard !token.connected else { throw error("AI-Board-VPN connected while the system-direct test was being prepared.") }
             } else {
                 guard token.connected, token.sessionIdentity != nil, !token.transitioning else {
                     throw error("Temporary VPN path/session is not verified after proof.")
@@ -407,7 +407,7 @@ final class IOSSpeedLabRunner: ObservableObject {
             throw error("Temporary Speed Lab Router node has no mutable profile.")
         }
         guard current.routerProfiles[index].normalizedNodeKind == "router-vpn" else {
-            throw error("AUTO requirement overrides apply only to Router VPN nodes.")
+            throw error("AUTO requirement overrides apply only to AI-Board-VPN nodes.")
         }
         current.routerProfiles[index].customTransports = nil
         current.routerProfiles[index].customLayers = nil
@@ -437,7 +437,7 @@ final class IOSSpeedLabRunner: ObservableObject {
             model.selectedMode = request.mode
             await model.connect()
         }
-        guard model.connected else { throw error("Temporary Router VPN path did not pass selected-node proof: \(model.message)") }
+        guard model.connected else { throw error("Temporary AI-Board-VPN path did not pass selected-node proof: \(model.message)") }
     }
 
     private func guardedMeasurement(_ duration: IOSSpeedLabDuration, model: RouterVPNModel, token: PathToken) async throws -> IOSSpeedLabMeasurement {

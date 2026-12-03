@@ -20,7 +20,7 @@ VERSION = 1
 def run_dir(root_text: str) -> Path:
     root = Path(root_text).resolve(strict=True)
     if not root.is_dir():
-        raise RuntimeError("Router VPN root is not a directory")
+        raise RuntimeError("AI-Board-VPN root is not a directory")
     run = root / "run"
     try:
         info = run.lstat()
@@ -354,7 +354,7 @@ def verified_strict(root: str) -> list[int]:
 
 def verified_mode(root: str, mode: str) -> list[int]:
     # Mode-scoped consumers (native platform launchers) must never receive
-    # another Router VPN mode's PIDs as kill input.
+    # another AI-Board-VPN mode's PIDs as kill input.
     return verified_records(read_registry(mode_file(root, mode)))
 
 

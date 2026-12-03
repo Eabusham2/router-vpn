@@ -101,7 +101,7 @@ static gboolean linux_shell_tick_v1(gpointer data) {
     G_STATIC_ASSERT(G_N_ELEMENTS(paths) == G_N_ELEMENTS(round->jobs));
     for (guint i = 0; i < G_N_ELEMENTS(paths); i++) {
         round->paths[i] = paths[i];
-        if (paths[i]) round->jobs[i] = rv_http_start_method_v17(paths[i], "", timeouts[i], "Refresh Router VPN", 1);
+        if (paths[i]) round->jobs[i] = rv_http_start_method_v17(paths[i], "", timeouts[i], "Refresh AI-Board-VPN", 1);
     }
     round->refresh_after = g_get_monotonic_time() + 1500 * G_TIME_SPAN_MILLISECOND;
     return G_SOURCE_CONTINUE;

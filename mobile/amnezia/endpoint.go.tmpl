@@ -298,6 +298,6 @@ func (e *Endpoint) NewPacketConnectionEx(ctx context.Context, c N.PacketConn, so
 		}
 		return
 	}
-	// The Router VPN node owns inbound destinations; no imported route is added.
+	// The AI-Board-VPN node owns inbound destinations; no imported route is added.
 	e.router.RoutePacketConnectionEx(ctx, c, adapter.InboundContext{Inbound: e.Tag(), InboundType: e.Type(), Source: source, Destination: destination}, onClose)
 }

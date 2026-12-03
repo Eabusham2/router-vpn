@@ -199,9 +199,9 @@ func externalNodeEndpoint(ext *ExternalNodeConfig) string {
 	return ""
 }
 
-// An old, unversioned external import copied this complete Router VPN defaults
+// An old, unversioned external import copied this complete AI-Board-VPN defaults
 // bundle. It did not represent a saved external DNS choice. Match every field
-// before normalization changes the schema or strips Router VPN-only fields;
+// before normalization changes the schema or strips AI-Board-VPN-only fields;
 // a partial bundle, versioned profile, or Tor policy is not this migration.
 func hasLegacyInjectedExternalHomeDNS(p *RouterProfile) bool {
 	if p.SchemaVersion != 0 || p.External == nil { return false }
@@ -219,8 +219,8 @@ func hasLegacyInjectedExternalHomeDNS(p *RouterProfile) bool {
 }
 
 func stripInjectedRouterDefaultsFromExternal(p *RouterProfile, legacyHomeDNS bool) error {
-	if strings.TrimSpace(p.NodeProofID) != "" || strings.TrimSpace(p.APIToken) != "" { return fmt.Errorf("external node cannot contain Router VPN proof/admin credentials") }
-	if v := strings.TrimSpace(p.RouterAPI); v != "" && v != "http://10.77.0.1:8787" { return fmt.Errorf("external node cannot contain Router VPN proof/admin credentials") }
+	if strings.TrimSpace(p.NodeProofID) != "" || strings.TrimSpace(p.APIToken) != "" { return fmt.Errorf("external node cannot contain AI-Board-VPN proof/admin credentials") }
+	if v := strings.TrimSpace(p.RouterAPI); v != "" && v != "http://10.77.0.1:8787" { return fmt.Errorf("external node cannot contain AI-Board-VPN proof/admin credentials") }
 	p.RouterAPI = ""; p.NodeProofID = ""; p.APIToken = ""; p.AdGuardIPv4 = ""; p.AdGuardIPv6 = ""; p.SocksHost = ""; p.SocksPort = 0; p.SocksUsername = ""; p.SocksPassword = ""; p.DAITAHost = ""; p.DAITAPort = 0; p.BaseTunnel = ""; p.BaseFallback = false; p.CustomLayers = nil; p.CustomTransports = nil; p.StartLayerPort = 0
 	// Tor's bounded relay-cell rate is a saved policy, not a private Router
 	// UDP endpoint. Retain it through import/save; the existing numeric check
@@ -233,9 +233,9 @@ func stripInjectedRouterDefaultsFromExternal(p *RouterProfile, legacyHomeDNS boo
 }
 
 func NormalizeConnectionOptions(p *RouterProfile) error {
-	if p.StartLayerPort != 0 && (p.NodeKind == "external" || p.StartLayerPort < 1024 || p.StartLayerPort > 65535) { return errors.New("Start Layer port requires its original Router VPN listener in 1024..65535") }
+	if p.StartLayerPort != 0 && (p.NodeKind == "external" || p.StartLayerPort < 1024 || p.StartLayerPort > 65535) { return errors.New("Start Layer port requires its original AI-Board-VPN listener in 1024..65535") }
 	if err := ValidateCustomTransports(p.CustomTransports); err != nil { return err }
-	if len(p.CustomTransports) != 0 && (p.NodeKind == "external" || len(p.CustomLayers) != 0) { return errors.New("ordered CUSTOM transports require a Router VPN node and cannot be combined with legacy required layers") }
+	if len(p.CustomTransports) != 0 && (p.NodeKind == "external" || len(p.CustomLayers) != 0) { return errors.New("ordered CUSTOM transports require a AI-Board-VPN node and cannot be combined with legacy required layers") }
 	if err := ValidateDNSUpstreams(p.DNSUpstreams, p.DNSParallel); err != nil {
 		return err
 	}

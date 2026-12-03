@@ -541,7 +541,7 @@ func (a *app) connectionProfileLoadTransaction(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if !a.operationMu.TryLock() {
-		http.Error(w, "another Router VPN transaction is in progress; retry the same Load operation", http.StatusConflict)
+		http.Error(w, "another AI-Board-VPN transaction is in progress; retry the same Load operation", http.StatusConflict)
 		return
 	}
 	defer a.operationMu.Unlock()

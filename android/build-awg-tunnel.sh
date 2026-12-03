@@ -44,7 +44,7 @@ ACTUAL=$(git -C "$VENDOR" rev-parse HEAD)
 git -C "$VENDOR" submodule update --init --recursive
 
 # WireGuard Android and AmneziaWG Android both use libwg*.so names upstream.
-# Router VPN embeds both engines in one APK, so choosing one duplicate with
+# AI-Board-VPN embeds both engines in one APK, so choosing one duplicate with
 # Gradle pickFirst would silently make one backend execute the wrong binary.
 # Namespace only the pinned AWG build before compiling its AAR, including the
 # Gradle native target list so AGP requests the renamed CMake targets.

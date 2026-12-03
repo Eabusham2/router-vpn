@@ -74,7 +74,7 @@ private final class RouterVPNMacRouteChromeView: NSView {
         border.lineWidth = 1.2
         border.stroke()
 
-        let title = "ROUTER VPN • LIVE ROUTE" as NSString
+        let title = "AI-Board-VPN • LIVE ROUTE" as NSString
         title.draw(at: NSPoint(x: 22, y: bounds.height - 34), withAttributes: [
             .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
             .foregroundColor: NSColor(calibratedRed: 0.73, green: 0.82, blue: 0.94, alpha: 0.88)
@@ -224,7 +224,7 @@ private final class RouterVPNMacUserLocationController: NSObject, CLLocationMana
                 Task { @MainActor in self?.clearFix("Show my location") }
             }
             self.button?.title = "Hide my location"
-            self.button?.toolTip = "Hide the real device marker from the Router VPN map."
+            self.button?.toolTip = "Hide the real device marker from the AI-Board-VPN map."
         }
     }
 
@@ -281,7 +281,7 @@ extension ProductWindowController {
         locationButton.identifier = NSUserInterfaceItemIdentifier("unified-user-location")
         locationButton.bezelStyle = .rounded
         locationButton.controlSize = .small
-        locationButton.toolTip = "Show a fresh real macOS location fix. Router VPN never infers a device pin from IP."
+        locationButton.toolTip = "Show a fresh real macOS location fix. AI-Board-VPN never infers a device pin from IP."
         locationButton.translatesAutoresizingMaskIntoConstraints = false
         (map.superview ?? map).addSubview(locationButton)
         let locationTop = findUnifiedView("unified-status-card")?.bottomAnchor ?? map.topAnchor

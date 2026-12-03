@@ -101,7 +101,7 @@ REALITY_TARGET=$REALITY_TARGET
 REALITY_CLIENT_FLOW=$REALITY_CLIENT_FLOW
 ENV
 
-echo "Starting Router VPN release $RELEASE_SHA from exact published images..."
+echo "Starting AI-Board-VPN release $RELEASE_SHA from exact published images..."
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE" up -d --remove-orphans
 
 for container in router-vpn-init router-vpn-finalize; do
@@ -128,7 +128,7 @@ if command -v curl >/dev/null 2>&1; then
 fi
 
 echo
-echo "Router VPN $RELEASE_SHA installed."
+echo "AI-Board-VPN $RELEASE_SHA installed."
 echo "Setup Center: http://$ADGUARD4:8786/"
 echo 'Server services use the verified generated exact-SHA production compose.'
 echo 'Client downloads use exact-SHA GitHub artifacts first and compile only the requested supported desktop/Portable package on this host if that artifact is unavailable.'

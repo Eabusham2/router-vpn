@@ -184,7 +184,7 @@ static gboolean controller_shutdown_tick(gpointer data) {
         if(!atomic_load_explicit(&shutdown->ready,memory_order_acquire))return G_SOURCE_CONTINUE;
         (void)pthread_join(shutdown->worker,NULL);shutdown->worker_started=FALSE;
         shutdown->retry_at=g_get_monotonic_time()+G_USEC_PER_SEC;
-        if(!shutdown->receipt)controller_shutdown_message(shutdown,"Cleanup has not been confirmed. Router VPN is staying open and will retry.");
+        if(!shutdown->receipt)controller_shutdown_message(shutdown,"Cleanup has not been confirmed. AI-Board-VPN is staying open and will retry.");
     }
     if(shutdown->retired){controller_shutdown_release(shutdown,FALSE);return G_SOURCE_REMOVE;}
     int child=controller_child_observe(shutdown->process);
@@ -198,17 +198,17 @@ static gboolean controller_shutdown_tick(gpointer data) {
             shutdown->app->owns_controller=FALSE;shutdown->app->controller_pid=0;memset(shutdown->app->controller_owner,0,sizeof(shutdown->app->controller_owner));
             controller_shutdown_release(shutdown,TRUE);return G_SOURCE_REMOVE;
         }
-        controller_shutdown_message(shutdown,"The controller exit could not be confirmed for this launch. Router VPN remains open.");return G_SOURCE_CONTINUE;
+        controller_shutdown_message(shutdown,"The controller exit could not be confirmed for this launch. AI-Board-VPN remains open.");return G_SOURCE_CONTINUE;
     }
     if(child!=0){
-        controller_shutdown_message(shutdown,"The controller stopped without a complete cleanup confirmation. Router VPN remains open.");return G_SOURCE_CONTINUE;
+        controller_shutdown_message(shutdown,"The controller stopped without a complete cleanup confirmation. AI-Board-VPN remains open.");return G_SOURCE_CONTINUE;
     }
     if(shutdown->receipt){controller_shutdown_message(shutdown,"Cleanup confirmed. Waiting for the controller to exit normally.");return G_SOURCE_CONTINUE;}
     if(g_get_monotonic_time()<shutdown->retry_at)return G_SOURCE_CONTINUE;
     free(shutdown->response.data);memset(&shutdown->response,0,sizeof(shutdown->response));shutdown->response_status=0;
     atomic_store_explicit(&shutdown->ready,FALSE,memory_order_relaxed);
     if(pthread_create(&shutdown->worker,NULL,controller_shutdown_worker,shutdown)==0)shutdown->worker_started=TRUE;
-    else{shutdown->retry_at=g_get_monotonic_time()+G_USEC_PER_SEC;controller_shutdown_message(shutdown,"The cleanup request could not start. Router VPN will retry.");}
+    else{shutdown->retry_at=g_get_monotonic_time()+G_USEC_PER_SEC;controller_shutdown_message(shutdown,"The cleanup request could not start. AI-Board-VPN will retry.");}
     return G_SOURCE_CONTINUE;
 }
 
@@ -219,14 +219,14 @@ static void shutdown_controller(App *app) {
     g_strlcpy(shutdown->access,app->controller_access,sizeof(shutdown->access));(void)rv_controller_auth_from(&shutdown->authentication,shutdown->process,shutdown->access);
     app->controller_shutdown=shutdown;
     atomic_store_explicit(&controller_exit_pending,TRUE,memory_order_release);
-    shutdown->dialog=gtk_message_dialog_new(app->window!=NULL?GTK_WINDOW(app->window):NULL,0,GTK_MESSAGE_INFO,GTK_BUTTONS_NONE,"Closing Router VPN");
-    gtk_window_set_title(GTK_WINDOW(shutdown->dialog),"Router VPN");
+    shutdown->dialog=gtk_message_dialog_new(app->window!=NULL?GTK_WINDOW(app->window):NULL,0,GTK_MESSAGE_INFO,GTK_BUTTONS_NONE,"Closing AI-Board-VPN");
+    gtk_window_set_title(GTK_WINDOW(shutdown->dialog),"AI-Board-VPN");
     g_signal_connect(shutdown->dialog,"delete-event",G_CALLBACK(controller_shutdown_keep_window),NULL);
     controller_shutdown_message(shutdown,"Waiting for the current connection and MTU test to finish cleanup.");
     if(app->window!=NULL)gtk_widget_set_sensitive(app->window,FALSE);
     gtk_widget_show_all(shutdown->dialog);
     if(!controller_owner_token_valid(shutdown->owner)){
-        shutdown->retry_at=G_MAXINT64;controller_shutdown_message(shutdown,"This controller has no captured launch identity. Router VPN cannot confirm its cleanup.");
+        shutdown->retry_at=G_MAXINT64;controller_shutdown_message(shutdown,"This controller has no captured launch identity. AI-Board-VPN cannot confirm its cleanup.");
     }
     shutdown->timer=g_timeout_add(100,controller_shutdown_tick,shutdown);
 }

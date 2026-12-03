@@ -8,7 +8,9 @@ def generatedProvenanceAssets = file("$buildDir/generated/routervpn-provenance-a
 def generatedProvenanceFile = file("$generatedProvenanceAssets/ROUTER-VPN-SOURCE.json")
 def provenanceRawSha = (System.getenv('GITHUB_SHA') ?: System.getenv('ROUTER_VPN_SOURCE_SHA') ?: '').trim().toLowerCase()
 def provenanceSourceSha = (provenanceRawSha ==~ /[0-9a-f]{40}/) ? provenanceRawSha : 'development'
-def provenanceRepository = (System.getenv('GITHUB_REPOSITORY') ?: 'Eabusham2/router-vpn').trim()
+def sourceRepository = (System.getenv('GITHUB_REPOSITORY') ?: 'Eabusham2/AI-Board-VPN').trim()
+// Keep the serialized provenance identity readable by installed packages.
+def provenanceRepository = sourceRepository == 'Eabusham2/AI-Board-VPN' ? 'Eabusham2/router-vpn' : sourceRepository
 
 android {
     namespace 'com.eabusham.routervpn'
@@ -161,7 +163,7 @@ tasks.register('verifyDebugProjectLicense') {
                 throw new GradleException('Android APK is missing assets/ROUTER-VPN-SOURCE.json')
             }
             def provenance = new groovy.json.JsonSlurper().parse(zip.getInputStream(provenanceEntry))
-            if (provenance.artifact_family != 'android-apk' || provenance.repository != (System.getenv('GITHUB_REPOSITORY') ?: 'Eabusham2/router-vpn')) {
+            if (provenance.artifact_family != 'android-apk' || provenance.repository != provenanceRepository) {
                 throw new GradleException('Android APK source provenance family/repository mismatch')
             }
             def expectedSha = (System.getenv('GITHUB_SHA') ?: '').trim().toLowerCase()

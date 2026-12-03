@@ -68,7 +68,7 @@ struct IOSSpeedLabMeasurement: Hashable, Sendable {
 
     var detailedSummary: String {
         [
-            "Router VPN Speed Lab",
+            "AI-Board-VPN Speed Lab",
             compactSummary,
             String(format: "Idle: min %.1f • median %.1f • avg %.1f • p90 %.1f • max %.1f • jitter %.1f ms", idle.minMs, idle.medianMs, idle.averageMs, idle.p90Ms, idle.maxMs, idle.jitterMs),
             String(format: "Download: %.1f Mbps • loaded %.1f ms • +%.1f ms bufferbloat • %.1f s • %d rounds", download.mbps, download.loadedLatency.medianMs, download.bufferbloatMs, download.seconds, download.rounds),
@@ -152,7 +152,7 @@ enum IOSSpeedLabEngine {
         let upload = try await measureDirection("upload", duration: duration, idleMedian: idle.medianMs)
         try Task.checkCancellation()
         return IOSSpeedLabMeasurement(
-            provider: "Cloudflare Speed Test edge (built-in Router VPN Speed Lab)",
+            provider: "Cloudflare Speed Test edge (built-in AI-Board-VPN Speed Lab)",
             duration: duration,
             idle: idle,
             download: download,

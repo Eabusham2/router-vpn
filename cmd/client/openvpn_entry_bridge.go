@@ -11,7 +11,7 @@ import (
 const openVPNEntrySOCKSPort = 1100
 
 // writeOpenVPNEntryBridge creates a loopback-only SOCKS bridge whose traffic is
-// forced through either a linked Router VPN WireGuard entry or a supported
+// forced through either a linked AI-Board-VPN WireGuard entry or a supported
 // external standard entry. OpenVPN then dials its external TCP server through
 // this local SOCKS listener. The bridge never owns the OS default route, so it
 // cannot compete with the final OpenVPN TUN.

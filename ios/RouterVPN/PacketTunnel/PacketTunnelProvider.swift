@@ -323,7 +323,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let plan = try policy.plan(request, initial: true)
         var nodeID = try suppliedNodeProof(root: root, selectedProfile: selectedProfile)
         if nodeID.isEmpty {
-            let normal = try RouterVPNWireGuardConfig.parse(wireGuardLikeProfile(root, rawProfileID: "wg"), name: "Router VPN")
+            let normal = try RouterVPNWireGuardConfig.parse(wireGuardLikeProfile(root, rawProfileID: "wg"), name: "AI-Board-VPN")
             guard normal.peers.count == 1, let peer = normal.peers.first else { throw tunnelError(70, "Strategy node identity is missing.") }
             nodeID = deriveNodeProof(from: peer.publicKey.base64Key)
         }
@@ -614,7 +614,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             maxStartOwnerLock.unlock()
             initialMTUHold = options?["routervpn_mtu_hold"] as? String ?? ""
             guard initialMTUHold.isEmpty || initialMTUHold.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil else { throw tunnelError(60, "Invalid MTU comparison lease") }
-            guard let tunnelProtocol = protocolConfiguration as? NETunnelProviderProtocol, let provider = tunnelProtocol.providerConfiguration else { throw tunnelError(1, "Router VPN PacketTunnel configuration is missing.") }
+            guard let tunnelProtocol = protocolConfiguration as? NETunnelProviderProtocol, let provider = tunnelProtocol.providerConfiguration else { throw tunnelError(1, "AI-Board-VPN PacketTunnel configuration is missing.") }
             let deviceMTU = try IOSDeviceMTUPreference.decode(provider[IOSDeviceMTUPreference.key])
             try deviceMTU.requireCurrent()
             maxStartOwnerLock.lock()
@@ -636,8 +636,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 catch { self.cancelTunnelWithError(error); systemCompletion(error); return }
                 systemCompletion(nil)
             }
-            guard let bundleData = provider["bundle"] as? Data, !bundleData.isEmpty, bundleData.count <= Self.maxBundleBytes else { throw tunnelError(2, "Router VPN private bundle is missing or exceeds the 32 MiB safety limit.") }
-            guard let root = try JSONSerialization.jsonObject(with: bundleData) as? [String: Any] else { throw tunnelError(3, "Router VPN private bundle is invalid JSON.") }
+            guard let bundleData = provider["bundle"] as? Data, !bundleData.isEmpty, bundleData.count <= Self.maxBundleBytes else { throw tunnelError(2, "AI-Board-VPN private bundle is missing or exceeds the 32 MiB safety limit.") }
+            guard let root = try JSONSerialization.jsonObject(with: bundleData) as? [String: Any] else { throw tunnelError(3, "AI-Board-VPN private bundle is invalid JSON.") }
             let selectedProfile = try selectedRouterProfile(root)
             let rules: [NEAppRule]? = routingMethod == .sourceApplication ? (appRules ?? []) : nil
             if let rules, rules.contains(where: { $0.matchDomains?.isEmpty == false }) {
@@ -829,7 +829,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case "multihop-libbox": try startMultihop(provider: provider, root: root, selectedProfile: profile, completionHandler: completion)
         case "libbox": try startLibbox(provider: provider, root: root, selectedProfile: profile, strict: strict, completionHandler: completion)
         case "external-libbox": try startExternalLibbox(provider: provider, selectedProfile: profile, strict: strict, completionHandler: completion)
-        default: throw tunnelError(6, "Unsupported Router VPN iOS engine.")
+        default: throw tunnelError(6, "Unsupported AI-Board-VPN iOS engine.")
         }
     }
 
@@ -843,8 +843,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let adaptive = try RouterVPNMTUPolicy.requiresAdaptiveOwner(profile: selectedProfile)
         maxStartOwnerLock.lock(); let generation = maxStartGeneration, deviceMTU = initialDeviceMTU; maxStartOwnerLock.unlock()
         let profileText = try RouterVPNMTUPolicy.wireGuard(wireGuardLikeProfile(root, rawProfileID: requestedMode), profile: selectedProfile, deviceFixed: deviceMTU.value)
-        let tunnelConfiguration = try RouterVPNWireGuardConfig.parse(profileText, name: requestedMode == "wg" ? "Router VPN" : "Router VPN AmneziaWG", amnezia: requestedMode != "wg")
-        guard tunnelConfiguration.peers.count == 1 else { throw tunnelError(8, "Router VPN iOS node proof requires exactly one generated WireGuard-family server peer.") }
+        let tunnelConfiguration = try RouterVPNWireGuardConfig.parse(profileText, name: requestedMode == "wg" ? "AI-Board-VPN" : "AI-Board-VPN AmneziaWG", amnezia: requestedMode != "wg")
+        guard tunnelConfiguration.peers.count == 1 else { throw tunnelError(8, "AI-Board-VPN iOS node proof requires exactly one generated WireGuard-family server peer.") }
         let suppliedNodeID = try suppliedNodeProof(root: root, selectedProfile: selectedProfile)
         let expectedNodeID: String
         if requestedMode == "wg" {
@@ -852,13 +852,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if !suppliedNodeID.isEmpty && suppliedNodeID != derivedNodeID { throw tunnelError(9, "Router bundle node identity does not match its WireGuard server public key.") }
             expectedNodeID = suppliedNodeID.isEmpty ? derivedNodeID : suppliedNodeID
         } else {
-            // Durable Router VPN identity is anchored to the normal WG server key.
+            // Durable AI-Board-VPN identity is anchored to the normal WG server key.
             // AWG has a distinct peer key, so prove the same private node after
             // the AWG tunnel is live instead of equating unrelated server keys.
-            guard !suppliedNodeID.isEmpty else { throw tunnelError(9, "Native AmneziaWG requires the imported Router VPN node proof identity.") }
+            guard !suppliedNodeID.isEmpty else { throw tunnelError(9, "Native AmneziaWG requires the imported AI-Board-VPN node proof identity.") }
             expectedNodeID = suppliedNodeID
         }
-        guard expectedNodeID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw tunnelError(10, "Router VPN node proof id is invalid.") }
+        guard expectedNodeID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw tunnelError(10, "AI-Board-VPN node proof id is invalid.") }
         let proofURL = try selectedProofURL(selectedProfile)
         let forwardingProfileData = try JSONSerialization.data(withJSONObject: selectedProfile)
         var mtuProfile = selectedProfile
@@ -868,7 +868,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let mtu = RouterVPNMTUSession()
         try mtu.captureDeviceMTU(deviceMTU)
         try mtu.initialMeasurementHold(initialMTUHold)
-        let adapter = WireGuardAdapter(with: self) { level, message in if level == .error { NSLog("RouterVPN WireGuard/AWG: %@", message) } }
+        let adapter = WireGuardAdapter(with: self) { level, message in if level == .error { NSLog("AI-Board-VPN WireGuard/AWG: %@", message) } }
         maxStartOwnerLock.lock()
         guard maxStartGeneration == generation, !maxStartDraining, wireGuardMTU == nil else {
             maxStartOwnerLock.unlock(); throw CancellationError()
@@ -876,7 +876,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         wireGuardMTU = mtu; wireGuardAdapter = adapter
         maxStartOwnerLock.unlock()
         adapter.start(tunnelConfiguration: tunnelConfiguration) { [weak self] adapterError in
-            guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 11, userInfo: [NSLocalizedDescriptionKey: "Router VPN PacketTunnel was released during startup."])); return }
+            guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 11, userInfo: [NSLocalizedDescriptionKey: "AI-Board-VPN PacketTunnel was released during startup."])); return }
             guard self.currentWireGuardMTU() === mtu, self.currentMAXGeneration(generation), adapterError == nil else {
                 let error = self.tunnelError(12, adapterError?.localizedDescription ?? "The captured WireGuard startup was cancelled.")
                 if !self.beginWireGuardStop(mtu, completion: { completionHandler(error) }) { completionHandler(error) }
@@ -1005,7 +1005,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         } else if let entryComposite {
             endpoint = try entryComposite.outbound()
         } else if entryMode == "wg" {
-            endpoint = try multihopWireGuardEndpoint(root: entryRoot, expectedProofID: entryProofID, name: "Router VPN entry").endpoint
+            endpoint = try multihopWireGuardEndpoint(root: entryRoot, expectedProofID: entryProofID, name: "AI-Board-VPN entry").endpoint
         } else if ["awg2-fast", "awg2-strong"].contains(entryMode) {
             endpoint = try nativeAmneziaEndpoint(root: entryRoot, expectedProofID: entryProofID, mode: entryMode).endpoint
         } else if IOSNativePQProfile.modeIDs.contains(entryMode) {
@@ -1041,7 +1041,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         } else if let exitComposite {
             rawFiles = try RouterVPNMultihopGraph.compositeDNSPolicy(exitComposite.baseFiles, profile: exitProfile)
         } else if exitMode == "wg" {
-            let exit = try multihopWireGuardEndpoint(root: root, expectedProofID: exitProofID, name: "Router VPN exit")
+            let exit = try multihopWireGuardEndpoint(root: root, expectedProofID: exitProofID, name: "AI-Board-VPN exit")
             rawFiles = try RouterVPNMultihopGraph.wireGuardFiles(endpoint: exit.endpoint, profile: exitProfile, dnsServers: exit.dns)
         } else if ["awg2-fast", "awg2-strong"].contains(exitMode) {
             let exit = try nativeAmneziaEndpoint(root: root, expectedProofID: exitProofID, mode: exitMode)
@@ -1570,7 +1570,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         do { try engine.start(files: files, strict: strict) } catch { libboxEngine = nil; throw tunnelError(15, "Libbox engine failed to start: \(error.localizedDescription)") }
         let singlePathGuard = self.armNetworkProofGuard()
         proveSelectedNode(url: proofURL, expectedNodeID: provenNodeID, proxyPort: RouterVPNLibboxEngine.proofProxyPort) { [weak self] proofError in
-            guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 16, userInfo: [NSLocalizedDescriptionKey: "Router VPN PacketTunnel was released during Libbox proof."])); return }
+            guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 16, userInfo: [NSLocalizedDescriptionKey: "AI-Board-VPN PacketTunnel was released during Libbox proof."])); return }
             guard self.libboxEngine === engine else { engine.stop(); completionHandler(self.tunnelError(42, "A newer iOS Libbox runtime replaced this proof attempt.")); return }
             if let proofError { engine.stop(); if self.libboxEngine === engine { self.libboxEngine = nil }; completionHandler(proofError); return }
             guard self.currentPathProofGuard() === singlePathGuard else { engine.stop(); completionHandler(self.tunnelError(57,"Native path changed during node proof.")); return }
@@ -1604,7 +1604,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func installedBundleDigest() throws -> String {
         guard let data = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?["bundle"] as? Data,
-              !data.isEmpty, data.count <= Self.maxBundleBytes else { throw tunnelError(2, "Missing installed Router VPN bundle.") }
+              !data.isEmpty, data.count <= Self.maxBundleBytes else { throw tunnelError(2, "Missing installed AI-Board-VPN bundle.") }
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -1677,12 +1677,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // the validated WG/AWG endpoint through the pinned native compiler.
             _ = try IOSStartLayer.selectedMode(profile: selectedProfile)
             if expectedNodeID.isEmpty && rawProfileID == "wg" {
-                let parsed = try RouterVPNWireGuardConfig.parse(wireGuardLikeProfile(root, rawProfileID: "wg"), name: "Router VPN")
+                let parsed = try RouterVPNWireGuardConfig.parse(wireGuardLikeProfile(root, rawProfileID: "wg"), name: "AI-Board-VPN")
                 guard parsed.peers.count == 1, let peer = parsed.peers.first else { throw tunnelError(58, "Native WG requires exactly one owned peer.") }
                 expectedNodeID = deriveNodeProof(from: peer.publicKey.base64Key)
             }
             let native = rawProfileID == "wg"
-                ? try multihopWireGuardEndpoint(root: root, expectedProofID: expectedNodeID, name: "Router VPN")
+                ? try multihopWireGuardEndpoint(root: root, expectedProofID: expectedNodeID, name: "AI-Board-VPN")
                 : try nativeAmneziaEndpoint(root: root, expectedProofID: expectedNodeID, mode: rawProfileID)
             rawFiles = try RouterVPNMultihopGraph.wireGuardFiles(endpoint: native.endpoint, profile: selectedProfile, dnsServers: native.dns)
             rawFiles = try RouterVPNMultihopGraph.singleWireGuardPolicy(rawFiles, profile: selectedProfile)
@@ -1864,7 +1864,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 try IOSStartLayer.validateExternal(profile: entry)
             } else {
                 guard entry["node_kind"] as? String == "router-vpn", RouterVPNExternalExitBuilder.torEntryModes.contains(mode) else {
-                    throw tunnelError(58, "The captured Router VPN entry transport is invalid.")
+                    throw tunnelError(58, "The captured AI-Board-VPN entry transport is invalid.")
                 }
                 let compiled = try compileLibbox(provider: ["rawProfileID": mode], root: entryRoot, selectedProfile: entry)
                 entryFiles = compiled.files
@@ -1915,7 +1915,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             prove = { self.proveExternalExit(expectedPublicIP: runtime.expectedPublicIP, proxyPort: RouterVPNLibboxEngine.proofProxyPort, completion: $0) }
         }
         prove { [weak self] proofError in
-            guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 18, userInfo: [NSLocalizedDescriptionKey: "Router VPN PacketTunnel was released during external-exit proof."])); return }
+            guard let self else { completionHandler(NSError(domain: "RouterVPN.PacketTunnel", code: 18, userInfo: [NSLocalizedDescriptionKey: "AI-Board-VPN PacketTunnel was released during external-exit proof."])); return }
             guard self.libboxEngine === engine else { engine.stop(); completionHandler(self.tunnelError(43, "A newer iOS external runtime replaced this proof attempt.")); return }
             if let proofError {
                 self.releasePathProofGuard(externalPathGuard)
@@ -2309,7 +2309,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // native generation; legacy sessions use their existing reconnect path.
         if let guardState = currentPathProofGuard() { invalidateSelectedPathProof(guardState) }
     }
-    func writeLibboxLog(_ message: String) { if !message.isEmpty { NSLog("RouterVPN Libbox: %@", message) } }
+    func writeLibboxLog(_ message: String) { if !message.isEmpty { NSLog("AI-Board-VPN Libbox: %@", message) } }
 
     private func installProof(session: URLSession, task: URLSessionDataTask) {
         proofOwnerLock.lock()
@@ -2387,11 +2387,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func selectedRouterProfile(_ root: [String: Any]) throws -> [String: Any] {
-        guard let profiles = root["routerProfiles"] as? [[String: Any]], !profiles.isEmpty else { throw tunnelError(30, "Router VPN bundle has no routerProfiles.") }
+        guard let profiles = root["routerProfiles"] as? [[String: Any]], !profiles.isEmpty else { throw tunnelError(30, "AI-Board-VPN bundle has no routerProfiles.") }
         let selectedID = root["selectedRouterID"] as? String ?? ""
         if selectedID.isEmpty && profiles.count == 1 { return profiles[0] }
         let matches = profiles.filter { ($0["id"] as? String ?? "") == selectedID }
-        guard !selectedID.isEmpty, matches.count == 1 else { throw tunnelError(30, "Selected Router VPN identity is missing or ambiguous.") }
+        guard !selectedID.isEmpty, matches.count == 1 else { throw tunnelError(30, "Selected AI-Board-VPN identity is missing or ambiguous.") }
         return matches[0]
     }
     private func wireGuardLikeProfile(_ root: [String: Any], rawProfileID: String) throws -> String {
@@ -2403,7 +2403,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               let data = Data(base64Encoded: encoded, options: []),
               !data.isEmpty, data.count <= Self.maxProfileBytes,
               let text = String(data: data, encoding: .utf8) else {
-            throw tunnelError(31, "Router VPN bundle has no valid bounded native \(rawProfileID == "wg" ? "WireGuard" : "AmneziaWG") profile.")
+            throw tunnelError(31, "AI-Board-VPN bundle has no valid bounded native \(rawProfileID == "wg" ? "WireGuard" : "AmneziaWG") profile.")
         }
         return text
     }

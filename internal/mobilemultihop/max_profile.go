@@ -40,7 +40,7 @@ type maxPolicy struct {
 
 func capturedMAXPolicyForSelection(raw string, allowHostname bool) (maxPolicy, string, error) {
 	var policy maxPolicy
-	bad := errors.New("MAX requires the exact selected Router VPN node and private service")
+	bad := errors.New("MAX requires the exact selected AI-Board-VPN node and private service")
 	if exactJSON([]byte(raw), &policy, 16384) != nil || !proofID.MatchString(policy.NodeID) || policy.NodeKind != "router-vpn" || (!wireGuardServerIP(policy.Endpoint) && !(allowHostname && applexray.ValidNodeHostname(policy.Endpoint))) {
 		return policy, "", bad
 	}

@@ -42,7 +42,7 @@ function Invoke-RouterVPNOwnedWindowsProtection {
     [Parameter(Mandatory=$true)][ValidateSet('probe','status','release','force-off')][string]$Operation
   )
   if (-not (Get-Command Assert-RouterVPNNoReparseAncestors -CommandType Function -ErrorAction SilentlyContinue)) {
-    throw 'Router VPN private-state validation is unavailable.'
+    throw 'AI-Board-VPN private-state validation is unavailable.'
   }
   $client=[IO.Path]::GetFullPath($ClientDirectory)
   Assert-RouterVPNNoReparseAncestors $client
@@ -126,7 +126,7 @@ function Get-RouterVPNLegacyWindowsProtection {
 function Assert-RouterVPNNoLegacyWindowsProtection {
   $legacy=Get-RouterVPNLegacyWindowsProtection
   if ($legacy.active) {
-    throw 'An existing Router VPN firewall baseline must be disconnected and explicitly turned Off or recovered before native owned protection starts.'
+    throw 'An existing AI-Board-VPN firewall baseline must be disconnected and explicitly turned Off or recovered before native owned protection starts.'
   }
 }
 

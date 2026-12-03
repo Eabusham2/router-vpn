@@ -49,10 +49,10 @@ final class AndroidUpdateDialog {
         download=new Button(activity);download.setAllCaps(false);download.setText("Download APK");body.addView(download);
         notifications=new Button(activity);notifications.setAllCaps(false);body.addView(notifications);
         TextView note=new TextView(activity);
-        note.setText("The published release metadata is checked against this installed source. An upgrade requires the same signing identity as the installed app; a new production key cannot replace an APK signed by an unrelated debug key. Download opens Android's browser; Android confirms installation and checks the package signature. Router VPN does not silently replace or uninstall the app. Notifications are optional; this screen works without them.");
+        note.setText("The published release metadata is checked against this installed source. An upgrade requires the same signing identity as the installed app; a new production key cannot replace an APK signed by an unrelated debug key. Download opens Android's browser; Android confirms installation and checks the package signature. AI-Board-VPN does not silently replace or uninstall the app. Notifications are optional; this screen works without them.");
         body.addView(note);
         ScrollView scroll=new ScrollView(activity);scroll.addView(body);
-        dialog=new AlertDialog.Builder(activity).setTitle("Router VPN updates").setView(scroll).setPositiveButton("Close",null).create();
+        dialog=new AlertDialog.Builder(activity).setTitle("AI-Board-VPN updates").setView(scroll).setPositiveButton("Close",null).create();
         dialog.setOnShowListener(ignored->render());
         check.setOnClickListener(ignored->joinCheck());
         download.setOnClickListener(ignored->{

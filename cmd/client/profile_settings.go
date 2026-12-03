@@ -129,7 +129,7 @@ func (a *app) profileSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(profile.NodeKind), "external") || profile.External != nil {
-		http.Error(w, "Router VPN profile settings apply only to Router VPN home nodes; external exits own their protocol settings", http.StatusConflict)
+		http.Error(w, "AI-Board-VPN profile settings apply only to AI-Board-VPN home nodes; external exits own their protocol settings", http.StatusConflict)
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -137,7 +137,7 @@ func (a *app) profileSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if busy {
-		http.Error(w, "disconnect or let the active AUTO/SMART/CUSTOM transition finish before changing Router VPN profile settings", http.StatusConflict)
+		http.Error(w, "disconnect or let the active AUTO/SMART/CUSTOM transition finish before changing AI-Board-VPN profile settings", http.StatusConflict)
 		return
 	}
 	var request profileSettingsRequest
@@ -167,7 +167,7 @@ func (a *app) profileSettings(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	if a.controllerClosingLocked() || profileSettingsBusy(a.state.Connected, a.state.Phase) {
 		a.mu.Unlock()
-		http.Error(w, "disconnect or let the active AUTO/SMART/CUSTOM transition finish before changing Router VPN profile settings", http.StatusConflict)
+		http.Error(w, "disconnect or let the active AUTO/SMART/CUSTOM transition finish before changing AI-Board-VPN profile settings", http.StatusConflict)
 		return
 	}
 	current, exists := a.profileByIDLocked(selected)
@@ -300,7 +300,7 @@ func applyProfileSettings(profile common.RouterProfile, q profileSettingsRequest
 		}
 	}
 	if updated.AutoConnect && updated.StartupMode == "manual" {
-		return profile, errors.New("auto_connect requires startup_mode auto, smart-auto, or last; Manual intentionally leaves Router VPN disconnected")
+		return profile, errors.New("auto_connect requires startup_mode auto, smart-auto, or last; Manual intentionally leaves AI-Board-VPN disconnected")
 	}
 	return updated, nil
 }
@@ -329,7 +329,7 @@ func writeProfileSettings(w http.ResponseWriter, p common.RouterProfile) {
 		MTUPolicy: p.MTUPolicy, ManualMTU: p.ManualMTU,
 		EffectiveMTU: p.EffectiveMTU, EffectiveMTUSource: p.EffectiveMTUSource,
 		DAITAEnabled: p.DAITAEnabled, JumboTUN: p.JumboTUN, SocksEnabled: p.SocksEnabled,
-		Note: "Settings are stored only on the selected Router VPN profile. Disconnect and wait for any AUTO/SMART/CUSTOM transition to finish before editing. SMART AUTO, IPv6 On, Auto MTU and Start layer Off are the normalized defaults for new profiles. AES start layer means authenticated Shadowsocks 2022 AES-256-GCM. AES+XOR adds reversible whitening only after authenticated encryption; XOR never counts as encryption. Unsupported runtime graphs fail closed instead of silently dropping the requested layer.",
+		Note: "Settings are stored only on the selected AI-Board-VPN profile. Disconnect and wait for any AUTO/SMART/CUSTOM transition to finish before editing. SMART AUTO, IPv6 On, Auto MTU and Start layer Off are the normalized defaults for new profiles. AES start layer means authenticated Shadowsocks 2022 AES-256-GCM. AES+XOR adds reversible whitening only after authenticated encryption; XOR never counts as encryption. Unsupported runtime graphs fail closed instead of silently dropping the requested layer.",
 	}
 	w.Header().Set("content-type", "application/json")
 	w.Header().Set("cache-control", "no-store")

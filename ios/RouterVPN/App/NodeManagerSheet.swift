@@ -46,7 +46,7 @@ struct RouterVPNNodeManagerSheet: View {
                             .buttonStyle(.bordered)
                             .disabled(model.profileMutationBlocked)
                     }
-                    Text("Pairing/importing adds a node bundle to the per-node store; it does not reinstall Router VPN or overwrite another home's raw WG/Libbox assets.")
+                    Text("Pairing/importing adds a node bundle to the per-node store; it does not reinstall AI-Board-VPN or overwrite another home's raw WG/Libbox assets.")
                         .font(.caption).foregroundStyle(.secondary)
                     if model.profileMutationBlocked {
                         Text("Disconnect or let the active VPN transition finish before pairing, importing, selecting, removing, or editing linked nodes.")
@@ -61,7 +61,7 @@ struct RouterVPNNodeManagerSheet: View {
                                 .font(.system(size: 36))
                                 .foregroundStyle(.secondary)
                             Text("No linked nodes").font(.headline)
-                            Text("Pair a Router VPN home node or import a validated node bundle above.")
+                            Text("Pair a AI-Board-VPN home node or import a validated node bundle above.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
@@ -162,7 +162,7 @@ struct RouterVPNNodeManagerSheet: View {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.blue)
                         }
                     }
-                    Text(profile.normalizedNodeKind == "external" ? "External • \(profile.external?.protocolName ?? "unknown")" : "Router VPN")
+                    Text(profile.normalizedNodeKind == "external" ? "External • \(profile.external?.protocolName ?? "unknown")" : "AI-Board-VPN")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -281,7 +281,7 @@ private struct RouterVPNNodeMetadataEditor: View {
                         .keyboardType(.numbersAndPunctuation)
                     TextField("Longitude", text: $longitude)
                         .keyboardType(.numbersAndPunctuation)
-                    Text("Coordinates are optional. Router VPN never invents or geocodes missing node locations.")
+                    Text("Coordinates are optional. AI-Board-VPN never invents or geocodes missing node locations.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Runtime identity") {
@@ -300,7 +300,7 @@ private struct RouterVPNNodeMetadataEditor: View {
                             TextEditor(text: $serverPeerJSON).font(.system(.caption, design: .monospaced)).frame(minHeight: 110)
                                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                                 .accessibilityLabel("Provisioned server peer public descriptor JSON")
-                            Text("Use the independently provisioned server client's public_key, addresses, mtu and optional persistent_keepalive_interval. Its identity and assigned addresses must differ from this device's peer. Server private keys stay on the Router VPN entry. Choose Local before removing this descriptor.")
+                            Text("Use the independently provisioned server client's public_key, addresses, mtu and optional persistent_keepalive_interval. Its identity and assigned addresses must differ from this device's peer. Server private keys stay on the AI-Board-VPN entry. Choose Local before removing this descriptor.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

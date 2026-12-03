@@ -136,7 +136,7 @@ func publicNodeBaseName(p common.RouterProfile) string {
 	if id := strings.TrimSpace(p.ID); id != "" {
 		return id
 	}
-	return "Router VPN node"
+	return "AI-Board-VPN node"
 }
 
 func publicProfileForCapabilities(p common.RouterProfile, caps []standardExitCapability) publicProfile {

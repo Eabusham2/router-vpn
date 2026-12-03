@@ -28,7 +28,7 @@ func applyRouterHomeDNSPolicy(profile common.RouterProfile, request dnsPolicyReq
 		addresses = append(addresses, text)
 	}
 	if len(addresses) == 0 {
-		return profile, errors.New("Home AdGuard address is missing from this Router VPN node")
+		return profile, errors.New("Home AdGuard address is missing from this AI-Board-VPN node")
 	}
 	request.Host = strings.Trim(strings.TrimSpace(request.Host), "[]")
 	if request.Host == "" {

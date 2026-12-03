@@ -365,7 +365,7 @@ extension ProductWindowController {
     func buildUnifiedUI() {
         guard let content = window?.contentView else { return }
         content.subviews.forEach { $0.removeFromSuperview() }
-        window?.title = "Router VPN"
+        window?.title = "AI-Board-VPN"
         window?.minSize = NSSize(width: 720, height: 560)
         window?.backgroundColor = .windowBackgroundColor
 
@@ -653,7 +653,7 @@ extension ProductWindowController {
 
     func connectUnifiedCustomPreset(_ name: String, layers: [String], transports: [String] = [], expectedRouterID: String?) {
         guard let id = expectedRouterID, displayedCustomRouterID == id else {
-            errorLabel.stringValue = "Select the original Router VPN node before connecting this CUSTOM preset."
+            errorLabel.stringValue = "Select the original AI-Board-VPN node before connecting this CUSTOM preset."
             return
         }
         guard !UserDefaults.standard.bool(forKey: unifiedMultihopEnabledKey) else {

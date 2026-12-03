@@ -2709,7 +2709,7 @@ final class RouterVPNLibboxEngine {
         var inbounds = object["inbounds"] as? [[String: Any]] ?? []
         for inbound in inbounds {
             if (inbound["tag"] as? String) == "routervpn-proof" { throw error("Libbox profile reserves inbound tag routervpn-proof") }
-            if (inbound["listen"] as? String) == "127.0.0.1", (inbound["listen_port"] as? Int) == Self.proofProxyPort { throw error("Libbox profile already uses Router VPN proof port \(Self.proofProxyPort)") }
+            if (inbound["listen"] as? String) == "127.0.0.1", (inbound["listen_port"] as? Int) == Self.proofProxyPort { throw error("Libbox profile already uses AI-Board-VPN proof port \(Self.proofProxyPort)") }
         }
         inbounds.append(["type": "mixed", "tag": "routervpn-proof", "listen": "127.0.0.1", "listen_port": Self.proofProxyPort])
         object["inbounds"] = inbounds

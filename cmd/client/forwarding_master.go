@@ -82,7 +82,7 @@ func (a *app) forwardingAction(w http.ResponseWriter, r *http.Request, path stri
 		return
 	}
 	if !st.Connected || strings.EqualFold(strings.TrimSpace(profile.NodeKind), "external") || profile.External != nil {
-		http.Error(w, "connect a Router VPN home-node path before changing forwarding", http.StatusConflict)
+		http.Error(w, "connect a AI-Board-VPN home-node path before changing forwarding", http.StatusConflict)
 		return
 	}
 	base, err := validatedPrivateRouterAPI(profile.RouterAPI)
@@ -92,7 +92,7 @@ func (a *app) forwardingAction(w http.ResponseWriter, r *http.Request, path stri
 	}
 	token := strings.TrimSpace(profile.APIToken)
 	if token == "" {
-		http.Error(w, "active Router VPN node has no private router-agent token", http.StatusConflict)
+		http.Error(w, "active AI-Board-VPN node has no private router-agent token", http.StatusConflict)
 		return
 	}
 
@@ -209,7 +209,7 @@ func (a *app) forwardingAction(w http.ResponseWriter, r *http.Request, path stri
 	// Re-check that the active graph did not change while the mutation was in flight.
 	after, err := a.forwardingPathToken(profile, st)
 	if err != nil || after != pathToken {
-		http.Error(w, "active Router VPN graph changed while forwarding was being verified", http.StatusConflict)
+		http.Error(w, "active AI-Board-VPN graph changed while forwarding was being verified", http.StatusConflict)
 		return
 	}
 
@@ -220,7 +220,7 @@ func (a *app) forwardingAction(w http.ResponseWriter, r *http.Request, path stri
 		"path_token": pathToken,
 		"router_id":  profile.ID,
 		"name":       profile.Name,
-		"proof":      "active desktop Router VPN graph -> authenticated private router-agent forwarding master; Setup Center admin token remains server-side",
+		"proof":      "active desktop AI-Board-VPN graph -> authenticated private router-agent forwarding master; Setup Center admin token remains server-side",
 	}
 	if master {
 		reply["enabled"] = *remote.Enabled
@@ -237,19 +237,19 @@ func (a *app) forwardingAction(w http.ResponseWriter, r *http.Request, path stri
 func validatedPrivateRouterAPI(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", errors.New("active Router VPN node has no private router API")
+		return "", errors.New("active AI-Board-VPN node has no private router API")
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("active Router VPN private router API is invalid")
+		return "", errors.New("active AI-Board-VPN private router API is invalid")
 	}
 	host := strings.TrimSpace(u.Hostname())
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	if ip == nil || !(ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
-		return "", errors.New("active Router VPN router API must be a literal private/local IP")
+		return "", errors.New("active AI-Board-VPN router API must be a literal private/local IP")
 	}
 	if u.Path != "" && u.Path != "/" {
-		return "", errors.New("active Router VPN router API must not contain a path")
+		return "", errors.New("active AI-Board-VPN router API must not contain a path")
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

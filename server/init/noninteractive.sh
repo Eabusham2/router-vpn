@@ -61,7 +61,7 @@ if [[ -e "$BASE/.initialized" || -L "$BASE/.initialized" ]]; then
     echo 'Existing initialization marker is invalid; refusing credential regeneration.' >&2
     exit 1
   }
-  echo 'Router VPN config already initialized; keeping current keys and Setup Center access token.'
+  echo 'AI-Board-VPN config already initialized; keeping current keys and Setup Center access token.'
   /src/server/scripts/apply-runtime.sh "$WAN_INTERFACE" "$LAN_CIDR"
   exit 0
 fi

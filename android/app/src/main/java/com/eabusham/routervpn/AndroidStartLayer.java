@@ -14,7 +14,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Composes the optional authenticated Router VPN Start Layer into Android's
+ * Composes the optional authenticated AI-Board-VPN Start Layer into Android's
  * native Libbox raw-mode graph. Security is real Shadowsocks 2022 AES-256-GCM.
  * Optional XOR only whitens the already-authenticated ciphertext through the
  * VpnService-owned protected local relay; it is never counted as encryption.
@@ -236,10 +236,10 @@ final class AndroidStartLayer {
     }
 
     private static JSONObject requireHome(JSONObject profile) throws Exception {
-        if (profile == null) throw new IllegalStateException("Router VPN profile is missing.");
+        if (profile == null) throw new IllegalStateException("AI-Board-VPN profile is missing.");
         String kind = profile.optString("node_kind", "router-vpn").trim().toLowerCase(Locale.ROOT);
         if (kind.isEmpty()) kind = "router-vpn";
-        if (!"router-vpn".equals(kind)) throw new IllegalStateException("Start Layer is owned by Router VPN home-node profiles; external nodes keep their own transport security.");
+        if (!"router-vpn".equals(kind)) throw new IllegalStateException("Start Layer is owned by AI-Board-VPN home-node profiles; external nodes keep their own transport security.");
         return profile;
     }
 

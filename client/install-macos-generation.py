@@ -221,13 +221,13 @@ class ImageComparison:
                     type(identity['start_microseconds']) is not int or not 0 <= identity['start_microseconds'] < 1000000):
                 raise ValueError('Unknown native executable UUID cannot exclude this installation')
             if identity['main_uuid'] in self.executable_uuids:
-                raise RuntimeError('Close Router VPN and its previous owned native processes before upgrading.')
+                raise RuntimeError('Close AI-Board-VPN and its previous owned native processes before upgrading.')
             return
         value = identity.get('code_directory_hash') if type(identity) is dict else None
         if not hexadecimal(value, 40):
             raise ValueError('Unknown native main-image identity cannot exclude this installation')
         if value in self.hashes:
-            raise RuntimeError('Close Router VPN and its previous owned native processes before upgrading.')
+            raise RuntimeError('Close AI-Board-VPN and its previous owned native processes before upgrading.')
 
 
 class GenerationCapture(ImageComparison):

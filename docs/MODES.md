@@ -1,4 +1,4 @@
-# Router VPN modes
+# AI-Board-VPN modes
 
 The server keeps **20 raw runtime profiles** ordered from lightest/fastest to strongest/heaviest. The app normally presents **16 logical modes** from `configs/client/logical-modes.json`, combining WireGuard/AmneziaWG variants behind a base selector where they are compatible.
 
@@ -54,7 +54,7 @@ Base: WireGuard
 Base: AmneziaWG
 ```
 
-If the preferred base is unavailable and the alternate succeeds, Router VPN must report the actual fallback instead of silently claiming the preferred base stayed active.
+If the preferred base is unavailable and the alternate succeeds, AI-Board-VPN must report the actual fallback instead of silently claiming the preferred base stayed active.
 
 The 16 logical choices are:
 
@@ -89,7 +89,7 @@ The Linux release qualification exercises those transitions with independent pee
 
 Saved presets and connection profiles retain the exact `custom_transports` sequence; source hashes include all captured unit assets and policy. Existing `custom_layers` presets retain their earlier required-property catalog selection behavior. REALITY, Vision, TLS, PQ and other protocol-internal properties remain inside their native units.
 
-Ordered CUSTOM runs on one selected Router VPN node with Multihop off; registered multi-node graphs reject CUSTOM as a member.
+Ordered CUSTOM runs on one selected AI-Board-VPN node with Multihop off; registered multi-node graphs reject CUSTOM as a member.
 
 ## MAX / ALL
 
@@ -97,7 +97,7 @@ MAX modes use validated multi-engine chains and fail closed when their requested
 
 ## DNS presentation paired with mode truth
 
-The native product surfaces also expose the selected Router VPN DNS policy rather than reducing DNS to a read-only label:
+The native product surfaces also expose the selected AI-Board-VPN DNS policy rather than reducing DNS to a read-only label:
 
 - Home AdGuard
 - Fastest measured resolver
@@ -116,7 +116,7 @@ An ordered Local route can use `wg`, `awg2-fast` or `awg2-strong` for each of tw
 
 ## DAITA-like / Jumbo / SOCKS5
 
-- **DAITA-like traffic padding:** bounded Router VPN cover traffic; not exact Mullvad DAITA/Maybenot.
+- **DAITA-like traffic padding:** bounded AI-Board-VPN cover traffic; not exact Mullvad DAITA/Maybenot.
 - **Jumbo TUN:** advanced option for compatible TUN/proxy paths; Internet traffic still follows real path MTU constraints.
 - **SOCKS5:** private LAN/tunnel proxy on port `1080`; never WAN-forward it.
 

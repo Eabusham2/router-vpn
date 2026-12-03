@@ -261,5 +261,5 @@ if ($LASTEXITCODE -ne 0) { throw 'OpenVPN runtime setup failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Windows mode-catalog preparation failed.' }
 Write-Host ''
 $torStatus = if ($TorHelpersAvailable) { " + Tor $TorVersion/Lyrebird ($torHelperExecution)" } else { ' + Tor helpers unavailable on this Windows host' }
-Write-Host "Router VPN native Windows runtime is ready: sing-box $SingBoxVersion + Xray $XrayVersion + OpenVPN 2.7.x$torStatus."
-Write-Host 'No WSL is used. Reopen Router VPN so readiness checks re-evaluate the native modes and custom external nodes.'
+Write-Host "AI-Board-VPN native Windows runtime is ready: sing-box $SingBoxVersion + Xray $XrayVersion + OpenVPN 2.7.x$torStatus."
+Write-Host 'No WSL is used. Reopen AI-Board-VPN so readiness checks re-evaluate the native modes and custom external nodes.'

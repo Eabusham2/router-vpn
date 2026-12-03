@@ -255,7 +255,7 @@ final class AndroidMultihopController {
         }
         String entryIdentity = AndroidNodeStore.stableNodeIdentity(entry);
         String exitIdentity = AndroidNodeStore.stableNodeIdentity(exit);
-        if (!entryIdentity.isEmpty() && entryIdentity.equals(exitIdentity)) throw new IllegalArgumentException("Entry and exit resolve to the same Router VPN node identity.");
+        if (!entryIdentity.isEmpty() && entryIdentity.equals(exitIdentity)) throw new IllegalArgumentException("Entry and exit resolve to the same AI-Board-VPN node identity.");
         if (entryIdentity.isEmpty() || exitIdentity.isEmpty()) throw new IllegalArgumentException("Both multihop nodes need paired identities.");
         boolean maxEntry = AndroidNativeMAXProfile.isMode(entryMode), maxExit = AndroidNativeMAXProfile.isMode(exitMode);
         AndroidMAXProfilePreparation.Source maxEntrySource = maxEntry || maxExit ? new AndroidMAXProfilePreparation.Source(entryBundle, entry, entryMode) : null;

@@ -106,7 +106,7 @@ func startAdminMutationPlane(c cfg) {
 		log.Printf("router persistent admin initial policy: %v", err)
 	}
 
-	// main() recreates the Router VPN NAT table during startup. Restore our
+	// main() recreates the AI-Board-VPN NAT table during startup. Restore our
 	// tagged persistent forwards after that settles. Revocations are also
 	// reasserted periodically so a separate WG/AWG service restart cannot
 	// silently resurrect a revoked peer.
@@ -485,7 +485,7 @@ func (a *adminMutationServer) validateAdminForward(q *adminForwardRule) error {
 	}
 	ip := net.ParseIP(strings.TrimSpace(q.TargetIP))
 	if ip == nil || !a.inTunnel(ip) {
-		return errors.New("target_ip must be a Router VPN tunnel peer address")
+		return errors.New("target_ip must be a AI-Board-VPN tunnel peer address")
 	}
 	q.TargetIP = ip.String()
 	if strings.ContainsAny(q.ID, " /\\\t\r\n\"") {
@@ -517,7 +517,7 @@ func (a *adminMutationServer) validatePeerPolicy(q *adminPeerPolicy) error {
 	for _, raw := range q.AllowedIPs {
 		ip, n, err := net.ParseCIDR(strings.TrimSpace(raw))
 		if err != nil || !a.inTunnel(ip) {
-			return fmt.Errorf("allowed IP %q is not a Router VPN tunnel address", raw)
+			return fmt.Errorf("allowed IP %q is not a AI-Board-VPN tunnel address", raw)
 		}
 		ones, bits := n.Mask.Size()
 		if (bits == 32 && ones != 32) || (bits == 128 && ones != 128) {
@@ -743,7 +743,7 @@ func renderLANAccessOffRules(table string, tunnelCIDRs []string, lanCIDR4, lanCI
 			if !sameFamily || lanBits != tunnelBits || lanOnes > tunnelOnes || !lanNet.Contains(tunnelDst.IP) {
 				continue
 			}
-			// A broad LAN range such as fd00::/8 may contain Router VPN's own ULA
+			// A broad LAN range such as fd00::/8 may contain AI-Board-VPN's own ULA
 			// tunnel CIDRs. Exempt those overlay destinations first so LAN OFF does
 			// not cut the private control plane or peer overlay before the LAN drop.
 			fmt.Fprintf(&b, "add rule inet %s input %s saddr %s %s daddr %s accept comment %q\n", table, family, src.String(), family, tunnelDst.String(), "router-vpn private tunnel overlay")

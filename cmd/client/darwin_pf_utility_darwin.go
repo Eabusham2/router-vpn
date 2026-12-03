@@ -43,7 +43,7 @@ func macOSOwnedPFUtility(args []string) (handled bool, failure error) {
 	} else {
 		install, err := ownedDesktopLock(macOSOwnedInstallLock, false)
 		if err != nil {
-			return true, errors.New("Router VPN installation or upgrade is in progress")
+			return true, errors.New("AI-Board-VPN installation or upgrade is in progress")
 		}
 		defer install.Close()
 	}

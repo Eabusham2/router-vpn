@@ -492,10 +492,10 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         return new StartupProof(service,sessionID,mode);
     }
     static String mtuRequest(String operation,String session,String request)throws Exception{
-        LayeredVpnService service=currentService.get();if(service==null)throw new IllegalStateException("No live Router VPN session.");
+        LayeredVpnService service=currentService.get();if(service==null)throw new IllegalStateException("No live AI-Board-VPN session.");
         synchronized(service.lock){
             AndroidMTUSession owned=service.mtuSession;
-            if(owned==null||!"UP".equals(service.state)||service.explicitStop)throw new IllegalStateException("Connect a proved Router VPN path first.");
+            if(owned==null||!"UP".equals(service.state)||service.explicitStop)throw new IllegalStateException("Connect a proved AI-Board-VPN path first.");
             if("start".equals(operation)&&service.hopMeasurement!=null){
                 JSONObject progress=new JSONObject(service.hopMeasurement.statusJSON());
                 if(!progress.optBoolean("drained",false)&&!progress.optString("request_id","").isEmpty())throw new IllegalStateException("Finish hop measurement and its native cleanup before MTU Retest.");
@@ -2526,7 +2526,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         if (generation != lifecycle.get() || explicitStop || hostDestroyed || currentService.get()!=this
                 || tunDescriptor!=null || lockdownAdmissionDescriptor!=null)
             throw new IllegalStateException("The protection admission lost its original service.");
-        ParcelFileDescriptor original = new Builder().setSession("Router VPN — checking protection").setMtu(1280)
+        ParcelFileDescriptor original = new Builder().setSession("AI-Board-VPN — checking protection").setMtu(1280)
                 .addAddress("192.0.2.1",32).addAddress("2001:db8::1",128)
                 .addRoute("0.0.0.0",0).addRoute("::",0).setMetered(false).establish();
         if (original == null) throw new RevokedException("Android refused the protection admission interface.");
@@ -2577,7 +2577,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         AndroidMTUSession opening=mtuSession;
         if(opening==null||explicitStop)throw new IllegalStateException("TUN owner stopped before establishment.");
         opening.beforeOpen();
-        Builder builder = new Builder().setSession("Router VPN — " + (activeMode.isEmpty() ? "layered" : activeMode)).setMtu(options.getMTU());
+        Builder builder = new Builder().setSession("AI-Board-VPN — " + (activeMode.isEmpty() ? "layered" : activeMode)).setMtu(options.getMTU());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false);
 
         QualificationAttempt observed=qualificationAttempt;
@@ -2630,7 +2630,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 boolean include="include".equals(appPolicy.getString("split_tunnel_mode"));
                 if(include)builder.addAllowedApplication(getPackageName());
                 for(String name:selectedApps){
-                    if(name.equals(getPackageName()))throw new IllegalStateException("Router VPN owns its tunnel and private proof connection.");
+                    if(name.equals(getPackageName()))throw new IllegalStateException("AI-Board-VPN owns its tunnel and private proof connection.");
                     if(include)builder.addAllowedApplication(name);else builder.addDisallowedApplication(name);
                 }
             }
@@ -3013,18 +3013,18 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
     @Override public io.nekohasekai.libbox.BridgeSession createBridge(io.nekohasekai.libbox.BridgeOptions options) throws Exception { throw unsupportedPlatformService(); }
     @Override public void triggerNativeCrash() throws Exception { throw unsupportedPlatformService(); }
     @Override public int connectSSHAgent() throws Exception { throw unsupportedPlatformService(); }
-    private static UnsupportedOperationException unsupportedPlatformService() { return new UnsupportedOperationException("Router VPN does not expose shell, SSH, neighbor or platform-bridge services"); }
+    private static UnsupportedOperationException unsupportedPlatformService() { return new UnsupportedOperationException("AI-Board-VPN does not expose shell, SSH, neighbor or platform-bridge services"); }
 
     private void ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Router VPN layered tunnel", NotificationManager.IMPORTANCE_LOW));
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "AI-Board-VPN layered tunnel", NotificationManager.IMPORTANCE_LOW));
         }
     }
 
     private android.app.Notification buildNotification(String text) {
         android.app.Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new android.app.Notification.Builder(this, CHANNEL) : new android.app.Notification.Builder(this);
-        return builder.setContentTitle("Router VPN").setContentText(text).setSmallIcon(android.R.drawable.ic_dialog_info).setOngoing(true).build();
+        return builder.setContentTitle("AI-Board-VPN").setContentText(text).setSmallIcon(android.R.drawable.ic_dialog_info).setOngoing(true).build();
     }
 
     private void updateForeground(String text) { startForeground(NOTIFICATION_ID, buildNotification(text)); }

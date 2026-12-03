@@ -1,6 +1,6 @@
 # Bounded outgoing Tor circuit cover
 
-Router VPN's native extension sends standard `RELAY_DROP` cells through the
+AI-Board-VPN's native extension sends standard `RELAY_DROP` cells through the
 captured Tor circuit's existing relay encoder, hop encryption and scheduler.
 It adds no socket, UDP sink, listener, relay command, circuit or stream. It does
 not request a different guard or exit, extend a circuit's lifetime, or change
@@ -115,7 +115,7 @@ does not make an unpatched Local Tor binary capable of cover generation.
 | Exclusions | Directory, internal, one-hop, unfinished, closed, unrelated and retired idle circuits. Onion-service circuit purposes are not covered by this version. |
 | Lifetime | One authenticated owning control connection, canonical session/source hashes, a strictly increasing generation, and a monotonic 100–10,000 ms proof lifetime. |
 
-The rate bounds preserve the existing Router VPN implementation contract. The
+The rate bounds preserve the existing AI-Board-VPN implementation contract. The
 original private messages containing any more specific Tor padding wording or
 numeric requirements were not recovered; these numbers must not be attributed
 to an unavailable original request. A fixed-size Tor cell cannot use the

@@ -14,7 +14,7 @@ import java.util.Map;
 
 /**
  * Measures candidate node endpoint RTT through one temporary proven WireGuard
- * entry without publishing a normal Router VPN Home/session state.
+ * entry without publishing a normal AI-Board-VPN Home/session state.
  *
  * The entry is proved before and after the candidate measurements, the native
  * WG controller must remain UP throughout, and results are never written to the
@@ -33,7 +33,7 @@ final class AndroidViaEntryPathMeter {
         if (route == null) throw new IllegalArgumentException("Via-entry measurements require a captured VPN socket owner.");
         route.check();
         if (entry == null || entry.file == null || !entry.file.isFile()) {
-            throw new IllegalArgumentException("Temporary via-entry measurement requires a stored Router VPN entry node.");
+            throw new IllegalArgumentException("Temporary via-entry measurement requires a stored AI-Board-VPN entry node.");
         }
         if (wireGuard == null || wireGuard.getState() != Tunnel.State.UP) {
             throw new IllegalStateException("Temporary WireGuard entry is not UP; refusing via-entry latency labels.");

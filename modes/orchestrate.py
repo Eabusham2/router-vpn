@@ -40,10 +40,10 @@ def selected_profile() -> dict:
         if profile.get("id") == wanted:
             return profile
     if wanted:
-        raise RuntimeError(f"selected Router VPN profile {wanted!r} is missing")
+        raise RuntimeError(f"selected AI-Board-VPN profile {wanted!r} is missing")
     if len(profiles) == 1:
         return profiles[0]
-    raise RuntimeError("SMART/CUSTOM requires one selected Router VPN profile")
+    raise RuntimeError("SMART/CUSTOM requires one selected AI-Board-VPN profile")
 
 
 def path_probe_url() -> str:

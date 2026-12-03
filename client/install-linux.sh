@@ -27,7 +27,7 @@ esac
 install -m 755 "$BIN" /usr/local/bin/router-vpn-client
 install -m 755 "$DNS_BIN" /usr/local/bin/router-vpn-dns
 
-# Tor Browser's reproducible build currently pins Lyrebird 0.8.1. Router VPN
+# Tor Browser's reproducible build currently pins Lyrebird 0.8.1. AI-Board-VPN
 # owns its PT helper under ROOT/bin rather than trusting an arbitrary PATH copy.
 # Repeat installs reuse only an executable paired with the exact root-owned
 # source identity marker; otherwise the private helper is rebuilt from the
@@ -41,7 +41,7 @@ if [[ -x "$LYREBIRD_TARGET" && "$(cat "$LYREBIRD_SOURCE" 2>/dev/null || true)" =
   LYREBIRD_READY=1
 fi
 if [[ $LYREBIRD_READY -ne 1 ]]; then
-  echo 'Building Router VPN-owned Lyrebird 0.8.1 for Tor obfs4/meek/Snowflake/WebTunnel...'
+  echo 'Building AI-Board-VPN-owned Lyrebird 0.8.1 for Tor obfs4/meek/Snowflake/WebTunnel...'
   rm -f "$LYREBIRD_TARGET" "$LYREBIRD_SOURCE"
   TMP_LYREBIRD=$(mktemp -d)
   if git init "$TMP_LYREBIRD/lyrebird" \
@@ -152,7 +152,7 @@ chmod +x "$ROOT/modes/"*.sh 2>/dev/null || true
 # always policy the helper exits successfully and networking proceeds normally.
 cat >/etc/systemd/system/router-vpn-killswitch-early.service <<UNIT
 [Unit]
-Description=Router VPN persistent always kill switch
+Description=AI-Board-VPN persistent always kill switch
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target
@@ -173,13 +173,13 @@ ROOT=${HOMEVPN_ROOT:-/opt/router-vpn-client}
 export HOMEVPN_ROOT="$ROOT"
 python3 "$ROOT/modes/kill-switch.py" force-off
 systemctl reset-failed router-vpn-killswitch-early.service 2>/dev/null || true
-printf '%s\n' 'Router VPN persistent kill switch force-disabled. Reboot or restart networking when ready.'
+printf '%s\n' 'AI-Board-VPN persistent kill switch force-disabled. Reboot or restart networking when ready.'
 RECOVERY
 chmod 755 /usr/local/sbin/router-vpn-killswitch-recovery
 
 cat >/etc/systemd/system/router-vpn-client.service <<UNIT
 [Unit]
-Description=Router VPN client controller
+Description=AI-Board-VPN client controller
 After=network-online.target
 Wants=network-online.target
 [Service]

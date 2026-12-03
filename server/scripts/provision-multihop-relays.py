@@ -411,7 +411,7 @@ def pair(bundle, alias, selected=None, server_peer_profile=None):
     if server_peer_profile is not None:
         raise ValueError('A separate server peer profile belongs only to an external WG/AWG/OpenVPN pairing')
     if not isinstance(profile, dict) or profile.get('node_kind', 'router-vpn') != 'router-vpn':
-        raise ValueError('select one Router VPN exit bundle profile')
+        raise ValueError('select one AI-Board-VPN exit bundle profile')
     node = profile.get('node_proof_id') or bundle.get('nodeProofId')
     if not re.fullmatch(r'[0-9a-f]{64}', str(node or '')):
         raise ValueError('paired exit has no exact node identity')

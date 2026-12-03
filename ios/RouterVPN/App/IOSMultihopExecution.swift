@@ -655,6 +655,6 @@ enum IOSImportedEntryMultihop {
 
     static func issue() -> NSError {
         NSError(domain: "RouterVPN.ImportedEntry", code: 1, userInfo: [NSLocalizedDescriptionKey:
-            "Choose a Local imported entry and a different paired Router VPN final with complete source files. Each node needs its own selected Start Layer. HTTP/HTTPS CONNECT supports Shadowsocks 2022, REALITY, Naive H2 and MAX TLS. With Shadowsocks, UDP and a final Start Layer require the paired node's UoT-v2 service. Complete MAX requires the final node's literal endpoint. Check the selected DNS, its bootstrap, and the entry's capacity for the full packet and handshake."])
+            "Choose a Local imported entry and a different paired AI-Board-VPN final with complete source files. Each node needs its own selected Start Layer. HTTP/HTTPS CONNECT supports Shadowsocks 2022, REALITY, Naive H2 and MAX TLS. With Shadowsocks, UDP and a final Start Layer require the paired node's UoT-v2 service. Complete MAX requires the final node's literal endpoint. Check the selected DNS, its bootstrap, and the entry's capacity for the full packet and handshake."])
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scoped macOS PF backend for Router VPN strict kill-switch policy.
+"""Scoped macOS PF backend for AI-Board-VPN strict kill-switch policy.
 
 This module never rewrites /etc/pf.conf, never flushes the global PF ruleset,
 and never flushes the global PF state table. It installs filter rules only in
@@ -10,7 +10,7 @@ reference reuse and removal require independent native token readback.
 A legacy protected connect is two phase: pre-connect rules permit only
 the selected literal node endpoint and required link maintenance; after the
 tunnel starts, the controller refreshes the anchor and permits only a newly-
-created Router VPN utun that also owns a public route. Existing states are
+created AI-Board-VPN utun that also owns a public route. Existing states are
 invalidated only on the proven pre-tunnel public interface(s), so strict mode
 does not destroy unrelated PF state on other interfaces.
 """
@@ -525,7 +525,7 @@ def apply_darwin(
         tunnel_interfaces = sorted(new_interfaces & routed)
         if not tunnel_interfaces:
             raise RuntimeError(
-                "strict macOS kill switch could not prove a newly-created Router VPN utun on the public route; refusing protected connect"
+                "strict macOS kill switch could not prove a newly-created AI-Board-VPN utun on the public route; refusing protected connect"
             )
     else:
         baseline = set(current)

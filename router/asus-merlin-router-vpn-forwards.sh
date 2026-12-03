@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-# Router VPN's ASUS integration is intentionally narrow and fail-open for
+# AI-Board-VPN's ASUS integration is intentionally narrow and fail-open for
 # ordinary household traffic.  It never changes built-in policies, never
 # flushes built-in chains, never installs DROP/REJECT rules, and never touches
 # IPv6.  Every IPv4 rule it owns is attached directly to the parent chain with
@@ -23,18 +23,18 @@ ACTION=${1:-install}
 # before sourcing anything from persistent storage. A symlink here would turn a
 # forwarding helper into arbitrary root-shell execution.
 if [ -L "$JFFS_DIR" ]; then
-  printf 'ERROR: refusing symlinked Router VPN JFFS directory: %s\n' "$JFFS_DIR" >&2
+  printf 'ERROR: refusing symlinked AI-Board-VPN JFFS directory: %s\n' "$JFFS_DIR" >&2
   exit 1
 fi
 if [ -d "$JFFS_DIR" ]; then
   JFFS_TEXT=${JFFS_DIR%/}
   [ -n "$JFFS_TEXT" ] || JFFS_TEXT=/
   JFFS_PHYSICAL=$(CDPATH= cd -- "$JFFS_DIR" 2>/dev/null && pwd -P) || {
-    printf 'ERROR: cannot resolve Router VPN JFFS directory safely: %s\n' "$JFFS_DIR" >&2
+    printf 'ERROR: cannot resolve AI-Board-VPN JFFS directory safely: %s\n' "$JFFS_DIR" >&2
     exit 1
   }
   if [ "$JFFS_PHYSICAL" != "$JFFS_TEXT" ]; then
-    printf 'ERROR: refusing Router VPN JFFS path with symlinked/non-canonical ancestors: %s -> %s\n' "$JFFS_DIR" "$JFFS_PHYSICAL" >&2
+    printf 'ERROR: refusing AI-Board-VPN JFFS path with symlinked/non-canonical ancestors: %s -> %s\n' "$JFFS_DIR" "$JFFS_PHYSICAL" >&2
     exit 1
   fi
 fi
@@ -54,11 +54,11 @@ case "$ACTION" in
     ;;
 esac
 if [ -L "$CONFIG" ]; then
-  printf 'ERROR: refusing symlinked Router VPN forwarding config: %s\n' "$CONFIG" >&2
+  printf 'ERROR: refusing symlinked AI-Board-VPN forwarding config: %s\n' "$CONFIG" >&2
   exit 1
 fi
 if [ -e "$CONFIG" ] && [ ! -f "$CONFIG" ]; then
-  printf 'ERROR: refusing non-regular Router VPN forwarding config: %s\n' "$CONFIG" >&2
+  printf 'ERROR: refusing non-regular AI-Board-VPN forwarding config: %s\n' "$CONFIG" >&2
   exit 1
 fi
 [ ! -f "$CONFIG" ] || . "$CONFIG"
@@ -104,11 +104,11 @@ safe_jffs_file(){
   FILE=$1
   case "$FILE" in
     "$JFFS_DIR"/*) ;;
-    *) fail "refusing Router VPN persistence path outside $JFFS_DIR: $FILE" ;;
+    *) fail "refusing AI-Board-VPN persistence path outside $JFFS_DIR: $FILE" ;;
   esac
-  [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "Router VPN JFFS directory is missing or unsafe: $JFFS_DIR"
-  [ ! -L "$FILE" ] || fail "refusing symlinked Router VPN persistent file: $FILE"
-  [ ! -e "$FILE" ] || [ -f "$FILE" ] || fail "refusing non-regular Router VPN persistent file: $FILE"
+  [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "AI-Board-VPN JFFS directory is missing or unsafe: $JFFS_DIR"
+  [ ! -L "$FILE" ] || fail "refusing symlinked AI-Board-VPN persistent file: $FILE"
+  [ ! -e "$FILE" ] || [ -f "$FILE" ] || fail "refusing non-regular AI-Board-VPN persistent file: $FILE"
 }
 
 new_jffs_tmp(){
@@ -121,11 +121,11 @@ new_jffs_tmp(){
 
 commit_jffs_tmp(){
   FILE=$1 MODE=$2
-  [ -n "$ACTIVE_TMP" ] || fail "no Router VPN JFFS staging file exists for $FILE"
+  [ -n "$ACTIVE_TMP" ] || fail "no AI-Board-VPN JFFS staging file exists for $FILE"
   chmod "$MODE" "$ACTIVE_TMP"
-  [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "Router VPN JFFS directory changed before adoption"
-  [ ! -L "$FILE" ] || fail "Router VPN persistent target became a symlink before adoption: $FILE"
-  [ ! -e "$FILE" ] || [ -f "$FILE" ] || fail "Router VPN persistent target changed type before adoption: $FILE"
+  [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "AI-Board-VPN JFFS directory changed before adoption"
+  [ ! -L "$FILE" ] || fail "AI-Board-VPN persistent target became a symlink before adoption: $FILE"
+  [ ! -e "$FILE" ] || [ -f "$FILE" ] || fail "AI-Board-VPN persistent target changed type before adoption: $FILE"
   mv -f "$ACTIVE_TMP" "$FILE"
   ACTIVE_TMP=''
 }
@@ -205,14 +205,14 @@ need_router(){
     [ -d /jffs ] || fail 'This installer must run on the ASUS Asuswrt-Merlin router.'
     if [ "${ACTION:-}" = install ] && [ ! -e "$JFFS_DIR" ]; then mkdir -p "$JFFS_DIR"; fi
   else
-    [ ! -L "$JFFS_DIR" ] || fail "refusing symlinked Router VPN JFFS directory: $JFFS_DIR"
+    [ ! -L "$JFFS_DIR" ] || fail "refusing symlinked AI-Board-VPN JFFS directory: $JFFS_DIR"
     [ -d "$JFFS_DIR" ] || mkdir -p "$JFFS_DIR"
   fi
-  [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "Router VPN JFFS directory is missing or unsafe: $JFFS_DIR"
-  command -v mktemp >/dev/null 2>&1 || fail 'mktemp is required for atomic Router VPN JFFS persistence.'
+  [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "AI-Board-VPN JFFS directory is missing or unsafe: $JFFS_DIR"
+  command -v mktemp >/dev/null 2>&1 || fail 'mktemp is required for atomic AI-Board-VPN JFFS persistence.'
   resolve_iptables
-  "$IPTABLES" -m comment -h >/dev/null 2>&1 || fail 'iptables comment match is required so Router VPN can own/remove only its own rules.'
-  "$IPTABLES" -m state -h >/dev/null 2>&1 || fail 'iptables state match is required for narrow NEW-only Router VPN forwarding.'
+  "$IPTABLES" -m comment -h >/dev/null 2>&1 || fail 'iptables comment match is required so AI-Board-VPN can own/remove only its own rules.'
+  "$IPTABLES" -m state -h >/dev/null 2>&1 || fail 'iptables state match is required for narrow NEW-only AI-Board-VPN forwarding.'
 }
 
 wan_if(){
@@ -243,7 +243,7 @@ health_ok(){
 
 require_health(){
   if health_ok; then return 0; fi
-  warn "Router VPN health check failed at http://$DST:$ROUTER_VPN_HEALTH_PORT$ROUTER_VPN_HEALTH_PATH; no new WAN exposure was installed."
+  warn "AI-Board-VPN health check failed at http://$DST:$ROUTER_VPN_HEALTH_PORT$ROUTER_VPN_HEALTH_PATH; no new WAN exposure was installed."
   return 1
 }
 
@@ -281,7 +281,7 @@ preflight_port_conflicts(){
   do
     PROTO=${SPEC%%:*}; PORT=${SPEC#*:}; PORT=${PORT%%:*}
     if printf '%s\n' "$RULES" | rule_field -i "$WAN" | rule_field -p "$PROTO" | rule_field --dport "$PORT" | rule_field -j DNAT | rule_field --comment "$TAG" 1 >/dev/null 2>&1; then
-      warn "Existing non-Router-VPN DNAT owns $PROTO/$PORT; refusing to compete with or reorder that ASUS/add-on forward."
+      warn "Existing non-AI-Board-VPN DNAT owns $PROTO/$PORT; refusing to compete with or reorder that ASUS/add-on forward."
       return 1
     fi
   done
@@ -361,7 +361,7 @@ apply_forwarding(){
     fi
   fi
   withdraw_owned || return 1
-  warn 'Forwarding is unavailable. Router VPN withdrew its tagged WAN rules.'
+  warn 'Forwarding is unavailable. AI-Board-VPN withdrew its tagged WAN rules.'
   return 1
 }
 
@@ -510,7 +510,7 @@ install(){
     say 'Persistent narrow Merlin hooks installed. Existing nat-start/firewall-start content was preserved.'
     say "Saved forwarding overrides: $CONFIG"
   else
-    warn 'Helper/hooks were installed, but Router VPN WAN exposure remains unavailable until the private health check succeeds.'
+    warn 'Helper/hooks were installed, but AI-Board-VPN WAN exposure remains unavailable until the private health check succeeds.'
     return 1
   fi
 }
@@ -521,13 +521,13 @@ remove(){
   unschedule_watch
   remove_hook_lines "$NAT_START"
   remove_hook_lines "$FIREWALL_START"
-  say 'Router VPN-owned forwarding rules/hooks removed. Helper/config were preserved for manual apply/reinstall; every unrelated JFFS line and ASUS firewall rule was preserved.'
+  say 'AI-Board-VPN-owned forwarding rules/hooks removed. Helper/config were preserved for manual apply/reinstall; every unrelated JFFS line and ASUS firewall rule was preserved.'
 }
 
 uninstall(){
   remove
   rm -f "$RUNTIME" "$CONFIG"
-  say 'Router VPN forwarding helper/config uninstalled.'
+  say 'AI-Board-VPN forwarding helper/config uninstalled.'
 }
 
 status(){
@@ -555,10 +555,10 @@ status(){
   say 'OverTLS loopback backend 14444 is never WAN-forwarded.'
   say 'Never exposed by this script: 22/53, 1080, 3000, 8786-8793, 9443, 14444, 45999, SSH, Portainer, AdGuard admin.'
   [ ! -f "$CONFIG" ] || say "Persistent settings: $CONFIG"
-  say '--- Router-VPN-owned NAT rules ---'
-  "$IPTABLES" -t nat -S PREROUTING 2>/dev/null | rule_field --comment "$TAG" || say 'No Router VPN NAT rules installed.'
-  say '--- Router-VPN-owned FORWARD rules ---'
-  "$IPTABLES" -S FORWARD 2>/dev/null | rule_field --comment "$TAG" || say 'No Router VPN FORWARD rules installed.'
+  say '--- AI-Board-VPN-owned NAT rules ---'
+  "$IPTABLES" -t nat -S PREROUTING 2>/dev/null | rule_field --comment "$TAG" || say 'No AI-Board-VPN NAT rules installed.'
+  say '--- AI-Board-VPN-owned FORWARD rules ---'
+  "$IPTABLES" -S FORWARD 2>/dev/null | rule_field --comment "$TAG" || say 'No AI-Board-VPN FORWARD rules installed.'
 }
 
 verify(){
@@ -581,9 +581,9 @@ verify(){
       warn "The tagged $TABLE rules differ from the configured exact forwarding set."; ERR=1
     fi
   done
-  if command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | rule_field --comment "$TAG" >/dev/null 2>&1; then warn 'Router VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
+  if command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | rule_field --comment "$TAG" >/dev/null 2>&1; then warn 'AI-Board-VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
   [ "$ERR" -eq 0 ] || return 1
-  say 'VERIFY OK: only narrow Router-VPN-owned IPv4 WAN rules are present; no legacy catch-all, forbidden port, duplicate, LAN->WAN mutation, or Router-VPN IPv6 rule was found.'
+  say 'VERIFY OK: only narrow AI-Board-VPN-owned IPv4 WAN rules are present; no legacy catch-all, forbidden port, duplicate, LAN->WAN mutation, or AI-Board-VPN IPv6 rule was found.'
 }
 
 case "$ACTION" in

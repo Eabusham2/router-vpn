@@ -21,7 +21,7 @@ enum UnifiedControlCenterPolicy {
         "Tor pluggable transport + proven ntor-v3 circuit",
     ]
 
-    // A tor-bridge profile represents Router VPN's complete owned PT -> Tor
+    // A tor-bridge profile represents AI-Board-VPN's complete owned PT -> Tor
     // circuit runtime. The PT provides censorship circumvention; the proved Tor
     // circuit is the encrypted final path. Raw proxy/bridge types remain outer
     // transports unless followed by an authenticated encrypted tunnel.

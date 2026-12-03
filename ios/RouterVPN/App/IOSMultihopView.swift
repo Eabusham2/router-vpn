@@ -151,7 +151,7 @@ extension RouterVPNModel {
               let proof = profile.nodeProofID, !proof.isEmpty, proof != exit.nodeProofID,
               let raw = entry.profiles[entryMode]?[entryAsset],
               let config = Data(base64Encoded: raw), !config.isEmpty, config.count <= 4 * 1024 * 1024 else {
-            throw iosMultihopError("Choose a different paired Router VPN entry with its own selected native entry profile.")
+            throw iosMultihopError("Choose a different paired AI-Board-VPN entry with its own selected native entry profile.")
         }
         if IOSNativeMAXProfile.modeIDs.contains(entryMode) {
             _ = try IOSNativeMAXProfile.decode(mode: entryMode, encoded: entry.profiles[entryMode] ?? [:])
@@ -200,7 +200,7 @@ extension RouterVPNModel {
             guard profile.normalizedNodeKind == "external", (profile.nodeProofID ?? "").isEmpty,
                   profile.routerAPI.isEmpty, profile.apiToken.isEmpty,
                   !["", "home"].contains(profile.dnsMode ?? "home"), !["", "home"].contains(exit.dnsMode ?? "home") else {
-                throw iosMultihopError("An ordinary Tor entry uses Local execution and its own public proof. Choose explicit DNS for both nodes; Home AdGuard and Server require a paired Router VPN entry.")
+                throw iosMultihopError("An ordinary Tor entry uses Local execution and its own public proof. Choose explicit DNS for both nodes; Home AdGuard and Server require a paired AI-Board-VPN entry.")
             }
         } else { try IOSExternalExecution.require(selection: exit.multihopExecution ?? "local", entry: profile, exit: exit) }
         let capturedEntry = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as! [String: Any]
@@ -221,7 +221,7 @@ extension RouterVPNModel {
         } else {
             guard profile.normalizedNodeKind == "router-vpn", IOSRuntimeSelector.multihopModeIDs.contains(mode),
                   let proof = profile.nodeProofID, proof.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
-                throw iosMultihopError("The Router VPN entry requires its exact native mode and paired private identity.")
+                throw iosMultihopError("The AI-Board-VPN entry requires its exact native mode and paired private identity.")
             }
             entry.nodeProofID = proof
             entry.routerAPI = profile.routerAPI; entry.apiToken = profile.apiToken
@@ -245,7 +245,7 @@ extension RouterVPNModel {
         if !enabled {
             guard var value = bundle,
                   let index = value.routerProfiles.firstIndex(where: { $0.id == value.selectedRouterID }) else {
-                throw iosMultihopError("Select a Router VPN node first.")
+                throw iosMultihopError("Select a AI-Board-VPN node first.")
             }
             value.routerProfiles[index].multihopEnabled = false
             try importBundle(JSONEncoder().encode(value))
@@ -254,14 +254,14 @@ extension RouterVPNModel {
         }
         guard (IOSRuntimeSelector.multihopModeIDs.contains(exitMode) || ["tor", "tor-bridge"].contains(exitMode) || Self.ordinaryExternalHopProtocols.contains(exitMode)), entryID != exitID,
               let data = IOSNodeBundleStore.shared.bundleData(containing: exitID, current: bundle) else {
-            throw iosMultihopError("Choose two different linked Router VPN nodes and an exit transport.")
+            throw iosMultihopError("Choose two different linked AI-Board-VPN nodes and an exit transport.")
         }
         var value = try JSONDecoder().decode(ClientBundle.self, from: data)
         guard value.routerProfiles.filter({ $0.id == exitID }).count == 1,
               let index = value.routerProfiles.firstIndex(where: { $0.id == exitID }),
               value.routerProfiles[index].normalizedNodeKind == "router-vpn" ||
                 (value.routerProfiles[index].normalizedNodeKind == "external" && (["tor", "tor-bridge"].contains(exitMode) || Self.ordinaryExternalHopProtocols.contains(exitMode)) && value.routerProfiles[index].external?.protocolName == exitMode) else {
-            throw iosMultihopError("Choose a Router VPN exit or the external node's exact imported protocol.")
+            throw iosMultihopError("Choose a AI-Board-VPN exit or the external node's exact imported protocol.")
         }
         value.selectedRouterID = exitID
         // This explicit graph replaces the standalone selection in this copy.
@@ -395,7 +395,7 @@ struct IOSMultihopView: View {
                         Text("Choose entry").tag("")
                         ForEach(nodes) { node in Text(node.name.isEmpty ? node.id : node.name).tag(node.id) }
                     }
-                    Text("Choosing a Router VPN entry measures exit response times through a temporary VPN, then returns to Disconnected.")
+                    Text("Choosing a AI-Board-VPN entry measures exit response times through a temporary VPN, then returns to Disconnected.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let externalEntryProtocol {
                         LabeledContent("Entry transport", value: externalEntryProtocol)
@@ -437,7 +437,7 @@ struct IOSMultihopView: View {
                                 Text("Compare both — lower valid average").tag("auto")
                             }
                             if !(externalEntryProtocol == nil ? ["local", "server", "auto"] : ["local"]).contains(execution) {
-                                Text(externalEntryProtocol == nil ? "Choose Local, Server or Compare both" : "Saved choice requires a Router VPN entry").tag(execution)
+                                Text(externalEntryProtocol == nil ? "Choose Local, Server or Compare both" : "Saved choice requires a AI-Board-VPN entry").tag(execution)
                             }
                         }
                         Text("Tor connects through the selected entry. The app verifies that entry and the current Tor circuit before completing the connection. Tor carries TCP traffic; choose TCP, DoT or DoH for its exit DNS.")
@@ -446,7 +446,7 @@ struct IOSMultihopView: View {
                             Text("Compare uses (last-relay HTTP response time + external HTTPS response time) / 2 on each candidate's retained circuit. Both candidates use one randomly selected external endpoint. A failed probe rejects that candidate; the winner repeats both probes before connection completes.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
-                        Text("Ordinary imported entries use Local and explicit DNS on both nodes. Home AdGuard and Server require a paired Router VPN entry; Server and Compare also require matching Tor and DNS settings there.")
+                        Text("Ordinary imported entries use Local and explicit DNS on both nodes. Home AdGuard and Server require a paired AI-Board-VPN entry; Server and Compare also require matching Tor and DNS settings there.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let ordinaryExitProtocol {
                         LabeledContent("Exit transport", value: ordinaryExitProtocol)
@@ -463,10 +463,10 @@ struct IOSMultihopView: View {
                             Text("Compare measures routed HTTPS responses from this node and the same random external endpoint through each candidate: (node response + external response) / 2. Both probes repeat before keeping the lowest valid result. Server uses a private expiring relay on the entry; this authenticated exit must already be paired there.")
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("Server and Compare currently require a Router VPN entry and a paired authenticated Shadowsocks, Hysteria2 or SOCKS5/HTTP(S) exit with an HTTPS response endpoint. Add that endpoint in Edit Node. Other external paths use Local.")
+                            Text("Server and Compare currently require a AI-Board-VPN entry and a paired authenticated Shadowsocks, Hysteria2 or SOCKS5/HTTP(S) exit with an HTTPS response endpoint. Add that endpoint in Edit Node. Other external paths use Local.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("The imported exit connects through the selected entry. The native tunnel proves both nodes and the selected DNS before Connected. Home AdGuard requires a paired Router VPN entry; HTTP CONNECT paths require TCP, DoT or DoH DNS.")
+                        Text("The imported exit connects through the selected entry. The native tunnel proves both nodes and the selected DNS before Connected. Home AdGuard requires a paired AI-Board-VPN entry; HTTP CONNECT paths require TCP, DoT or DoH DNS.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
                     if externalEntryProtocol != nil {
@@ -571,10 +571,10 @@ struct IOSMultihopView: View {
                 }
                 Section("Connection requirements") {
                     if externalEntryProtocol != nil && torExitProtocol == nil && ordinaryExitProtocol == nil {
-                        Text("Link an imported WireGuard, AmneziaWG, Shadowsocks 2022, Hysteria2, SOCKS5, HTTP/HTTPS CONNECT or OpenVPN entry and one different paired Router VPN final node. SOCKS5 and OpenVPN entries use the final node's encrypted Shadowsocks, Hysteria2, WireGuard or AmneziaWG Fast/Strong transport. WireGuard, AmneziaWG, OpenVPN, SOCKS5, Shadowsocks 2022, Hysteria2 and HTTP/HTTPS CONNECT entries can also use its captured REALITY Vision, PQ REALITY Vision or XHTTP transport. Each node can use Off or its separately provisioned AES or AES+XOR Start Layer; this imported-entry path uses Local execution. Other imported entries can also use its captured WireGuard or AmneziaWG Fast/Strong transport when its complete configured packet budget fits. Each hop retains its original credentials and independent Start Layer. The final node supplies Home AdGuard or the selected custom DNS policy; DNS stays inside the final path. Both nodes' LAN-Off and IPv6-Off policies are enforced. The app owns one TUN. A packet entry keeps its original captured MTU. For a packet final, Auto may derive a smaller endpoint MTU before native startup, including its independent Start Layer and handshake limits; a conflicting Fixed value is refused. The raw final settings remain captured. This configured bound does not measure physical path MTU. Native startup and both original proof paths must pass before Connected.")
+                        Text("Link an imported WireGuard, AmneziaWG, Shadowsocks 2022, Hysteria2, SOCKS5, HTTP/HTTPS CONNECT or OpenVPN entry and one different paired AI-Board-VPN final node. SOCKS5 and OpenVPN entries use the final node's encrypted Shadowsocks, Hysteria2, WireGuard or AmneziaWG Fast/Strong transport. WireGuard, AmneziaWG, OpenVPN, SOCKS5, Shadowsocks 2022, Hysteria2 and HTTP/HTTPS CONNECT entries can also use its captured REALITY Vision, PQ REALITY Vision or XHTTP transport. Each node can use Off or its separately provisioned AES or AES+XOR Start Layer; this imported-entry path uses Local execution. Other imported entries can also use its captured WireGuard or AmneziaWG Fast/Strong transport when its complete configured packet budget fits. Each hop retains its original credentials and independent Start Layer. The final node supplies Home AdGuard or the selected custom DNS policy; DNS stays inside the final path. Both nodes' LAN-Off and IPv6-Off policies are enforced. The app owns one TUN. A packet entry keeps its original captured MTU. For a packet final, Auto may derive a smaller endpoint MTU before native startup, including its independent Start Layer and handshake limits; a conflicting Fixed value is refused. The raw final settings remain captured. This configured bound does not measure physical path MTU. Native startup and both original proof paths must pass before Connected.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else {
-                    Text("Link at least two Router VPN homes. This path uses a full-route WireGuard, native AmneziaWG Fast/Strong, WireGuard/AmneziaWG with Rosenpass PQ, Shadowsocks, Hysteria2, Naive HTTP/2 or HTTP/3, or native REALITY/PQ/XHTTP entry and a WireGuard/AmneziaWG (with or without Rosenpass PQ), self-contained Shadowsocks, Hysteria2, Naive HTTP/2 or HTTP/3, or native REALITY/PQ/XHTTP exit. Transport endpoints are literal IP addresses. Custom UDP/TCP, DoT, DoH and DoH3 DNS stay inside the exit; resolver hostnames use a saved literal bootstrap over that same path. Both nodes' LAN-Off and IPv6-Off policies are enforced. An entry AES or AES+XOR Start Layer stays on the captured entry for Local, Server and Compare. Exit AES or AES+XOR uses the same captured exit in Local, Server and Compare; Server requires matching private relay provisioning. Bounded padding is available per node; Jumbo applies only to a compatible proxy exit, not a raw entry.")
+                    Text("Link at least two AI-Board-VPN homes. This path uses a full-route WireGuard, native AmneziaWG Fast/Strong, WireGuard/AmneziaWG with Rosenpass PQ, Shadowsocks, Hysteria2, Naive HTTP/2 or HTTP/3, or native REALITY/PQ/XHTTP entry and a WireGuard/AmneziaWG (with or without Rosenpass PQ), self-contained Shadowsocks, Hysteria2, Naive HTTP/2 or HTTP/3, or native REALITY/PQ/XHTTP exit. Transport endpoints are literal IP addresses. Custom UDP/TCP, DoT, DoH and DoH3 DNS stay inside the exit; resolver hostnames use a saved literal bootstrap over that same path. Both nodes' LAN-Off and IPv6-Off policies are enforced. An entry AES or AES+XOR Start Layer stays on the captured entry for Local, Server and Compare. Exit AES or AES+XOR uses the same captured exit in Local, Server and Compare; Server requires matching private relay provisioning. Bounded padding is available per node; Jumbo applies only to a compatible proxy exit, not a raw entry.")
                         .font(.caption).foregroundStyle(.secondary)
                     }
                     Text("Saving selects the exit node without connecting. The stronger kill-switch requirement of either node is used for the connection. Saved graph choices do not prove a live path.")

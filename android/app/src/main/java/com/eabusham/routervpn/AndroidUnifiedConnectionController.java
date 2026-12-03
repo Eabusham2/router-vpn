@@ -502,7 +502,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
 
     void connect(String mode, List<String> layers, Callback callback) {
         if(pendingCallback!=null){callback.finished(false,"Finish or cancel the current Android permission request first.");return;}
-        if (isActiveOrTransitioning()) { callback.finished(false, "Disconnect the current Router VPN session or let its transition finish first."); return; }
+        if (isActiveOrTransitioning()) { callback.finished(false, "Disconnect the current AI-Board-VPN session or let its transition finish first."); return; }
         final String selection;
         try { selection=AndroidConnectionSelection.digest(activity,nodeStore);activeBundle(); } catch (Exception error) { callback.finished(false, safe(error)); return; }
         pendingNode = null; prepareSingleNode(mode,layers,callback,selection);
@@ -511,8 +511,8 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
     /** Explicit/test-only node connection that never mutates AndroidNodeStore.activeId(). */
     void connectNode(AndroidNodeStore.Node node, String mode, List<String> layers, Callback callback) {
         if(pendingCallback!=null){callback.finished(false,"Finish or cancel the current Android permission request first.");return;}
-        if(node==null||node.file==null||!node.file.isFile()||node.file.length()<=0){callback.finished(false,"Choose a valid stored Router VPN node first.");return;}
-        if (isActiveOrTransitioning()) { callback.finished(false, "Disconnect the current Router VPN session or let its transition finish first."); return; }
+        if(node==null||node.file==null||!node.file.isFile()||node.file.length()<=0){callback.finished(false,"Choose a valid stored AI-Board-VPN node first.");return;}
+        if (isActiveOrTransitioning()) { callback.finished(false, "Disconnect the current AI-Board-VPN session or let its transition finish first."); return; }
         final String selection;
         try{selection=AndroidConnectionSelection.digest(activity,nodeStore);}catch(Exception error){callback.finished(false,safe(error));return;}
         pendingNode=node; prepareSingleNode(mode,layers,callback,selection);
@@ -546,7 +546,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
             if(changed&&temporaryOrder)throw new IllegalStateException("The captured temporary CUSTOM order changed.");
             if(changed)nodeStore.applyProfileBundle(pendingNode == null ? nodeStore.activeId() : pendingNode.id,before,after);
             selection=AndroidConnectionSelection.digest(activity,nodeStore);
-            requestPermission("Router VPN " + displayMode(pendingMode),selection);
+            requestPermission("AI-Board-VPN " + displayMode(pendingMode),selection);
         } catch(Exception invalid) { clearPending(); callback.finished(false,safe(invalid)); }
     }
 
@@ -645,11 +645,11 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
         if(!java.util.Arrays.asList("local","server","auto").contains(execution)){callback.finished(false,"Choose Local, Server, or Compare both.");return;}
         if (entry == null || exit == null || entry.id.equals(exit.id)) { callback.finished(false, "Multihop requires two different stored nodes."); return; }
         if (exitMode == null || exitMode.trim().isEmpty()) { callback.finished(false, "Choose a supported multihop exit transport."); return; }
-        if (isActiveOrTransitioning()) { callback.finished(false, "Disconnect the current Router VPN session before multihop."); return; }
+        if (isActiveOrTransitioning()) { callback.finished(false, "Disconnect the current AI-Board-VPN session before multihop."); return; }
         final String selection;
         try{selection=AndroidConnectionSelection.digest(activity,nodeStore);}catch(Exception error){callback.finished(false,safe(error));return;}
         pendingNode=null;pendingStandardExit=null;pendingOrdinaryEntry=null;pendingExternalDirect=false;pendingMode="multihop";pendingLayers=Collections.emptyList();pendingEntry=entry;pendingExit=exit;pendingExitMode=exitMode.trim();pendingExecution=execution;pendingEntryMode=entryMode;pendingCallback=callback;
-        requestPermission("Router VPN multihop",selection);
+        requestPermission("AI-Board-VPN multihop",selection);
     }
 
     void connectImportedMultihop(AndroidStandardExitStore.Entry entry,AndroidNodeStore.Node exit,String exitMode,String execution,Callback callback){
@@ -717,9 +717,9 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
 
     void connectExternal(AndroidNodeStore.Node entry, AndroidStandardExitStore.Entry exit, boolean direct, String entryMode, String execution, Callback callback) {
         if(exit==null){callback.finished(false,"Choose a stored custom exit first.");return;}
-        if(!direct&&(entry==null||entry.file==null||!entry.file.isFile())){callback.finished(false,"Choose a valid Router VPN entry node for the hopped external test.");return;}
-        if(!direct&&!NativeSingBoxController.nativeMultihopEntry(entryMode)){callback.finished(false,"Choose the exact saved native Router VPN entry mode.");return;}
-        if(isActiveOrTransitioning()){callback.finished(false,"Disconnect the current Router VPN session before a custom-exit test.");return;}
+        if(!direct&&(entry==null||entry.file==null||!entry.file.isFile())){callback.finished(false,"Choose a valid AI-Board-VPN entry node for the hopped external test.");return;}
+        if(!direct&&!NativeSingBoxController.nativeMultihopEntry(entryMode)){callback.finished(false,"Choose the exact saved native AI-Board-VPN entry mode.");return;}
+        if(isActiveOrTransitioning()){callback.finished(false,"Disconnect the current AI-Board-VPN session before a custom-exit test.");return;}
         if(pendingCallback!=null){callback.finished(false,"Finish or cancel the current Android VPN permission request first.");return;}
         final AndroidStandardExitStore.Entry captured;final String exitDigest,entryDigest,requestDigest,selection;
         try{
@@ -730,7 +730,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
             requestDigest=externalRequestDigest(direct,direct?"wg":entryMode,entryDigest,exitDigest,execution);
         }catch(Exception invalid){callback.finished(false,"The saved external selection changed or could not be captured; select the path again.");return;}
         pendingNode=null;pendingMode="external";pendingLayers=Collections.emptyList();pendingEntry=direct?null:entry;pendingOrdinaryEntry=null;pendingExit=null;pendingExitMode="";pendingStandardExit=captured;pendingExternalDirect=direct;pendingEntryMode=direct?"wg":entryMode;pendingExternalDigest=exitDigest;pendingEntryDigest=entryDigest;pendingExternalRequestDigest=requestDigest;pendingExecution=execution;pendingCallback=callback;
-        requestPermission(direct?"direct "+exit.protocol+" custom exit":"Router VPN entry → "+exit.protocol+" custom exit",selection);
+        requestPermission(direct?"direct "+exit.protocol+" custom exit":"AI-Board-VPN entry → "+exit.protocol+" custom exit",selection);
     }
 
     List<NativeSingBoxController.ModeInfo> supportedNativeEntryModes(AndroidNodeStore.Node entry)throws Exception{
@@ -757,7 +757,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
     private void requireExternalCapture(AndroidNodeStore.Node entry,AndroidStandardExitStore.Entry exit,boolean direct,String nodeDigest,String exitDigest)throws Exception{
         if(exit==null||!exitDigest.matches("[0-9a-f]{64}")||!exitDigest.equals(externalDigest(exit))||!exitDigest.equals(externalDigest(exitStore.get(exit.id))))throw new IllegalStateException("The captured external profile changed.");
         if(direct){if(!nodeDigest.isEmpty())throw new IllegalStateException("A direct external path acquired another entry.");}
-        else if(!nodeDigest.matches("[0-9a-f]{64}")||!nodeDigest.equals(entryDigest(entry)))throw new IllegalStateException("The captured Router VPN entry changed.");
+        else if(!nodeDigest.matches("[0-9a-f]{64}")||!nodeDigest.equals(entryDigest(entry)))throw new IllegalStateException("The captured AI-Board-VPN entry changed.");
     }
 
     List<NativeSingBoxController.ModeInfo> supportedMultihopExitModes(AndroidNodeStore.Node exit) throws Exception {
@@ -852,7 +852,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
         AndroidHomeStateStore.advancePathGeneration(activity);
         Callback abandoned=pendingCallback;clearPending();
         if(abandoned!=null)abandoned.finished(false,"Disconnect cancelled the pending Android permission request.");
-        if(!disconnecting.compareAndSet(false,true)){callback.finished(false,"A Router VPN disconnect is already being verified.");return;}
+        if(!disconnecting.compareAndSet(false,true)){callback.finished(false,"A AI-Board-VPN disconnect is already being verified.");return;}
         final boolean wasMultihop=multihop.isActiveOrTransitioning();
         final boolean wasExternal=runtime.standardExit.isActiveOrTransitioning();
         final boolean wasOrdered=runtime.nodeChain.isActiveOrTransitioning();
@@ -871,7 +871,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
                 @Override public void progress(String message){activity.runOnUiThread(()->callback.progress(message));}
                 @Override public void finished(boolean success,String modeId,String message){
                     disconnecting.set(false);
-                    activity.runOnUiThread(()->callback.finished(success,wasOrdered&&success?"Disconnected every original ordered node and its native VPN owner.":wasMultihop&&success?"Disconnected Android multihop and native Router VPN transports.":wasExternal&&success?"Disconnected Android custom exit and native Router VPN transports.":message));
+                    activity.runOnUiThread(()->callback.finished(success,wasOrdered&&success?"Disconnected every original ordered node and its native VPN owner.":wasMultihop&&success?"Disconnected Android multihop and native AI-Board-VPN transports.":wasExternal&&success?"Disconnected Android custom exit and native AI-Board-VPN transports.":message));
                 }
             });
         },"routervpn-unified-disconnect").start();
@@ -890,7 +890,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
         if(requestCode<PREPARE_UNIFIED||requestCode>0xffff)return false;
         if(!ownsPermission(pendingPermission,permissionAttachment)||pendingCallback==null||requestCode!=pendingPermission.requestCode)return true;
         Callback callback=pendingCallback;
-        if(resultCode!=Activity.RESULT_OK){if(pendingStartup!=null)pendingStartup.cancel();clearPending();callback.permissionDenied();callback.finished(false,"Android VPN permission was not granted; Router VPN stayed disconnected.");return true;}
+        if(resultCode!=Activity.RESULT_OK){if(pendingStartup!=null)pendingStartup.cancel();clearPending();callback.permissionDenied();callback.finished(false,"Android VPN permission was not granted; AI-Board-VPN stayed disconnected.");return true;}
         startPending();return true;
     }
 
@@ -938,7 +938,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
             AndroidStandardExitRuntime.Callback bridge=new AndroidStandardExitRuntime.Callback(){@Override public void owned(String homeSession){if(permission.usage!=null)permission.usage.owned(activity,homeSession);activity.runOnUiThread(()->callback.owned(homeSession));}@Override public void progress(String message){activity.runOnUiThread(()->callback.progress(message));}@Override public void finished(boolean ok,String message){String result=usageResult(permission,ok,message);activity.runOnUiThread(()->callback.finished(ok,result));}};
             if(ordinaryEntry!=null)runtime.standardExit.connectOrdinary(ordinaryEntry,standardExit,execution,bridge);else if(externalDirect)runtime.standardExit.connectDirect(standardExit,bridge);else if(startup!=null&&!startup.lastExecution.isEmpty())runtime.standardExit.restoreCaptured(entry.file,standardExit,entryMode,execution,startup.lastExecution,bridge);else runtime.standardExit.connect(entry.file,standardExit,entryMode,execution,bridge);return;
         }
-        final File bundle;try{bundle=node!=null?node.file:activeBundle();if(bundle==null||!bundle.isFile()||bundle.length()<=0)throw new IllegalStateException("Requested Router VPN node bundle is missing.");}catch(Exception error){callback.finished(false,safe(error));return;}
+        final File bundle;try{bundle=node!=null?node.file:activeBundle();if(bundle==null||!bundle.isFile()||bundle.length()<=0)throw new IllegalStateException("Requested AI-Board-VPN node bundle is missing.");}catch(Exception error){callback.finished(false,safe(error));return;}
         AndroidModeOrchestrator.Callback bridge=new AndroidModeOrchestrator.Callback(){@Override public void owned(String session){if(permission.usage!=null)permission.usage.owned(activity,session);activity.runOnUiThread(()->callback.owned(session));}@Override public void proved(String session,String raw,String source){if(node==null||startup!=null||callback.recordsNodeUsage()&&mode.startsWith("custom-transports:")&&!isTemporaryNode(node))AndroidStartupPolicy.recordProven(activity,nodeStore,bundle,session,raw,source);}@Override public void progress(String message){activity.runOnUiThread(()->callback.progress(message));}@Override public void finished(boolean ok,String modeId,String message){String result=usageResult(permission,ok,message);activity.runOnUiThread(()->callback.finished(ok,result));}};
         if(mode.startsWith("custom-transports:"))orchestrator.orderedCustom(bundle,layers,permission.customSource,bridge);else if(startup!=null)orchestrator.startup(bundle,startup.mode,startup.lastRaw,startup.source,bridge);else if("smart-auto".equals(mode))orchestrator.auto(bundle,true,bridge);else if("auto".equals(mode))orchestrator.auto(bundle,false,bridge);else if("all".equals(mode))orchestrator.all(bundle,bridge);else if(mode.startsWith("custom:")||"custom-legacy-speed-lab".equals(mode)){if(layers.isEmpty())callback.finished(false,"CUSTOM requires at least one saved layer.");else orchestrator.custom(bundle,layers,bridge);}else orchestrator.logical(bundle,mode,bridge);
     }
@@ -1008,7 +1008,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
 
     private AndroidNodeStore.Node findNode(String id){if(id==null||id.isEmpty())return null;try{for(AndroidNodeStore.Node node:nodeStore.list())if(id.equals(node.id))return node;}catch(Exception ignored){}return null;}
     private AndroidStandardExitStore.Entry findStandardExit(String id){if(id==null||id.isEmpty())return null;try{return exitStore.get(id);}catch(Exception ignored){return null;}}
-    private File activeBundle() throws Exception {String id=nodeStore.activeId();if(id==null||id.trim().isEmpty())throw new IllegalStateException("Pair/import and select a Router VPN node first.");File file=nodeStore.file(id);if(file==null||!file.isFile()||file.length()<=0)throw new IllegalStateException("Selected Router VPN node bundle is missing.");return file;}
+    private File activeBundle() throws Exception {String id=nodeStore.activeId();if(id==null||id.trim().isEmpty())throw new IllegalStateException("Pair/import and select a AI-Board-VPN node first.");File file=nodeStore.file(id);if(file==null||!file.isFile()||file.length()<=0)throw new IllegalStateException("Selected AI-Board-VPN node bundle is missing.");return file;}
     private boolean isTemporaryNode(AndroidNodeStore.Node node){return node!=null&&node.file!=null&&node.file.getParentFile().getParentFile().equals(new File(activity.getFilesDir(),"speed-lab-sources"));}
     private String pendingIdentity()throws Exception{
         JSONObject captured=new JSONObject().put("mode",pendingMode).put("layers",new JSONArray(pendingLayers))
@@ -1065,7 +1065,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
     }
     private void clearPending(){AndroidNodeCandidatePreparation abandoned=ownsPermission(pendingPermission,permissionAttachment)?pendingPermission.preparation:pendingPermission==null?pendingCandidate:null;pendingCandidate=null;if(abandoned!=null)abandoned.cancelFromUser();orderedWorkGeneration++;orderedWorkPending=false;pendingOrderedDigest="";pendingOrderedUsage=null;pendingOrderedHome=null;releasePermission(pendingPermission,permissionAttachment,false);pendingPermission=null;pendingSaved=false;pendingStartup=null;pendingOrdered=null;pendingEntryMode="wg";pendingExecution="local";pendingMode="";pendingLayers=Collections.emptyList();pendingNode=null;pendingEntry=null;pendingExit=null;pendingStandardExit=null;pendingOrdinaryEntry=null;pendingExternalDirect=false;pendingExitMode="";pendingExternalDigest="";pendingEntryDigest="";pendingExternalRequestDigest="";pendingCallback=null;}
     private static String displayMode(String mode){if("smart-auto".equals(mode))return"SMART AUTO";if("auto".equals(mode))return"AUTO";if("multihop".equals(mode))return"multihop";if("external".equals(mode))return"external exit";if(mode.startsWith("custom:"))return"CUSTOM";return mode.toUpperCase();}
-    private static String safe(Throwable error){String value=error==null?"":error.getMessage();return value==null||value.trim().isEmpty()?"Router VPN connection error":value.trim();}
+    private static String safe(Throwable error){String value=error==null?"":error.getMessage();return value==null||value.trim().isEmpty()?"AI-Board-VPN connection error":value.trim();}
     @Override public void close(){
         if(pendingSaved&&!activity.isFinishing()){releasePermission(pendingPermission,permissionAttachment,true);pendingPermission=null;pendingCandidate=null;}
         else if(pendingStartup!=null)pendingStartup.cancel();

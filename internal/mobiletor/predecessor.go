@@ -21,7 +21,7 @@ import (
 
 var predecessorNodeID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// PredecessorProof contains one immutable authenticated Router VPN node proof.
+// PredecessorProof contains one immutable authenticated AI-Board-VPN node proof.
 // Its credentials are deliberately private and cannot be replaced after the
 // native Tor request captures the corresponding encrypted lower outbound.
 type PredecessorProof struct {
@@ -54,7 +54,7 @@ func (p *PredecessorProof) matchesCapturedSource(profileJSON, _ string) bool {
 }
 
 func NewPredecessorProof(profileJSON string) (*PredecessorProof, error) {
-	failure := errors.New("Tor predecessor requires one captured private Router VPN node proof")
+	failure := errors.New("Tor predecessor requires one captured private AI-Board-VPN node proof")
 	profile, err := profileObject(profileJSON, 256*1024)
 	if err != nil || profile["node_kind"] != "router-vpn" || !profileIdentifier.MatchString(profileString(profile, "id")) || !predecessorNodeID.MatchString(profileString(profile, "node_proof_id")) {
 		return nil, failure

@@ -400,9 +400,9 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
     init(api: ProductAPI) {
         self.api = api
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Router VPN"; window.minSize = NSSize(width: 980, height: 650); window.center()
+        window.title = "AI-Board-VPN"; window.minSize = NSSize(width: 980, height: 650); window.center()
         super.init(window: window); buildUI(); refreshAll(); timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshLive() }
-        appendHelp("Install once; pair/import Router VPN or validated external node data separately. External protocol credentials remain only in the controller private store.")
+        appendHelp("Install once; pair/import AI-Board-VPN or validated external node data separately. External protocol credentials remain only in the controller private store.")
     }
     required init?(coder: NSCoder) { nil }
     deinit { timer?.invalidate(); multihopProgressTimer?.invalidate(); multihopProgressTask?.cancel(); multihopProgressSession?.invalidateAndCancel() }
@@ -417,7 +417,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         let root = NSStackView(); root.orientation = .vertical; root.spacing = 10; root.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16); root.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(root); NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor), root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
         let header = NSStackView(); header.orientation = .horizontal; header.alignment = .centerY
-        let title = NSTextField(labelWithString: "Router VPN"); title.font = .systemFont(ofSize: 30, weight: .bold); statusLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        let title = NSTextField(labelWithString: "AI-Board-VPN"); title.font = .systemFont(ofSize: 30, weight: .bold); statusLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         header.addArrangedSubview(title); header.addArrangedSubview(NSView()); header.addArrangedSubview(statusLabel); root.addArrangedSubview(header)
         detailLabel.textColor = .secondaryLabelColor; errorLabel.textColor = .systemRed; root.addArrangedSubview(detailLabel); root.addArrangedSubview(errorLabel)
         let tabs = NSTabViewController(); tabs.tabStyle = .segmentedControlOnTop
@@ -440,7 +440,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         right.addArrangedSubview(label("Node order")); nodeSortPopup.addItems(withTitles: ["Current / recent", "Last used", "Lowest latency", "Name", "Most used"]); nodeSortPopup.target = self; nodeSortPopup.action = #selector(nodeSortChanged); right.addArrangedSubview(nodeSortPopup)
         right.addArrangedSubview(button("Select lowest measured latency", #selector(selectLowestLatency)))
         right.addArrangedSubview(label("Selected node / external exit")); right.addArrangedSubview(nodePopup)
-        right.addArrangedSubview(label("Optional external entry (Router VPN or supported external node)")); right.addArrangedSubview(externalEntryPopup)
+        right.addArrangedSubview(label("Optional external entry (AI-Board-VPN or supported external node)")); right.addArrangedSubview(externalEntryPopup)
         let row = NSStackView(); row.orientation = .horizontal; row.spacing = 6
         row.addArrangedSubview(button("Pair", #selector(pairNode))); row.addArrangedSubview(button("Import", #selector(importNode))); row.addArrangedSubview(button("Select", #selector(selectNode))); row.addArrangedSubview(button("External direct", #selector(connectExternalDirect))); row.addArrangedSubview(button("External via entry", #selector(connectExternalViaEntry))); row.addArrangedSubview(button("Remove", #selector(removeNode))); row.addArrangedSubview(button("50-sample latency", #selector(latencySelected)))
         right.addArrangedSubview(row); split.addArrangedSubview(right); split.setPosition(650, ofDividerAt: 0); return split
@@ -476,7 +476,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
     func forwardingView() -> NSView {
         let s = NSStackView(); s.orientation = .vertical; s.spacing = 8
         s.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
-        let note = NSTextField(wrappingLabelWithString: "Connect a routable Router VPN path first. Rules forward ports to this tunnel peer; reserved service ports are rejected. Protected DMZ is managed by an administrator in the private Setup Center.")
+        let note = NSTextField(wrappingLabelWithString: "Connect a routable AI-Board-VPN path first. Rules forward ports to this tunnel peer; reserved service ports are rejected. Protected DMZ is managed by an administrator in the private Setup Center.")
         note.textColor = .secondaryLabelColor; s.addArrangedSubview(note)
         forwardProtocol.removeAllItems(); forwardProtocol.addItems(withTitles: ["TCP", "UDP", "TCP and UDP"])
         let fields: [(String, NSView)] = [("Protocol", forwardProtocol), ("External port / range start (1–65535)", forwardFrom),
@@ -699,7 +699,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
                 let data = try self.api.request("/api/emergency-stop", method: "POST", body: [:], timeout: 20)
                 let receipt = try JSONSerialization.jsonObject(with: data) as? [String: Any]
                 confirmed = receipt?["ok"] as? Bool == true
-                message = confirmed ? "Local Router VPN transports stopped." : "The controller did not confirm the stop."
+                message = confirmed ? "Local AI-Board-VPN transports stopped." : "The controller did not confirm the stop."
             } catch {
                 confirmed = false
                 message = error.localizedDescription
@@ -733,7 +733,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
     @objc func selectNode() { guard let id = selectedNodeID() else { appendHelp("Select a linked node first."); return }; recordConnectionProfileNodeChoice(id); asyncAction { _ = try self.api.request("/api/profile/select", method: "POST", body: ["id": id], timeout: 10); return "Selected node \(id)" } }
     @objc func latencySelected() { guard let id = selectedNodeID() else { appendHelp("Select a node first."); return }; asyncAction { String(data: try self.api.request("/api/profile/latency", method: "POST", body: ["id": id, "samples": 50], timeout: 180), encoding: .utf8) ?? "" } }
     @objc func pairNode() {
-        let alert = NSAlert(); alert.messageText = "Pair Router VPN home node"; alert.informativeText = "Create a short-lived 6-digit code in the authenticated private Setup Center. Pairing is private-LAN only and the code is one-time."
+        let alert = NSAlert(); alert.messageText = "Pair AI-Board-VPN home node"; alert.informativeText = "Create a short-lived 6-digit code in the authenticated private Setup Center. Pairing is private-LAN only and the code is one-time."
         alert.addButton(withTitle: "Pair"); alert.addButton(withTitle: "Cancel")
         let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 8; stack.frame = NSRect(x: 0, y: 0, width: 360, height: 86)
         let host = NSTextField(string: ""); host.placeholderString = "AI Board LAN IP / hostname"
@@ -745,23 +745,23 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         asyncAction { String(data: try self.api.request("/api/profile/pair", method: "POST", body: ["host": h, "code": c], timeout: 20), encoding: .utf8) ?? "Node paired" }
     }
     @objc func importNode() {
-        let panel = NSOpenPanel(); panel.title = "Import Router VPN or external node"; panel.allowedFileTypes = ["json"]; panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
+        let panel = NSOpenPanel(); panel.title = "Import AI-Board-VPN or external node"; panel.allowedFileTypes = ["json"]; panel.allowsMultipleSelection = false; panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try Data(contentsOf: url, options: [.mappedIfSafe])
             guard data.count <= 32 * 1024 * 1024 else { throw NSError(domain: "RouterVPNMac", code: 20, userInfo: [NSLocalizedDescriptionKey: "Node JSON is larger than 32 MiB."]) }
             asyncAction {
-                do { return String(data: try self.api.requestRaw("/api/profile/import", body: data, timeout: 25), encoding: .utf8) ?? "Router VPN node imported" }
+                do { return String(data: try self.api.requestRaw("/api/profile/import", body: data, timeout: 25), encoding: .utf8) ?? "AI-Board-VPN node imported" }
                 catch let routerError {
                     do { return String(data: try self.api.requestRaw("/api/external-profile/import", body: data, timeout: 25), encoding: .utf8) ?? "External node imported" }
-                    catch { throw NSError(domain: "RouterVPNMac", code: 21, userInfo: [NSLocalizedDescriptionKey: "Rejected as Router VPN bundle (\(routerError.localizedDescription)) and external schema-v3 node (\(error.localizedDescription))"]) }
+                    catch { throw NSError(domain: "RouterVPNMac", code: 21, userInfo: [NSLocalizedDescriptionKey: "Rejected as AI-Board-VPN bundle (\(routerError.localizedDescription)) and external schema-v3 node (\(error.localizedDescription))"]) }
                 }
             }
         } catch { errorLabel.stringValue = error.localizedDescription; appendHelp("Import failed: \(error.localizedDescription)") }
     }
     @objc func removeNode() {
         guard let id = selectedNodeID() else { appendHelp("Select a node first."); return }
-        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Remove linked node?"; alert.informativeText = "This removes the node from this app; it does not uninstall Router VPN or change the home server."; alert.addButton(withTitle: "Remove"); alert.addButton(withTitle: "Cancel")
+        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Remove linked node?"; alert.informativeText = "This removes the node from this app; it does not uninstall AI-Board-VPN or change the home server."; alert.addButton(withTitle: "Remove"); alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         asyncAction { _ = try self.api.request("/api/profile/delete", method: "POST", body: ["id": id], timeout: 10); return "Removed node \(id)" }
     }
@@ -785,7 +785,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         var body = rule
         if reading { forwardCapture = nil }
         else {
-            guard let captured = forwardCapture else { forwardOutput.string = "Refresh the connected Router VPN path first."; return }
+            guard let captured = forwardCapture else { forwardOutput.string = "Refresh the connected AI-Board-VPN path first."; return }
             body?["router_id"] = captured["router_id"]; body?["path_token"] = captured["path_token"]
         }
         let requestBody = body, requestID = UUID(); forwardRequestID = requestID
@@ -946,7 +946,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
     var shutdown: RouterVPNMacShutdownController?
     var shutdownPanel: RouterVPNMacShutdownPanel?
     private var terminationReplyPending = false
-    func applicationDidFinishLaunching(_ notification: Notification) { NSApp.setActivationPolicy(.regular); do { try ensureController(); let w = ProductWindowController(api: api); wc = w; w.showWindow(nil); w.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) } catch { let a = NSAlert(); a.alertStyle = .critical; a.messageText = "Router VPN could not start"; a.informativeText = error.localizedDescription; a.runModal(); NSApp.terminate(nil) } }
+    func applicationDidFinishLaunching(_ notification: Notification) { NSApp.setActivationPolicy(.regular); do { try ensureController(); let w = ProductWindowController(api: api); wc = w; w.showWindow(nil); w.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) } catch { let a = NSAlert(); a.alertStyle = .critical; a.messageText = "AI-Board-VPN could not start"; a.informativeText = error.localizedDescription; a.runModal(); NSApp.terminate(nil) } }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard ownsController else { return .terminateNow }
@@ -1001,7 +1001,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
                 Thread.sleep(forTimeInterval: 0.2)
             }
             owned.retireBeforeReady()
-            throw RouterVPNMacLocalAuthorization.failure("The captured installed controller did not prove readiness. Router VPN has canceled this launch and will wait for its authenticated cleanup and process join.")
+            throw RouterVPNMacLocalAuthorization.failure("The captured installed controller did not prove readiness. AI-Board-VPN has canceled this launch and will wait for its authenticated cleanup and process join.")
         }
         if api.ready() { return }
         let root = Bundle.main.bundleURL.deletingLastPathComponent()
@@ -1027,7 +1027,7 @@ final class ProductWindowController: NSWindowController, MKMapViewDelegate {
         }
         // A slow startup may already own native resources. The termination
         // callback uses the same checked shutdown protocol instead of killing it.
-        throw NSError(domain: "RouterVPNMac", code: 11, userInfo: [NSLocalizedDescriptionKey: "Local Router VPN controller did not become ready on 127.0.0.1:8788. Router VPN will wait for checked cleanup before closing."])
+        throw NSError(domain: "RouterVPNMac", code: 11, userInfo: [NSLocalizedDescriptionKey: "Local AI-Board-VPN controller did not become ready on 127.0.0.1:8788. AI-Board-VPN will wait for checked cleanup before closing."])
     }
 }
 

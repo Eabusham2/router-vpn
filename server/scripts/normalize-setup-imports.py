@@ -124,7 +124,7 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
             )
     elif ident == "overtls" and method.get("config"):
         config = imports.json_config(str(method["config"]))
-        config.setdefault("remarks", "Router VPN OverTLS")
+        config.setdefault("remarks", "AI-Board-VPN OverTLS")
         method["config"] = json.dumps(config, indent=2) + "\n"
         method["clientReleaseURL"] = OVERTLS_CLIENT_RELEASE
         method["apps"] = ["ShadowsocksR-Live OverTLS 0.3.12 (Windows, macOS, Linux)"]
@@ -155,7 +155,7 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
         method["url"] = ""
         method["qrSupported"] = qr_supported = False
         method["importType"] = "hysteria2-config-with-ca"
-        method["apps"] = ["sing-box", "Router VPN"]
+        method["apps"] = ["sing-box", "AI-Board-VPN"]
         method["native"] = "Import router-vpn-hysteria2.json into sing-box; its selected certificate is embedded."
         method["note"] = "A compact Hysteria URI cannot carry this node's selected CA. Use the complete configuration downloads; certificate verification stays enabled."
         try:
@@ -172,7 +172,7 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
                 method["certificateConfig"] = {"label": "Download matching Hysteria CA",
                                                "filename": "router-vpn-hysteria2-ca.pem", "content": certificate}
                 method["clientReleaseURL"] = HYSTERIA_CLIENT_RELEASE
-                method["apps"] = ["Hysteria 2.13.0 desktop core (Windows, macOS, Linux)", "sing-box", "Router VPN"]
+                method["apps"] = ["Hysteria 2.13.0 desktop core (Windows, macOS, Linux)", "sing-box", "AI-Board-VPN"]
                 method["native"] = (
                     "1. Open the official Hysteria 2.13.0 release and download the binary for your desktop OS and amd64/arm64 CPU. "
                     "Rename it to hysteria (Windows: hysteria.exe); on macOS/Linux run chmod u+x ./hysteria. "
@@ -231,19 +231,19 @@ def _replace_wizard(html: str) -> str:
         raise RuntimeError("Setup Center wizard template drifted")
     wizard = r'''const WIZKEY='routervpn.setupcenter.done.v5',WIZSTEP='routervpn.setupcenter.step.v5';
 const wiz=[
- {title:'Welcome',body:'This onboarding starts from zero and keeps setup separate from day-to-day Router VPN use. It teaches the action, sends you to the correct page, and checks server-side steps when Setup Center can verify them.',action:'Check Setup Center',kind:'health'},
- {title:'Verify the home node',body:'Confirm the Router VPN server is running before downloading or linking anything. The check reads the authenticated router-agent status through Setup Center; it does not expose an admin port.',action:'Check server',kind:'admin-status'},
- {title:'Choose the simplest usable method',body:'Start with Simple/native. WireGuard is the baseline. AmneziaWG, Shadowsocks and Hysteria2 are shown only when a real import contract exists. Complex Router VPN stacks belong in the Router VPN app.',action:'Open methods',kind:'tab',tab:'devices'},
- {title:'Install Router VPN once',body:'For the full feature set, install the generic app for this device. The package is secret-free and is not tied to this home. You can link this node and additional nodes after installation.',action:'Open downloads',kind:'tab',tab:'downloads'},
- {title:'Link this node separately',body:'Use the authenticated private node-link bundle or one-time LAN pairing. This keeps one Router VPN install usable with multiple homes/nodes instead of baking a node into the installer.',action:'Open downloads',kind:'tab',tab:'downloads'},
+ {title:'Welcome',body:'This onboarding starts from zero and keeps setup separate from day-to-day AI-Board-VPN use. It teaches the action, sends you to the correct page, and checks server-side steps when Setup Center can verify them.',action:'Check Setup Center',kind:'health'},
+ {title:'Verify the home node',body:'Confirm the AI-Board-VPN server is running before downloading or linking anything. The check reads the authenticated router-agent status through Setup Center; it does not expose an admin port.',action:'Check server',kind:'admin-status'},
+ {title:'Choose the simplest usable method',body:'Start with Simple/native. WireGuard is the baseline. AmneziaWG, Shadowsocks and Hysteria2 are shown only when a real import contract exists. Complex AI-Board-VPN stacks belong in the AI-Board-VPN app.',action:'Open methods',kind:'tab',tab:'devices'},
+ {title:'Install AI-Board-VPN once',body:'For the full feature set, install the generic app for this device. The package is secret-free and is not tied to this home. You can link this node and additional nodes after installation.',action:'Open downloads',kind:'tab',tab:'downloads'},
+ {title:'Link this node separately',body:'Use the authenticated private node-link bundle or one-time LAN pairing. This keeps one AI-Board-VPN install usable with multiple homes/nodes instead of baking a node into the installer.',action:'Open downloads',kind:'tab',tab:'downloads'},
  {title:'Understand modes and bases',body:'WireGuard and AmneziaWG are selectable base paths. AUTO stops at the first proven working mode; SMART AUTO connects, then tests simplification and restores the last known-good stack if reduction fails; CUSTOM is explicit composition. The native app shows layers, engineering latency/traffic/speed estimates, runtime readiness and the exact live reason.',action:'Open modes',kind:'tab',tab:'modes'},
- {title:'DNS policy',body:'Home AdGuard is the home default. Router VPN also offers Fastest measured, Custom UDP/TCP, DoT, DoH, DoH3, Rescue and common IPv4/IPv6 choices. Resolver RTT means real A/AAAA DNS query time from the selected home node, not ICMP; the active session still has to prove what was applied.',action:'Open guide',kind:'tab',tab:'guide'},
+ {title:'DNS policy',body:'Home AdGuard is the home default. AI-Board-VPN also offers Fastest measured, Custom UDP/TCP, DoT, DoH, DoH3, Rescue and common IPv4/IPv6 choices. Resolver RTT means real A/AAAA DNS query time from the selected home node, not ICMP; the active session still has to prove what was applied.',action:'Open guide',kind:'tab',tab:'guide'},
  {title:'Home LAN access',body:'Choose whether tunnel peers may reach the home LAN. The Server page enforces this as a persistent router policy instead of storing a decorative preference.',action:'Check LAN policy',kind:'admin-settings'},
  {title:'Connected clients and access control',body:'On Server, enroll each named device and import its issued Private bundle as that device’s home-node link for individual Ban, Unban, Disconnect and Revoke. Previously held shared credentials retain access. Forward only the additional public ports listed for that enrollment, then verify from outside the home LAN. Real handshakes and accepted native flows remain distinct from transport observations with unknown authentication.',action:'Open Server',kind:'tab',tab:'server-admin'},
- {title:'Port forwarding',body:'Use the persistent forwarding master and rules only for tunnel peer addresses. Reserved Router VPN and management ports are blocked from generic forwarding. Leave the master off when you do not need inbound forwarding.',action:'Check forwarding',kind:'admin-forwarding'},
- {title:'First connection',body:'In the Router VPN app, start with WireGuard Raw, then try AUTO or the recommended REALITY path. Connection state must be backed by selected-node path proof; a generic public HTTP success is not enough.',action:'Show app downloads',kind:'tab',tab:'downloads'},
+ {title:'Port forwarding',body:'Use the persistent forwarding master and rules only for tunnel peer addresses. Reserved AI-Board-VPN and management ports are blocked from generic forwarding. Leave the master off when you do not need inbound forwarding.',action:'Check forwarding',kind:'admin-forwarding'},
+ {title:'First connection',body:'In the AI-Board-VPN app, start with WireGuard Raw, then try AUTO or the recommended REALITY path. Connection state must be backed by selected-node path proof; a generic public HTTP success is not enough.',action:'Show app downloads',kind:'tab',tab:'downloads'},
  {title:'Verify and learn recovery',body:'Verify public exit IP, DNS and IPv4/IPv6 behavior in the app. If a mode is unavailable, use its exact readiness reason instead of forcing it. Server status and policy can be rechecked here at any time.',action:'Run final server check',kind:'admin-status'},
- {title:'Finished',body:'Setup onboarding is complete. It will stay completed on this browser, and Run full onboarding can reopen it whenever you want. Day-to-day connect/disconnect belongs in the real Router VPN app, not this web page.',action:'Finish',kind:'finish'}
+ {title:'Finished',body:'Setup onboarding is complete. It will stay completed on this browser, and Run full onboarding can reopen it whenever you want. Day-to-day connect/disconnect belongs in the real AI-Board-VPN app, not this web page.',action:'Finish',kind:'finish'}
 ];
 let wi=+(localStorage.getItem(WIZSTEP)||0);
 function wizResult(text,kind=''){const box=$('wizardActionResult');if(!box)return;box.textContent=text;box.className='small '+kind}
@@ -278,25 +278,25 @@ def patch_html(html: str) -> str:
         '<div class="card hero"><h2>Choose the easiest path</h2><div class="grid2">',
         "setup lane grid",
     )
-    old_cards = '''<div class="card simple"><h3>1. Router VPN app</h3><p>Best overall. Install the small platform package, pair/import <code>router-vpn-bundle.json</code>, then choose WireGuard, AUTO, SMART AUTO, CUSTOM or any validated mode in the app.</p><button onclick="gotoTab('downloads')">Get the app/controller</button></div>
+    old_cards = '''<div class="card simple"><h3>1. AI-Board-VPN app</h3><p>Best overall. Install the small platform package, pair/import <code>router-vpn-bundle.json</code>, then choose WireGuard, AUTO, SMART AUTO, CUSTOM or any validated mode in the app.</p><button onclick="gotoTab('downloads')">Get the app/controller</button></div>
 <div class="card simple"><h3>2. WireGuard only</h3><p>Fastest simple setup. Use the WireGuard config/QR from Devices & methods. It is the default base and the first connectivity test.</p><button onclick="gotoTab('devices')">Show WireGuard setup</button></div>
-<div class="card simple"><h3>3. Compatible protocol app</h3><p>Use AmneziaWG, Shadowsocks, Hysteria2, OverTLS, ShadowsocksR, or the private in-tunnel SOCKS5 method only with clients that explicitly support that simple protocol. Complex Router VPN stacks stay in the Router VPN app.</p><button onclick="gotoTab('devices')">Choose a method</button></div>'''
+<div class="card simple"><h3>3. Compatible protocol app</h3><p>Use AmneziaWG, Shadowsocks, Hysteria2, OverTLS, ShadowsocksR, or the private in-tunnel SOCKS5 method only with clients that explicitly support that simple protocol. Complex AI-Board-VPN stacks stay in the AI-Board-VPN app.</p><button onclick="gotoTab('devices')">Choose a method</button></div>'''
     new_cards = '''<div class="card simple"><h3>1. Simple / native</h3><p>Start with an interoperable protocol your platform or a normal client can configure directly. WireGuard is the baseline; AmneziaWG, Shadowsocks and Hysteria2 appear only with their truthful import contract.</p><button onclick="gotoTab('devices')">Choose a simple method</button></div>
-<div class="card simple"><h3>2. Router VPN app — recommended</h3><p>Install Router VPN once, then link this node separately. Use the app for logical modes, AUTO / SMART AUTO / CUSTOM, DNS policy and the full Router VPN feature set.</p><button onclick="gotoTab('downloads')">Get Router VPN</button></div>
-<div class="card simple"><h3>3. Universal third-party client</h3><p>Use only the compatible protocols listed under Devices & methods. The Setup Center does not pretend complex Router VPN stacks are generic third-party imports.</p><button onclick="gotoTab('devices')">Show compatible methods</button></div>
-<div class="card simple"><h3>4. Manual / custom</h3><p>Advanced Router VPN stacks and CUSTOM composition belong in the Router VPN app or the full guide. They are not advertised as ordinary QR/config imports.</p><button onclick="gotoTab('guide')">Open advanced guide</button></div>'''
+<div class="card simple"><h3>2. AI-Board-VPN app — recommended</h3><p>Install AI-Board-VPN once, then link this node separately. Use the app for logical modes, AUTO / SMART AUTO / CUSTOM, DNS policy and the full AI-Board-VPN feature set.</p><button onclick="gotoTab('downloads')">Get AI-Board-VPN</button></div>
+<div class="card simple"><h3>3. Universal third-party client</h3><p>Use only the compatible protocols listed under Devices & methods. The Setup Center does not pretend complex AI-Board-VPN stacks are generic third-party imports.</p><button onclick="gotoTab('devices')">Show compatible methods</button></div>
+<div class="card simple"><h3>4. Manual / custom</h3><p>Advanced AI-Board-VPN stacks and CUSTOM composition belong in the AI-Board-VPN app or the full guide. They are not advertised as ordinary QR/config imports.</p><button onclick="gotoTab('guide')">Open advanced guide</button></div>'''
     html = _replace_required(html, old_cards, new_cards, "setup lane order")
 
     html = _replace_required(
         html,
-        "const downloads=[['Router profile only','router-vpn-bundle.json','For an already-installed Router VPN app/controller'],",
+        "const downloads=[['Router profile only','router-vpn-bundle.json','For an already-installed AI-Board-VPN app/controller'],",
         "const downloads=[",
         "stale static node bundle download",
     )
     html = _replace_required(
         html,
         "['Complete private fallback','router-vpn-client-bundle.zip','All platforms/profiles; largest download']",
-        "['Private node-link bundle','router-vpn-client-bundle.zip','Separate private node data for an already-installed Router VPN app; extract router-vpn-bundle.json for file import']",
+        "['Private node-link bundle','router-vpn-client-bundle.zip','Separate private node data for an already-installed AI-Board-VPN app; extract router-vpn-bundle.json for file import']",
         "private node-link download label",
     )
 
@@ -336,8 +336,8 @@ $('downloads').innerHTML=downloads.map(x=>{const async=asyncDownloadName(x[1]);r
     html = _replace_required(html, old_methods, new_methods, "simple-only Methods selector")
 
     for old, new in (
-        ("Mac local controller: http://127.0.0.1:8788", "Desktop app: launch Router VPN; localhost controller is an internal compatibility surface"),
-        ("Open the Router VPN local app/PWA at 127.0.0.1:8788 and import router-vpn-bundle.json.", "Open the Router VPN desktop app and link/import this node separately. The localhost controller is not the final daily-use UI."),
+        ("Mac local controller: http://127.0.0.1:8788", "Desktop app: launch AI-Board-VPN; localhost controller is an internal compatibility surface"),
+        ("Open the AI-Board-VPN local app/PWA at 127.0.0.1:8788 and import router-vpn-bundle.json.", "Open the AI-Board-VPN desktop app and link/import this node separately. The localhost controller is not the final daily-use UI."),
         ("For the full multi-engine controller, use the matching Windows build and WSL2 transport environment described in repository docs.", "Use the matching Windows build. Layered modes stay disabled with an exact reason until the native Windows TUN adapter for that mode is available; WSL is not counted as native support."),
     ):
         html = html.replace(old, new)

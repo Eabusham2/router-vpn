@@ -88,7 +88,7 @@ func validateSelectedNodeProof(p common.RouterProfile, body []byte) error {
 
 func validateCapturedNodeProof(expected string, body []byte) error {
 	if !common.ValidNodeProofID(expected) {
-		return errors.New("path proof has no captured Router VPN node identity")
+		return errors.New("path proof has no captured AI-Board-VPN node identity")
 	}
 	var proof struct {
 		OK     bool   `json:"ok"`
@@ -96,10 +96,10 @@ func validateCapturedNodeProof(expected string, body []byte) error {
 		Proof  string `json:"proof"`
 	}
 	if err := json.Unmarshal(body, &proof); err != nil {
-		return errors.New("path proof endpoint did not return valid Router VPN proof JSON")
+		return errors.New("path proof endpoint did not return valid AI-Board-VPN proof JSON")
 	}
 	if !proof.OK || proof.Proof != desktopNodeProofKind || proof.NodeID != expected {
-		return errors.New("path proof endpoint identity did not match the selected Router VPN node")
+		return errors.New("path proof endpoint identity did not match the selected AI-Board-VPN node")
 	}
 	return nil
 }

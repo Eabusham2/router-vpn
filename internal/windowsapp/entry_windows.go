@@ -23,7 +23,7 @@ import (
 func Main(portable bool) int {
 	selfTest, err := selfTestArgument(os.Args[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Router VPN:", err)
+		fmt.Fprintln(os.Stderr, "AI-Board-VPN:", err)
 		return 1
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -32,7 +32,7 @@ func Main(portable bool) int {
 	if failure == nil {
 		if !selfTest {
 			if err := session.StartUpdateCheck(); err != nil {
-				fmt.Fprintln(os.Stderr, "Router VPN update check:", err)
+				fmt.Fprintln(os.Stderr, "AI-Board-VPN update check:", err)
 			}
 		}
 		failure = session.RunUI(selfTest)
@@ -48,9 +48,9 @@ func Main(portable bool) int {
 			if closeErr == nil {
 				break
 			}
-			fmt.Fprintln(os.Stderr, "Router VPN shutdown remains unproved:", closeErr)
+			fmt.Fprintln(os.Stderr, "AI-Board-VPN shutdown remains unproved:", closeErr)
 			if !selfTest {
-				if err := showMessage("Router VPN is still waiting for its own connection to stop.\n\n" +
+				if err := showMessage("AI-Board-VPN is still waiting for its own connection to stop.\n\n" +
 					closeErr.Error() + "\n\nSelect OK to retry shutdown. This session remains closed to new connections."); err == nil {
 					continue
 				}
@@ -59,7 +59,7 @@ func Main(portable bool) int {
 		}
 	}
 	if failure != nil {
-		fmt.Fprintln(os.Stderr, "Router VPN:", failure)
+		fmt.Fprintln(os.Stderr, "AI-Board-VPN:", failure)
 		if !selfTest {
 			_ = showMessage(failure.Error())
 		}
@@ -92,12 +92,12 @@ func showMessage(message string) error {
 	if err != nil {
 		return err
 	}
-	title, _ := syscall.UTF16PtrFromString("Router VPN")
+	title, _ := syscall.UTF16PtrFromString("AI-Board-VPN")
 	result, _, callErr := show.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x10 /* MB_OK | MB_ICONERROR */)
 	runtime.KeepAlive(text)
 	runtime.KeepAlive(title)
 	if result == 0 {
-		return errors.Join(callErr, errors.New("the native Router VPN error window could not open"))
+		return errors.Join(callErr, errors.New("the native AI-Board-VPN error window could not open"))
 	}
 	return nil
 }

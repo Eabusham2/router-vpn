@@ -160,10 +160,10 @@ func standardExitEntry(profiles []common.RouterProfile, control common.RouterPro
 	case "router-vpn":
 		base := normalizeBase(q.Base)
 		if base != "" && base != "auto" && base != "wg" {
-			return common.RouterProfile{}, "", errors.New("Router VPN entry hopping currently requires standard WireGuard")
+			return common.RouterProfile{}, "", errors.New("AI-Board-VPN entry hopping currently requires standard WireGuard")
 		}
 		if strings.TrimSpace(entry.Endpoint) == "" {
-			return common.RouterProfile{}, "", errors.New("Router VPN entry node needs a public endpoint")
+			return common.RouterProfile{}, "", errors.New("AI-Board-VPN entry node needs a public endpoint")
 		}
 	case "external":
 		externalEntry, err := standardExitFromExternalProfile(entry)
@@ -594,7 +594,7 @@ func (a *app) platformStandardExitConnectCaptured(w http.ResponseWriter, r *http
 		if entryKind == "external" {
 			route = "client TUN -> external " + entry.External.Protocol + " entry -> external " + exit.Protocol + " exit -> Internet"
 		} else {
-			route = "client TUN -> Router VPN WireGuard entry -> external " + exit.Protocol + " exit -> Internet"
+			route = "client TUN -> AI-Board-VPN WireGuard entry -> external " + exit.Protocol + " exit -> Internet"
 		}
 		entryID, entryName = entry.ID, entry.Name
 	}

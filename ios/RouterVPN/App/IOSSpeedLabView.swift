@@ -57,7 +57,7 @@ struct IOSSpeedLabView: View {
             Image(systemName: "speedometer")
                 .font(.system(size: 40, weight: .semibold))
                 .foregroundStyle(.blue)
-            Text("Router VPN Speed Lab")
+            Text("AI-Board-VPN Speed Lab")
                 .font(.title2.bold())
             Text("Real Internet throughput plus idle, download-loaded and upload-loaded latency through the path you choose.")
                 .font(.subheadline)
@@ -87,7 +87,7 @@ struct IOSSpeedLabView: View {
 
             if scope == .current {
                 LabeledContent("Path", value: currentPathLabel)
-                Text(model.connected ? "The test stays on the currently proven PacketTunnel. If the tunnel/node/runtime changes during the test, the result is discarded." : "Router VPN is disconnected, so Current config measures the raw system Internet path.")
+                Text(model.connected ? "The test stays on the currently proven PacketTunnel. If the tunnel/node/runtime changes during the test, the result is discarded." : "AI-Board-VPN is disconnected, so Current config measures the raw system Internet path.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 Picker("Topology", selection: $topology) {

@@ -41,7 +41,7 @@ private final class RouterVPNMacViaEntryController: NSWindowController, NSWindow
         root.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20); root.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(root)
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor), root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
-        let heading = NSTextField(labelWithString: "Router VPN exits via \(entryName)")
+        let heading = NSTextField(labelWithString: "AI-Board-VPN exits via \(entryName)")
         heading.font = .systemFont(ofSize: 22, weight: .semibold); root.addArrangedSubview(heading)
         let note = NSTextField(wrappingLabelWithString: "A temporary path uses the selected WireGuard or AmneziaWG entry with its saved Start Layer and DNS to measure each exit's TCP response. 50 attempts per exit; Fastest ranks complete results by robust mean (10% trimmed mean), then node ID. Partial rows cannot be chosen here. Selection changes the exit picker. Use Connect separately.")
         note.textColor = .secondaryLabelColor; root.addArrangedSubview(note)
@@ -224,13 +224,13 @@ extension ProductWindowController {
     @objc func openViaEntryCandidates() {
         guard ensureMutationIdle("measuring candidate exits through the selected entry") else { return }
         let index = multihopEntryPopup.indexOfSelectedItem
-        guard multihopNodeIDs.indices.contains(index) else { appendHelp("Choose a saved Router VPN entry before measuring exits."); return }
+        guard multihopNodeIDs.indices.contains(index) else { appendHelp("Choose a saved AI-Board-VPN entry before measuring exits."); return }
         let entryID = multihopNodeIDs[index]
         let base = multihopBaseChoice()
         let routerIDs = Set(profiles.filter { ($0["node_kind"] as? String ?? "router-vpn").lowercased() == "router-vpn" }.compactMap { $0["id"] as? String })
         let candidates = multihopNodeIDs.filter { $0 != entryID && routerIDs.contains($0) }
         guard routerIDs.contains(entryID), !candidates.isEmpty, candidates.count <= 64 else {
-            appendHelp("Candidate latency needs a saved Router VPN WireGuard or AmneziaWG entry and 1–64 distinct Router VPN exits. External nodes remain available through their supported connection controls."); return
+            appendHelp("Candidate latency needs a saved AI-Board-VPN WireGuard or AmneziaWG entry and 1–64 distinct AI-Board-VPN exits. External nodes remain available through their supported connection controls."); return
         }
         var names: [String: String] = [:]
         for profile in profiles { if let id = profile["id"] as? String { names[id] = profile["name"] as? String ?? id } }

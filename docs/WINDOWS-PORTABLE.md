@@ -1,6 +1,6 @@
-# Router VPN on Windows — Portable ZIP
+# AI-Board-VPN on Windows — Portable ZIP
 
-Router VPN ships normal Windows packages plus tested no-system-install Portable ZIP layouts. PortableApps.com/PAF packaging is retired; Router VPN does not publish or advertise a PortableApps package.
+AI-Board-VPN ships normal Windows packages plus tested no-system-install Portable ZIP layouts. PortableApps.com/PAF packaging is retired; AI-Board-VPN does not publish or advertise a PortableApps package.
 
 ## Portable ZIP artifacts
 
@@ -38,11 +38,11 @@ RouterVPNPortable-ARCH/
 
 `App/RouterVPN` is immutable application/runtime material. `Data` is writable and holds settings, private linked-node state, generated profiles and native Windows engine/runtime material.
 
-The ZIP is **generic and secret-free**. It contains no pre-linked home node. On first run the launcher creates a blank writable node store under `Data`; add nodes separately using import/pairing. Router VPN state is kept with the Portable folder rather than being intentionally written to AppData or the registry by the portable launcher/app.
+The ZIP is **generic and secret-free**. It contains no pre-linked home node. On first run the launcher creates a blank writable node store under `Data`; add nodes separately using import/pairing. AI-Board-VPN state is kept with the Portable folder rather than being intentionally written to AppData or the registry by the portable launcher/app.
 
 ## Native daily-use app
 
-`RouterVPNPortable.exe` starts the local Router VPN controller, opens the native Windows WPF app from `App/RouterVPN/client/RouterVPN-Windows-App.ps1`, then cleanly stops the controller it owns when the native window exits.
+`RouterVPNPortable.exe` starts the local AI-Board-VPN controller, opens the native Windows WPF app from `App/RouterVPN/client/RouterVPN-Windows-App.ps1`, then cleanly stops the controller it owns when the native window exits.
 
 The current Portable product does **not** use Edge/Chrome app mode, an embedded browser/WebView, a portable browser profile or WSL as the native VPN dataplane.
 
@@ -84,10 +84,10 @@ Portable uses the same controller and logical-mode API as the normal Windows pac
 
 The Setup Center serves the matching generic Portable package for the requested architecture. It prefers the matching same-SHA GitHub artifact and, if unavailable/unusable, can build only the requested generic package locally with the bounded router-local client build path.
 
-The downloaded generic ZIP still contains **no linked home secrets**. Link/import one or more private Router VPN nodes after installation. Private bundles, pairing material and external-profile credentials are separate from the generic package and must not be published.
+The downloaded generic ZIP still contains **no linked home secrets**. Link/import one or more private AI-Board-VPN nodes after installation. Private bundles, pairing material and external-profile credentials are separate from the generic package and must not be published.
 
 ## Closing / removable-drive behavior
 
-When the native WPF window exits, the portable launcher stops only the Router VPN controller/processes it owns and performs Router VPN emergency cleanup so the folder/removable drive can be moved or ejected cleanly.
+When the native WPF window exits, the portable launcher stops only the AI-Board-VPN controller/processes it owns and performs AI-Board-VPN emergency cleanup so the folder/removable drive can be moved or ejected cleanly.
 
 Physical Windows validation remains a release gate for real VPN permission/elevation, full-device routing, DNS/IPv4/IPv6, reconnect/network-change behavior, leak-negative kill-switch behavior, custom exits and both amd64/arm64 package variants on real hardware.

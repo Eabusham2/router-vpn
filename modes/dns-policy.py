@@ -49,10 +49,10 @@ def load_profile() -> dict:
         if p.get("id") == selected:
             return p
     if selected:
-        raise RuntimeError(f"selected Router VPN profile {selected!r} is missing")
+        raise RuntimeError(f"selected AI-Board-VPN profile {selected!r} is missing")
     if len(profiles) == 1:
         return profiles[0]
-    raise RuntimeError("Router VPN DNS policy requires one selected profile")
+    raise RuntimeError("AI-Board-VPN DNS policy requires one selected profile")
 
 
 def infer_server_name(host: str, explicit: str) -> str:
@@ -77,7 +77,7 @@ def profile_text(profile: dict, key: str) -> str:
 def home_settings(profile: dict) -> dict:
     kind = profile_text(profile, "node_kind").strip().lower() or "router-vpn"
     if kind != "router-vpn" or profile.get("external") is not None:
-        raise RuntimeError("Home DNS requires the captured Router VPN node policy")
+        raise RuntimeError("Home DNS requires the captured AI-Board-VPN node policy")
     addresses = []
     private_v4 = tuple(ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
     private_v6 = ipaddress.ip_network("fc00::/7")

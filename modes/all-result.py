@@ -17,7 +17,7 @@ def trusted_target(root_text: str, target_text: str) -> tuple[Path, os.stat_resu
     root_input = Path(root_text)
     root = root_input.resolve(strict=True)
     if not root.is_dir():
-        raise RuntimeError("Router VPN root is not a directory")
+        raise RuntimeError("AI-Board-VPN root is not a directory")
     target_input = Path(target_text)
     if target_input.is_absolute():
         target = Path(os.path.abspath(target_input))
@@ -131,7 +131,7 @@ def prepare(root: str, target_text: str) -> None:
         tombstone.unlink()
         _sync_parent_best_effort(target.parent)
     finally:
-        # A verified stale Router VPN result may be removed. An unverified
+        # A verified stale AI-Board-VPN result may be removed. An unverified
         # foreign tombstone is intentionally retained rather than erased.
         try:
             moved = validate_existing(tombstone)

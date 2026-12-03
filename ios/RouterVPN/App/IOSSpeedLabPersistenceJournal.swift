@@ -176,7 +176,7 @@ enum IOSSpeedLabPersistenceJournal {
             guard defaults.synchronize(), defaults.data(forKey: journalKey) == nil else {
                 throw NSError(domain: "RouterVPN.SpeedLab", code: 46, userInfo: [NSLocalizedDescriptionKey: "Recovered state is safe but the Speed Lab journal could not be cleared."])
             }
-            model.message = "Recovered your original Router VPN state after an interrupted Speed Lab test."
+            model.message = "Recovered your original AI-Board-VPN state after an interrupted Speed Lab test."
         } catch {
             model.message = "Speed Lab recovery failed closed: \(error.localizedDescription)"
         }

@@ -158,7 +158,7 @@ printf '%s\n' "${ROUTER_VPN_TEST_RESPONSE:-ready}"
     evil=b/'evil-forward.conf'; evil.write_text(f'touch {marker}\n')
     cfg.unlink(); cfg.symlink_to(evil)
     run(['/bin/sh',str(rt),'status'],env,False)
-    assert not marker.exists(), 'symlinked Router VPN config was sourced as root'
+    assert not marker.exists(), 'symlinked AI-Board-VPN config was sourced as root'
     cfg.unlink(); cfg.write_text(good); cfg.chmod(0o600)
 
     # A symlink in the JFFS ancestry is also rejected before persistent files are
@@ -167,8 +167,8 @@ printf '%s\n' "${ROUTER_VPN_TEST_RESPONSE:-ready}"
     alias=b/'jffs-alias'; alias.symlink_to(real_parent, target_is_directory=True)
     redirected=env|{'ROUTER_VPN_JFFS_DIR':str(alias/'scripts')}
     run(['/bin/sh',str(HELPER),'status'],redirected,False)
-    assert not list(real_scripts.iterdir()), 'redirected JFFS ancestry received Router VPN state'
-  print(f'ASUS Router VPN fail-open forwarding simulation (REALITY {reality_port}): OK')
+    assert not list(real_scripts.iterdir()), 'redirected JFFS ancestry received AI-Board-VPN state'
+  print(f'ASUS AI-Board-VPN fail-open forwarding simulation (REALITY {reality_port}): OK')
 
 def forwarding_health():
     product = runpy.run_path(str(ROOT/'server/scripts/setup-center-product-server.py'))

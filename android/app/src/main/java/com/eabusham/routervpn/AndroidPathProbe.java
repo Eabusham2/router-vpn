@@ -18,7 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 
-/** Proves traffic reached the selected private Router VPN node; a TUN UP state alone is not success. */
+/** Proves traffic reached the selected private AI-Board-VPN node; a TUN UP state alone is not success. */
 final class AndroidPathProbe {
     interface Route {
         void check() throws Exception;

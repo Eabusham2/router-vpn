@@ -209,7 +209,7 @@ struct IOSNodeChainDraft {
 
     mutating func choose(_ id: String, at position: Int) throws {
         guard position >= firstEditablePrefix else {
-            throw IOSMultihopNodeSelection.issue("The imported exit uses the selected Router VPN node as its paired packet entry.")
+            throw IOSMultihopNodeSelection.issue("The imported exit uses the selected AI-Board-VPN node as its paired packet entry.")
         }
         guard nodes.indices.contains(position), position < nodes.count - (unfinished ? 0 : 1),
               id.isEmpty || !nodes.enumerated().contains(where: { $0.offset != position && $0.element.id == id }) else {
@@ -343,7 +343,7 @@ extension RouterVPNModel {
     func captureIOSNodeChainEditorOwner() throws -> IOSNodeChainEditorOwner {
         guard !profileMutationBlocked, !iosSpeedLabOwnership.active,
               let selected = selectedNodeProfile, selected.normalizedNodeKind == "router-vpn", selected.external == nil else {
-            throw IOSMultihopNodeSelection.issue("Choose the final Router VPN node while the VPN and temporary tests are idle.")
+            throw IOSMultihopNodeSelection.issue("Choose the final AI-Board-VPN node while the VPN and temporary tests are idle.")
         }
         var fingerprints: [String: String] = [:], modes: [String:[String]] = [:]
         for profile in allNodeProfiles where IOSNodeChainEditorVisible.eligible(profile) {
@@ -496,7 +496,7 @@ extension RouterVPNModel {
         guard value.routerProfiles.filter({ $0.id == final.id }).count == 1,
               let index = value.routerProfiles.firstIndex(where: { $0.id == final.id }),
               value.routerProfiles[index].normalizedNodeKind == "router-vpn", value.routerProfiles[index].external == nil else {
-            throw IOSMultihopNodeSelection.issue("Choose a paired Router VPN node as the final node.")
+            throw IOSMultihopNodeSelection.issue("Choose a paired AI-Board-VPN node as the final node.")
         }
         value.selectedRouterID = final.id
         value.routerProfiles[index].customTransports = nil

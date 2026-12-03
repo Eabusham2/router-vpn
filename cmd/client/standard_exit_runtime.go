@@ -43,7 +43,7 @@ func selectedStandardExitDNS(control common.RouterProfile, direct bool) (map[str
 	switch mode {
 	case "", "home":
 		if direct {
-			return nil, errors.New("Home AdGuard DNS requires a Router VPN entry; choose Fastest, Custom, DoH, DoT, DoH3 or Rescue for a direct external node")
+			return nil, errors.New("Home AdGuard DNS requires a AI-Board-VPN entry; choose Fastest, Custom, DoH, DoT, DoH3 or Rescue for a direct external node")
 		}
 		if host == "" {
 			host = strings.TrimSpace(control.AdGuardIPv4)

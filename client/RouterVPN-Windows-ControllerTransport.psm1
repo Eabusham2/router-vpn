@@ -130,8 +130,8 @@ function New-RouterVPNControllerFailure {
             'Windows journal recovery still has a live recorded controller or engine',
             'Windows retained protection still has a native session owner',
             'recorded protection recovery must finish before another operation',
-            'another Router VPN connection or settings transaction is already in progress',
-            'disconnect and wait for Router VPN to become fully idle before changing session or profile state',
+            'another AI-Board-VPN connection or settings transaction is already in progress',
+            'disconnect and wait for AI-Board-VPN to become fully idle before changing session or profile state',
             'finish the pending Kill Switch Off change before starting a connection or changing node settings'
         )){
             if($Lines-ccontains$Reason){$Message+=' '+$Reason+'.';break}

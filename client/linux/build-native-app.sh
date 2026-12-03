@@ -9,4 +9,4 @@ gcc -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
   $(pkg-config --cflags --libs gtk+-3.0 libcurl json-glib-1.0) -lm -pthread
 chmod 755 "$OUT"
 "$OUT" --self-test
-echo "Built native Linux GTK Router VPN: $OUT"
+echo "Built native Linux GTK AI-Board-VPN: $OUT"

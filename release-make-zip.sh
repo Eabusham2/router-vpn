@@ -2,7 +2,7 @@
 # Bundle a published release for offline use.
 set -euo pipefail
 
-repo=Eabusham2/router-vpn
+repo=Eabusham2/AI-Board-VPN
 root=$(cd "$(dirname "$0")" && pwd)
 sha=$(git -C "$root" rev-parse HEAD)
 tag="router-vpn-sha-$sha"

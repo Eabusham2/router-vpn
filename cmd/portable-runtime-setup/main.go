@@ -21,7 +21,7 @@ func main() {
 	root := filepath.Dir(exe)
 	script := filepath.Join(root, "App", "RouterVPN", "client", "Setup-Windows-Runtime.ps1")
 	if _, err := os.Stat(script); err != nil {
-		fmt.Fprintf(os.Stderr, "Router VPN runtime setup is missing: %s: %v\n", script, err)
+		fmt.Fprintf(os.Stderr, "AI-Board-VPN runtime setup is missing: %s: %v\n", script, err)
 		os.Exit(1)
 	}
 

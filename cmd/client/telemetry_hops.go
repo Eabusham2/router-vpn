@@ -77,7 +77,7 @@ func measureRoutedProfileSpeedWithClock(ctx context.Context, p common.RouterProf
 	bytesCount = clampSpeedBytes(bytesCount)
 	kind := strings.ToLower(strings.TrimSpace(p.NodeKind))
 	if kind == "external" || p.External != nil {
-		return routedSpeedResult{}, errors.New("private Router VPN throughput benchmark is unavailable for an external-only node")
+		return routedSpeedResult{}, errors.New("private AI-Board-VPN throughput benchmark is unavailable for an external-only node")
 	}
 	if strings.TrimSpace(p.RouterAPI) == "" || strings.TrimSpace(p.APIToken) == "" {
 		return routedSpeedResult{}, errors.New("node has no private benchmark API/token")
@@ -287,7 +287,7 @@ func (a *app) profileSpeedTest(w http.ResponseWriter, r *http.Request) {
 	p, ok := a.profileByIDLocked(id)
 	a.mu.Unlock()
 	if !st.Connected {
-		http.Error(w, "connect Router VPN before testing routed node speed", http.StatusConflict)
+		http.Error(w, "connect AI-Board-VPN before testing routed node speed", http.StatusConflict)
 		return
 	}
 	if id == "" {
@@ -295,11 +295,11 @@ func (a *app) profileSpeedTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.Mode != "multihop" && id != strings.TrimSpace(st.RouterID) {
-		http.Error(w, "requested Router VPN node does not match the active single-hop session; refusing to mislabel routed throughput", http.StatusConflict)
+		http.Error(w, "requested AI-Board-VPN node does not match the active single-hop session; refusing to mislabel routed throughput", http.StatusConflict)
 		return
 	}
 	if !ok {
-		http.Error(w, "unknown Router VPN profile", http.StatusNotFound)
+		http.Error(w, "unknown AI-Board-VPN profile", http.StatusNotFound)
 		return
 	}
 	sessionAtStart := sessionTrackerFor(a).snapshot(0).ID
@@ -315,7 +315,7 @@ func (a *app) profileSpeedTest(w http.ResponseWriter, r *http.Request) {
 		} else if id == graph.ExitID {
 			proxy = multihopProofProxy
 		} else {
-			http.Error(w, "requested Router VPN node is not part of the active multihop graph", http.StatusConflict)
+			http.Error(w, "requested AI-Board-VPN node is not part of the active multihop graph", http.StatusConflict)
 			return
 		}
 	}
@@ -476,7 +476,7 @@ func (a *app) multihopSpeedTest(w http.ResponseWriter, r *http.Request) {
 	payload := map[string]any{
 		"connected": true, "mode": st.Mode, "entry_id": graph.EntryID, "exit_id": graph.ExitID, "bytes": clampSpeedBytes(q.Bytes),
 		"measured_at": time.Now().UTC(),
-		"note":        "each hop result is an independent authenticated transfer through a reserved local proof lane bound to that hop's cryptographic Router VPN node identity; Router VPN never subtracts or divides another measurement to invent per-hop speed",
+		"note":        "each hop result is an independent authenticated transfer through a reserved local proof lane bound to that hop's cryptographic AI-Board-VPN node identity; AI-Board-VPN never subtracts or divides another measurement to invent per-hop speed",
 	}
 	entryValue, entryErr := measureRoutedProfileSpeedViaProxyContext(measurementCtx, entry, q.Bytes, multihopEntryProofProxy)
 	if asyncMeasurementRequestError(w, r.Context(), measurementCtx, "multihop speed test") {

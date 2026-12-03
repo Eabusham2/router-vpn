@@ -821,7 +821,7 @@ private enum IOSConnectionProfileStore {
                   p.dnsPath.isEmpty || (p.dnsPath.hasPrefix("/") && !p.dnsPath.unicodeScalars.contains(where: { $0.value < 0x21 || $0.value == 0x7f })) else {
                 throw issue("External connection profile contains an invalid captured DNS transport, port or path.")
             }
-            if p.dnsMode == "home", !p.multihopEnabled, !tor, !orderedWireGuardEntry { throw issue("Home AdGuard requires a captured Router VPN entry for an ordinary external exit.") }
+            if p.dnsMode == "home", !p.multihopEnabled, !tor, !orderedWireGuardEntry { throw issue("Home AdGuard requires a captured AI-Board-VPN entry for an ordinary external exit.") }
             if ["custom", "dot", "doh", "doh3"].contains(p.dnsMode), p.dnsHost.isEmpty { throw issue("External connection profile requires the selected resolver host.") }
             if p.dnsMode == "custom", p.dnsProtocol.isEmpty { throw issue("External Custom DNS requires its explicit saved transport.") }
             // The shared compiler owns preset defaults and actual DNS proof.

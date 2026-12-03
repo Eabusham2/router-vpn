@@ -194,9 +194,9 @@ func writeDNSPolicy(w http.ResponseWriter, profile, entry common.RouterProfile) 
 			response.ServerName, response.Path = "cloudflare-dns.com", "/dns-query"
 		}
 		if (response.Mode == "home" || response.Mode == "") && profile.External != nil && desktopTorProtocol(profile.External.Protocol) {
-			response.Note += " Home AdGuard uses the paired Router VPN entry. Direct Tor requires an explicit TCP, DoT or DoH resolver through its circuit."
+			response.Note += " Home AdGuard uses the paired AI-Board-VPN entry. Direct Tor requires an explicit TCP, DoT or DoH resolver through its circuit."
 		} else if (response.Mode == "home" || response.Mode == "") && entry.ID == "" {
-			response.Note += " Home AdGuard needs a paired Router VPN entry before this path can connect; choose an explicit resolver for a direct external connection."
+			response.Note += " Home AdGuard needs a paired AI-Board-VPN entry before this path can connect; choose an explicit resolver for a direct external connection."
 		}
 	}
 	if response.Mode == "" {

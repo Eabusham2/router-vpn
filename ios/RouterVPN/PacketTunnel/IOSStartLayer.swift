@@ -27,7 +27,7 @@ enum IOSStartLayer {
     static func validateWireGuard(profile: [String: Any]) throws {
         let mode = try selectedMode(profile: profile)
         guard mode == off else {
-            throw error("Start Layer \(mode) has no proved iOS WireGuard composition path; Router VPN refuses to ignore it.")
+            throw error("Start Layer \(mode) has no proved iOS WireGuard composition path; AI-Board-VPN refuses to ignore it.")
         }
     }
 
@@ -91,7 +91,7 @@ enum IOSStartLayer {
         var kind = (selectedProfile["node_kind"] as? String ?? "router-vpn").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if kind.isEmpty { kind = "router-vpn" }
         guard kind == "router-vpn" else {
-            throw error("Start Layer is owned by Router VPN home-node profiles; external nodes keep their own transport security.")
+            throw error("Start Layer is owned by AI-Board-VPN home-node profiles; external nodes keep their own transport security.")
         }
 
         let rawMode = rawProfileID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -229,7 +229,7 @@ enum IOSStartLayer {
             throw error("\(rawMode) proxy outbound already owns a detour; Start Layer will not overwrite it.")
         }
 
-        // The inner service is on the same Router VPN node. The authenticated
+        // The inner service is on the same AI-Board-VPN node. The authenticated
         // Shadowsocks-2022 outbound reaches that node first, then the node dials
         // this loopback destination after decrypting the outer Start Layer.
         outbounds[proxyIndex]["server"] = "127.0.0.1"

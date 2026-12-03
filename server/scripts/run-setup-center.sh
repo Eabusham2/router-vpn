@@ -7,7 +7,7 @@ PORT=${ROUTER_VPN_SETUP_PORT:-8786}
 SCRIPT=/src/server/scripts/setup-center-product-server.py
 
 [ -r "$SCRIPT" ] || {
-  echo "Router VPN Setup Center entrypoint missing: $SCRIPT" >&2
+  echo "AI-Board-VPN Setup Center entrypoint missing: $SCRIPT" >&2
   exit 1
 }
 

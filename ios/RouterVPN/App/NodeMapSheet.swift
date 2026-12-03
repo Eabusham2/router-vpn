@@ -146,7 +146,7 @@ struct RouterVPNEmptyMapView: View {
                 .foregroundStyle(.secondary)
             Text("No real node coordinates")
                 .font(.headline)
-            Text("Router VPN never invents map locations. Link a Router VPN node or custom/external node with real coordinates to place it on the map.")
+            Text("AI-Board-VPN never invents map locations. Link a AI-Board-VPN node or custom/external node with real coordinates to place it on the map.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

@@ -318,7 +318,7 @@ final class IOSNodeBundleStore {
     private func normalizedBundle(_ source: ClientBundle) throws -> ClientBundle {
         var bundle = source
         guard !bundle.routerProfiles.isEmpty else {
-            throw NSError(domain: "RouterVPN.NodeStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Node bundle contains no Router VPN or external profiles"])
+            throw NSError(domain: "RouterVPN.NodeStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "Node bundle contains no AI-Board-VPN or external profiles"])
         }
         var selectedID = bundle.selectedRouterID
         var localIDs = Set<String>()
@@ -329,7 +329,7 @@ final class IOSNodeBundleStore {
             if profile.normalizedNodeKind == "router-vpn" {
                 let proof = (profile.nodeProofID?.isEmpty == false ? profile.nodeProofID! : bundle.nodeProofID).lowercased()
                 guard isProofID(proof) else {
-                    throw NSError(domain: "RouterVPN.NodeStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "Router VPN node bundle is missing its 64-hex selected-node proof identity"])
+                    throw NSError(domain: "RouterVPN.NodeStore", code: 2, userInfo: [NSLocalizedDescriptionKey: "AI-Board-VPN node bundle is missing its 64-hex selected-node proof identity"])
                 }
                 profile.id = deterministicRouterID(proof)
                 profile.nodeProofID = proof

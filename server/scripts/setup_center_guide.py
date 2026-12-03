@@ -28,14 +28,14 @@ GUIDE_PANEL = r'''
 <button id="rvpn-guide-open" type="button">Full Guide</button>
 <dialog id="rvpn-full-guide" aria-labelledby="rvpn-guide-title">
   <div class="rg-head">
-    <div class="rg-title" id="rvpn-guide-title">Router VPN — Full Guide</div>
+    <div class="rg-title" id="rvpn-guide-title">AI-Board-VPN — Full Guide</div>
     <div class="rg-sub" id="rvpn-guide-counter">Setup from zero • progress is saved on this browser</div>
     <div class="rg-progress"><div class="rg-bar" id="rvpn-guide-bar"></div></div>
   </div>
   <div class="rg-body">
     <section class="rg-step" data-step="0">
       <h3>1. What gets installed — and what does not</h3>
-      <p>Router VPN has two separate pieces: the <b>home node</b> running on the ASUS AI Board/Docker host, and a <b>generic Router VPN app</b> on each client device. Installing an app does not link it to your home. Linking a router later is a private data/import operation, so you install the app once and can add more routers without reinstalling it.</p>
+      <p>AI-Board-VPN has two separate pieces: the <b>home node</b> running on the ASUS AI Board/Docker host, and a <b>generic AI-Board-VPN app</b> on each client device. Installing an app does not link it to your home. Linking a router later is a private data/import operation, so you install the app once and can add more routers without reinstalling it.</p>
       <div class="rg-note"><b>Direct public IP works.</b> DDNS is optional. Do not create a DDNS dependency when the public address is already usable.</div>
       <p>Normal setup is done here in Setup Center. Huge all-platform bundles are an advanced/offline fallback, not the normal path.</p>
     </section>
@@ -64,13 +64,13 @@ GUIDE_PANEL = r'''
     <section class="rg-step" data-step="3">
       <h3>4. Pick the right setup method</h3>
       <div class="method"><b>1 — Simple / native method</b><br>Use a protocol's proven native/external client when Setup Center marks that exact method ready and provides the exact config/QR/instructions.</div>
-      <div class="method"><b>2 — Router VPN app</b><br>Best for Router VPN AUTO/SMART/CUSTOM behavior, node selection, path proof, app-native diagnostics, supported kill-switch behavior, and supported multihop.</div>
+      <div class="method"><b>2 — AI-Board-VPN app</b><br>Best for AI-Board-VPN AUTO/SMART/CUSTOM behavior, node selection, path proof, app-native diagnostics, supported kill-switch behavior, and supported multihop.</div>
       <div class="method"><b>3 — Universal third-party</b><br>Use only when the generated format is verified with the named external app. A config merely existing is not proof of interoperability.</div>
       <div class="method"><b>4 — Manual / custom</b><br>For advanced troubleshooting and custom protocol configuration. Manual Connect still requires health proof and rollback on failure.</div>
       <h4>DoH3 and QUIC through REALITY</h4>
       <p>REALITY can carry UDP port 443 inside its encrypted TCP transport when the original client profile explicitly enables that capability. Choose <b>on</b> at the installer's <b>REALITY DoH3/QUIC</b> question, or set <code>REALITY_CLIENT_FLOW=xtls-rprx-vision-udp443</code> in the Portainer stack environment for the intended release and run its initialization/finalization. After finalization succeeds, download a new private node bundle and explicitly update or relink that node in the app before selecting DoH3.</p>
       <p><b>keep</b> (an empty Portainer value) preserves each existing standard/PQ client choice; a fresh setup keeps ordinary Vision. <b>off</b> maps to <code>REALITY_CLIENT_FLOW=xtls-rprx-vision</code> and deliberately disables UDP/443 carriage. Existing device imports retain their original flow until you replace their private assets. Changing DNS alone does not alter those assets. This remains the same REALITY mode and configured TCP endpoint.</p>
-      <h4>Tor censorship bridges in the Router VPN app</h4>
+      <h4>Tor censorship bridges in the AI-Board-VPN app</h4>
       <p>On platforms where the native Tor dataplane is actually installed, <b>Add Node → Tor censorship bridge</b> can create a private bridge profile without hand-editing JSON. Paste Tor-issued bridge lines in the app; Setup Center never needs to publish or retain those lines.</p>
       <ul>
         <li><b>obfs4</b> makes bridge traffic look random and resists active probing. The native app can protect supported bridge sets through their captured sockets.</li>
@@ -79,8 +79,8 @@ GUIDE_PANEL = r'''
         <li><b>WebTunnel</b> makes bridge traffic resemble ordinary HTTPS web traffic.</li>
         <li><b>Auto / Custom</b> accepts a validated set of Tor-issued obfs4, meek, Snowflake, or WebTunnel lines; unknown pluggable transports, arbitrary torrc directives, and executable paths are rejected.</li>
       </ul>
-      <div class="rg-note">The pluggable transport is the censorship-evasion outer layer. Tor's proved circuit remains the encrypted final path; Router VPN does not substitute homemade XOR/custom cryptography for Tor's protocol.</div>
-      <div class="rg-warn">Strict protection depends on the selected bridge, entry and native runtime. Router VPN checks bootstrap DNS and the captured sockets before connecting. Read the selected path's capability reason in the app. Server execution requires an authorized paired entry; Compare also requires an independently measurable last node.</div>
+      <div class="rg-note">The pluggable transport is the censorship-evasion outer layer. Tor's proved circuit remains the encrypted final path; AI-Board-VPN does not substitute homemade XOR/custom cryptography for Tor's protocol.</div>
+      <div class="rg-warn">Strict protection depends on the selected bridge, entry and native runtime. AI-Board-VPN checks bootstrap DNS and the captured sockets before connecting. Read the selected path's capability reason in the app. Server execution requires an authorized paired entry; Compare also requires an independently measurable last node.</div>
       <div class="rg-note">Unavailable or unproven lanes must stay grey/unavailable. Setup Center should never present an external app as supported only because the protocol name looks compatible.</div>
     </section>
     <section class="rg-step" data-step="4">
@@ -93,7 +93,7 @@ GUIDE_PANEL = r'''
         <li>The imported node identity is bound to the server WireGuard public key and must match the private path proof before Connected is accepted.</li>
       </ul>
       <p>For Apple platforms, Local Network permission is requested only for local discovery/import/control that actually needs it; it is not described as a VPN permission.</p>
-      <p>On iPhone/iPad, personal installs use device-wide routing. Per-app VPN requires MDM-assigned managed apps; Router VPN cannot create individual app exclusions.</p>
+      <p>On iPhone/iPad, personal installs use device-wide routing. Per-app VPN requires MDM-assigned managed apps; AI-Board-VPN cannot create individual app exclusions.</p>
     </section>
     <section class="rg-step" data-step="5">
       <h3>6. First connection</h3>
@@ -112,7 +112,7 @@ GUIDE_PANEL = r'''
       <h3>7. Forwarding, SOCKS5, and safety</h3>
       <p>Incoming forwarding has a master state plus per-rule state, supports TCP/UDP/both, ranges, address binding and IPv4/IPv6 targets where the runtime actually supports them. Proxy-only modes cannot pretend to provide DNAT.</p>
       <p>SOCKS5 is an internal/LAN or tunneled service. Keep its WAN exposure closed. If a method says “no servers found,” Setup Center should keep that method open and show what prerequisite/config is missing rather than collapsing the entire setup lane.</p>
-      <p>LAN Off blocks ordinary home-LAN reachability while preserving only the minimum Router VPN control plane needed for safe management/recovery.</p>
+      <p>LAN Off blocks ordinary home-LAN reachability while preserving only the minimum AI-Board-VPN control plane needed for safe management/recovery.</p>
     </section>
     <section class="rg-step" data-step="7">
       <h3>8. Prove, diagnose, recover</h3>

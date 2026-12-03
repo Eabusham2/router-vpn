@@ -101,7 +101,7 @@ SH
   chmod 755 "$dir/install-router-vpn.sh"
 
   cat >"$dir/README-MACOS.txt" <<'TXT'
-Router VPN for macOS
+AI-Board-VPN for macOS
 ====================
 
 Verify the release checksum, extract this complete archive, and run ./install-router-vpn.sh from
@@ -116,7 +116,7 @@ the GUI verifies the captured child before releasing API credentials and waits f
 shutdown. Every installed privileged API path is authenticated. No website/WebView is embedded.
 The archive is generic and contains no linked private node; add/import router information separately.
 
-Close Router VPN and wait for cleanup before upgrading. The installer preserves linked nodes,
+Close AI-Board-VPN and wait for cleanup before upgrading. The installer preserves linked nodes,
 settings and the original authorized desktop user, refuses live controllers, and rolls back failed
 promotion or launchd changes. An older unauthenticated legacy service must be deliberately stopped
 and removed before migration; the installer does not silently terminate an unowned active tunnel.
@@ -142,7 +142,7 @@ distribution polish when practical, as requested; an ad-hoc signature does not c
 Use the package's reported identity and the normal macOS installation checks. Do not disable
 Gatekeeper or other macOS platform security globally.
 
-Router VPN is MIT-licensed; see LICENSE.
+AI-Board-VPN is MIT-licensed; see LICENSE.
 TXT
 
   codesign --verify --deep --strict --verbose=2 "$dir/RouterVPN.app"
@@ -172,4 +172,4 @@ python3 "$ROOT/deploy/check-generic-package-secrets.py" "$OUT"
   shasum -a 256 -c SHA256SUMS
 )
 rm -rf "$WORK"
-echo "Packaged code-signed native macOS Router VPN applications in $OUT"
+echo "Packaged code-signed native macOS AI-Board-VPN applications in $OUT"

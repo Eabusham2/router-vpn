@@ -75,9 +75,9 @@ private enum RouterVPNMacSpeedLabPathPolicy {
         func reject(_ text: String) throws { throw NSError(domain: "RouterVPNSpeedLab", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
         if topology == "system-direct" { return }
         let node = find(nodes, nodeID), entry = find(nodes, entryID)
-        if topology == "router" { if kind(node) != "router-vpn" { try reject("Select a linked Router VPN node.") }; return }
+        if topology == "router" { if kind(node) != "router-vpn" { try reject("Select a linked AI-Board-VPN node.") }; return }
         if topology == "multihop" {
-            if entry == nil || kind(find(nodes, exitID)) != "router-vpn" || entryID == exitID { try reject("Select a linked entry and a different paired Router VPN final.") }
+            if entry == nil || kind(find(nodes, exitID)) != "router-vpn" || entryID == exitID { try reject("Select a linked entry and a different paired AI-Board-VPN final.") }
             if kind(entry) != "router-vpn" {
                 if kind(entry) != "external" || entryMode != (entry?["external_protocol"] as? String) || !nodeChoice(entry, key: "multihop_entry_modes", id: entryMode) { try reject("Select the original imported entry protocol.") }
                 if execution != "local" || !nodeChoice(entry, key: "multihop_execution_choices", id: execution) { try reject("This imported entry uses Local execution.") }
@@ -153,7 +153,7 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
         self.capturedSelection = RouterVPNMacSpeedLabPathPolicy.activeSelection(product.captureConnectionProfileSelection())
         self.selectionGeneration = product.connectionProfileSelectionGeneration
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 950, height: 740), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "Router VPN Speed Lab"
+        window.title = "AI-Board-VPN Speed Lab"
         window.minSize = NSSize(width: 760, height: 600)
         super.init(window: window)
         window.delegate = self
@@ -187,7 +187,7 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
         NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: content.leadingAnchor), root.trailingAnchor.constraint(equalTo: content.trailingAnchor), root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
 
         let eyebrow = NSTextField(labelWithString: "SPEED LAB"); eyebrow.textColor = .systemCyan; eyebrow.font = .systemFont(ofSize: 12, weight: .semibold)
-        let title = NSTextField(labelWithString: "Router VPN path performance"); title.font = .systemFont(ofSize: 28, weight: .bold)
+        let title = NSTextField(labelWithString: "AI-Board-VPN path performance"); title.font = .systemFont(ofSize: 28, weight: .bold)
         let subtitle = NSTextField(wrappingLabelWithString: "Real HTTPS throughput plus idle, download-loaded and upload-loaded latency. Current path is the default; Temporary builds a proven test-only path and restores saved settings afterward."); subtitle.textColor = .secondaryLabelColor
         root.addArrangedSubview(eyebrow); root.addArrangedSubview(title); root.addArrangedSubview(subtitle)
 
@@ -200,7 +200,7 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
         cards.addArrangedSubview(card("IDLE LATENCY", idle, idleDetail)); cards.addArrangedSubview(card("DOWNLOAD", download, downloadDetail)); cards.addArrangedSubview(card("UPLOAD", upload, uploadDetail)); root.addArrangedSubview(cards)
 
         scope.addItems(withTitles: ["Current path", "Temporary config"]); scope.item(at: 0)?.representedObject = "current"; scope.item(at: 1)?.representedObject = "temporary"
-        topology.addItems(withTitles: ["System direct", "Router VPN node", "Multihop", "External exit / hop"]); for (i, value) in ["system-direct","router","multihop","external"].enumerated() { topology.item(at: i)?.representedObject = value }; topology.selectItem(at: 1)
+        topology.addItems(withTitles: ["System direct", "AI-Board-VPN node", "Multihop", "External exit / hop"]); for (i, value) in ["system-direct","router","multihop","external"].enumerated() { topology.item(at: i)?.representedObject = value }; topology.selectItem(at: 1)
         base.addItems(withTitles: ["Auto", "WireGuard", "AmneziaWG"]); for (i, value) in ["auto","wg","awg"].enumerated() { base.item(at: i)?.representedObject = value }
         for choice in RouterVPNNodeExitModes.choices { exitMode.addItem(withTitle: choice.title); exitMode.lastItem?.representedObject = choice.id }
         durationMode.addItems(withTitles: ["Auto timing", "Custom timing"]); durationMode.item(at: 0)?.representedObject = "auto"; durationMode.item(at: 1)?.representedObject = "custom"
@@ -271,7 +271,7 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
     private func applyCapturedSelection() throws {
         guard capturedSelection.multihopEnabled else { return }
         guard RouterVPNMacSpeedLabPathPolicy.kind(RouterVPNMacSpeedLabPathPolicy.find(nodes, capturedSelection.selectedNodeID)) == "router-vpn" else {
-            throw NSError(domain: "RouterVPNSpeedLab", code: 1, userInfo: [NSLocalizedDescriptionKey: "The captured multihop profile no longer belongs to a linked Router VPN node."])
+            throw NSError(domain: "RouterVPNSpeedLab", code: 1, userInfo: [NSLocalizedDescriptionKey: "The captured multihop profile no longer belongs to a linked AI-Board-VPN node."])
         }
         guard let capturedEntryMode = capturedSelection.entryMode else {
             throw NSError(domain: "RouterVPNSpeedLab", code: 1, userInfo: [NSLocalizedDescriptionKey: "The captured entry mode is unavailable. Select the intended entry mode before reopening Speed Lab."])
@@ -601,7 +601,7 @@ extension ProductWindowController {
         guard let sheet = window?.contentView?.subviewsRecursive().first(where: { $0.identifier?.rawValue == "unified-sheet" }) else { return }
         let button = NSButton(title: "Speed Lab", target: self, action: #selector(openUnifiedSpeedLab))
         button.identifier = NSUserInterfaceItemIdentifier("unified-speed-lab")
-        button.bezelStyle = .rounded; button.controlSize = .small; button.toolTip = "Ookla-style Router VPN test: real throughput plus idle/download-loaded/upload-loaded latency, current or temporary paths."
+        button.bezelStyle = .rounded; button.controlSize = .small; button.toolTip = "Ookla-style AI-Board-VPN test: real throughput plus idle/download-loaded/upload-loaded latency, current or temporary paths."
         button.translatesAutoresizingMaskIntoConstraints = false; sheet.addSubview(button)
         NSLayoutConstraint.activate([button.trailingAnchor.constraint(equalTo: sheet.trailingAnchor, constant: -18), button.topAnchor.constraint(equalTo: sheet.topAnchor, constant: 42)])
         objc_setAssociatedObject(self, &macSpeedLabButtonKey, button, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)

@@ -269,7 +269,7 @@ function NewUnifiedExternalCapturedBody($Body,$Opened,$Current=$null){
             $Explicit=[string](ExternalPublicValue $Body 'entry_id')
             if(-not$EntryID-or$Entries.Count-ne1-or(ExternalPublicValue $Entries[0] 'node_kind' 'router-vpn') -cnotin@('','router-vpn')-or$null-ne(ExternalPublicValue $Entries[0] 'external' $null)-or
                (-not$Explicit-and((ExternalPublicValue $Exits[0] 'multihop_enabled' $false) -cne $true-or(ExternalPublicValue $Exits[0] 'multihop_exit_id') -cne $ID))){
-                throw 'Tor Server / Compare requires the captured private Router VPN entry. Direct and ordinary entries use Local.'
+                throw 'Tor Server / Compare requires the captured private AI-Board-VPN entry. Direct and ordinary entries use Local.'
             }
         }
     }
@@ -334,7 +334,7 @@ function GetUnifiedExternalPathIdentity($Profile){
 function GetUnifiedExternalEntryMode($Captured,$Entry,[string]$Selected,$Modes){
     $Kind=[string](ExternalPublicValue $Entry 'node_kind' 'router-vpn')
     if($null-eq$Entry -or ($Kind -and $Kind -cne 'router-vpn')){
-        if($Selected){throw 'An entry mode applies only to a Router VPN entry.'}
+        if($Selected){throw 'An entry mode applies only to a AI-Board-VPN entry.'}
         return ''
     }
     $Mode=$Selected
@@ -386,7 +386,7 @@ function NewUnifiedExternalPathBody($Captured,[string]$EntryID,[string]$Executio
         if(-not$Tor-and((ExternalPublicValue $External 'has_response_probe' $false) -isnot [bool] -or (ExternalPublicValue $External 'has_response_probe' $false) -cne $true)){throw 'Server / Compare requires this external node HTTPS response probe.'}
         if($Protocol -cin @('wireguard','amneziawg') -and ((ExternalPublicValue $External 'has_server_peer' $false) -isnot [bool] -or (ExternalPublicValue $External 'has_server_peer' $false) -cne $true)){throw 'WireGuard / AmneziaWG Server / Compare requires a separately provisioned server peer.'}
         if($Protocol -ceq 'openvpn' -and ((ExternalPublicValue $External 'has_openvpn_pairing' $false) -isnot [bool] -or (ExternalPublicValue $External 'has_openvpn_pairing' $false) -cne $true)){throw 'OpenVPN Server / Compare requires private pairing with independent provider credentials.'}
-        if($Direct-or(ExternalPublicValue $Entries[0] 'node_kind' 'router-vpn') -cnotin@('','router-vpn')-or$null-ne(ExternalPublicValue $Entries[0] 'external' $null)){throw 'Server / Compare requires a private Router VPN entry.'}
+        if($Direct-or(ExternalPublicValue $Entries[0] 'node_kind' 'router-vpn') -cnotin@('','router-vpn')-or$null-ne(ExternalPublicValue $Entries[0] 'external' $null)){throw 'Server / Compare requires a private AI-Board-VPN entry.'}
     }
     $Body=NewUnifiedExternalConnectBody $Captured $EntryID $Execution $Direct
     if($null-ne$EntryMode){

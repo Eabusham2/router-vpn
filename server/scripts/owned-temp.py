@@ -36,7 +36,7 @@ def _valid_name(path: Path) -> bool:
 
 def _marker_body(pid: int) -> bytes:
     if pid <= 0:
-        raise RuntimeError("invalid Router VPN temp owner pid")
+        raise RuntimeError("invalid AI-Board-VPN temp owner pid")
     nonce = secrets.token_hex(24)
     return MARKER_PREFIX + f"pid={pid}\nnonce={nonce}\n".encode("ascii")
 
@@ -45,11 +45,11 @@ def mark_owned_temp(path: Path, *, capture_identity=False):
     path = Path(path)
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise RuntimeError(f"refusing non-directory/symlink Router VPN temp root: {path}")
+        raise RuntimeError(f"refusing non-directory/symlink AI-Board-VPN temp root: {path}")
     if not _owned_uid(info):
-        raise RuntimeError(f"Router VPN temp root is not owned by this process uid: {path}")
+        raise RuntimeError(f"AI-Board-VPN temp root is not owned by this process uid: {path}")
     if not _valid_name(path):
-        raise RuntimeError(f"refusing unexpected Router VPN temp-root name: {path}")
+        raise RuntimeError(f"refusing unexpected AI-Board-VPN temp-root name: {path}")
     os.chmod(path, 0o700)
     marker = path / MARKER_NAME
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -80,7 +80,7 @@ def mark_owned_temp(path: Path, *, capture_identity=False):
 
 def create_owned_temp(prefix: str, *, capture_identity=False):
     if prefix not in ALLOWED_PREFIXES:
-        raise RuntimeError(f"unsupported Router VPN temp prefix: {prefix}")
+        raise RuntimeError(f"unsupported AI-Board-VPN temp prefix: {prefix}")
     path = Path(tempfile.mkdtemp(prefix=prefix))
     try:
         return mark_owned_temp(path, capture_identity=capture_identity)

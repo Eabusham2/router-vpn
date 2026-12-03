@@ -333,7 +333,7 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if q.Samples != 0 && q.Samples != fastestProfileSamples {
-		http.Error(w, "Fastest requires 50 complete samples per Router VPN node", http.StatusBadRequest)
+		http.Error(w, "Fastest requires 50 complete samples per AI-Board-VPN node", http.StatusBadRequest)
 		return
 	}
 	if q.IncludeExternal {
@@ -480,7 +480,7 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if len(results) == 0 {
-		http.Error(w, "no Router VPN node completed 50 valid TCP samples; no winner selected", http.StatusBadGateway)
+		http.Error(w, "no AI-Board-VPN node completed 50 valid TCP samples; no winner selected", http.StatusBadGateway)
 		return
 	}
 	if err := networkCurrent(ctx); err != nil {
@@ -721,7 +721,7 @@ func privatePathLatencyWithClock(ctx context.Context, p common.RouterProfile, st
 		return connectionLatencyResult{}, err
 	}
 	if p.External != nil || strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") {
-		return connectionLatencyResult{}, errors.New("private Router VPN node latency is unavailable for an external-only node")
+		return connectionLatencyResult{}, errors.New("private AI-Board-VPN node latency is unavailable for an external-only node")
 	}
 	base, err := validatedPrivateRouterAPI(p.RouterAPI)
 	if err != nil {
@@ -776,7 +776,7 @@ func privatePathLatencyWithClock(ctx context.Context, p common.RouterProfile, st
 			failed++
 			continue
 		}
-		// A reachable private address can belong to a different Router VPN node.
+		// A reachable private address can belong to a different AI-Board-VPN node.
 		// Never salvage an earlier sample after an identity mismatch in this set.
 		if err := validateSelectedNodeProof(p, body); err != nil {
 			return connectionLatencyResult{}, fmt.Errorf("private latency node proof failed: %w", err)
@@ -924,7 +924,7 @@ func (a *app) connectionSpeedTest(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionAtStart := sessionTrackerFor(a).snapshot(0).ID
 	if strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") || p.External != nil {
-		http.Error(w, "private Router VPN throughput benchmark is unavailable for an external-only exit", http.StatusConflict)
+		http.Error(w, "private AI-Board-VPN throughput benchmark is unavailable for an external-only exit", http.StatusConflict)
 		return
 	}
 	if strings.TrimSpace(p.APIToken) == "" {
@@ -1037,7 +1037,7 @@ func (a *app) multihopLiveLatency(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "multihop node latency request was cancelled", http.StatusRequestTimeout)
 		return
 	}
-	payload := map[string]any{"entry_id": entry.ID, "exit_id": exit.ID, "measured_at": time.Now().UTC(), "note": "entry_ms and exit_ms are live client-to-node RTTs. current_path is included only when an actual multihop tunnel is connected; Router VPN does not fake an entry-to-exit hop measurement from arithmetic."}
+	payload := map[string]any{"entry_id": entry.ID, "exit_id": exit.ID, "measured_at": time.Now().UTC(), "note": "entry_ms and exit_ms are live client-to-node RTTs. current_path is included only when an actual multihop tunnel is connected; AI-Board-VPN does not fake an entry-to-exit hop measurement from arithmetic."}
 	if entryErr == nil {
 		payload["entry"] = entryValue
 	} else {

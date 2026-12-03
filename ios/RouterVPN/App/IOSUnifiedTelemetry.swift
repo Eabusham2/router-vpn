@@ -14,7 +14,7 @@ struct IOSSpeedResult: Hashable, Sendable {
     var detail: String {
         var value = String(format: "Download %.1f Mbps • Upload %.1f Mbps\n%d MiB each way • %.0f ms down • %.0f ms up", downloadMbps, uploadMbps, bytes / (1 << 20), downloadMs, uploadMs)
         if let serverReceiveMs { value += String(format: " • server received upload in %.0f ms", serverReceiveMs) }
-        return value + "\nMeasured through the captured PacketTunnel to its independently proved Router VPN node."
+        return value + "\nMeasured through the captured PacketTunnel to its independently proved AI-Board-VPN node."
     }
 }
 

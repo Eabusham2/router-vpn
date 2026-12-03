@@ -107,7 +107,7 @@ final class AndroidSpeedLabController {
         return q;
     }
     private static String digest(File file)throws Exception{return AndroidTorProfile.digest(AndroidPrivateFileStore.read(file,AndroidNodeStore.MAX_BUNDLE));}
-    private static void captureNode(Map<File,String> values,AndroidNodeStore.Node node)throws Exception{if(node==null||node.file==null)throw new IllegalArgumentException("Choose a valid saved Router VPN node.");values.put(node.file,digest(node.file));}
+    private static void captureNode(Map<File,String> values,AndroidNodeStore.Node node)throws Exception{if(node==null||node.file==null)throw new IllegalArgumentException("Choose a valid saved AI-Board-VPN node.");values.put(node.file,digest(node.file));}
     private synchronized boolean current(long owner){return running.get()&&generation==owner;}
 
 

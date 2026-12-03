@@ -120,21 +120,21 @@ final class AndroidModeOrchestrator {
     synchronized void disconnect(Callback cb){
         if(stopping){
             if(!revalidationStopping&&(selectionProof!=null||pendingLibboxStart!=null)&&selectionWorker==null){disconnectCaptured(selectionSessionId,cb);return;}
-            cb.finished(false,"","The captured Router VPN transition is still draining.");return;
+            cb.finished(false,"","The captured AI-Board-VPN transition is still draining.");return;
         }
         if(running){
             AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
             if(!selectionSessionId.isEmpty()&&selectionSessionId.equals(home.sessionId)){
                 disconnectCaptured(selectionSessionId,cb);return;
             }
-            cb.finished(false,"","A newer Router VPN transition owns cleanup.");return;
+            cb.finished(false,"","A newer AI-Board-VPN transition owns cleanup.");return;
         }
         running=true;
-        AndroidHomeStateStore.beginPathRevalidation(context,"Router VPN disconnect requested; retaining logical runtime ownership until every child proves terminal.");
+        AndroidHomeStateStore.beginPathRevalidation(context,"AI-Board-VPN disconnect requested; retaining logical runtime ownership until every child proves terminal.");
         executor.execute(()->{
             try{
                 stopCurrent(true);
-                cb.finished(true,"","Disconnected Router VPN native transports.");
+                cb.finished(true,"","Disconnected AI-Board-VPN native transports.");
             }catch(Throwable error){
                 String message="Disconnect incomplete; runtime ownership retained: "+safe(error);
                 AndroidHomeStateStore.failedPreservingOwnership(context,message);
@@ -205,7 +205,7 @@ final class AndroidModeOrchestrator {
     synchronized String captureSource(File bundle, String session, String raw) throws Exception {
         AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
         if(running||stopping||!home.connected||!session.equals(home.sessionId)||!raw.equals(home.runtimeMode)
-                ||!nodeId(bundle).equals(home.activeNodeId))throw new IllegalStateException("The original Router VPN path changed before capture.");
+                ||!nodeId(bundle).equals(home.activeNodeId))throw new IllegalStateException("The original AI-Board-VPN path changed before capture.");
         String source=load(bundle).toString();Candidate candidate=current;
         if(candidate!=null){if(!candidate.id.equals(raw)||!transportUp(candidate)||activeSource==null||!activeSource.equals(source))throw new IllegalStateException("The captured runtime or selected node changed.");}
         else if(!("wg".equals(raw)&&wg.getState()==Tunnel.State.UP)
@@ -215,7 +215,7 @@ final class AndroidModeOrchestrator {
     }
 
     synchronized void restoreCaptured(File bundle,String raw,String logical,String fallback,String source,Callback cb){
-        if(running||stopping||isActive()){cb.finished(false,"","Another Router VPN owner prevents restoration.");return;}
+        if(running||stopping||isActive()){cb.finished(false,"","Another AI-Board-VPN owner prevents restoration.");return;}
         try{if(source==null||source.isEmpty()||!source.equals(load(bundle).toString()))throw new IllegalStateException("Original node settings changed; restoration was cancelled.");}
         catch(Exception error){cb.finished(false,"",safe(error));return;}
         running=true;selectionNodeId=nodeId(bundle);selectionSource=source;
@@ -249,25 +249,25 @@ final class AndroidModeOrchestrator {
 
     /** Serialized after the captured selector's actual worker completion. */
     synchronized void disconnectCaptured(String session,Callback cb){
-        if(revalidationStopping){cb.finished(false,"","The captured Router VPN transition is still draining.");return;}
+        if(revalidationStopping){cb.finished(false,"","The captured AI-Board-VPN transition is still draining.");return;}
         AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
         if(session==null||session.isEmpty()||!session.equals(home.sessionId)){
-            cb.finished(false,"","The captured Router VPN owner was replaced; its replacement is unchanged.");return;
+            cb.finished(false,"","The captured AI-Board-VPN owner was replaced; its replacement is unchanged.");return;
         }
         stopping=true;
-        AndroidHomeStateStore.beginPathRevalidation(context,"Stopping the captured temporary Router VPN path and joining its native worker.");
+        AndroidHomeStateStore.beginPathRevalidation(context,"Stopping the captured temporary AI-Board-VPN path and joining its native worker.");
         AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();
         Thread worker=selectionWorker;if(worker!=null)worker.interrupt();
         executor.execute(()->{
             boolean stopped=false;
             try{
-                if(!session.equals(AndroidHomeStateStore.snapshot(context).sessionId)){cb.finished(false,"","The captured Router VPN owner was replaced; its replacement is unchanged.");return;}
+                if(!session.equals(AndroidHomeStateStore.snapshot(context).sessionId)){cb.finished(false,"","The captured AI-Board-VPN owner was replaced; its replacement is unchanged.");return;}
                 stopCurrent(false);
                 synchronized(AndroidHomeStateStore.class){
                     if(!session.equals(AndroidHomeStateStore.snapshot(context).sessionId)){cb.finished(false,"","A newer Home owner is unchanged.");return;}
                     AndroidHomeStateStore.disconnected(context);
                 }
-                stopped=true;running=false;stopping=false;cb.finished(true,"","Captured Router VPN path and selector have drained.");
+                stopped=true;running=false;stopping=false;cb.finished(true,"","Captured AI-Board-VPN path and selector have drained.");
             }catch(Throwable error){
                 if(session.equals(AndroidHomeStateStore.snapshot(context).sessionId))AndroidHomeStateStore.failedPreservingOwnership(context,"Captured path cleanup remains pending: "+safe(error));
                 cb.finished(false,"",safe(error));

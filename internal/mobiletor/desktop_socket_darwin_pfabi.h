@@ -1,4 +1,4 @@
-/* Router VPN adapter for the explicitly pinned Apple private userland PF ABI.
+/* AI-Board-VPN adapter for the explicitly pinned Apple private userland PF ABI.
  * The upstream files and their complete notices are preserved in pfabi/.
  * This is not a declaration that PF is a stable or public SDK interface. */
 #ifndef ROUTERVPN_DARWIN_PFABI_H
@@ -15,7 +15,7 @@
 #include <net/if_var.h>
 
 #ifdef KERNEL
-#error "Router VPN requires Apple's userland PF declarations"
+#error "AI-Board-VPN requires Apple's userland PF declarations"
 #endif
 #ifndef PRIVATE
 #define ROUTERVPN_DEFINED_PRIVATE

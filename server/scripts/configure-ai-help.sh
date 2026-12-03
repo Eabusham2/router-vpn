@@ -55,7 +55,7 @@ Usage:
 PROVIDER: openai | gemini | anthropic | deepseek | xai | moonshot | local
 Aliases accepted: claude, grok, kimi, google, aiboard.
 
-Run this locally on the Router VPN host. API keys are read with terminal echo
+Run this locally on the AI-Board-VPN host. API keys are read with terminal echo
 disabled and committed as private mode-0600 state; keys are never printed or
 passed as command-line arguments. Provider/model/web/base/key changes commit as
 one transaction, including removal of stale credentials. The local provider

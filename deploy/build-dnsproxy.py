@@ -97,7 +97,7 @@ def verify_module(directory: Path, prefix: str, expected: str) -> None:
     # Go's documented h1 directory checksum: sorted slash-separated names,
     # each prefixed by the module path/version and its file-content SHA-256.
     # Verify only actual compiled dependencies; `go mod verify` also visits
-    # the local Router VPN replacement, which has no module-cache zip hash.
+    # the local AI-Board-VPN replacement, which has no module-cache zip hash.
     digest = hashlib.sha256()
     files = []
     if directory.is_symlink() or not directory.is_dir():

@@ -25,7 +25,7 @@ def validate_ancestors(path: Path) -> None:
             pass
         else:
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-                raise RuntimeError(f"refusing non-directory/symlink Router VPN state path component: {current}")
+                raise RuntimeError(f"refusing non-directory/symlink AI-Board-VPN state path component: {current}")
         parent = current.parent
         if parent == current:
             break
@@ -39,11 +39,11 @@ def private_text(path: Path, *, optional: bool = True) -> str | None:
     except FileNotFoundError:
         if optional:
             return None
-        raise RuntimeError(f"required Router VPN state is missing: {path}")
+        raise RuntimeError(f"required AI-Board-VPN state is missing: {path}")
     if stat.S_ISLNK(before.st_mode) or not stat.S_ISREG(before.st_mode):
-        raise RuntimeError(f"refusing non-regular/symlink Router VPN state: {path}")
+        raise RuntimeError(f"refusing non-regular/symlink AI-Board-VPN state: {path}")
     if before.st_size < 0 or before.st_size > MAX_STATE_BYTES:
-        raise RuntimeError(f"Router VPN state exceeds safety limit: {path}")
+        raise RuntimeError(f"AI-Board-VPN state exceeds safety limit: {path}")
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
@@ -55,16 +55,16 @@ def private_text(path: Path, *, optional: bool = True) -> str | None:
             or not stat.S_ISREG(current.st_mode)
             or not os.path.samestat(opened, current)
         ):
-            raise RuntimeError(f"Router VPN state changed during open: {path}")
+            raise RuntimeError(f"AI-Board-VPN state changed during open: {path}")
         if os.name != "nt" and opened.st_mode & 0o077:
             os.fchmod(stream.fileno(), 0o600)
         raw = stream.read(MAX_STATE_BYTES + 1)
     if len(raw) > MAX_STATE_BYTES:
-        raise RuntimeError(f"Router VPN state exceeds safety limit: {path}")
+        raise RuntimeError(f"AI-Board-VPN state exceeds safety limit: {path}")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise RuntimeError(f"Router VPN state is not UTF-8: {path}") from exc
+        raise RuntimeError(f"AI-Board-VPN state is not UTF-8: {path}") from exc
 
 
 def load(path: Path, *, optional: bool = True) -> dict[str, Any]:
@@ -74,9 +74,9 @@ def load(path: Path, *, optional: bool = True) -> dict[str, Any]:
     try:
         value = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"corrupt Router VPN JSON state: {path}: {exc}") from exc
+        raise RuntimeError(f"corrupt AI-Board-VPN JSON state: {path}: {exc}") from exc
     if not isinstance(value, dict):
-        raise RuntimeError(f"Router VPN JSON state must be an object: {path}")
+        raise RuntimeError(f"AI-Board-VPN JSON state must be an object: {path}")
     return value
 
 
@@ -149,16 +149,16 @@ routers = load(base / "client-bundle/routers.json", optional=False)
 profiles = [p for p in routers.get("profiles", []) if isinstance(p, dict)]
 selected_id = str(routers.get("selected_id") or "").strip()
 if not selected_id:
-    raise RuntimeError("preserved Router VPN profile store has no selected_id")
+    raise RuntimeError("preserved AI-Board-VPN profile store has no selected_id")
 matches = [p for p in profiles if str(p.get("id") or "") == selected_id]
 if len(matches) != 1:
-    raise RuntimeError(f"expected one preserved selected Router VPN profile {selected_id!r}, found {len(matches)}")
+    raise RuntimeError(f"expected one preserved selected AI-Board-VPN profile {selected_id!r}, found {len(matches)}")
 profile = matches[0]
 
 endpoint = str(profile.get("endpoint") or "").strip()
 if endpoint:
     if "\n" in endpoint or "\r" in endpoint or "\x00" in endpoint or len(endpoint) > 255:
-        raise RuntimeError("preserved Router VPN endpoint is invalid")
+        raise RuntimeError("preserved AI-Board-VPN endpoint is invalid")
     values["ENDPOINT"] = endpoint
 
 adguard = str(profile.get("adguard_ipv4") or "").strip()

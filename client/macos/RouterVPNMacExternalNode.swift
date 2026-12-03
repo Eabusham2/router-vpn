@@ -101,7 +101,7 @@ func externalCapturedBody(_ body: [String: Any], opened: [String: Any], current:
             guard !entry.isEmpty, entries.count == 1,
                   ["", "router-vpn"].contains(entries[0]["node_kind"] as? String ?? "router-vpn"), entries[0]["external"] == nil,
                   !explicit.isEmpty || (exits[0]["multihop_enabled"] as? Bool == true && exits[0]["multihop_exit_id"] as? String == id) else {
-                throw fail("Tor Server / Compare requires the captured private Router VPN entry. Direct and ordinary entries use Local.")
+                throw fail("Tor Server / Compare requires the captured private AI-Board-VPN entry. Direct and ordinary entries use Local.")
             }
         }
     }
@@ -151,7 +151,7 @@ func externalEntryMode(captured: [String: Any], entry: [String: Any]?, selected:
     func fail(_ message: String) -> NSError { NSError(domain: "RouterVPN.ExternalNode", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
     let kind = entry?["node_kind"] as? String ?? "router-vpn"
     guard let entry, kind.isEmpty || kind == "router-vpn" else {
-        guard selected.isEmpty else { throw fail("An entry mode applies only to a Router VPN entry.") }
+        guard selected.isEmpty else { throw fail("An entry mode applies only to a AI-Board-VPN entry.") }
         return ""
     }
     var mode = selected
@@ -209,7 +209,7 @@ func externalPathConnectBody(captured: [String: Any], entryID: String, execution
         guard tor || ext["has_response_probe"] as? Bool == true else { throw fail("Server / Compare requires this external node's HTTPS response probe.") }
         guard !["wireguard", "amneziawg"].contains(protocolID) || ext["has_server_peer"] as? Bool == true else { throw fail("WireGuard / AmneziaWG Server / Compare requires a separately provisioned server peer.") }
         guard protocolID != "openvpn" || ext["has_openvpn_pairing"] as? Bool == true else { throw fail("OpenVPN Server / Compare requires private pairing with independent provider credentials.") }
-        guard !direct, ["", "router-vpn"].contains(entries[0]["node_kind"] as? String ?? "router-vpn"), entries[0]["external"] == nil else { throw fail("Server / Compare requires a private Router VPN entry.") }
+        guard !direct, ["", "router-vpn"].contains(entries[0]["node_kind"] as? String ?? "router-vpn"), entries[0]["external"] == nil else { throw fail("Server / Compare requires a private AI-Board-VPN entry.") }
     }
     var body = try externalConnectBody(profile: captured, entryID: entryID, execution: execution, direct: direct)
     if let entryMode {

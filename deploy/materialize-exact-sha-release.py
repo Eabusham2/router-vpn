@@ -126,7 +126,7 @@ def _atomic_text(path: Path, text: str) -> None:
 
 def materialize(input_root: Path, output_root: Path, source_sha: str, repository: str) -> dict:
     source_sha = _valid_sha(source_sha)
-    if repository != "Eabusham2/router-vpn":
+    if repository != "Eabusham2/AI-Board-VPN":
         raise ValueError("release repository identity mismatch")
     if not input_root.is_dir():
         raise ValueError("release-candidate input directory is missing")
@@ -152,7 +152,8 @@ def materialize(input_root: Path, output_root: Path, source_sha: str, repository
     tag = f"{_policy.EXACT_SHA_RELEASE_TAG_PREFIX}{source_sha}"
     metadata = {
         "schema_version": 1,
-        "repository": repository,
+        # Installed updaters require this original identity and exact schema.
+        "repository": "Eabusham2/router-vpn",
         "source_sha": source_sha,
         "tag": tag,
         "producer_workflow": "release.yml",
@@ -178,7 +179,7 @@ def main() -> int:
     parser.add_argument("--input", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--sha", required=True)
-    parser.add_argument("--repository", default="Eabusham2/router-vpn")
+    parser.add_argument("--repository", default="Eabusham2/AI-Board-VPN")
     args = parser.parse_args()
     metadata = materialize(args.input.resolve(), args.output.resolve(), args.sha, args.repository)
     print(json.dumps(metadata, sort_keys=True))

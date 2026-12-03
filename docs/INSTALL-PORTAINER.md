@@ -1,4 +1,4 @@
-# Install Router VPN through Portainer
+# Install AI-Board-VPN through Portainer
 
 Replace `AI_BOARD_IP`, `ROUTER_IP` and `ROUTER_USER` below with your Docker host's private IPv4 address, router LAN address and router SSH username. The examples do not refer to a public service.
 
@@ -12,9 +12,9 @@ server/portainer-current.yaml
 
 is the reproducible image-only production **template/baseline**. It is not the deploy target for a newer `main` commit merely because its filename says `current`.
 
-For production, choose one verified exact `main` SHA. Require its normal release gates to pass, including the **Build and publish ARM64 images** and **Materialize exact-head production compose** jobs in the manual [Router VPN Release workflow](../.github/workflows/release.yml).
+For production, choose one verified exact `main` SHA. Require its normal release gates to pass, including the **Build and publish ARM64 images** and **Materialize exact-head production compose** jobs in the manual [AI-Board-VPN Release workflow](../.github/workflows/release.yml).
 
-Then download the `RouterVPN-production-compose-<sha>` artifact, verify the included `.sha256`, and verify all Router VPN custom image tags plus `ROUTER_VPN_GITHUB_SHA` equal that exact SHA. Use the generated `RouterVPN-Portainer-<sha>.yaml` as the Portainer stack definition. Full contract: `docs/PRODUCTION-RELEASE.md`.
+Then download the `RouterVPN-production-compose-<sha>` artifact, verify the included `.sha256`, and verify all AI-Board-VPN custom image tags plus `ROUTER_VPN_GITHUB_SHA` equal that exact SHA. Use the generated `RouterVPN-Portainer-<sha>.yaml` as the Portainer stack definition. Full contract: `docs/PRODUCTION-RELEASE.md`.
 
 The repository is public, so Git repository authentication is normally off for source browsing; the generated release YAML itself is the deliberate production input.
 
@@ -85,7 +85,7 @@ macOS and Linux require matching same-SHA artifacts or source built in their pro
 
 Use the Setup Center's `asus-merlin-router-vpn-forwards.sh`. The current helper is fail-open for ordinary household Internet: it installs only direct IPv4 WAN-interface + protocol + exact-port DNAT rules and matching destination-scoped NEW-only FORWARD rules, all tagged `ROUTER_VPN`. It does not use a broad WAN catch-all chain, change built-in policies, add DROP/REJECT, modify IPv6, touch unrelated ASUS/AT&T rules, or disable hardware acceleration.
 
-Merlin checks forwarding readiness on installation, on its NAT and firewall hooks, and once per minute through its named cron job. The services-start hook restores that job after a reboot. The AI Board’s private `/forwarding-healthz` checks the unpaused router agent, its forwarding table, the running WG/AWG interfaces and configured Shadowsocks/Hysteria listeners. An unavailable board, a failed readiness check, or a failed rule verification withdraws Router VPN’s tagged IPv4 rules. A later successful check restores them. Setup Center liveness remains available at `/healthz`.
+Merlin checks forwarding readiness on installation, on its NAT and firewall hooks, and once per minute through its named cron job. The services-start hook restores that job after a reboot. The AI Board’s private `/forwarding-healthz` checks the unpaused router agent, its forwarding table, the running WG/AWG interfaces and configured Shadowsocks/Hysteria listeners. An unavailable board, a failed readiness check, or a failed rule verification withdraws AI-Board-VPN’s tagged IPv4 rules. A later successful check restores them. Setup Center liveness remains available at `/healthz`.
 
 Default public listeners:
 
@@ -108,7 +108,7 @@ UDP      51822   -> 51822
 
 Standard REALITY defaults to `24443/TCP` on fresh installations; existing deployments preserve 443 until opt-in migration, documented in [AdGuard block-page / REALITY coexistence](NETWORKING-REFERENCE.md#section-adguard-blockpage-reality). External TCP `80` maps to internal `18080` for ACME. Current source still uses public OverTLS `14443/TCP` and legacy SSR `15443/TCP+UDP`. Never expose `22/53`, `1080`, `3000`, `8786-8793`, `9443`, `14444`, `45999`, SSH, Portainer or AdGuard management.
 
-The helper supports `status`, `apply`, `verify`, `remove`, and `uninstall`. Both persistent Merlin hooks call the same guarded `watch || true`; `remove` withdraws only Router-VPN rules/hooks while preserving the helper/config for recovery, and `uninstall` additionally removes the helper/config. Every unrelated line in `nat-start` and `firewall-start` is preserved.
+The helper supports `status`, `apply`, `verify`, `remove`, and `uninstall`. Both persistent Merlin hooks call the same guarded `watch || true`; `remove` withdraws only AI-Board-VPN rules/hooks while preserving the helper/config for recovery, and `uninstall` additionally removes the helper/config. Every unrelated line in `nat-start` and `firewall-start` is preserved.
 
 Download **ASUS forwarding helper** in the signed-in Setup Center, then run this from the download folder with your LAN addresses.
 

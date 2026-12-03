@@ -263,7 +263,7 @@ func validateConnectionProfileSetupGraphLocked(a *app, q connectionProfileSetupR
 	for _, id := range []string{q.MultihopEntryID, q.MultihopExitID} {
 		hop, ok := a.profileByIDLocked(id)
 		if !ok || strings.EqualFold(strings.TrimSpace(hop.NodeKind), "external") || hop.External != nil {
-			return errors.New("multihop setup references a missing or non-Router VPN hop")
+			return errors.New("multihop setup references a missing or non-AI-Board-VPN hop")
 		}
 	}
 	return nil

@@ -114,7 +114,7 @@ func torBridgeRuntimeCapabilityForExecutionContext(ctx context.Context, root, ex
 		}
 	}
 	if _, err := verifyBundledNativeContext(ctx, desktopAmneziaPackageRoot()); err != nil {
-		cap.Reason = "the verified Router VPN native engine is required for Tor transports: " + err.Error()
+		cap.Reason = "the verified AI-Board-VPN native engine is required for Tor transports: " + err.Error()
 		return cap
 	}
 	cap.Supported = true

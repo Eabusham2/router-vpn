@@ -252,7 +252,7 @@ func Apply(config, profiles string) (string, error) {
 			continue
 		}
 		if kind := text(item.profile, "node_kind"); kind != "" && kind != "router-vpn" {
-			return "", errors.New("cover traffic requires a paired Router VPN node")
+			return "", errors.New("cover traffic requires a paired AI-Board-VPN node")
 		}
 		proved := func(tag string) bool {
 			return encrypted(root, byTag, tag, map[string]bool{}, func(owner string) (string, bool) {

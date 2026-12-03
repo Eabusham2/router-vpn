@@ -45,7 +45,7 @@ func startLayerProfileState(profile common.RouterProfile, found bool, missingRea
 	}
 	normalized, err := common.NormalizeStartLayerMode(profile.StartLayer)
 	if err != nil {
-		return common.StartLayerOff, false, "Router VPN node has an invalid Start Layer preference: " + err.Error()
+		return common.StartLayerOff, false, "AI-Board-VPN node has an invalid Start Layer preference: " + err.Error()
 	}
 	return normalized, true, ""
 }
@@ -105,10 +105,10 @@ func (a *app) startLayerCapabilities(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	selectedLayer, selectedNodeSupported, selectedNodeReason := startLayerProfileState(selected, selectedFound, "Select a Router VPN home node to use Start Layer.")
-	effectiveMissing := "No effective Router VPN node is available to evaluate Start Layer."
+	selectedLayer, selectedNodeSupported, selectedNodeReason := startLayerProfileState(selected, selectedFound, "Select a AI-Board-VPN home node to use Start Layer.")
+	effectiveMissing := "No effective AI-Board-VPN node is available to evaluate Start Layer."
 	if active && effectiveID == "" {
-		effectiveMissing = "Active Router VPN session has no node identity; refusing to substitute the mutable selected node."
+		effectiveMissing = "Active AI-Board-VPN session has no node identity; refusing to substitute the mutable selected node."
 	}
 	effectiveLayer, effectiveNodeSupported, effectiveNodeReason := startLayerProfileState(effective, effectiveFound, effectiveMissing)
 

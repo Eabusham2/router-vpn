@@ -173,7 +173,7 @@ func RouterXraySetDNS(controller RouterXrayDialerController, server string) stri
 }
 
 // RouterXrayResetDNS restores the resolver that existed before native Xray
-// started. Router VPN never leaves the process-global resolver modified after
+// started. AI-Board-VPN never leaves the process-global resolver modified after
 // the Xray core stops or fails.
 func RouterXrayResetDNS() {
 	routerXrayResolverMu.Lock()

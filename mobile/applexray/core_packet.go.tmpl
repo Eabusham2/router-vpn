@@ -1,4 +1,4 @@
-// Added only to Router VPN's exact pinned, disposable Xray dependency checkout.
+// Added only to AI-Board-VPN's exact pinned, disposable Xray dependency checkout.
 // Keeping this small shim IN package core preserves its private context helper;
 // no unsupported go:linkname or fabricated context key crosses the package API.
 package core
@@ -23,7 +23,7 @@ func RouterVPNDispatchPacket(ctx context.Context, instance *Instance, dest net.D
 	return dispatcher.Dispatch(ctx, dest)
 }
 
-// This marker is scoped to the Router VPN instance and survives upstream
+// This marker is scoped to the AI-Board-VPN instance and survives upstream
 // detached contexts by looking up that instance's original context. Ordinary
 // upstream instances retain their own behavior.
 type routerVPNNativeContextKey struct{}

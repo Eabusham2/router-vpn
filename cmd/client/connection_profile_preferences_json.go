@@ -112,7 +112,7 @@ func (p *connectionProfilePreferences) UnmarshalJSON(data []byte) error {
 	}
 	normalized, err := applyProfileSettings(seed, settings)
 	if err != nil {
-		return fmt.Errorf("invalid saved Router VPN settings: %w", err)
+		return fmt.Errorf("invalid saved AI-Board-VPN settings: %w", err)
 	}
 	p.KillSwitchPolicy = normalized.KillSwitchPolicy
 	p.IPv6Mode = normalized.IPv6Mode

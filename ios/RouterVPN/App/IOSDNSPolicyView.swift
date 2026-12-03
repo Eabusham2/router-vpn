@@ -175,9 +175,9 @@ struct IOSDNSPolicyView: View {
 
                 Section("Runtime truth") {
                     Text(torExternal
-                         ? "Home AdGuard uses the selected paired Router VPN entry and supports UDP, TCP, TLS, HTTPS and HTTP/3. Its address must belong to that entry. Without an entry, choose a public TCP, TLS, HTTPS or Rescue resolver; those queries travel through Tor. Connection completes after the entry, DNS and current Tor exit pass their live checks."
+                         ? "Home AdGuard uses the selected paired AI-Board-VPN entry and supports UDP, TCP, TLS, HTTPS and HTTP/3. Its address must belong to that entry. Without an entry, choose a public TCP, TLS, HTTPS or Rescue resolver; those queries travel through Tor. Connection completes after the entry, DNS and current Tor exit pass their live checks."
                          : ordinaryExternal
-                         ? "The selected DNS transport runs inside the external VPN. Home AdGuard uses the paired Router VPN entry, whose identity is checked separately. Connection completes after the selected DNS and exit address pass their live checks."
+                         ? "The selected DNS transport runs inside the external VPN. Home AdGuard uses the paired AI-Board-VPN entry, whose identity is checked separately. Connection completes after the selected DNS and exit address pass their live checks."
                          : "Home AdGuard retains the selected node’s address, transport and port. WireGuardKit can enforce Home/Fastest/Custom UDP when the selected resolver is an IP. Explicit TCP, DoT, DoH and DoH3 require a self-contained Libbox mode. Mode readiness changes with the selected DNS policy instead of pretending WireGuard can provide an encrypted DNS transport it does not own.")
                         .font(.caption).foregroundStyle(.secondary)
                     Text("Libbox receives the selected resolver as a typed sing-box DNS server, detoured through the selected non-direct outbound with DNS hijacking. A saved choice is still not counted as physical runtime proof until the live PacketTunnel test passes.")
@@ -232,7 +232,7 @@ struct IOSDNSPolicyView: View {
                         if !nativeMeasurement.error.isEmpty { Text(nativeMeasurement.error).font(.caption).foregroundStyle(.orange) }
                     }
                 } else {
-                    Section("Router VPN UDP response time") {
+                    Section("AI-Board-VPN UDP response time") {
                         Button(benchmarking ? "Cancel UDP comparison" : "Retest over active VPN path") {
                             if benchmarking { cancelMeasurements() }
                             else {
@@ -241,7 +241,7 @@ struct IOSDNSPolicyView: View {
                                 legacyTask = Task { await retest(generation: generation) }
                             }
                         }.disabled(!benchmarking && (!model.connected || model.iosSpeedLabOwnership.active || IOSMTUMeasurementGate.held))
-                        Text("These real DNS A queries originate in the app and follow the device's UDP route while the captured Router VPN session stays active. Local-network and endpoint exclusions still apply. Samples do not describe DoT or DoH and are never saved as an unlabelled fastest resolver.")
+                        Text("These real DNS A queries originate in the app and follow the device's UDP route while the captured AI-Board-VPN session stays active. Local-network and endpoint exclusions still apply. Samples do not describe DoT or DoH and are never saved as an unlabelled fastest resolver.")
                             .font(.caption).foregroundStyle(.secondary)
                         if let fastest = results.first(where: { $0.working && ($0.latencyMs ?? 0) > 0 }) {
                             Button("Use fastest UDP in editor") { useMeasuredUDP(fastest) }
@@ -253,7 +253,7 @@ struct IOSDNSPolicyView: View {
                                     if item.working, let value = item.latencyMs { Text(String(format: "%.2f ms", value)).monospacedDigit() }
                                     else { Text("No reply").foregroundStyle(.secondary) }
                                 }
-                                Text("\(item.address) • UDP • device route with captured Router VPN active").font(.caption2).foregroundStyle(.secondary)
+                                Text("\(item.address) • UDP • device route with captured AI-Board-VPN active").font(.caption2).foregroundStyle(.secondary)
                                 if item.working { Button("Use UDP in editor") { useMeasuredUDP(item) } }
                             }
                         }
@@ -344,7 +344,7 @@ struct IOSDNSPolicyView: View {
         guard var bundle = model.bundle,
               let selected = IOSDNSRuntimePolicy.selectedProfile(in: bundle),
               let index = bundle.routerProfiles.firstIndex(where: { $0.id == selected.id }) else {
-            status = "Pair/import a Router VPN node first."; return
+            status = "Pair/import a AI-Board-VPN node first."; return
         }
         var p = bundle.routerProfiles[index]
         guard p.normalizedNodeKind == "router-vpn" || nativeExternal else { status = "This node uses its protocol-specific DNS settings."; return }
@@ -389,7 +389,7 @@ struct IOSDNSPolicyView: View {
             bundle.routerProfiles[index] = p
             try model.importBundle(JSONEncoder().encode(bundle))
             measuredSource = nil; measuredDraft = false
-            status = torExternal ? "DNS policy saved for the next connection. Home AdGuard requires its paired Router VPN entry." : "DNS policy saved and patched into compatible iOS runtimes for the next connection."
+            status = torExternal ? "DNS policy saved for the next connection. Home AdGuard requires its paired AI-Board-VPN entry." : "DNS policy saved and patched into compatible iOS runtimes for the next connection."
             load()
         } catch { status = "DNS policy rejected: \(error.localizedDescription)" }
     }
@@ -464,7 +464,7 @@ struct IOSDNSPolicyView: View {
             mode = "custom"; protocolName = "udp"; host = value.address; port = "53"
             serverName = ""; path = "/dns-query"; measuredDraft = true; measuredSource = legacyCapture
             status = "Measured UDP choice is prepared in the editor. Disconnect, then Save DNS for the next connection."
-        } catch { status = "Retest the captured Router VPN path before choosing this UDP result." }
+        } catch { status = "Retest the captured AI-Board-VPN path before choosing this UDP result." }
     }
 
     private func usePreset(_ preset: IOSDNSPreset) {
@@ -586,5 +586,5 @@ private enum IOSDNSRTTProbe {
 
 // iOS DNS contract: Home/Fastest/Custom UDP/TCP/DoT/DoH/DoH3/Rescue; common
 // IPv4+IPv6 primary/secondary resolvers; captured native TCP/DoT/DoH query times
-// and separately labelled Router VPN device-route UDP responses. Timings remain
+// and separately labelled AI-Board-VPN device-route UDP responses. Timings remain
 // editor-only and never rewrite fastest_dns_* or dns_results persistence.

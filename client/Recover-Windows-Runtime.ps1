@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
 $KillSwitch=Join-Path $PSScriptRoot 'windows-kill-switch.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 if(-not(Test-Path -LiteralPath $KillSwitch -PathType Leaf)){throw 'Windows kill-switch helper is missing.'}
 . $PrivateState
 
@@ -46,7 +46,7 @@ function Get-PrivateProcessRecords([string]$RunRoot) {
   Assert-RouterVPNNoReparseAncestors $RunRoot
   $rootItem=Get-Item -LiteralPath $RunRoot -Force
   if(-not$rootItem.PSIsContainer-or(($rootItem.Attributes-band[IO.FileAttributes]::ReparsePoint)-ne0)){
-    throw 'Router VPN run root is not a real directory.'
+    throw 'AI-Board-VPN run root is not a real directory.'
   }
   $stack=New-Object 'System.Collections.Generic.Stack[string]'
   $stack.Push([IO.Path]::GetFullPath($RunRoot))
@@ -56,9 +56,9 @@ function Get-PrivateProcessRecords([string]$RunRoot) {
     $dir=$stack.Pop()
     foreach($item in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)){
       $visited++
-      if($visited-gt4096){throw 'Router VPN Windows runtime tree exceeds recovery safety limit.'}
+      if($visited-gt4096){throw 'AI-Board-VPN Windows runtime tree exceeds recovery safety limit.'}
       if(($item.Attributes-band[IO.FileAttributes]::ReparsePoint)-ne0){
-        throw "Refusing reparse-point/junction in Router VPN runtime tree: $($item.FullName)"
+        throw "Refusing reparse-point/junction in AI-Board-VPN runtime tree: $($item.FullName)"
       }
       if($item.PSIsContainer){$stack.Push($item.FullName);continue}
       if($item.Name.EndsWith('.process.json',[StringComparison]::OrdinalIgnoreCase)){$records.Add($item.FullName)}
@@ -68,15 +68,15 @@ function Get-PrivateProcessRecords([string]$RunRoot) {
 }
 
 function Assert-ProcessRecordSchema([string]$Path) {
-  $record=Read-RouterVPNPrivateJson $Path 'Router VPN stale process record' 65536
-  if($null-eq$record-or[int]$record.version-ne1){throw "Invalid Router VPN process-record version: $Path"}
+  $record=Read-RouterVPNPrivateJson $Path 'AI-Board-VPN stale process record' 65536
+  if($null-eq$record-or[int]$record.version-ne1){throw "Invalid AI-Board-VPN process-record version: $Path"}
   $pidValue=0
-  if(-not[int]::TryParse(([string]$record.pid),[ref]$pidValue)-or$pidValue-le0){throw "Invalid Router VPN process-record PID: $Path"}
+  if(-not[int]::TryParse(([string]$record.pid),[ref]$pidValue)-or$pidValue-le0){throw "Invalid AI-Board-VPN process-record PID: $Path"}
   $ticks=[Int64]0
-  if(-not[Int64]::TryParse(([string]$record.start_time_utc_ticks),[ref]$ticks)-or$ticks-le0){throw "Invalid Router VPN process-record start identity: $Path"}
+  if(-not[Int64]::TryParse(([string]$record.start_time_utc_ticks),[ref]$ticks)-or$ticks-le0){throw "Invalid AI-Board-VPN process-record start identity: $Path"}
   $exe=[string]$record.executable_path
-  if([string]::IsNullOrWhiteSpace($exe)){throw "Invalid Router VPN process-record executable: $Path"}
-  try{[void][IO.Path]::GetFullPath($exe)}catch{throw "Invalid Router VPN process-record executable path: $Path"}
+  if([string]::IsNullOrWhiteSpace($exe)){throw "Invalid AI-Board-VPN process-record executable: $Path"}
+  try{[void][IO.Path]::GetFullPath($exe)}catch{throw "Invalid AI-Board-VPN process-record executable path: $Path"}
 }
 
 function Get-KillSwitchStatePath {
@@ -99,7 +99,7 @@ function Invoke-ElevatedSelf([string]$ResolvedRoot) {
   $command="& '$escapedScript' -Root '$escapedRoot' -Elevated"
   $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
   $process=Start-Process -FilePath (Get-TrustedPowerShell) -Verb RunAs -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -Wait -PassThru
-  if($null-eq$process-or$process.ExitCode-ne0){throw 'Elevated Router VPN crash recovery did not complete.'}
+  if($null-eq$process-or$process.ExitCode-ne0){throw 'Elevated AI-Board-VPN crash recovery did not complete.'}
 }
 
 function Invoke-KillSwitchRelease([string]$ResolvedRoot) {
@@ -111,12 +111,12 @@ $Root=Resolve-RouterVPNPrivateRoot $Root
 $RunRoot=Resolve-RouterVPNPrivateChild $Root 'run'
 $Records=@(Get-PrivateProcessRecords $RunRoot)
 if(-not(Test-StaleRuntime $Records)){
-  Write-Output 'No stale Windows Router VPN runtime ownership found.'
+  Write-Output 'No stale Windows AI-Board-VPN runtime ownership found.'
   exit 0
 }
 
 if(-not(Test-Administrator)){
-  if($Elevated){throw 'Router VPN crash recovery still lacks Administrator rights after elevation.'}
+  if($Elevated){throw 'AI-Board-VPN crash recovery still lacks Administrator rights after elevation.'}
   Invoke-ElevatedSelf $Root
   exit 0
 }
@@ -132,14 +132,14 @@ foreach($record in $Records){
 
 # Raw WireGuard is service-owned rather than wrapper-owned. The tunnel name is
 # deliberately deterministic in native-wireguard-windows.ps1, so recovery can
-# remove exactly Router VPN's service without matching arbitrary WireGuard peers.
+# remove exactly AI-Board-VPN's service without matching arbitrary WireGuard peers.
 $service=Get-Service -Name 'WireGuardTunnel$wg' -ErrorAction SilentlyContinue
 if($service){
   $wireguard=Find-WireGuard
-  if([string]::IsNullOrWhiteSpace($wireguard)){throw 'Stale Router VPN WireGuard service exists but the trusted Program Files wireguard.exe is unavailable for exact teardown.'}
+  if([string]::IsNullOrWhiteSpace($wireguard)){throw 'Stale AI-Board-VPN WireGuard service exists but the trusted Program Files wireguard.exe is unavailable for exact teardown.'}
   $process=Start-Process -FilePath $wireguard -ArgumentList @('/uninstalltunnelservice','wg') -Wait -PassThru -NoNewWindow
   if($process.ExitCode-ne0-and(Get-Service -Name 'WireGuardTunnel$wg' -ErrorAction SilentlyContinue)){
-    throw "Could not remove stale Router VPN WireGuard service (exit $($process.ExitCode))."
+    throw "Could not remove stale AI-Board-VPN WireGuard service (exit $($process.ExitCode))."
   }
 }
 
@@ -150,4 +150,4 @@ Start-Sleep -Milliseconds 500
 # Existing kill-switch semantics are authoritative: stale on-connect state is
 # rolled back; policy=always deliberately remains blocked across restart.
 Invoke-KillSwitchRelease $Root
-Write-Output 'Recovered stale Windows Router VPN runtime ownership before controller startup.'
+Write-Output 'Recovered stale Windows AI-Board-VPN runtime ownership before controller startup.'

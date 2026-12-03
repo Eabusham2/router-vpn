@@ -183,14 +183,14 @@ final class RouterVPNMacShutdownTransport: NSObject, RouterVPNMacShutdownRequest
     private func owned() -> Bool { identity.valid && process.processIdentifier == identity.processID && isCurrent() }
     private func begin(_ captured: UUID) {
         guard generation == captured, replyPending else { return }
-        guard owned() else { fail("The controller owner changed. Router VPN remains open."); return }
+        guard owned() else { fail("The controller owner changed. AI-Board-VPN remains open."); return }
         if let failure = process.joinFailure { fail(failure); return }
         // A startup that never proved HTTP ownership closes only its captured
         // lifetime write half. Its independent root supervisor must still
         // authenticate a successful actual process join before Quit succeeds.
         if process.retiredBeforeReady { launchCanceled = true; waitForExit(); return }
         if acknowledged || launchCanceled { waitForExit(); return }
-        guard process.isRunning else { fail("The controller exited before confirming cleanup. Router VPN remains open."); return }
+        guard process.isRunning else { fail("The controller exited before confirming cleanup. AI-Board-VPN remains open."); return }
         phase = .requesting; message = "Stopping the owned connection and waiting for cleanup…"; onUpdate?()
         do {
             let url = baseURL.appendingPathComponent("api/controller/shutdown")
@@ -203,22 +203,22 @@ final class RouterVPNMacShutdownTransport: NSObject, RouterVPNMacShutdownRequest
     private func received(_ result: Result<RouterVPNMacShutdownReply, Error>, captured: UUID) {
         guard generation == captured, replyPending, phase == .requesting else { return }
         request = nil
-        guard owned() else { fail("The controller owner changed. Router VPN remains open."); return }
+        guard owned() else { fail("The controller owner changed. AI-Board-VPN remains open."); return }
         switch result {
         case .success(let reply) where reply.code == 200 && identity.accepts(reply.data):
             acknowledged = true; waitForExit()
         case .success(let reply) where reply.code == 503:
             fail("Cleanup is still pending. Retry to wait for the same controller; it has retained the connection owner.")
         case .success:
-            fail("The controller did not confirm cleanup for this app. Router VPN remains open; retry to check again.")
+            fail("The controller did not confirm cleanup for this app. AI-Board-VPN remains open; retry to check again.")
         case .failure:
-            fail("The shutdown request ended without a cleanup confirmation. Router VPN remains open; retry to check again.")
+            fail("The shutdown request ended without a cleanup confirmation. AI-Board-VPN remains open; retry to check again.")
         }
     }
     private func waitForExit() {
-        guard owned(), acknowledged || launchCanceled else { fail("The controller owner changed. Router VPN remains open."); return }
+        guard owned(), acknowledged || launchCanceled else { fail("The controller owner changed. AI-Board-VPN remains open."); return }
         if let failure = process.joinFailure { fail(failure); return }
-        if !process.isRunning && !process.joinedSuccessfully { fail("The controller exited without proving successful cleanup. Router VPN remains open."); return }
+        if !process.isRunning && !process.joinedSuccessfully { fail("The controller exited without proving successful cleanup. AI-Board-VPN remains open."); return }
         if !process.isRunning { finish(); return }
         phase = .waitingForProcess
         message = launchCanceled ? "Startup was canceled. Waiting for the privileged supervisor to confirm the captured controller drained and joined…" : "Connection cleanup is confirmed. Waiting for the owned controller to exit…"
@@ -235,9 +235,9 @@ final class RouterVPNMacShutdownTransport: NSObject, RouterVPNMacShutdownRequest
     }
     private func poll() {
         guard replyPending, phase == .waitingForProcess else { return }
-        guard owned() else { fail("The controller owner changed. Router VPN remains open."); return }
+        guard owned() else { fail("The controller owner changed. AI-Board-VPN remains open."); return }
         if let failure = process.joinFailure { fail(failure) }
-        else if !process.isRunning && !process.joinedSuccessfully { fail("The controller exited without proving successful cleanup. Router VPN remains open.") }
+        else if !process.isRunning && !process.joinedSuccessfully { fail("The controller exited without proving successful cleanup. AI-Board-VPN remains open.") }
         else if !process.isRunning { finish() }
         else if Date() >= exitDeadline { fail("Cleanup was confirmed, but the controller is still exiting. Retry to wait; it has not been terminated.") }
     }
@@ -270,7 +270,7 @@ final class RouterVPNMacShutdownTransport: NSObject, RouterVPNMacShutdownRequest
     init() {
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 510, height: 190),
                             styleMask: [.titled], backing: .buffered, defer: false)
-        panel.title = "Closing Router VPN"; panel.isReleasedWhenClosed = false; panel.center()
+        panel.title = "Closing AI-Board-VPN"; panel.isReleasedWhenClosed = false; panel.center()
         super.init(window: panel)
         let title = NSTextField(labelWithString: "Waiting for connection cleanup")
         title.font = .boldSystemFont(ofSize: 15)

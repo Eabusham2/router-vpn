@@ -74,7 +74,7 @@ struct RouterVPNStrategyPolicy: Sendable {
               try !Self.boolean(profile, "multihop_enabled"),
               let profileID = profile["id"] as? String, root["selectedRouterID"] as? String == profileID,
               let assets = root["profiles"] as? [String: Any] else {
-            throw Self.error("Owned strategies require a captured single Router VPN node and version 1 catalog.")
+            throw Self.error("Owned strategies require a captured single AI-Board-VPN node and version 1 catalog.")
         }
         candidates = try Self.references(catalog["candidates"])
         guard root["logicalModes"] == nil || root["logicalModes"] is [[String: Any]],

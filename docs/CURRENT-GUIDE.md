@@ -1,4 +1,4 @@
-# Router VPN — Current Guide
+# AI-Board-VPN — Current Guide
 
 This is the authoritative setup and product guide for the current `main` branch. Source/build success is not a substitute for the separate physical-device, off-LAN, leak-negative, signing, visual-QA and production-deploy release gates.
 
@@ -6,10 +6,10 @@ Throughout this guide, replace `AI_BOARD_IP` with your Docker host's private IPv
 
 ## 1. Architecture
 
-Router VPN has two user-facing parts:
+AI-Board-VPN has two user-facing parts:
 
 1. **Home Setup Center** on the home AI Board at private port `8786`.
-2. **Router VPN app** for day-to-day VPN use.
+2. **AI-Board-VPN app** for day-to-day VPN use.
 
 The server keeps the established 20 raw runtime profiles internally for validation/AUTO compatibility, while the app presents **16 logical modes** so WireGuard vs AmneziaWG is a base choice instead of duplicate rows.
 
@@ -45,7 +45,7 @@ Exact-SHA production compose
 → RouterVPN-Portainer-<40-character-release-SHA>.yaml
 ```
 
-The generated YAML must be for the exact verified `main` SHA, its checksum must pass, `Publish ARM64 Portainer images` must have succeeded for that same SHA, and every Router VPN custom image tag plus `ROUTER_VPN_GITHUB_SHA` in the generated file must equal that SHA. See `docs/PRODUCTION-RELEASE.md` for the release contract.
+The generated YAML must be for the exact verified `main` SHA, its checksum must pass, `Publish ARM64 Portainer images` must have succeeded for that same SHA, and every AI-Board-VPN custom image tag plus `ROUTER_VPN_GITHUB_SHA` in the generated file must equal that SHA. See `docs/PRODUCTION-RELEASE.md` for the release contract.
 
 Example environment values (replace them with your own interface, LAN subnet and AdGuard DNS address):
 
@@ -100,7 +100,7 @@ Never WAN-forward Setup Center/control/private services `8786-8793`, SOCKS5 `108
 
 Native proxy connection observation uses separate authenticated loopback APIs, normally on unused `8794`/`8795`. Setup selects other unused ports when an existing transport owns those numbers, preserves private API credentials, and reserves the actual controller ports from generic forwarding. Shared proxy credentials do not identify devices. Disconnect closes one native flow and permits reconnecting. Other proxy engines show established TCP activity with unknown authentication, and shared UDP sockets do not provide a client inventory.
 
-For individual administration, open **Server → Individually enrolled devices**, enter a device name, and choose **Enroll device**. After the server verifies its independently owned native instances, download that device's **Private bundle** and use it as that device's home-node link in the existing Router VPN app. Replace the old shared node link on that device after verifying the named-device link. The generic app does not need reinstalling. Each enrollment receives separate ordinary and PQ WG/AWG peers and separate proxy credentials/listeners across the generated home protocol families; its captured compound/MAX sources use those same issued identities.
+For individual administration, open **Server → Individually enrolled devices**, enter a device name, and choose **Enroll device**. After the server verifies its independently owned native instances, download that device's **Private bundle** and use it as that device's home-node link in the existing AI-Board-VPN app. Replace the old shared node link on that device after verifying the named-device link. The generic app does not need reinstalling. Each enrollment receives separate ordinary and PQ WG/AWG peers and separate proxy credentials/listeners across the generated home protocol families; its captured compound/MAX sources use those same issued identities.
 
 **Ban** pauses an enrollment and **Unban** restores its existing credentials. **Disconnect** closes/restarts only its owned sessions and allows reconnecting. **Revoke** permanently disables that enrollment and keeps a durable tombstone. Existing shared profiles remain working: a device that previously received shared material can still use that material. Named-device Revoke does not revoke legacy shared credentials. The UI supports at most 32 active enrollments; only active enrollments run native protocol processes.
 
@@ -124,7 +124,7 @@ stream
 cleanup temporary build/output
 ```
 
-macOS and Linux never use the AI Board as a substitute native build environment; they require matching same-SHA artifacts or source built in the correct native environment. Android and iOS/iPadOS never use router-local builds. Private node data is linked/imported separately after installation and is never baked into a public generic installer or Portable package. One installed app can link multiple nodes without reinstalling. PortableApps/PAF is retired; normal Router VPN Portable ZIP x64/ARM64 remains supported.
+macOS and Linux never use the AI Board as a substitute native build environment; they require matching same-SHA artifacts or source built in the correct native environment. Android and iOS/iPadOS never use router-local builds. Private node data is linked/imported separately after installation and is never baked into a public generic installer or Portable package. One installed app can link multiple nodes without reinstalling. PortableApps/PAF is retired; normal AI-Board-VPN Portable ZIP x64/ARM64 remains supported.
 
 ## 4. ASUS Merlin forwarding
 
@@ -134,9 +134,9 @@ Use:
 router/asus-merlin-router-vpn-forwards.sh
 ```
 
-The helper is deliberately **fail-open for normal household Internet**. Router VPN never changes INPUT/FORWARD/OUTPUT policies, never flushes built-in chains, never adds DROP/REJECT rules, never touches IPv6, and never disables Runner/FlowCache/hardware acceleration. It adds only direct IPv4 parent-chain rules that already match the WAN interface + protocol + one exact Router VPN destination port. Unrelated WAN packets never enter a Router VPN catch-all chain.
+The helper is deliberately **fail-open for normal household Internet**. AI-Board-VPN never changes INPUT/FORWARD/OUTPUT policies, never flushes built-in chains, never adds DROP/REJECT rules, never touches IPv6, and never disables Runner/FlowCache/hardware acceleration. It adds only direct IPv4 parent-chain rules that already match the WAN interface + protocol + one exact AI-Board-VPN destination port. Unrelated WAN packets never enter a AI-Board-VPN catch-all chain.
 
-Merlin checks forwarding readiness on installation, on its NAT and firewall hooks, and once per minute through its named cron job. The services-start hook restores that job after a reboot. The AI Board’s private `/forwarding-healthz` checks the unpaused router agent, its forwarding table, the running WG/AWG interfaces and configured Shadowsocks/Hysteria listeners. An unavailable board, a failed readiness check, or a failed rule verification withdraws Router VPN’s tagged IPv4 rules. A later successful check restores them. Setup Center liveness remains available at `/healthz`.
+Merlin checks forwarding readiness on installation, on its NAT and firewall hooks, and once per minute through its named cron job. The services-start hook restores that job after a reboot. The AI Board’s private `/forwarding-healthz` checks the unpaused router agent, its forwarding table, the running WG/AWG interfaces and configured Shadowsocks/Hysteria listeners. An unavailable board, a failed readiness check, or a failed rule verification withdraws AI-Board-VPN’s tagged IPv4 rules. A later successful check restores them. Setup Center liveness remains available at `/healthz`.
 
 Default WAN → AI Board mapping:
 
@@ -190,7 +190,7 @@ router-vpn-forward.sh verify
 router-vpn-forward.sh remove
 ```
 
-`verify` rejects the retired broad `PREROUTING -> ROUTER_VPN_DNAT` / `FORWARD -> ROUTER_VPN_FWD` layout, forbidden ports, duplicates, LAN->WAN mutations, and Router VPN IPv6 rules. `remove` deletes only Router-VPN-tagged/direct/legacy-owned rules and exact Router VPN hook lines; every unrelated line in `nat-start` / `firewall-start` is preserved.
+`verify` rejects the retired broad `PREROUTING -> ROUTER_VPN_DNAT` / `FORWARD -> ROUTER_VPN_FWD` layout, forbidden ports, duplicates, LAN->WAN mutations, and AI-Board-VPN IPv6 rules. `remove` deletes only AI-Board-VPN-tagged/direct/legacy-owned rules and exact AI-Board-VPN hook lines; every unrelated line in `nat-start` / `firewall-start` is preserved.
 
 Download **ASUS forwarding helper** in the signed-in Setup Center. From its download folder on your Mac or Linux machine, install it over SSH using your own LAN addresses.
 
@@ -251,7 +251,7 @@ Choices include:
 - Fastest measured public DNS
 - Home AdGuard
 
-AdGuard **Allowed Clients** semantics: an empty/blank Allowed Clients list already means unrestricted and should remain blank unless you intentionally want a restrictive allowlist. If you do use a restrictive allowlist, include the Router VPN client networks `10.77.0.0/24`, `10.78.0.0/24`, `fd77:77::/64`, and `fd78:78::/64`. Do not create a restrictive list merely to add those networks.
+AdGuard **Allowed Clients** semantics: an empty/blank Allowed Clients list already means unrestricted and should remain blank unless you intentionally want a restrictive allowlist. If you do use a restrictive allowlist, include the AI-Board-VPN client networks `10.77.0.0/24`, `10.78.0.0/24`, `fd77:77::/64`, and `fd78:78::/64`. Do not create a restrictive list merely to add those networks.
 - Custom UDP/TCP
 - DoT
 - DoH
@@ -262,7 +262,7 @@ Fastest uses real DNS query RTT, not ICMP ping. Active selection and primary/sec
 
 ## 7. Simple Methods and compatibility services
 
-Setup Center **Simple Methods** are interoperable external/native-compatible configurations. Complex Router VPN logical stacks stay in the Router VPN app.
+Setup Center **Simple Methods** are interoperable external/native-compatible configurations. Complex AI-Board-VPN logical stacks stay in the AI-Board-VPN app.
 
 Current Simple Methods:
 
@@ -317,7 +317,7 @@ CI also compiles supported ARMv7/BSD/illumos controller targets where documented
 
 ### Windows
 
-The daily-use app is native WPF. It includes native WireGuard, layered TUN paths, Router VPN DNS policy, Windows firewall ownership and supported multihop graphs. The retained native external path supports direct Local OpenVPN for the validated inline-profile subset with Start Layer Off and On-connect or Always protection, preserving ordered TCP/UDP remotes, TLS material, credentials and selected DNS. Its capability checks the verified bundled runtime; the older OpenVPN 2.7 executable/helper path has separate checks. Other imported families include WG/AWG, SOCKS5, HTTP(S) CONNECT, SS2022 and Hysteria2, subject to their captured graph checks. Expected public exit and selected DNS must be proved before Connected. WSL is not counted as native Windows execution.
+The daily-use app is native WPF. It includes native WireGuard, layered TUN paths, AI-Board-VPN DNS policy, Windows firewall ownership and supported multihop graphs. The retained native external path supports direct Local OpenVPN for the validated inline-profile subset with Start Layer Off and On-connect or Always protection, preserving ordered TCP/UDP remotes, TLS material, credentials and selected DNS. Its capability checks the verified bundled runtime; the older OpenVPN 2.7 executable/helper path has separate checks. Other imported families include WG/AWG, SOCKS5, HTTP(S) CONNECT, SS2022 and Hysteria2, subject to their captured graph checks. Expected public exit and selected DNS must be proved before Connected. WSL is not counted as native Windows execution.
 
 **Release gate:** exact-SHA native WFP/Wintun and package checks, followed by physical Windows routing, DNS/IPv4/IPv6, leak-negative behavior, reconnect/network change, supported custom exits and installed/Portable variants. Source admission alone does not establish those results.
 
@@ -347,11 +347,11 @@ The SwiftUI app uses one owned PacketTunnel, pinned WireGuardKit for applicable 
 
 ## 9. Nodes, maps, latency and custom exits
 
-The app supports multiple linked/saved Router VPN nodes without reinstalling. Native node managers support current/recent, last-used, measured-latency and name ordering. Automatic lowest-latency selection is withheld until at least two usable nodes have real measurements. Node latency testing uses at least about 50 TCP handshake samples where practical, with real statistics rather than one-shot guesses.
+The app supports multiple linked/saved AI-Board-VPN nodes without reinstalling. Native node managers support current/recent, last-used, measured-latency and name ordering. Automatic lowest-latency selection is withheld until at least two usable nodes have real measurements. Node latency testing uses at least about 50 TCP handshake samples where practical, with real statistics rather than one-shot guesses.
 
 Coordinates are displayed only when actually known. Coordinate-less nodes remain usable in lists and are never assigned invented locations.
 
-Custom standard-protocol exits are separate from Router VPN `CUSTOM` transport selection and from Setup Center Methods. Current product capability:
+Custom standard-protocol exits are separate from AI-Board-VPN `CUSTOM` transport selection and from Setup Center Methods. Current product capability:
 
 - WireGuard — Windows/macOS/Linux/Android/iOS
 - SOCKS5 — Windows/macOS/Linux/Android/iOS
@@ -377,7 +377,7 @@ MTU support includes catalog/default, manual, PMTU-safe auto selection, effectiv
 
 Setup Center AI Help is server-side. Supported adapters are OpenAI, Gemini, Anthropic/Claude, DeepSeek, xAI/Grok, Moonshot/Kimi and a restricted private/local OpenAI-compatible endpoint. Provider credentials stay server-side in private files; repository/runtime/page context is bounded and redacted. Web capability is optional and never grants arbitrary SSRF access.
 
-Use `server/scripts/configure-ai-help.sh` locally on the Router VPN host to configure/disable it. Real-provider/local-endpoint operation remains a live release gate.
+Use `server/scripts/configure-ai-help.sh` locally on the AI-Board-VPN host to configure/disable it. Real-provider/local-endpoint operation remains a live release gate.
 
 ## 12. Automatic updates
 
@@ -391,7 +391,7 @@ See `docs/AUTO-UPDATES.md` for configuration, trust boundaries and failure behav
 
 Browser/source-safe checks include Setup Center load, `/healthz`, syntax/contracts, package generation/checksums, exact-SHA builds and endpoint metadata. Real VPN checks require actual VPN permission/handshake/TUN, route change, tunneled DNS, public-IP proof, IPv6 behavior, fail-closed/leak-negative transitions, off-LAN reachability and forwarding where applicable. A green page or CI job is not a green live VPN path.
 
-For a Portainer production update, first choose one verified exact `main` SHA and require the exact-head build/release gates, including **Publish ARM64 Portainer images** and **Exact-SHA production compose**, to succeed for that same SHA. Download the `RouterVPN-production-compose-<sha>` artifact, verify its `.sha256`, verify all Router VPN custom image tags and `ROUTER_VPN_GITHUB_SHA` equal the selected SHA, then deliberately update the `router-vpn` stack using that generated YAML. Full procedure: `docs/PRODUCTION-RELEASE.md`.
+For a Portainer production update, first choose one verified exact `main` SHA and require the exact-head build/release gates, including **Publish ARM64 Portainer images** and **Exact-SHA production compose**, to succeed for that same SHA. Download the `RouterVPN-production-compose-<sha>` artifact, verify its `.sha256`, verify all AI-Board-VPN custom image tags and `ROUTER_VPN_GITHUB_SHA` equal the selected SHA, then deliberately update the `router-vpn` stack using that generated YAML. Full procedure: `docs/PRODUCTION-RELEASE.md`.
 
 Keep the existing environment unless a release explicitly adds a required variable. Production remains exact-SHA image-only. Do not deploy the tracked baseline, an older generated compose, or an old RC merely because it once passed.
 
@@ -402,10 +402,10 @@ router-vpn-init       Exited (0)
 router-vpn-finalize   Exited (0)
 all long-running services Running
 http://AI_BOARD_IP:8786/healthz = 200
-running Router VPN custom images/provenance = selected release SHA
+running AI-Board-VPN custom images/provenance = selected release SHA
 ```
 
-Do not reinstall the ASUS helper unless its Router VPN port/helper logic changed or the router lost its hooks; inspect current state first.
+Do not reinstall the ASUS helper unless its AI-Board-VPN port/helper logic changed or the router lost its hooks; inspect current state first.
 
 ## 14. Diagnostics
 

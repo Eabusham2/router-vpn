@@ -1,7 +1,7 @@
 import Foundation
 import WireGuardKit
 
-/// Narrow wg-quick parser for the Router VPN generated client profile.
+/// Narrow wg-quick parser for the AI-Board-VPN generated client profile.
 /// It accepts only keys the native iOS WireGuard engine can faithfully apply.
 enum RouterVPNWireGuardConfig {
     enum ParseError: LocalizedError {
@@ -13,7 +13,7 @@ enum RouterVPNWireGuardConfig {
         }
     }
 
-    static func parse(_ text: String, name: String = "Router VPN", amnezia: Bool = false) throws -> TunnelConfiguration {
+    static func parse(_ text: String, name: String = "AI-Board-VPN", amnezia: Bool = false) throws -> TunnelConfiguration {
         guard text.utf8.count <= 1024 * 1024 else { throw ParseError.malformed("WireGuard profile exceeds the 1 MiB safety limit.") }
 
         var interfaceValues: [String: [String]] = [:]
@@ -66,7 +66,7 @@ enum RouterVPNWireGuardConfig {
             "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4"
         ]
         for key in interfaceValues.keys where !allowedInterfaceKeys.contains(key) {
-            throw ParseError.malformed("Unsupported WireGuard interface key \(key); scripts/hooks are never executed by Router VPN.")
+            throw ParseError.malformed("Unsupported WireGuard interface key \(key); scripts/hooks are never executed by AI-Board-VPN.")
         }
         try rejectDuplicateScalars(interfaceValues, allowingLists: ["address", "dns"])
         guard let privateKeyText = one(interfaceValues, "privatekey"), let privateKey = PrivateKey(base64Key: privateKeyText) else {
@@ -98,7 +98,7 @@ enum RouterVPNWireGuardConfig {
         }
         if amnezia {
             guard awgPresent == awgKeys else {
-                throw ParseError.malformed("AmneziaWG profile is incomplete; Router VPN requires Jc/Jmin/Jmax/S1-S4/H1-H4 together.")
+                throw ParseError.malformed("AmneziaWG profile is incomplete; AI-Board-VPN requires Jc/Jmin/Jmax/S1-S4/H1-H4 together.")
             }
             interface.junkPacketCount = try requiredUInt16(interfaceValues, "jc", label: "Jc")
             interface.junkPacketMinSize = try requiredUInt16(interfaceValues, "jmin", label: "Jmin")

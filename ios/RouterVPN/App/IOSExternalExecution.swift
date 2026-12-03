@@ -256,6 +256,6 @@ enum IOSExternalExecution {
 
     static func issue() -> NSError {
         NSError(domain: "RouterVPN.ExternalExecution", code: 1,
-            userInfo: [NSLocalizedDescriptionKey: "Server and Compare require a paired Router VPN entry and an authenticated external exit with an HTTPS response URL on its exact server IP. WireGuard and AmneziaWG require a separately provisioned server peer. OpenVPN requires private pairing with independent provider and authentication identities; different fallback hosts require a response URL for every host. Selecting an exit Start Layer also requires matching private layer settings for every host. Configure this exit in the entry's private relay registry before connecting."])
+            userInfo: [NSLocalizedDescriptionKey: "Server and Compare require a paired AI-Board-VPN entry and an authenticated external exit with an HTTPS response URL on its exact server IP. WireGuard and AmneziaWG require a separately provisioned server peer. OpenVPN requires private pairing with independent provider and authentication identities; different fallback hosts require a response URL for every host. Selecting an exit Start Layer also requires matching private layer settings for every host. Configure this exit in the entry's private relay registry before connecting."])
     }
 }

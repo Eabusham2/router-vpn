@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Typed, round-trippable import payload helpers for Router VPN Setup Center.
+"""Typed, round-trippable import payload helpers for AI-Board-VPN Setup Center.
 
 Only protocols with an actual interoperable compact import format get QR payloads.
 Arbitrary JSON/text configs remain file/text imports and must never be presented
@@ -36,7 +36,7 @@ def _hostport(host: str, port: int) -> str:
     return f"[{host}]:{int(port)}" if ":" in host else f"{host}:{int(port)}"
 
 
-def sip002_uri(method: str, password: str, host: str, port: int, *, label: str = "Router VPN", plugin: str = "") -> str:
+def sip002_uri(method: str, password: str, host: str, port: int, *, label: str = "AI-Board-VPN", plugin: str = "") -> str:
     method = str(method).strip()
     password = str(password)
     if not method or not password:
@@ -109,7 +109,7 @@ def parse_sip002(uri: str) -> dict:
     }
 
 
-def ssr_uri(config: dict, *, label: str = "Router VPN ShadowsocksR") -> str:
+def ssr_uri(config: dict, *, label: str = "AI-Board-VPN ShadowsocksR") -> str:
     client = config.get("client_settings") if isinstance(config.get("client_settings"), dict) else {}
     host = str(client.get("server") or "").strip().strip("[]")
     port = int(client.get("server_port") or 0)
@@ -218,7 +218,7 @@ class OverTLSJSONRequired(ValueError):
     """A valid configuration needs the native JSON import to retain its fields."""
 
 
-def overtls_uri(config: dict, *, label: str = "Router VPN OverTLS") -> str:
+def overtls_uri(config: dict, *, label: str = "AI-Board-VPN OverTLS") -> str:
     """Match the pinned native OverTLS 0.3.12 import, including selected trust.
 
     This is OverTLS's extension of ssr://, not a generic SSR client import.
@@ -445,7 +445,7 @@ def json_config(value: str) -> dict:
     return obj
 
 
-def shadowsocks_from_singbox(config_text: str, host: str, *, label: str = "Router VPN Shadowsocks") -> str:
+def shadowsocks_from_singbox(config_text: str, host: str, *, label: str = "AI-Board-VPN Shadowsocks") -> str:
     doc = json_config(config_text)
     for outbound in doc.get("outbounds", []):
         if isinstance(outbound, dict) and outbound.get("tag") == "proxy":
@@ -459,7 +459,7 @@ def shadowsocks_from_singbox(config_text: str, host: str, *, label: str = "Route
     raise ValueError("Shadowsocks proxy outbound missing")
 
 
-def shadowsocks_plugin_from_json(config_text: str, host: str, *, label: str = "Router VPN SS+V2Ray") -> str:
+def shadowsocks_plugin_from_json(config_text: str, host: str, *, label: str = "AI-Board-VPN SS+V2Ray") -> str:
     doc = json_config(config_text)
     plugin = str(doc.get("plugin") or "")
     if doc.get("plugin_opts"):

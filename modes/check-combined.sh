@@ -13,7 +13,7 @@ if [[ -d "$PRIMARY" ]]; then
 elif [[ $PROFILE_ID == router && -d "$LEGACY" ]]; then
   CONF="$LEGACY"
 else
-  echo "linked Router VPN profile '$PROFILE_ID' is missing its own generated '$MODE' combined runtime; cross-node readiness fallback is forbidden" >&2
+  echo "linked AI-Board-VPN profile '$PROFILE_ID' is missing its own generated '$MODE' combined runtime; cross-node readiness fallback is forbidden" >&2
   exit 1
 fi
 need_bin(){ command -v "$1" >/dev/null 2>&1 || { echo "missing command: $1"; exit 1; }; }

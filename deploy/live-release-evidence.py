@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bind physical/live Router VPN release evidence to one exact source SHA.
+"""Bind physical/live AI-Board-VPN release evidence to one exact source SHA.
 
 This tool never infers PASS from source or CI. A live gate can be marked PASS
 only when at least one evidence file is hashed into the manifest.

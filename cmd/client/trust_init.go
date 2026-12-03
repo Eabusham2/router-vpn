@@ -15,8 +15,8 @@ const legacyPublicHealthURL = "https://connectivitycheck.gstatic.com/generate_20
 
 // prepareClientTrustBeforeMain migrates the historical public-Internet health
 // probe before main reads client.json. A generic Internet 2xx must never be
-// enough to claim Router VPN is connected. The default proof target is reachable
-// only through the private Router VPN path. Standalone package verification
+// enough to claim AI-Board-VPN is connected. The default proof target is reachable
+// only through the private AI-Board-VPN path. Standalone package verification
 // returns before this write.
 func prepareClientTrustBeforeMain() {
 	path := os.Getenv("HOMEVPN_CLIENT_CONFIG")
@@ -24,7 +24,7 @@ func prepareClientTrustBeforeMain() {
 		path = "./client.json"
 	}
 	if err := migrateClientTrustConfig(path); err != nil {
-		panic(fmt.Sprintf("Router VPN cannot establish a safe path-proof configuration: %v", err))
+		panic(fmt.Sprintf("AI-Board-VPN cannot establish a safe path-proof configuration: %v", err))
 	}
 }
 

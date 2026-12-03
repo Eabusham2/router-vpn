@@ -8,14 +8,14 @@ import java.util.Locale;
 /**
  * Invalidates runtime evidence that belongs to a previous Android app process.
  *
- * Router VPN's VpnService engines are process-owned and START_NOT_STICKY. A
+ * AI-Board-VPN's VpnService engines are process-owned and START_NOT_STICKY. A
  * SharedPreferences value such as connected=true or layered_state_v1=UP is
  * therefore not proof that the new process still owns a live/proven tunnel.
  * Reconnect must create a new session and pass the selected-path proof again.
  */
 final class AndroidProcessStateReconciler {
     private static final String RESTART_REASON =
-            "Router VPN app process restarted; previous process-owned VPN/path proof was invalidated. Reconnect to establish and prove the selected path again.";
+            "AI-Board-VPN app process restarted; previous process-owned VPN/path proof was invalidated. Reconnect to establish and prove the selected path again.";
 
     static void reconcile(Context context) {
         Context app = context.getApplicationContext();

@@ -106,7 +106,7 @@ func desktopResponseEndpoints(launch *desktopNodeLaunch) ([]hopmeasure.Hop, erro
 	}
 	hops := make([]hopmeasure.Hop, 0, 2)
 	if entry != "" {
-		kind, label := "private-node", "Router VPN entry private API"
+		kind, label := "private-node", "AI-Board-VPN entry private API"
 		if imported {
 			kind, label = "public-path", "External entry → Cloudflare edge"
 		}

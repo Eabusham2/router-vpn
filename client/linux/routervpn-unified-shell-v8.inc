@@ -115,7 +115,7 @@ static GKeyFile *linux_unified_load_keyfile_v8(void) {
 #include "routervpn-profile-load-store-v1.inc"
 static void linux_unified_save_keyfile_v8(GKeyFile *key) {
     g_autoptr(GError) error = NULL;
-    if (!linux_load_save_ordinary(key, &error)) g_warning("Router VPN settings: %s", error->message);
+    if (!linux_load_save_ordinary(key, &error)) g_warning("AI-Board-VPN settings: %s", error->message);
 }
 static char *linux_unified_selected_mode_v8(void) {
     GKeyFile *key = linux_unified_load_keyfile_v8();
@@ -344,7 +344,7 @@ static void linux_unified_dns_changed_v8(GtkComboBox *combo, gpointer data) {
     g_free(mode);g_free(displayed);g_free(err);free(out.data);refresh_dns_page_v5(state->app);linux_unified_refresh_v8(state);
 }
 static void linux_unified_node_changed_v8(GtkComboBox *combo, gpointer data) {
-    LinuxUnifiedV8 *state=data;if(state==NULL||state->syncing)return;if(!routervpn_require_mutation_idle(state->app,"selecting another Router VPN node")){linux_unified_refresh_v8(state);return;}const char *id=gtk_combo_box_get_active_id(combo);if(id==NULL||id[0]=='\0')return;char *body=json_string_body("id",id);post_and_log(state->app,"/api/profile/select",body,12000,"Node selection");g_free(body);refresh_all(state->app);
+    LinuxUnifiedV8 *state=data;if(state==NULL||state->syncing)return;if(!routervpn_require_mutation_idle(state->app,"selecting another AI-Board-VPN node")){linux_unified_refresh_v8(state);return;}const char *id=gtk_combo_box_get_active_id(combo);if(id==NULL||id[0]=='\0')return;char *body=json_string_body("id",id);post_and_log(state->app,"/api/profile/select",body,12000,"Node selection");g_free(body);refresh_all(state->app);
 }
 static gboolean linux_unified_render_v1(gpointer data, const LinuxShellReadings *round) {
     LinuxUnifiedV8 *state=data;if(state==NULL)return G_SOURCE_REMOVE;if(linux_async_busy_v16(state->app))return G_SOURCE_CONTINUE;state->syncing=TRUE;

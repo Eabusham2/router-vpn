@@ -7,10 +7,10 @@ homevpn_profile_id() {
   else
     raw=router
   fi
-  [[ -n $raw && ${#raw} -le 64 ]] || { echo 'invalid Router VPN profile id' >&2; return 2; }
+  [[ -n $raw && ${#raw} -le 64 ]] || { echo 'invalid AI-Board-VPN profile id' >&2; return 2; }
   case "$raw" in
-    .|..|*..*|*/*|*\\*) echo 'invalid Router VPN profile id' >&2; return 2 ;;
+    .|..|*..*|*/*|*\\*) echo 'invalid AI-Board-VPN profile id' >&2; return 2 ;;
   esac
-  [[ $raw =~ ^[A-Za-z0-9_.-]+$ ]] || { echo 'invalid Router VPN profile id' >&2; return 2; }
+  [[ $raw =~ ^[A-Za-z0-9_.-]+$ ]] || { echo 'invalid AI-Board-VPN profile id' >&2; return 2; }
   printf '%s\n' "$raw"
 }

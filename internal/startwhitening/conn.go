@@ -1,4 +1,4 @@
-// Package startwhitening implements only Router VPN's reversible ciphertext
+// Package startwhitening implements only AI-Board-VPN's reversible ciphertext
 // whitening. Authentication and encryption MUST be provided by Shadowsocks
 // 2022 AES-256-GCM; whitening itself is not a security layer.
 package startwhitening

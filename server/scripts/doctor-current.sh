@@ -14,7 +14,7 @@ ok(){ printf '✓ %s\n' "$*"; PASS=$((PASS+1)); }
 warn(){ printf '! %s\n' "$*"; WARN=$((WARN+1)); }
 bad(){ printf '✗ %s\n' "$*"; FAIL=$((FAIL+1)); }
 
-printf 'Router VPN doctor\n=================\n'
+printf 'AI-Board-VPN doctor\n=================\n'
 for f in \
   "$BASE/.initialized" \
   "$BASE/.finalized" \
@@ -44,7 +44,7 @@ for leaked in \
   "$BASE/downloads/router-vpn-client-bundle.zip" \
   "$BASE/downloads/CREDENTIALS.txt" \
   "$BASE/router-vpn-client-bundle.zip"; do
-  [[ ! -e "$leaked" && ! -L "$leaked" ]] && ok "private material not publicly cached: $(basename "$leaked")" || bad "private Router VPN material leaked/cached at $leaked"
+  [[ ! -e "$leaked" && ! -L "$leaked" ]] && ok "private material not publicly cached: $(basename "$leaked")" || bad "private AI-Board-VPN material leaked/cached at $leaked"
 done
 
 for spec in \

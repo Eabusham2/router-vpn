@@ -16,7 +16,7 @@ import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** Forwarding controls through the captured Router VPN private path. */
+/** Forwarding controls through the captured AI-Board-VPN private path. */
 final class AndroidForwardingMaster {
     static final class Verified {
         final boolean enabled;
@@ -75,7 +75,7 @@ final class AndroidForwardingMaster {
     }
 
     private static IllegalStateException changed() {
-        return new IllegalStateException("The Router VPN connection or linked node changed. Refresh forwarding and confirm again.");
+        return new IllegalStateException("The AI-Board-VPN connection or linked node changed. Refresh forwarding and confirm again.");
     }
 
     private void requireSource(Verified owner)throws Exception {
@@ -94,7 +94,7 @@ final class AndroidForwardingMaster {
         if(api.isEmpty())api=bundle.optString("routerAPI","").trim();
         String token=profile.optString("api_token","").trim();
         if(token.isEmpty())token=bundle.optString("apiToken","").trim();
-        if(api.isEmpty()||token.isEmpty())throw new IllegalStateException("Active Router VPN node has no authenticated private Router API.");
+        if(api.isEmpty()||token.isEmpty())throw new IllegalStateException("Active AI-Board-VPN node has no authenticated private Router API.");
         String profileId = profile.optString("id", ""), proofId = profile.optString("node_proof_id", "");
         if (displayed != null && (!displayed.api.equals(api) || !displayed.token.equals(token) ||
                 !displayed.profileId.equals(profileId) || !displayed.proofId.equals(proofId))) throw changed();
@@ -106,7 +106,7 @@ final class AndroidForwardingMaster {
         if(!isPrivate(address))throw new IllegalStateException("Forwarding master refuses to send the node token to a non-private Router API host.");
         String base=api.endsWith("/")?api.substring(0,api.length()-1):api;
         Network vpn=AndroidTelemetryNetwork.ownedVpn(context);
-        if(vpn==null)throw new IllegalStateException("Android has no active VPN network owned by Router VPN.");
+        if(vpn==null)throw new IllegalStateException("Android has no active VPN network owned by AI-Board-VPN.");
         if (!isCurrent(state) || displayed != null && !displayed.vpn.equals(vpn)) throw changed();
         JSONObject reply;
         if("http".equalsIgnoreCase(uri.getScheme())) {

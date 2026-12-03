@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authenticated ephemeral Router VPN Setup Center/download broker.
+"""Authenticated ephemeral AI-Board-VPN Setup Center/download broker.
 
 Security boundaries:
 - /healthz and generic policy metadata are public to the LAN/container healthcheck.
@@ -327,7 +327,7 @@ def _pick_member(zf: zipfile.ZipFile, wanted: str, artifact_name: str) -> zipfil
 
 
 def _github_scope() -> tuple[str, str, str]:
-    repo = os.environ.get("ROUTER_VPN_GITHUB_REPO", "Eabusham2/router-vpn").strip()
+    repo = os.environ.get("ROUTER_VPN_GITHUB_REPO", "Eabusham2/AI-Board-VPN").strip()
     branch = os.environ.get("ROUTER_VPN_GITHUB_BRANCH", "main").strip()
     head_sha = os.environ.get("ROUTER_VPN_GITHUB_SHA", "").strip().lower()
     if "/" not in repo:
@@ -731,9 +731,9 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(401, {"ok": False, "error_code": "authentication_required", "error": "Setup Center authentication required"})
         else:
             body = (
-                "<!doctype html><meta charset=utf-8><title>Router VPN authentication required</title>"
+                "<!doctype html><meta charset=utf-8><title>AI-Board-VPN authentication required</title>"
                 "<body style='font-family:system-ui;background:#0b1020;color:#eef2ff;padding:32px'>"
-                "<h1>Router VPN Setup Center</h1><p>Authentication is required because this page can contain private node setup material.</p>"
+                "<h1>AI-Board-VPN Setup Center</h1><p>Authentication is required because this page can contain private node setup material.</p>"
                 "<p>Retrieve the local Setup Center token from <code>/opt/router-vpn/config/setup-center.token</code> on the AI Board, then open this page with <code>?token=...</code> once. The token is converted to an HttpOnly same-site session cookie and removed from the URL.</p></body>"
             ).encode()
             self.send_response(401)
@@ -1022,7 +1022,7 @@ def main() -> int:
     static = validate_private_directory(base / "downloads")
     cleanup_stale_temp()
     server = Server((args.bind, args.port), Handler, base, static)
-    print(f"Router VPN Setup Center on {args.bind}:{args.port}; authenticated private UI, one-time LAN pairing, ephemeral packages", flush=True)
+    print(f"AI-Board-VPN Setup Center on {args.bind}:{args.port}; authenticated private UI, one-time LAN pairing, ephemeral packages", flush=True)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

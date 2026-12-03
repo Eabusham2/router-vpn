@@ -3,7 +3,7 @@ function Add-RouterVPNTelemetryWindowsShell {
     Set-StrictMode -Version Latest
 
     $killOld='<StackPanel Name="UnifiedQuickActions" Grid.Column="2" Orientation="Horizontal"/>'
-    $killNew='<StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0"><Button Name="UnifiedForwardButton" IsEnabled="False" Content="Forward ?" Margin="0,0,6,0" Padding="8,4" ToolTip="Real active-home forwarding master"/><ComboBox Name="UnifiedFastestNode" Visibility="Collapsed" Width="150" DisplayMemberPath="display" SelectedValuePath="id" ToolTip="Select the fastest measured node or a specific Router VPN node"/><TextBlock Name="UnifiedLiveLatency" Text="-- ms" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A8B6D5" VerticalAlignment="Center" Margin="8,0"/></StackPanel>'
+    $killNew='<StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0"><Button Name="UnifiedForwardButton" IsEnabled="False" Content="Forward ?" Margin="0,0,6,0" Padding="8,4" ToolTip="Real active-home forwarding master"/><ComboBox Name="UnifiedFastestNode" Visibility="Collapsed" Width="150" DisplayMemberPath="display" SelectedValuePath="id" ToolTip="Select the fastest measured node or a specific AI-Board-VPN node"/><TextBlock Name="UnifiedLiveLatency" Text="-- ms" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#A8B6D5" VerticalAlignment="Center" Margin="8,0"/></StackPanel>'
     if(-not $ProductSource.Contains($killOld)){throw 'Windows telemetry connect-row contract drifted.'}
     $ProductSource=$ProductSource.Replace($killOld,$killNew)
 
@@ -209,7 +209,7 @@ function DrawMap($Profiles,[string]$Selected,$Status,$MH){
   $color=if($lon -eq 0){'#436B98'}else{'#294866'};$thickness=if($lon -eq 0){1.3}else{0.8}
   AddUnifiedGlobeShape (GetUnifiedGlobeOutline $lon) $Width $Height "globe-meridian-$lon" '' $color $thickness
  }
- $Title=New-Object Windows.Controls.TextBlock;$Title.Text='ROUTER VPN GLOBE';$Title.Foreground='#8EA6C8';$Title.FontSize=11;$Title.FontWeight='SemiBold';[Windows.Controls.Canvas]::SetLeft($Title,18);[Windows.Controls.Canvas]::SetTop($Title,12);[void]$MapCanvas.Children.Add($Title)
+ $Title=New-Object Windows.Controls.TextBlock;$Title.Text='AI-Board-VPN GLOBE';$Title.Foreground='#8EA6C8';$Title.FontSize=11;$Title.FontWeight='SemiBold';[Windows.Controls.Canvas]::SetLeft($Title,18);[Windows.Controls.Canvas]::SetTop($Title,12);[void]$MapCanvas.Children.Add($Title)
  $IDs=@();$routeID='';$route=$null
  try {
   if($MH.connected -is [bool] -and $MH.connected -and $Status.connected -is [bool] -and $Status.connected -and
@@ -534,11 +534,11 @@ function SetUnifiedForwardingDisplay($Value){
  }else{
   $Button.Tag=$null
   $Button.Content='Forward ?'
-  $Button.ToolTip='Connect a Router VPN home-node path to verify the forwarding master.'
+  $Button.ToolTip='Connect a AI-Board-VPN home-node path to verify the forwarding master.'
  }
 }
 function ToggleUnifiedForwardingMaster{
- if(UnifiedAsyncBusy){Log 'Forwarding change refused: another Router VPN action is running.';return}
+ if(UnifiedAsyncBusy){Log 'Forwarding change refused: another AI-Board-VPN action is running.';return}
  $Button=Control 'UnifiedForwardButton'
  $Original=$Button.Tag
  if(-not(TestUnifiedForwardingState $Original)){SetUnifiedForwardingDisplay $null;return}
@@ -2079,7 +2079,7 @@ function TestUnifiedPerformanceLocalResult($Value,$Original){
 }
 function StartUnifiedPerformanceRequest($State,[string]$Label,[string]$Path,$Body,[int]$Timeout,[int]$Depth,[bool]$RefreshAfter,[bool]$HopPreflight=$false,$LocalOriginal=$null){
  if($State.Closed-or$null-ne$State.Current-or$null-ne$State.Pending){return $false}
- if(UnifiedAsyncBusy){$State.Result.Text='Another Router VPN action is still running.';return $false}
+ if(UnifiedAsyncBusy){$State.Result.Text='Another AI-Board-VPN action is still running.';return $false}
  $Token=[object]::new();$State.Current=$Token;$State.Task=$null
  foreach($B in $State.Buttons){$B.IsEnabled=$false};$State.Cancel.IsEnabled=$true;$State.Result.Text=$Label
  $Success={param($R)
@@ -2132,7 +2132,7 @@ function ContinueUnifiedPerformanceHop($State){
 function ShowUnifiedPerformance{
  if($null-ne$script:UnifiedPerformancePanel){if(-not$script:UnifiedPerformancePanel.Closed){[void]$script:UnifiedPerformancePanel.Dialog.Activate();return};if($null-ne$script:UnifiedPerformancePanel.Current){Log 'The previous Performance request is still retiring.';return}}
  [xml]$PX=@"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Router VPN Performance" Width="760" Height="470" MinWidth="600" MinHeight="380" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Text="Latency &amp; path performance" FontSize="23" FontWeight="Bold"/><TextBlock Grid.Row="1" Margin="0,8,0,12" Foreground="#A8B6D5" TextWrapping="Wrap" Text="Router-node RTT uses the current private tunnel; external live response uses three routed HTTPS responses, timed after TLS and expiring after 10 seconds. Real path speed transfers authenticated bounded data to the active exit. Routed hop speed independently transfers through every proved node prefix, including intermediate nodes, in the active multihop graph; unreachable hops report their real error. Auto MTU is a separate optimizer."/><TextBox Name="Result" Grid.Row="2" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Background="#101A2B" Foreground="#E8ECF8" Padding="10"/><WrapPanel Grid.Row="3" Margin="0,12,0,0"><Button Name="Live" Content="Live path response" Margin="4" Padding="11,6"/><Button Name="Durable" Content="50-sample selected node" Margin="4" Padding="11,6"/><Button Name="Speed" Content="Real path speed" Margin="4" Padding="11,6"/><Button Name="HopSpeed" Content="Routed hop speeds" Margin="4" Padding="11,6"/><Button Name="PrefixCandidates" Content="Candidates through prefix" Margin="4" Padding="11,6"/><Button Name="SavedCandidates" Content="Test saved Local path" Margin="4" Padding="11,6"/><Button Name="SavedPrefixCandidates" Content="Test selected prefix only" Margin="4" Padding="11,6"/><Button Name="Mtu" Content="Throughput + Auto MTU" Margin="4" Padding="11,6"/><Button Name="External" Content="Compare external / connect fastest" Margin="4" Padding="11,6"/><Button Name="CancelTest" Content="Cancel test" Margin="4" Padding="11,6" IsEnabled="False"/><Button Name="Close" Content="Close" Margin="4" Padding="11,6"/></WrapPanel></Grid></Window>
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="AI-Board-VPN Performance" Width="760" Height="470" MinWidth="600" MinHeight="380" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Text="Latency &amp; path performance" FontSize="23" FontWeight="Bold"/><TextBlock Grid.Row="1" Margin="0,8,0,12" Foreground="#A8B6D5" TextWrapping="Wrap" Text="Router-node RTT uses the current private tunnel; external live response uses three routed HTTPS responses, timed after TLS and expiring after 10 seconds. Real path speed transfers authenticated bounded data to the active exit. Routed hop speed independently transfers through every proved node prefix, including intermediate nodes, in the active multihop graph; unreachable hops report their real error. Auto MTU is a separate optimizer."/><TextBox Name="Result" Grid.Row="2" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Background="#101A2B" Foreground="#E8ECF8" Padding="10"/><WrapPanel Grid.Row="3" Margin="0,12,0,0"><Button Name="Live" Content="Live path response" Margin="4" Padding="11,6"/><Button Name="Durable" Content="50-sample selected node" Margin="4" Padding="11,6"/><Button Name="Speed" Content="Real path speed" Margin="4" Padding="11,6"/><Button Name="HopSpeed" Content="Routed hop speeds" Margin="4" Padding="11,6"/><Button Name="PrefixCandidates" Content="Candidates through prefix" Margin="4" Padding="11,6"/><Button Name="SavedCandidates" Content="Test saved Local path" Margin="4" Padding="11,6"/><Button Name="SavedPrefixCandidates" Content="Test selected prefix only" Margin="4" Padding="11,6"/><Button Name="Mtu" Content="Throughput + Auto MTU" Margin="4" Padding="11,6"/><Button Name="External" Content="Compare external / connect fastest" Margin="4" Padding="11,6"/><Button Name="CancelTest" Content="Cancel test" Margin="4" Padding="11,6" IsEnabled="False"/><Button Name="Close" Content="Close" Margin="4" Padding="11,6"/></WrapPanel></Grid></Window>
 "@
  $Reader=New-Object System.Xml.XmlNodeReader $PX;$D=[Windows.Markup.XamlReader]::Load($Reader);$D.Owner=$Window
  $State=[pscustomobject]@{Dialog=$D;Result=$D.FindName('Result');Cancel=$D.FindName('CancelTest');Buttons=@();Current=$null;Task=$null;Pending=$null;PendingThroughput=$null;Closed=$false;Timer=(New-Object Windows.Threading.DispatcherTimer)}
@@ -2158,8 +2158,8 @@ function ShowUnifiedPerformance{
 (Control 'UnifiedFastestNode').Add_SelectionChanged({
  if($script:UnifiedTelemetrySync){return};$ID=[string](Control 'UnifiedFastestNode').SelectedValue;if(-not$ID){return}
  try{
-  Assert-RouterVPNMutationIdle 'selecting a Router VPN node'
-  if(UnifiedAsyncBusy){throw 'Another Router VPN action is still running.'}
+  Assert-RouterVPNMutationIdle 'selecting a AI-Board-VPN node'
+  if(UnifiedAsyncBusy){throw 'Another AI-Board-VPN action is still running.'}
   if($ID-eq'external-comparison'){ShowExternalComparison;return}
   if($ID-eq'fastest'){
    if((Control 'UnifiedMultihop').IsChecked){throw 'Turn off Multihop before choosing a single fastest Router.'}
@@ -2175,7 +2175,7 @@ function ShowUnifiedPerformance{
     else{Log 'The controller did not confirm a connected winner. Check connection status.'}
    } {param($E)Log ('Fastest selection failed: '+$E)} {RefreshProduct;RefreshUnifiedTelemetry})
   }else{
-   $Success={param($R)Log ('Selected Router VPN node '+$ID)}.GetNewClosure()
+   $Success={param($R)Log ('Selected AI-Board-VPN node '+$ID)}.GetNewClosure()
    [void](StartUnifiedApiAsync 'Selecting node…' '/api/profile/select' 'POST' @{id=$ID} 10 $Success {param($E)Log ('Node selection failed: '+$E)} {RefreshProduct;RefreshUnifiedTelemetry})
   }
  }catch{Log ('Node selection failed: '+$_.Exception.Message);RefreshUnifiedTelemetry}

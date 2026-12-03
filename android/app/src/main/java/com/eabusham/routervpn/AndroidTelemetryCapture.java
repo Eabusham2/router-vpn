@@ -23,7 +23,7 @@ final class AndroidTelemetryCapture {
         AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);requireProved(home);
         orderedHome="node-chain".equals(home.logicalMode)?home.sessionId:"";
         signature=signature(home);nodeId="multihop".equals(home.logicalMode)?home.activeExitId:home.activeNodeId;
-        if(nodeId.isEmpty())throw new IllegalStateException("The current Router VPN node identity is unavailable.");
+        if(nodeId.isEmpty())throw new IllegalStateException("The current AI-Board-VPN node identity is unavailable.");
         byte[] raw=capture(nodeId);if(!home.activeEntryId.isEmpty()&&!home.activeEntryId.equals(nodeId))capture(home.activeEntryId);
         bundle=new JSONObject(new String(raw,StandardCharsets.UTF_8));profile=AndroidProfileSelection.selectedRouterProfile(bundle);
         if(profile==null)throw new IllegalStateException("The captured Router profile is unavailable.");
@@ -39,7 +39,7 @@ final class AndroidTelemetryCapture {
     }
     void check()throws Exception{
         AndroidHomeStateStore.Snapshot now=AndroidHomeStateStore.snapshot(context);requireProved(now);
-        if(!signature.equals(signature(now)))throw new IllegalStateException("The Router VPN session or path generation changed; telemetry was discarded.");
+        if(!signature.equals(signature(now)))throw new IllegalStateException("The AI-Board-VPN session or path generation changed; telemetry was discarded.");
         route.check();
     }
     void requireCurrent()throws Exception{
@@ -54,7 +54,7 @@ final class AndroidTelemetryCapture {
     }
     private static void requireProved(AndroidHomeStateStore.Snapshot home){
         if(AndroidNodeCandidatePreparation.testingHome(home.sessionId)||!home.connected||!"connected".equals(home.phase)||!"passed".equals(home.pathProof)||home.sessionId.isEmpty()||"external".equals(home.logicalMode)||!home.activeExternalId.isEmpty())
-            throw new IllegalStateException("Connect a proved Router VPN path before measuring its private RTT or speed.");
+            throw new IllegalStateException("Connect a proved AI-Board-VPN path before measuring its private RTT or speed.");
     }
     private static String signature(AndroidHomeStateStore.Snapshot home){return home.sessionId+"|"+home.pathGeneration+"|"+home.logicalMode+"|"+home.runtimeMode+"|"+home.actualBase+"|"+home.activeNodeId+"|"+home.activeEntryId+"|"+home.activeEntryMode+"|"+home.activeExitId+"|"+home.activeExternalId;}
 }

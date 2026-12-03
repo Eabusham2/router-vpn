@@ -387,7 +387,7 @@ struct IOSHopMeasurementsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Routed hop measurements", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
-            Text("Measures each captured cumulative route with actual transferred bytes. Router VPN hops use their private node API; external and Tor paths use the labelled Cloudflare HTTPS endpoint. These response times include the named path, and do not infer a server-to-server link speed. Each measured path transfers 8 MiB in each direction while MTU adaptation is held.")
+            Text("Measures each captured cumulative route with actual transferred bytes. AI-Board-VPN hops use their private node API; external and Tor paths use the labelled Cloudflare HTTPS endpoint. These response times include the named path, and do not infer a server-to-server link speed. Each measured path transfers 8 MiB in each direction while MTU adaptation is held.")
                 .font(.caption).foregroundStyle(.secondary)
             Button(probe.running ? "Cancel hop measurements" : "Measure routed paths") {
                 if probe.running { probe.cancel() } else { probe.start(model: model) }

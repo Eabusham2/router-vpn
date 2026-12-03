@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build exactly one Router VPN download in a temporary path.
+"""Build exactly one AI-Board-VPN download in a temporary path.
 
 Desktop and Portable application packages are GENERIC and secret-free. Installing
-Router VPN and linking a home/server node are separate operations. A matching
+AI-Board-VPN and linking a home/server node are separate operations. A matching
 same-SHA GitHub Actions package can be supplied with --source-archive.
 
 When that artifact is unavailable, the home node may assemble only the requested
@@ -539,7 +539,7 @@ def build_private_bundle(work: Path, base: Path, src_root: Path) -> Path:
 def materialize_icons(src_root: Path, root: Path) -> None:
     generator = src_root / "deploy" / "materialize-desktop-icons.py"
     if not generator.is_file():
-        raise FileNotFoundError("Router VPN desktop icon generator is missing")
+        raise FileNotFoundError("AI-Board-VPN desktop icon generator is missing")
     subprocess.run(
         ["python3", str(generator), "--png", str(root / "RouterVPN.png"), "--ico", str(root / "RouterVPN.ico")],
         cwd=src_root,
@@ -581,12 +581,12 @@ def build_local(work: Path, name: str, src_root: Path, compiled_root: Path, base
         write_blank_routers(data / "routers.json")
         (data / "generated").mkdir(parents=True, exist_ok=True)
         (root / "README.txt").write_text(
-            f"Router VPN Portable {arch} — generic native Windows application package\n"
-            "Double-click RouterVPNPortable.exe, then link/import one or more Router VPN nodes separately.\n"
-            "The native WPF product and Router VPN icon are included under App/RouterVPN.\n"
+            f"AI-Board-VPN Portable {arch} — generic native Windows application package\n"
+            "Double-click RouterVPNPortable.exe, then link/import one or more AI-Board-VPN nodes separately.\n"
+            "The native WPF product and AI-Board-VPN icon are included under App/RouterVPN.\n"
             "No home/server node, token, or generated private profile is baked into this ZIP.\n"
-            "Move the whole folder together; writable Router VPN state stays under Data.\n"
-            "Router VPN is MIT-licensed open-source software; see App/RouterVPN/LICENSE.\n",
+            "Move the whole folder together; writable AI-Board-VPN state stays under Data.\n"
+            "AI-Board-VPN is MIT-licensed open-source software; see App/RouterVPN/LICENSE.\n",
             encoding="utf-8",
         )
         assert_generic_tree(root)
@@ -606,12 +606,12 @@ def build_local(work: Path, name: str, src_root: Path, compiled_root: Path, base
         copy_file(src_root / "client" / "Setup-Windows-Runtime.ps1", root / "Setup-Windows-Runtime.ps1")
         materialize_icons(src_root, root)
         (root / "README-WINDOWS.txt").write_text(
-            f"Router VPN Windows {arch} — generic native application package\n"
+            f"AI-Board-VPN Windows {arch} — generic native application package\n"
             "Double-click RouterVPN.exe or run install-windows.ps1 for the normal Start Menu application.\n"
-            "The package includes the native WPF daily-use app and Router VPN icon, not a browser/PWA substitute.\n"
+            "The package includes the native WPF daily-use app and AI-Board-VPN icon, not a browser/PWA substitute.\n"
             "No home/server node, token, or generated private profile is baked into this ZIP.\n"
-            "Link/import Router VPN nodes separately after installation.\n"
-            "Router VPN is MIT-licensed open-source software; see LICENSE.\n",
+            "Link/import AI-Board-VPN nodes separately after installation.\n"
+            "AI-Board-VPN is MIT-licensed open-source software; see LICENSE.\n",
             encoding="utf-8",
         )
         assert_generic_tree(root)

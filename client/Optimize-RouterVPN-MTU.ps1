@@ -4,7 +4,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 . $PrivateState
 $MinMtu = 1200
 $MaxMtu = 1500
@@ -60,7 +60,7 @@ function Prove-Node($Profile){
 function Route-Alias([string]$Target){
   if($env:HOMEVPN_TUN_ALIAS){return [string]$env:HOMEVPN_TUN_ALIAS}
   $route=Find-NetRoute -RemoteIPAddress $Target|Sort-Object RouteMetric,InterfaceMetric|Select-Object -First 1
-  if(-not$route-or-not$route.InterfaceAlias){throw 'Could not identify the active Router VPN tunnel interface.'}
+  if(-not$route-or-not$route.InterfaceAlias){throw 'Could not identify the active AI-Board-VPN tunnel interface.'}
   return [string]$route.InterfaceAlias
 }
 function Address-Family($Ip){if($Ip.AddressFamily-eq[Net.Sockets.AddressFamily]::InterNetworkV6){return 'IPv6'};return 'IPv4'}
@@ -238,4 +238,4 @@ if($Action-eq'restore'){Invoke-ApplyMeasured $true;exit 0}
 
 Require-Admin;$ctx=Read-Store;$profile=$ctx.Profile;$policy=if(Has-Property $profile 'mtu_policy'){([string]$profile.mtu_policy).ToLowerInvariant()}else{'default'};if($policy-ne'auto'-and$env:HOMEVPN_MTU_OPTIMIZE_FORCE-notin@('1','true','yes')){throw 'Set this node MTU policy to Auto before running Optimize MTU.'};if($env:HOMEVPN_JUMBO-eq'true'){throw 'Jumbo is explicit; disable Jumbo before automatic MTU optimization.'}
 Prove-Node $profile;$target=if((Has-Property $profile 'daita_host')-and$profile.daita_host){[string]$profile.daita_host}else{'10.77.0.1'};$ip=Private-IP $target;$port=if((Has-Property $profile 'daita_port')-and[int]$profile.daita_port-gt0){[int]$profile.daita_port}else{45999};$alias=Route-Alias $target;$family=Address-Family $ip;$familyNumber=if($family-eq'IPv6'){6}else{4};$original=Read-Mtu $alias $family;Ensure-KillSwitch $profile $alias;$ceiling=if((Has-Property $profile 'effective_mtu')-and[int]$profile.effective_mtu-ge[Math]::Max($MinMtu,(Minimum-Mtu $true))){[int]$profile.effective_mtu}else{[Math]::Min($MaxMtu,$original)};$results=New-Object System.Collections.ArrayList;$winner=$null
-try{foreach($mtu in @(Candidate-Mtus $ceiling)){Set-Mtu $alias $family $mtu;Start-Sleep -Milliseconds 120;Prove-Node $profile;[void]$results.Add((Bench-Candidate $ip $port $mtu))};$winner=Pick-Winner @($results);Set-Mtu $alias $family ([int]$winner.mtu);Prove-Node $profile;$path=Path-Context $profile;$adopted=$true;if($Action-eq'measure'){Set-Mtu $alias $family $original;$adopted=$false};[pscustomobject]@{ok=$true;owner_token=(Get-MtuOwnerCapability).Token;interface=$alias;family=$familyNumber;original_mtu=$original;winner=$winner;results=@($results);path_key=$path.Key;network_fingerprint=$path.Network;profile_fingerprint=$path.Generated;adopted=$adopted;durable_adoption=$false;durable_owner='Router VPN Go controller /api/mtu/retest'}|ConvertTo-Json -Depth 20}catch{$operationError=$_;try{Set-Mtu $alias $family $original}catch{throw 'MTU optimization failed and captured interface rollback was not confirmed.'};throw $operationError}
+try{foreach($mtu in @(Candidate-Mtus $ceiling)){Set-Mtu $alias $family $mtu;Start-Sleep -Milliseconds 120;Prove-Node $profile;[void]$results.Add((Bench-Candidate $ip $port $mtu))};$winner=Pick-Winner @($results);Set-Mtu $alias $family ([int]$winner.mtu);Prove-Node $profile;$path=Path-Context $profile;$adopted=$true;if($Action-eq'measure'){Set-Mtu $alias $family $original;$adopted=$false};[pscustomobject]@{ok=$true;owner_token=(Get-MtuOwnerCapability).Token;interface=$alias;family=$familyNumber;original_mtu=$original;winner=$winner;results=@($results);path_key=$path.Key;network_fingerprint=$path.Network;profile_fingerprint=$path.Generated;adopted=$adopted;durable_adoption=$false;durable_owner='AI-Board-VPN Go controller /api/mtu/retest'}|ConvertTo-Json -Depth 20}catch{$operationError=$_;try{Set-Mtu $alias $family $original}catch{throw 'MTU optimization failed and captured interface rollback was not confirmed.'};throw $operationError}

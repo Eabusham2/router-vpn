@@ -253,7 +253,7 @@ static void on_linux_auto_requirements_v11(GtkButton *button, gpointer data) {
         Buffer saved = {0}; char *save_err = NULL;
         gboolean accepted = api_request("/api/profile/settings", "POST", payload, 8000, &saved, &save_err);
         if (accepted) {
-            append_diag(app, "AUTO / SMART requirements and authenticated Start Layer saved for the selected Router VPN node; saved policy is not runtime proof.");
+            append_diag(app, "AUTO / SMART requirements and authenticated Start Layer saved for the selected AI-Board-VPN node; saved policy is not runtime proof.");
         } else {
             const char *reason = save_err != NULL ? save_err : "Could not save the selected node's settings.";
             gtk_label_set_text(GTK_LABEL(note), reason);

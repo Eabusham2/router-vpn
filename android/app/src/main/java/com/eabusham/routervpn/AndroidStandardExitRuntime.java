@@ -358,19 +358,19 @@ final class AndroidStandardExitRuntime implements AutoCloseable {
     }
 
     private static String entryID(File file){
-        if(file==null||!file.getName().matches("[0-9a-f]{32}\\.json"))throw new IllegalArgumentException("Select a saved Router VPN entry node.");
+        if(file==null||!file.getName().matches("[0-9a-f]{32}\\.json"))throw new IllegalArgumentException("Select a saved AI-Board-VPN entry node.");
         return file.getName().substring(0,32);
     }
 
     private String startBlockedReason(){
         AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
-        if(home.connected)return "Disconnect the current Router VPN or custom-exit session before starting another custom exit.";
+        if(home.connected)return "Disconnect the current AI-Board-VPN or custom-exit session before starting another custom exit.";
         AndroidRuntimeRegistry engines=AndroidRuntimeRegistry.get(context);
         boolean failedMarkerOnly=AndroidVpnMutationGuard.failedSessionHasNoLiveEngine(context,engines);
         if(engines.orchestrator.isRunning()||(!failedMarkerOnly&&engines.orchestrator.isActive())||engines.multihop.isActiveOrTransitioning()
                 ||engines.wireGuard.getState()!=com.wireguard.android.backend.Tunnel.State.DOWN
                 ||engines.amneziaWG.getState()!=org.amnezia.awg.backend.Tunnel.State.DOWN
-                ||runtimeBusy(engines.xray.getState()))return "Wait for the current Router VPN transition to finish or disconnect before starting a custom exit.";
+                ||runtimeBusy(engines.xray.getState()))return "Wait for the current AI-Board-VPN transition to finish or disconnect before starting a custom exit.";
         return "";
     }
 

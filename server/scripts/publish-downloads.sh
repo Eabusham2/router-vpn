@@ -12,7 +12,7 @@ VERIFIED_READ=/src/server/scripts/verified-regular-read.py
 
 # Validate the private roots before *any* deletion, staging or publication. In
 # particular, never let an old/malicious downloads symlink turn rm/copy into a
-# write outside Router VPN's owned tree.
+# write outside AI-Board-VPN's owned tree.
 python3 "$PRIVATE_DIR" "$BUNDLE"
 python3 "$PRIVATE_DIR" "$OUT"
 

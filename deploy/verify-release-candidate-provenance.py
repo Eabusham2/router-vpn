@@ -28,7 +28,7 @@ MANIFEST = "ROUTER-VPN-SOURCE.json"
 MAX_MANIFEST = 64 << 10
 MAX_ARCHIVE = 768 << 20
 MAX_MEMBERS = 200_000
-REPO = "Eabusham2/router-vpn"
+REPO = "Eabusham2/router-vpn"  # Stable embedded identity for installed updaters.
 
 EXPECTED = {
     "RouterVPN-Windows-amd64.zip": ("zip", "windows-amd64"),

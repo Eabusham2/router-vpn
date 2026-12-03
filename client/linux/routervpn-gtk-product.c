@@ -93,7 +93,7 @@ static gboolean api_request(const char *path, const char *method, const char *bo
     }
     if (atomic_load_explicit(&controller_exit_pending,memory_order_acquire)) {
         if (out != NULL) memset(out,0,sizeof(*out));
-        if (error_out != NULL) *error_out=g_strdup("Router VPN is waiting for checked controller cleanup.");
+        if (error_out != NULL) *error_out=g_strdup("AI-Board-VPN is waiting for checked controller cleanup.");
         return FALSE;
     }
     CURL *curl = curl_easy_init();
@@ -236,7 +236,7 @@ static gboolean draw_map(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
     if (plotted == 0) {
         cairo_set_source_rgb(cr, 0.75, 0.78, 0.84);
         cairo_move_to(cr, 24, height / 2.0);
-        cairo_show_text(cr, "No real node coordinates - Router VPN never invents map locations.");
+        cairo_show_text(cr, "No real node coordinates - AI-Board-VPN never invents map locations.");
     }
     return FALSE;
 }
@@ -316,7 +316,7 @@ static gboolean routervpn_mutation_busy(App *app) {
 
 static gboolean routervpn_require_mutation_idle(App *app, const char *action) {
     if (!routervpn_mutation_busy(app)) return TRUE;
-    char *line = g_strdup_printf("Disconnect Router VPN or let the active transition finish before %s; live session identity and proof are immutable.", action != NULL ? action : "changing persistent session state");
+    char *line = g_strdup_printf("Disconnect AI-Board-VPN or let the active transition finish before %s; live session identity and proof are immutable.", action != NULL ? action : "changing persistent session state");
     append_diag(app, line);
     gtk_label_set_text(GTK_LABEL(app->error), line);
     g_free(line);
@@ -588,7 +588,7 @@ static void on_connect(GtkButton *button, gpointer data) {
 static void on_router_changed(GtkComboBox *box, gpointer data) {
     App *app = data;
     if (app->suppress_router_change) return;
-    if (!routervpn_require_mutation_idle(app, "selecting another Router VPN node")) { refresh_profiles(app); return; }
+    if (!routervpn_require_mutation_idle(app, "selecting another AI-Board-VPN node")) { refresh_profiles(app); return; }
     gint index = gtk_combo_box_get_active(box);
     if (index < 0 || (guint)index >= app->router_ids->len) return;
     const char *id = g_ptr_array_index(app->router_ids, (guint)index);
@@ -602,7 +602,7 @@ static GtkWidget *build_home_page(App *app) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_container_set_border_width(GTK_CONTAINER(box), 20);
     GtkWidget *heading = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(heading), "<span size='xx-large' weight='bold'>Router VPN</span>");
+    gtk_label_set_markup(GTK_LABEL(heading), "<span size='xx-large' weight='bold'>AI-Board-VPN</span>");
     gtk_label_set_xalign(GTK_LABEL(heading), 0.0f);
     app->status = gtk_label_new("Checking local controller…");
     app->detail = gtk_label_new("");
@@ -703,7 +703,7 @@ static int self_test(void) {
     };
     if (strcmp(ROUTER_VPN_BASE_URL, "http://127.0.0.1:8788") != 0 || ROUTER_VPN_PRODUCT_CONTRACT != 2) return 2;
     if (G_N_ELEMENTS(paths) != 11 || paths[10][0] != '/') return 3;
-    puts("Router VPN native Linux product shell self-test: OK");
+    puts("AI-Board-VPN native Linux product shell self-test: OK");
     return 0;
 }
 
@@ -772,7 +772,7 @@ static void on_pair_node(GtkButton *button, gpointer data) {
     App *app = data;
     if (!routervpn_require_mutation_idle(app, "opening node pairing")) return;
     GtkWidget *dialog = gtk_dialog_new_with_buttons(
-        "Pair Router VPN home node", GTK_WINDOW(app->window), GTK_DIALOG_MODAL,
+        "Pair AI-Board-VPN home node", GTK_WINDOW(app->window), GTK_DIALOG_MODAL,
         "_Cancel", GTK_RESPONSE_CANCEL, "_Pair", GTK_RESPONSE_ACCEPT, NULL);
     GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     GtkWidget *grid = gtk_grid_new();
@@ -809,7 +809,7 @@ static void on_pair_node(GtkButton *button, gpointer data) {
             Buffer out = {0};
             char *err = NULL;
             if (api_request("/api/profile/pair", "POST", body, 20000, &out, &err)) {
-                append_diag(app, "Secure LAN pairing succeeded; node data was imported without reinstalling Router VPN.");
+                append_diag(app, "Secure LAN pairing succeeded; node data was imported without reinstalling AI-Board-VPN.");
                 refresh_profiles(app);
             } else {
                 char *line = g_strdup_printf("Pairing failed: %s", err != NULL ? err : "request failed");
@@ -839,7 +839,7 @@ static void on_remove_node(GtkButton *button, gpointer data) {
     GtkWidget *dialog = gtk_message_dialog_new(
         GTK_WINDOW(app->window), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING,
         GTK_BUTTONS_NONE,
-        "Remove linked node '%s' from this app?\n\nThis does not uninstall Router VPN or change the home server.", id);
+        "Remove linked node '%s' from this app?\n\nThis does not uninstall AI-Board-VPN or change the home server.", id);
     gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Cancel", GTK_RESPONSE_CANCEL,
                            "_Remove", GTK_RESPONSE_ACCEPT, NULL);
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
@@ -900,7 +900,7 @@ static int self_test_v3(void) {
         "/api/profile/pair", "/api/profile/import", "/api/profile/delete", "/api/profile/latency"
     };
     if (G_N_ELEMENTS(node_paths) != 4 || node_paths[0][0] != '/') return 3;
-    puts("Router VPN native Linux node-management product self-test: OK");
+    puts("AI-Board-VPN native Linux node-management product self-test: OK");
     return 0;
 }
 
@@ -909,7 +909,7 @@ static int self_test_v3(void) {
 
 #undef self_test_v3
 
-/* Product v4: unified Router VPN + validated external-node desktop UX. */
+/* Product v4: unified AI-Board-VPN + validated external-node desktop UX. */
 
 static void refresh_nodes_order_v4(App *app, const char *order) {
     char *path = g_strdup_printf("/api/nodes?sort=%s", order != NULL ? order : "current");
@@ -1007,11 +1007,11 @@ static void on_import_any_node(GtkButton *button, gpointer data) {
     App *app = data;
     if (!routervpn_require_mutation_idle(app, "importing a Router or external node")) return;
     GtkWidget *dialog = gtk_file_chooser_dialog_new(
-        "Import Router VPN or external node", GTK_WINDOW(app->window),
+        "Import AI-Board-VPN or external node", GTK_WINDOW(app->window),
         GTK_FILE_CHOOSER_ACTION_OPEN, "_Cancel", GTK_RESPONSE_CANCEL,
         "_Import", GTK_RESPONSE_ACCEPT, NULL);
     GtkFileFilter *filter = gtk_file_filter_new();
-    gtk_file_filter_set_name(filter, "Router VPN / external JSON");
+    gtk_file_filter_set_name(filter, "AI-Board-VPN / external JSON");
     gtk_file_filter_add_pattern(filter, "*.json");
     gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
     if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
@@ -1029,7 +1029,7 @@ static void on_import_any_node(GtkButton *button, gpointer data) {
             Buffer out = {0};
             char *router_err = NULL;
             if (api_request("/api/profile/import", "POST", contents, 25000, &out, &router_err)) {
-                append_diag(app, "Router VPN node bundle imported into the private profile store.");
+                append_diag(app, "AI-Board-VPN node bundle imported into the private profile store.");
                 refresh_profiles(app);
             } else {
                 free(out.data); out.data = NULL; out.len = 0;
@@ -1039,7 +1039,7 @@ static void on_import_any_node(GtkButton *button, gpointer data) {
                     refresh_profiles(app);
                 } else {
                     char *line = g_strdup_printf(
-                        "Import failed as Router VPN bundle (%s) and external node (%s)",
+                        "Import failed as AI-Board-VPN bundle (%s) and external node (%s)",
                         router_err != NULL ? router_err : "rejected",
                         external_err != NULL ? external_err : "rejected");
                     append_diag(app, line);
@@ -1144,7 +1144,7 @@ static char *external_path_current_body_v4(JsonObject *captured,JsonNode *curren
         else if(!tor&&!external_path_flag_v4(after,"has_response_probe"))message="Server / Compare requires this external node's HTTPS response probe.";
         else if(packet&&!external_path_flag_v4(after,"has_server_peer"))message="WireGuard / AmneziaWG Server / Compare requires a separately provisioned server peer.";
         else if(g_strcmp0(protocol,"openvpn")==0&&!external_path_flag_v4(after,"has_openvpn_pairing"))message="OpenVPN Server / Compare requires private pairing with independent provider credentials.";
-        else if(direct||(kind[0]&&g_strcmp0(kind,"router-vpn")!=0)||json_object_has_member(entry,"external"))message="Server / Compare requires a private Router VPN entry.";
+        else if(direct||(kind[0]&&g_strcmp0(kind,"router-vpn")!=0)||json_object_has_member(entry,"external"))message="Server / Compare requires a private AI-Board-VPN entry.";
     }
     if(message!=NULL){if(error!=NULL)*error=g_strdup(message);return NULL;}
     char *body=json_external_hop_body(id,entry_id,execution,direct);
@@ -1155,7 +1155,7 @@ static char *external_path_current_body_v4(JsonObject *captured,JsonNode *curren
 static char *external_entry_mode_v4(JsonObject *captured,JsonObject *entry,const char *selected,JsonArray *modes,char **error) {
     const char *message=NULL,*kind=external_path_string_v4(entry,"node_kind");
     if(entry==NULL||(kind[0]&&g_strcmp0(kind,"router-vpn")!=0)){
-        if(selected!=NULL&&selected[0])message="An entry mode applies only to a Router VPN entry.";
+        if(selected!=NULL&&selected[0])message="An entry mode applies only to a AI-Board-VPN entry.";
         else return g_strdup("");
     }
     const char *mode=selected!=NULL?selected:"";
@@ -1320,7 +1320,7 @@ static GtkWidget *build_nodes_page_v4(App *app) {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_container_set_border_width(GTK_CONTAINER(box), 10);
     GtkWidget *note = gtk_label_new(
-        "Install once; pair/import Router VPN and external node data separately. "
+        "Install once; pair/import AI-Board-VPN and external node data separately. "
         "The map plots only stored real coordinates; coordinate-less nodes stay usable in the list.");
     gtk_label_set_xalign(GTK_LABEL(note), 0.0f);
     gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
@@ -1365,7 +1365,7 @@ static int self_test_v4(void) {
         "/api/external-profile/import", "/api/external-profile/connect", "/api/nodes", "entry_id", "/api/nodes?sort=latency", "Select lowest latency"
     };
     if (G_N_ELEMENTS(external_paths) != 6 || external_paths[0][0] != '/') return 3;
-    puts("Router VPN native Linux unified external-node product self-test: OK");
+    puts("AI-Board-VPN native Linux unified external-node product self-test: OK");
     return 0;
 }
 
@@ -1433,7 +1433,7 @@ static void show_onboarding_v5(App *app, gboolean force) {
     }
     #include "routervpn-product-onboarding-v6.inc"
     GtkWidget *assistant = gtk_assistant_new();
-    gtk_window_set_title(GTK_WINDOW(assistant), "Router VPN setup");
+    gtk_window_set_title(GTK_WINDOW(assistant), "AI-Board-VPN setup");
     gtk_window_set_transient_for(GTK_WINDOW(assistant), GTK_WINDOW(app->window));
     gtk_window_set_modal(GTK_WINDOW(assistant), TRUE);
     gtk_window_set_default_size(GTK_WINDOW(assistant), 700, 460);
@@ -1550,7 +1550,7 @@ static gboolean refresh_diagnostics_readings_v1(gpointer data, const LinuxShellR
     }
     apply_action_sensitivity_v5(app, connected);
 
-    GString *text = g_string_new("Router VPN native diagnostics\n\n");
+    GString *text = g_string_new("AI-Board-VPN native diagnostics\n\n");
     g_string_append_printf(text, "Status:\n%s\n\n", ok_status && status.data != NULL ? status.data : (err_status != NULL ? err_status : "unavailable"));
     g_string_append_printf(text, "Session / selected-path proof:\n%s\n\n", ok_session && session.data != NULL ? session.data : (err_session != NULL ? err_session : "unavailable"));
     g_string_append_printf(text, "Typed events:\n%s\n", ok_events && events.data != NULL ? events.data : (err_events != NULL ? err_events : "unavailable"));
@@ -1843,7 +1843,7 @@ static GtkWidget *build_dns_page_v5(App *app) {
 static GtkWidget *build_advanced_page_v5(App *app) {
     GtkWidget *box = make_info_page(
         "Advanced",
-        "MTU/Jumbo, LAN access, kill switch, Router VPN multihop and external entry/exit compatibility remain controller-owned so native UI cannot claim settings the dataplane did not apply. MTU Retest is accepted only while one Router VPN node is connected with Auto MTU; it compares bounded private-node loss/RTT/throughput candidates, caches by network/path context, and does not claim MTU caused any earlier cellular regression.");
+        "MTU/Jumbo, LAN access, kill switch, AI-Board-VPN multihop and external entry/exit compatibility remain controller-owned so native UI cannot claim settings the dataplane did not apply. MTU Retest is accepted only while one AI-Board-VPN node is connected with Auto MTU; it compares bounded private-node loss/RTT/throughput candidates, caches by network/path context, and does not claim MTU caused any earlier cellular regression.");
     gtk_box_pack_start(GTK_BOX(box), make_button("Retest MTU", G_CALLBACK(on_mtu_retest_v5), app), FALSE, FALSE, 0);
     return box;
 }
@@ -1873,14 +1873,14 @@ static GtkWidget *build_diagnostics_page_v5(App *app) {
 }
 
 static GtkWidget *build_help_page_v5(App *app) {
-    GtkWidget *box = make_info_page("Help", "Pair a Router VPN home node or import validated Router VPN/external JSON. External direct or entry → exit connect succeeds only after its exact expected public exit is proven. Setup Center Full Guide remains the server/router administration source of truth.");
+    GtkWidget *box = make_info_page("Help", "Pair a AI-Board-VPN home node or import validated AI-Board-VPN/external JSON. External direct or entry → exit connect succeeds only after its exact expected public exit is proven. Setup Center Full Guide remains the server/router administration source of truth.");
     gtk_box_pack_start(GTK_BOX(box), make_button("Run Tutorial", G_CALLBACK(on_run_tutorial_v5), app), FALSE, FALSE, 0);
     return box;
 }
 
 static void build_ui_legacy_v5(App *app) {
     app->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(app->window), "Router VPN");
+    gtk_window_set_title(GTK_WINDOW(app->window), "AI-Board-VPN");
     gtk_window_set_default_size(GTK_WINDOW(app->window), 960, 680);
     gtk_window_set_default_icon_name("router-vpn");
     GtkNotebook *tabs = GTK_NOTEBOOK(gtk_notebook_new());
@@ -1888,7 +1888,7 @@ static void build_ui_legacy_v5(App *app) {
 
     GtkWidget *home = build_home_page(app);
     GtkWidget *home_exit_v6 = find_button_v5(home, "Prove public VPN exit");
-    if (home_exit_v6 == NULL) { g_error("Router VPN shipping Home public-exit button contract drifted"); }
+    if (home_exit_v6 == NULL) { g_error("AI-Board-VPN shipping Home public-exit button contract drifted"); }
     g_signal_handlers_disconnect_by_func(home_exit_v6, G_CALLBACK(on_public_ip), app);
     gtk_button_set_label(GTK_BUTTON(home_exit_v6), "Prove actual exit");
     g_signal_connect(home_exit_v6, "clicked", G_CALLBACK(on_home_exit_v6), app);
@@ -1911,10 +1911,10 @@ static void build_ui_legacy_v5(App *app) {
     add_tab(tabs, advanced, "Advanced");
     remember_button_v5(app, advanced, "router-vpn-advanced-settings-v7", "Edit profile settings");
     remember_button_v5(app, advanced, "router-vpn-advanced-mtu-v5", "Retest MTU");
-    GtkWidget *forwarding = make_info_page("Forwarding", "Manage explicit ports and ranges for the connected Router VPN peer. Protected DMZ remains an authenticated private Setup Center administrator action.");
+    GtkWidget *forwarding = make_info_page("Forwarding", "Manage explicit ports and ranges for the connected AI-Board-VPN peer. Protected DMZ remains an authenticated private Setup Center administrator action.");
     gtk_box_pack_start(GTK_BOX(forwarding), make_button("Port forwarding rules…", G_CALLBACK(on_linux_forwarding_rules), app), FALSE, FALSE, 0);
     add_tab(tabs, forwarding, "Forwarding");
-    add_tab(tabs, make_info_page("Settings", "Router VPN Linux talks only to the fixed local controller at 127.0.0.1:8788. External protocol credentials remain in the private 0600 profile store and are redacted from public node/profile APIs."), "Settings");
+    add_tab(tabs, make_info_page("Settings", "AI-Board-VPN Linux talks only to the fixed local controller at 127.0.0.1:8788. External protocol credentials remain in the private 0600 profile store and are redacted from public node/profile APIs."), "Settings");
     add_tab(tabs, build_help_page_v5(app), "Help");
 
     GtkWidget *diagnostics = build_diagnostics_page_v5(app);
@@ -1940,18 +1940,18 @@ static int self_test_v5(void) {
         "/api/dns/policy", "Mode details", "Added latency", "DoH3", "gtk_notebook_set_scrollable"
     };
     if (G_N_ELEMENTS(visual_contract) != 11 || visual_contract[0][0] != 'D') return 3;
-    puts("Router VPN native Linux v5 onboarding/diagnostics/mode-metrics/DNS product self-test: OK");
+    puts("AI-Board-VPN native Linux v5 onboarding/diagnostics/mode-metrics/DNS product self-test: OK");
     return 0;
 }
 
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "--self-test") == 0) return self_test_v5();
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-        fprintf(stderr, "Router VPN: libcurl global initialization failed\n");
+        fprintf(stderr, "AI-Board-VPN: libcurl global initialization failed\n");
         return 2;
     }
     if (!gtk_init_check(&argc, &argv)) {
-        fprintf(stderr, "Router VPN: no usable graphical display is available\n");
+        fprintf(stderr, "AI-Board-VPN: no usable graphical display is available\n");
         curl_global_cleanup();
         return 2;
     }
@@ -1965,7 +1965,7 @@ int main(int argc, char **argv) {
     app.router_ids = g_ptr_array_new_with_free_func(g_free);
     app.mode_ids = g_ptr_array_new_with_free_func(g_free);
     if (!resolve_package_root(&app, argv[0])) {
-        fprintf(stderr, "Router VPN: cannot resolve package root\n");
+        fprintf(stderr, "AI-Board-VPN: cannot resolve package root\n");
         g_ptr_array_unref(app.nodes); g_ptr_array_unref(app.router_ids); g_ptr_array_unref(app.mode_ids);
         curl_global_cleanup();
         return 2;
@@ -1975,7 +1975,7 @@ int main(int argc, char **argv) {
     if (layout_only) atomic_store_explicit(&controller_exit_pending, TRUE, memory_order_release);
     if (!layout_only && !ensure_controller(&app, &error)) {
         GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR,
-                                                   GTK_BUTTONS_CLOSE, "Router VPN could not start: %s",
+                                                   GTK_BUTTONS_CLOSE, "AI-Board-VPN could not start: %s",
                                                    error != NULL ? error : "unknown error");
         (void)gtk_dialog_run(GTK_DIALOG(dialog));
         gtk_widget_destroy(dialog);

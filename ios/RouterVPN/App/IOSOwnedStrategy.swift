@@ -18,7 +18,7 @@ import Libbox
     func iosStrategySelections(kind: IOSStrategyPlan.Kind, rawProfileID: String? = nil) throws -> [IOSRuntimeSelection] {
         guard let bundle, let profile = IOSDNSRuntimePolicy.selectedProfile(in: bundle),
               profile.normalizedNodeKind == "router-vpn", profile.multihopEnabled != true else {
-            throw IOSStrategyWire.failure("Owned mode selection requires one selected Router VPN node.")
+            throw IOSStrategyWire.failure("Owned mode selection requires one selected AI-Board-VPN node.")
         }
         if kind == .manual {
             guard let rawProfileID else { throw IOSStrategyWire.failure("Choose an exact native mode.") }

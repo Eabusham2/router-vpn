@@ -44,7 +44,7 @@ func torBridgeTransportCapabilities() []torBridgeTransportCapability {
 	}
 	for i := range rows {
 		rows[i].Supported = true
-		rows[i].Helper = "Router VPN native transport owner"
+		rows[i].Helper = "AI-Board-VPN native transport owner"
 		if runtime.GOOS == "linux" || runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 			rows[i].StrictDynamicDirectKillSwitch = true
 			text := rows[i].Description

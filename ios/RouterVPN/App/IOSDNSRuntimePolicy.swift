@@ -97,7 +97,7 @@ enum IOSDNSRuntimePolicy {
     }
 
     static func validate(selection: IOSRuntimeSelection, in bundle: ClientBundle) throws {
-        guard let profile = selectedProfile(in: bundle) else { throw error("The selected Router VPN profile is missing or ambiguous; another node's DNS policy was not substituted.") }
+        guard let profile = selectedProfile(in: bundle) else { throw error("The selected AI-Board-VPN profile is missing or ambiguous; another node's DNS policy was not substituted.") }
         guard profile.normalizedNodeKind == "router-vpn", let policy = try resolve(profile) else { return }
         if selection.engine == .wireGuard && (profile.dnsParallel == true || !policy.wireGuardCompatible) {
             throw error("\(policy.mode.uppercased()) DNS requires Libbox on iOS. The native WireGuard/AmneziaWG engine can only enforce plain IP DNS without pretending to provide TCP/DoT/DoH/DoH3 transport.")
@@ -105,7 +105,7 @@ enum IOSDNSRuntimePolicy {
     }
 
     static func patch(_ source: ClientBundle) throws -> ClientBundle {
-        guard let profile = selectedProfile(in: source) else { throw error("The selected Router VPN profile is missing or ambiguous; another node's DNS policy was not substituted.") }
+        guard let profile = selectedProfile(in: source) else { throw error("The selected AI-Board-VPN profile is missing or ambiguous; another node's DNS policy was not substituted.") }
         if profile.normalizedNodeKind == "router-vpn", let assets = source.profiles["shadowsocks"], assets["routervpn-ss-service.json"] != nil {
             let nested = profile.nodeProofID ?? ""
             let node = nested.isEmpty ? source.nodeProofID : nested

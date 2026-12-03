@@ -47,7 +47,7 @@ func buildExternalEntryStandardExitConfig(control common.RouterProfile, entry, e
 	if err != nil {
 		return nil, err
 	}
-	// Neither hop is a Router VPN home, so Home AdGuard must not be fabricated
+	// Neither hop is a AI-Board-VPN home, so Home AdGuard must not be fabricated
 	// as reachable. The selected external-node DNS policy is forced through the
 	// final custom exit just like a direct external-node connection.
 	dnsServer, err := selectedStandardExitDNS(control, true)

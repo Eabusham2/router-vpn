@@ -39,7 +39,7 @@ requirements. Keep Gatekeeper enabled.
 
 ## Upgrade, preservation and recovery
 
-Close Router VPN and wait for its owned controller and engines to finish
+Close AI-Board-VPN and wait for its owned controller and engines to finish
 cleanup before upgrading. The live controller retains a shared installation
 lock. The installer requires the exclusive lock before reading launchd state
 or replacing files, and also checks actual executable paths for older
@@ -59,7 +59,7 @@ private state merely to bypass the error.
 
 An older unauthenticated controller service must be deliberately stopped and
 removed before migration. The installer refuses an unrecognized service under
-the Router VPN label instead of terminating an active tunnel whose owner it
+the AI-Board-VPN label instead of terminating an active tunnel whose owner it
 cannot establish. The original full-bundle recovery scripts remain available;
 when given a complete native package they use this native installation path.
 

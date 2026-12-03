@@ -11,7 +11,7 @@ extension RouterVPNModel {
                 let empty = try JSONEncoder().encode(ClientBundle.empty)
                 try importBundle(empty)
             }
-            message = "Removed linked node from this app. Router VPN itself remains installed."
+            message = "Removed linked node from this app. AI-Board-VPN itself remains installed."
         } catch {
             message = "Could not remove node: \(error.localizedDescription)"
         }

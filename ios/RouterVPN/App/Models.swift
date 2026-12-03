@@ -1498,16 +1498,16 @@ struct ClientBundle: Codable {
             if let selected { selectedRouterID = selected.id }
         } else {
             guard let exact = routerProfiles.first(where: { $0.id == requestedID }) else {
-                throw DecodingError.dataCorruptedError(forKey: .selectedRouterID, in: values, debugDescription: "Selected Router VPN profile is not present in this bundle")
+                throw DecodingError.dataCorruptedError(forKey: .selectedRouterID, in: values, debugDescription: "Selected AI-Board-VPN profile is not present in this bundle")
             }
             selected = exact
             selectedRouterID = requestedID
         }
         if let selected {
             if endpoint.isEmpty { endpoint = selected.endpoint }
-            // Only Router VPN nodes may populate the privileged/control-plane
+            // Only AI-Board-VPN nodes may populate the privileged/control-plane
             // compatibility fields. An external node can coexist in the same
-            // profile model without inheriting Router VPN admin credentials.
+            // profile model without inheriting AI-Board-VPN admin credentials.
             if selected.normalizedNodeKind == "router-vpn" {
                 routerAPI = selected.routerAPI
                 apiToken = selected.apiToken

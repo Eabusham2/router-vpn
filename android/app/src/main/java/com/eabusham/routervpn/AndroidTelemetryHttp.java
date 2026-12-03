@@ -32,7 +32,7 @@ final class AndroidTelemetryHttp {
     AndroidTelemetryHttp(AndroidTelemetryIO io,String api,String token,String expectedNode,AndroidTelemetryIO.Check authorize,int proofPort)throws Exception{
         this.io=io;
         this.authorize=authorize;
-        if(proofPort!=0&&proofPort!=1098&&proofPort!=1099)throw new IllegalArgumentException("Use an owned reserved Router VPN proof lane.");
+        if(proofPort!=0&&proofPort!=1098&&proofPort!=1099)throw new IllegalArgumentException("Use an owned reserved AI-Board-VPN proof lane.");
         this.proofPort=proofPort;
         URI origin=new URI(AndroidPrivateBenchmarkHttp.requireBase(api));
         address=AndroidNumericAddress.parse(origin.getHost());host=origin.getRawAuthority();port=origin.getPort()>0?origin.getPort():80;

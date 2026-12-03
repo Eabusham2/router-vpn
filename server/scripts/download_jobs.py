@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded asynchronous download jobs for the Router VPN Setup Center broker."""
+"""Bounded asynchronous download jobs for the AI-Board-VPN Setup Center broker."""
 from __future__ import annotations
 
 import hashlib

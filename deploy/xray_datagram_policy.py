@@ -1,4 +1,4 @@
-"""Bounded full-datagram support for Router VPN's exact pinned Xray checkout.
+"""Bounded full-datagram support for AI-Board-VPN's exact pinned Xray checkout.
 
 Only packet buffers grow. The ordinary 8 KiB stream pool remains unchanged.
 The wire format still uses the original 16-bit length and XUDP framing.

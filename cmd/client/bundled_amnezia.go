@@ -188,7 +188,7 @@ func standardExitAmneziaCapability() standardExitCapability {
 	_, err := verifyBundledAmnezia(desktopAmneziaPackageRoot())
 	result := standardExitCapability{Protocol: "amneziawg", Implemented: true, Supported: err == nil}
 	if err != nil {
-		result.Reason = "Install the current Router VPN package with its native AmneziaWG engine: " + err.Error()
+		result.Reason = "Install the current AI-Board-VPN package with its native AmneziaWG engine: " + err.Error()
 	}
 	return result
 }

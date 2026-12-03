@@ -23,7 +23,7 @@ active compression and interactive authentication challenges are not accepted.
 This is not a promise to support every provider's OpenVPN profile.
 
 On Android, Add custom exit includes a private OpenVPN form. Direct connections
-and connections through a captured Router VPN entry use the shared external
+and connections through a captured AI-Board-VPN entry use the shared external
 policy compiler. The predecessor is the complete selected entry graph, including
 its WG/AWG/PQ/Xray/MAX/helper transports, Start Layer and owned padding service.
 It retains the process-owned VpnService, socket protection and lockdown policy.
@@ -33,7 +33,7 @@ On iOS/iPadOS, Add External Node and Linked Nodes expose OpenVPN. The private
 linked-node store retains the original profile. PacketTunnel recompiles its
 frozen profile and uses the same shared external policy and captured predecessor
 graph. Ordinary imported OpenVPN profiles can be entry or exit transports. Only
-the unique Router VPN-owned manager may be selected for startup.
+the unique AI-Board-VPN-owned manager may be selected for startup.
 
 The policy compiler recompiles the exact original inline OpenVPN configuration
 and compares the entire endpoint before applying the captured path. Remote order,
@@ -101,7 +101,7 @@ native gates. Marker checks are not substitutes for either native compilation
 or real traffic tests.
 
 `go test -race ./internal/mobilemultihop -run '^TestExternalOpenVPN'` also checks
-114 complete Router VPN predecessor graphs (19 modes, three Start Layers, and
+114 complete AI-Board-VPN predecessor graphs (19 modes, three Start Layers, and
 TCP/UDP OpenVPN exits), imported entry combinations, TLS/credential mutations,
 fallback transport rejection and nested MTU ownership.
 
@@ -154,7 +154,7 @@ live ASUS forwarding, signing or notarization result is asserted here.
 ## Multihop architecture boundary
 
 Local connections compose client-owned entry and exit transports. A captured
-Router VPN entry can also run an isolated OpenVPN Server candidate, or compare
+AI-Board-VPN entry can also run an isolated OpenVPN Server candidate, or compare
 it with Local, when the imported node contains a complete
 `external.openvpn_pairing`. This private pairing holds the Local owner's
 dedicated X25519 key and the Server's public counterpart descriptor. The Server

@@ -43,7 +43,7 @@ func validateLinuxOwnedStartup(owned *linuxOwnedController) error {
 		return err
 	}
 	if executable == filepath.Join(linuxOwnedControllerRoot, "router-vpn-client") {
-		return errors.New("open the installed Router VPN desktop app to authorize its owned controller")
+		return errors.New("open the installed AI-Board-VPN desktop app to authorize its owned controller")
 	}
 	return nil
 }
@@ -73,15 +73,15 @@ func prepareLinuxOwnedController(arguments []string) (_ *linuxOwnedController, f
 	}
 	owned.installLock, err = linuxOwnedLock(linuxOwnedInstallLock, false)
 	if err != nil {
-		return nil, errors.New("Router VPN installation or upgrade is in progress")
+		return nil, errors.New("AI-Board-VPN installation or upgrade is in progress")
 	}
 	owned.processLock, err = linuxOwnedLock(linuxOwnedProcessLock, true)
 	if err != nil {
-		return nil, errors.New("an installed Router VPN controller already owns this launch")
+		return nil, errors.New("an installed AI-Board-VPN controller already owns this launch")
 	}
 	executable, err := os.Executable()
 	if err != nil || executable != filepath.Join(linuxOwnedControllerRoot, "router-vpn-client") {
-		return nil, errors.New("only the fixed installed Router VPN controller can be elevated")
+		return nil, errors.New("only the fixed installed AI-Board-VPN controller can be elevated")
 	}
 	if err = linuxOwnedInstall(linuxOwnedControllerRoot); err != nil {
 		return nil, err

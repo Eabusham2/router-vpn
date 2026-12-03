@@ -49,7 +49,7 @@ final class AndroidMTUSession implements RouterMTUPlatform {
     private AndroidNodeChainSession candidatePrefixOwner;
     private RouterMTUState candidatePrefixReadback;
     private Object candidatePrefixLease;
-    private volatile String notice = "Connect a proved Auto-MTU Router VPN path first.";
+    private volatile String notice = "Connect a proved Auto-MTU AI-Board-VPN path first.";
 
     AndroidMTUSession(Context context, Failure failure) {
         this(context, failure, name -> {

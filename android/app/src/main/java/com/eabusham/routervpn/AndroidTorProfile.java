@@ -223,7 +223,7 @@ final class AndroidTorProfile {
                 String node = AndroidNodeStore.stableNodeIdentity(entry);
                 if (!node.matches("[0-9a-f]{64}") || !node.equals(predecessorProfile.optString("node_proof_id"))
                         || !"router-vpn".equals(predecessorProfile.optString("node_kind"))) {
-                    throw new IllegalArgumentException("Tor entry lost its selected Router VPN node identity.");
+                    throw new IllegalArgumentException("Tor entry lost its selected AI-Board-VPN node identity.");
                 }
                 JSONObject assets = entry.getJSONObject("profiles").getJSONObject(entryMode);
                 JSONObject graph;

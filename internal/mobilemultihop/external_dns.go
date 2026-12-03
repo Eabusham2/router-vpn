@@ -98,7 +98,7 @@ func externalDNSSelection(selection externalPolicyCapture, ipv6 string, udp bool
 			api, _ := entry["router_api"].(string)
 			token, _ := entry["api_token"].(string)
 			if entry == nil || selection.EntryTag == "" || kind != "" && kind != "router-vpn" || !proofID.MatchString(node) || len(token) == 0 || len(token) > 4096 {
-				return nil, result, errors.New("Home AdGuard DNS requires the exact captured Router VPN entry and its private node-proof owner; choose that paired entry or explicitly select a reachable DNS policy for a direct external connection")
+				return nil, result, errors.New("Home AdGuard DNS requires the exact captured AI-Board-VPN entry and its private node-proof owner; choose that paired entry or explicitly select a reachable DNS policy for a direct external connection")
 			}
 			if _, err := privateAPI(api); err != nil {
 				return nil, result, errors.New("Home DNS entry has no exact private proof endpoint")

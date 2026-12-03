@@ -631,7 +631,7 @@ func routerVPNNewNodeCommandWithRun(run routerVPNNodeCommandRun) *cobra.Command 
 	var physicalMTU int
 	var journal routerVPNNodeJournalOptions
 	var linuxParent routerVPNNodeLinuxParentOptions
-	command := &cobra.Command{Use: "routervpn-node", Short: "Run one captured Router VPN node and its retained TUN", Args: cobra.NoArgs, SilenceUsage: true, RunE: func(command *cobra.Command, _ []string) error {
+	command := &cobra.Command{Use: "routervpn-node", Short: "Run one captured AI-Board-VPN node and its retained TUN", Args: cobra.NoArgs, SilenceUsage: true, RunE: func(command *cobra.Command, _ []string) error {
 		if run == nil || command.Flags().Changed("darwin-control") && darwin != "inherited-v1" {
 			return routerVPNExternalFailure
 		}

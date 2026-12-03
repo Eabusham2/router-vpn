@@ -104,7 +104,7 @@ func CompileExternalPolicy(config, capture string) (string, error) {
 // NewExternalPolicy applies the saved DNS, IPv6, LAN and MTU selections to a
 // transport-validated ordinary external graph. Native ordinary exits
 // may connect directly, through an ordinary external entry, or through one
-// complete captured Router VPN predecessor. The latter preserves its native
+// complete captured AI-Board-VPN predecessor. The latter preserves its native
 // layers, helper owners and bootstrap resolvers inside the same OS TUN.
 func NewExternalPolicy(config, capture string) (*ExternalPolicy, error) {
 	var selection externalPolicyCapture
@@ -604,7 +604,7 @@ func externalTransport(out map[string]any, protocol, detour, family string, rout
 		if raw, exists := out["listen_port"]; exists {
 			n, ok := raw.(float64)
 			if !routerEntry || !ok || n < 0 || n > 65535 || float64(int(n)) != n {
-				return errors.New("external WireGuard listener is not owned by the captured Router VPN entry")
+				return errors.New("external WireGuard listener is not owned by the captured AI-Board-VPN entry")
 			}
 			allowed["listen_port"] = true
 		}

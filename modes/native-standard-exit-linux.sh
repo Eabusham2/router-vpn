@@ -36,7 +36,7 @@ elif [[ -n ${HOMEVPN_NODE_SESSION:-} ]]; then
 fi
 [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || { echo 'prepared standard exit sing-box.json is missing or unsafe' >&2; exit 1; }
 [[ -f "$KILL_SWITCH" && ! -L "$KILL_SWITCH" ]] || { echo 'Linux kill-switch dispatcher is missing or unsafe' >&2; exit 1; }
-[[ -f "$PID_REGISTRY" && ! -L "$PID_REGISTRY" ]] || { echo 'verified Router VPN PID registry is missing or unsafe' >&2; exit 1; }
+[[ -f "$PID_REGISTRY" && ! -L "$PID_REGISTRY" ]] || { echo 'verified AI-Board-VPN PID registry is missing or unsafe' >&2; exit 1; }
 [[ -f "$OWNER_HELPER" && ! -L "$OWNER_HELPER" ]] || { echo 'native child ownership helper is missing or unsafe' >&2; exit 1; }
 [[ "$TUNNEL_ALIAS" == "router-vpn" ]] || { echo 'Linux strict kill switch permits only the owned router-vpn TUN alias' >&2; exit 1; }
 
@@ -82,7 +82,7 @@ if [[ "$ACTION" == "check" ]]; then echo 'native Linux standard exit graph ready
 trap cleanup EXIT INT TERM HUP
 
 # Install fail-closed nftables policy before the full-device TUN starts. Only
-# loopback, the physical Router VPN entry endpoint and the owned router-vpn TUN
+# loopback, the physical AI-Board-VPN entry endpoint and the owned router-vpn TUN
 # are permitted by the existing Linux policy.
 HOMEVPN_ROOT="$ROOT" HOMEVPN_PROFILE_ID="$PROFILE_ID" HOMEVPN_POLICY_PROFILE_ID="$POLICY_PROFILE_ID" HOMEVPN_ENDPOINT="$ENDPOINT" python3 "$KILL_SWITCH" apply
 python3 "$OWNER_HELPER" prune "$ROOT" "$PID_MODE"

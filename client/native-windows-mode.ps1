@@ -5,7 +5,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 . $PrivateState
 $Supported = @('hysteria2','shadowsocks','naive-h2','naive-h3','reality-vision','reality-pq-vision','split','max')
 $NeedsXray = @('reality-vision','reality-pq-vision','split','max')
@@ -19,7 +19,7 @@ function Test-Administrator {
 function Has-Property($Object,[string]$Name) { return $null -ne $Object -and ($Object.PSObject.Properties.Name -contains $Name) }
 function Safe-ProfileId([string]$Value) {
   if ([string]::IsNullOrWhiteSpace($Value)) { return 'router' }
-  if ($Value -notmatch '^[A-Za-z0-9_.-]{1,128}$') { throw 'Invalid Router VPN profile id.' }
+  if ($Value -notmatch '^[A-Za-z0-9_.-]{1,128}$') { throw 'Invalid AI-Board-VPN profile id.' }
   return $Value
 }
 function Safe-Under([string]$Parent,[string]$Child) {
@@ -73,7 +73,7 @@ function Get-TunAlias([string]$ConfigPath) {
 }
 
 function Assert-Ready {
-  if(-not(Test-Administrator)){throw 'Native Windows TUN modes require an elevated Router VPN process.'}
+  if(-not(Test-Administrator)){throw 'Native Windows TUN modes require an elevated AI-Board-VPN process.'}
   Assert-RouterVPNNoReparseAncestors $Source
   Assert-RouterVPNNoReparseAncestors (Join-Path $Source 'sing-box.json')
   Assert-RouterVPNNoReparseAncestors $SingBox
@@ -179,7 +179,7 @@ switch($Action){
       if($xp){try{$xp.Refresh()}catch{}}
     }
     if(-not$controllerStopping-and$sing.HasExited-and$sing.ExitCode-ne0){throw "sing-box exited with code $($sing.ExitCode)"}
-    if($controllerStopping){Write-Output 'Router VPN controller requested graceful native Windows mode shutdown.'}
+    if($controllerStopping){Write-Output 'AI-Board-VPN controller requested graceful native Windows mode shutdown.'}
   }finally{
     Stop-ChildrenOwned
     Remove-WrapperRecord

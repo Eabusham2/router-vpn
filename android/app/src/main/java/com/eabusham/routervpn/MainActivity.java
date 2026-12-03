@@ -107,8 +107,8 @@ public final class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setPadding(pad, pad, pad, pad);
-        c.addView(text("Router VPN", 28, true));
-        statusView = text("Add or pair a private Router VPN node.", 16, false);
+        c.addView(text("AI-Board-VPN", 28, true));
+        statusView = text("Add or pair a private AI-Board-VPN node.", 16, false);
         c.addView(statusView, margins(0, dp(12), 0, dp(12)));
 
         Button importButton = button("Add / import router bundle");
@@ -201,7 +201,7 @@ public final class MainActivity extends Activity {
 
     private void showOnboardingStep(final int step) {
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("Router VPN setup — " + (step + 1) + "/" + (ONBOARDING_LAST_STEP + 1))
+                .setTitle("AI-Board-VPN setup — " + (step + 1) + "/" + (ONBOARDING_LAST_STEP + 1))
                 .setMessage(onboardingText(step))
                 .setNegativeButton("Close for now", (d, w) -> d.dismiss());
         if (step > 0) b.setNeutralButton(step == 5 ? "Add router" : step == 9 ? "Run setup check" : "Back", null);
@@ -246,12 +246,12 @@ public final class MainActivity extends Activity {
             case 7: return "Multihop requires two different stored nodes. Current native Android graph is WireGuard or AmneziaWG entry → WireGuard, AmneziaWG Fast/Strong, Shadowsocks or Hysteria2 exit → Internet. The app builds one VpnService graph and requires private proof from the selected exit before Connected. Mixed helper/ALL/MAX multihop remains separately gated. Expect more latency.";
             case 8: return "CUSTOM selects only a native candidate containing all requested layers. A TUN UP state alone is never AUTO or multihop success: selected-node/exit private path proof must pass. Selected DNS transport is fully enforced by embedded libbox modes. Native WG/AWG/Xray enforce only literal-IP UDP DNS and fail closed for DoH/DoT/H3/TCP selections instead of silently downgrading them; final DNS/leak proof remains a release gate.";
             case 9: return "Run setup check, server doctor, and ASUS forwarding status. Final release still requires live exit-IP, DNS, leak, reconnect, kill-switch, multihop-failure and network-transition checks on real devices and off-LAN networks.";
-            default: return "Finish dismisses onboarding; reopen it any time. Router VPN deliberately greys or rejects combinations it cannot prove rather than reporting a fake Connected state.";
+            default: return "Finish dismisses onboarding; reopen it any time. AI-Board-VPN deliberately greys or rejects combinations it cannot prove rather than reporting a fake Connected state.";
         }
     }
 
     private void showSetupCheck() {
-        new AlertDialog.Builder(this).setTitle("Router VPN setup check").setMessage(setupCheckText()).setPositiveButton("OK", null).show();
+        new AlertDialog.Builder(this).setTitle("AI-Board-VPN setup check").setMessage(setupCheckText()).setPositiveButton("OK", null).show();
     }
 
     private String setupCheckText() {
@@ -280,7 +280,7 @@ public final class MainActivity extends Activity {
             boolean strict = AndroidKillSwitchPolicy.strictRequested(b);
             r.append(strict ? "✓ Strict policy requested: embedded libbox/Xray requires proven Android Always-on + Block connections without VPN; raw WG/AWG fail closed.\n" : "ℹ Strict kill switch is not requested for the active node.\n");
         } catch (Exception x) {
-            r.append("✗ Add/link a Router VPN node first: ").append(x.getMessage()).append('\n');
+            r.append("✗ Add/link a AI-Board-VPN node first: ").append(x.getMessage()).append('\n');
         }
         Tunnel.State w = wireGuard == null ? Tunnel.State.DOWN : wireGuard.getState();
         org.amnezia.awg.backend.Tunnel.State a = amneziaWG == null ? org.amnezia.awg.backend.Tunnel.State.DOWN : amneziaWG.getState();
@@ -580,7 +580,7 @@ public final class MainActivity extends Activity {
         try {
             List<AndroidNodeStore.Node> nodes = nodeStore.list();
             if (nodes.size() < 2) {
-                new AlertDialog.Builder(this).setTitle("Two routers required").setMessage("Add at least two different Router VPN node bundles. Android multihop supports WireGuard or AmneziaWG entry → WireGuard/AmneziaWG/Shadowsocks/Hysteria2 exit.").setPositiveButton("Add router", (d, w) -> openBundlePicker()).setNegativeButton("Cancel", null).show();
+                new AlertDialog.Builder(this).setTitle("Two routers required").setMessage("Add at least two different AI-Board-VPN node bundles. Android multihop supports WireGuard or AmneziaWG entry → WireGuard/AmneziaWG/Shadowsocks/Hysteria2 exit.").setPositiveButton("Add router", (d, w) -> openBundlePicker()).setNegativeButton("Cancel", null).show();
                 return;
             }
             CharSequence[] labels = nodeLabels(nodes, null);
@@ -692,7 +692,7 @@ public final class MainActivity extends Activity {
         try {
             List<AndroidNodeStore.Node> nodes = nodeStore.list();
             if (nodes.isEmpty()) {
-                new AlertDialog.Builder(this).setTitle("No stored routers").setMessage("Add a Router VPN node bundle. The generic app is installed once; router linking only adds private node data.").setPositiveButton("Add router", (d, w) -> openBundlePicker()).setNegativeButton("Cancel", null).show();
+                new AlertDialog.Builder(this).setTitle("No stored routers").setMessage("Add a AI-Board-VPN node bundle. The generic app is installed once; router linking only adds private node data.").setPositiveButton("Add router", (d, w) -> openBundlePicker()).setNegativeButton("Cancel", null).show();
                 return;
             }
             String active = nodeStore.activeId();
@@ -714,7 +714,7 @@ public final class MainActivity extends Activity {
             CharSequence[] labels = nodeLabels(removable, null);
             new AlertDialog.Builder(this).setTitle("Remove inactive router").setItems(labels, (d, which) -> {
                 AndroidNodeStore.Node node = removable.get(which);
-                new AlertDialog.Builder(this).setTitle("Remove " + node.name + "?").setMessage("This deletes only this app-private node bundle. It does not uninstall Router VPN or change the router/server.")
+                new AlertDialog.Builder(this).setTitle("Remove " + node.name + "?").setMessage("This deletes only this app-private node bundle. It does not uninstall AI-Board-VPN or change the router/server.")
                         .setPositiveButton("Remove", (confirm, w) -> {
                             try { nodeStore.remove(node.id); toast("Removed " + node.name); refreshNativeState(); }
                             catch (Exception e) { toast("Remove failed: " + e.getMessage()); }
@@ -745,7 +745,7 @@ public final class MainActivity extends Activity {
 
     private boolean bundleReady() {
         if (getFileStreamPath(BUNDLE_FILE).isFile()) return true;
-        toast("Add/link a Router VPN node first");
+        toast("Add/link a AI-Board-VPN node first");
         return false;
     }
 
@@ -804,7 +804,7 @@ public final class MainActivity extends Activity {
             JSONObject b = readBundle();
             validateBundle(b);
             renderBundle(b);
-        } catch (Exception ignored) { statusView.setText("No private Router VPN node linked yet."); }
+        } catch (Exception ignored) { statusView.setText("No private AI-Board-VPN node linked yet."); }
     }
 
     private void validateBundle(JSONObject b) { AndroidNodeStore.validateBundle(b); }
@@ -834,7 +834,7 @@ public final class MainActivity extends Activity {
     private void copySocks() {
         if (socksAddress.isEmpty()) { toast("Import the router bundle first"); return; }
         ClipboardManager c = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        c.setPrimaryClip(ClipData.newPlainText("Router VPN SOCKS5", socksAddress));
+        c.setPrimaryClip(ClipData.newPlainText("AI-Board-VPN SOCKS5", socksAddress));
         toast("Copied " + socksAddress);
     }
 

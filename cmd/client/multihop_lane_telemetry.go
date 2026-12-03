@@ -55,7 +55,7 @@ func proveMultihopLaneNodeContext(ctx context.Context, p common.RouterProfile, p
 		return err
 	}
 	if strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") || p.External != nil {
-		return errors.New("exact Router VPN hop proof is unavailable for an external-only node")
+		return errors.New("exact AI-Board-VPN hop proof is unavailable for an external-only node")
 	}
 	target, err := multihopLaneProofURL(p)
 	if err != nil {
@@ -90,7 +90,7 @@ func proveMultihopLaneNodeContext(ctx context.Context, p common.RouterProfile, p
 		return errors.New("multihop hop node proof response is oversized")
 	}
 	if err := validateSelectedNodeProof(p, body); err != nil {
-		return fmt.Errorf("multihop hop lane reached the wrong Router VPN node: %w", err)
+		return fmt.Errorf("multihop hop lane reached the wrong AI-Board-VPN node: %w", err)
 	}
 	return nil
 }
@@ -150,7 +150,7 @@ func measureRoutedProfileLatencyViaProxyWithClock(ctx context.Context, p common.
 		// Do not retain earlier samples after a lane answers as another node.
 		// A wrong identity is not ordinary packet loss within one proved path.
 		if err := validateSelectedNodeProof(p, body); err != nil {
-			return connectionLatencyResult{}, fmt.Errorf("multihop hop lane reached the wrong Router VPN node: %w", err)
+			return connectionLatencyResult{}, fmt.Errorf("multihop hop lane reached the wrong AI-Board-VPN node: %w", err)
 		}
 		elapsed, clockErr := clientMeasurementMilliseconds(ctx, interval)
 		if clockErr != nil {
@@ -180,7 +180,7 @@ func measureRoutedProfileLatencyViaProxyWithClock(ctx context.Context, p common.
 		MedianMs: roundMeasuredMilliseconds(percentile(values, .50)), AverageMs: roundMeasuredMilliseconds(averageMeasuredMilliseconds(values)),
 		P90Ms: roundMeasuredMilliseconds(percentile(values, .90)), MaxMs: roundMeasuredMilliseconds(values[len(values)-1]),
 		MeasuredAt: time.Now().UTC(),
-		Proof:      "exact Router VPN node-identity HTTP RTT through reserved local multihop hop lane " + proxyRaw,
+		Proof:      "exact AI-Board-VPN node-identity HTTP RTT through reserved local multihop hop lane " + proxyRaw,
 	}, nil
 }
 

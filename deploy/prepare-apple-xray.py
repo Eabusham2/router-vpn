@@ -87,7 +87,7 @@ def prepare(sing, xray):
     # Upstream REALITY normally spawns a decoy HTTP crawler after receiving an
     # ordinary certificate instead of its authenticated REALITY response. A
     # native VPN must fail immediately, not retain a detached unverified socket.
-    # Apply only to marked Router VPN instances; keep upstream code/cryptography.
+    # Apply only to marked AI-Board-VPN instances; keep upstream code/cryptography.
     reality=xray/'transport/internet/reality/reality.go'
     text=reality.read_text()
     anchor='\tif !uConn.Verified {'

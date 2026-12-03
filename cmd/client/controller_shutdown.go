@@ -21,7 +21,7 @@ import (
 const controllerOwnerEnvironment = "HOMEVPN_CONTROLLER_OWNER"
 const controllerShutdownPath = "/api/controller/shutdown"
 
-var errControllerClosing = errors.New("Router VPN controller is shutting down; new work is not accepted")
+var errControllerClosing = errors.New("AI-Board-VPN controller is shutting down; new work is not accepted")
 
 type controllerShutdownRequest struct {
 	Schema     int    `json:"schema"`
@@ -118,7 +118,7 @@ func (c *controllerShutdown) drain() {
 		if !reported {
 			// Native errors can contain private provider details. The existing
 			// status owns those diagnostics; never log the owner nonce or a bundle.
-			log.Print("Router VPN controller shutdown is waiting for checked owned cleanup; retrying")
+			log.Print("AI-Board-VPN controller shutdown is waiting for checked owned cleanup; retrying")
 			reported = true
 		}
 		timer := time.NewTimer(c.retryDelay)

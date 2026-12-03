@@ -293,7 +293,7 @@ extension ProductWindowController {
         forwarding.isEnabled = false
         forwarding.state = .mixed
         forwarding.allowsMixedState = true
-        forwarding.toolTip = "Real server forwarding master on the active Router VPN home node."
+        forwarding.toolTip = "Real server forwarding master on the active AI-Board-VPN home node."
         telemetryForwardButton = forwarding
         connectRow.insertArrangedSubview(forwarding, at: min(2, connectRow.arrangedSubviews.count))
 
@@ -409,7 +409,7 @@ extension ProductWindowController {
                 DispatchQueue.main.async {
                     sender?.isEnabled = true
                     self.refreshAll(); self.refreshUnifiedChrome(); self.refreshUnifiedFastNodeMenu()
-                    self.errorLabel.stringValue = "Selected Router VPN node. Press Connect when ready."
+                    self.errorLabel.stringValue = "Selected AI-Board-VPN node. Press Connect when ready."
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -428,7 +428,7 @@ extension ProductWindowController {
         button.state = state.map { $0.enabled ? .on : .off } ?? .mixed
         button.title = state.map { $0.enabled ? "Forward ON" : "Forward OFF" } ?? "Forward ?"
         button.toolTip = state.map { "Server forwarding master on \($0.name)." }
-            ?? "Connect a Router VPN home-node path to verify the forwarding master."
+            ?? "Connect a AI-Board-VPN home-node path to verify the forwarding master."
     }
 
     private func refreshUnifiedForwardingMaster() {
@@ -728,7 +728,7 @@ private final class RouterVPNMacPerformanceMeasurement {
                 guard let self else { return }
                 guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                       let id = root["selected_id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    self.finish(.failure(Self.issue("Select a Router VPN node first.")), owner: owner); return
+                    self.finish(.failure(Self.issue("Select a AI-Board-VPN node first.")), owner: owner); return
                 }
                 self.perform("/api/profile/latency", body: ["id": id, "samples": 50], timeout: 180, owner: owner)
             }
@@ -846,7 +846,7 @@ private final class RouterVPNMacPerformanceController: NSWindowController, NSWin
         self.product = product
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 470), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init(window: panel)
-        panel.title = "Router VPN Performance"; panel.minSize = NSSize(width: 600, height: 380); panel.delegate = self
+        panel.title = "AI-Board-VPN Performance"; panel.minSize = NSSize(width: 600, height: 380); panel.delegate = self
         let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
         let title = NSTextField(labelWithString: "Latency & path performance"); title.font = .systemFont(ofSize: 22, weight: .bold); stack.addArrangedSubview(title)

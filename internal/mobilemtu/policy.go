@@ -50,7 +50,7 @@ func ReadProfile(raw string) (Profile, error) {
 	}
 	kind, _ := stringField(object, "node_kind", "router-vpn")
 	if kind != "" && kind != "router-vpn" {
-		return Profile{}, errors.New("private MTU measurements require a paired Router VPN node")
+		return Profile{}, errors.New("private MTU measurements require a paired AI-Board-VPN node")
 	}
 	mode, _ := stringField(object, "mtu_policy", "auto")
 	mode = strings.ToLower(mode)

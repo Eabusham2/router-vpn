@@ -4,7 +4,7 @@ BUNDLE=${1:-$(pwd)}
 if [[ -x "$BUNDLE/router-vpn-client" && -d "$BUNDLE/RouterVPN.app" && -f "$BUNDLE/client/install-macos-native.sh" ]]; then
   exec /bin/bash "$BUNDLE/client/install-macos-native.sh" "$BUNDLE"
 fi
-[[ -f "$BUNDLE/client.json" && -f "$BUNDLE/routers.json" && -d "$BUNDLE/generated" ]] || { echo 'Run from the extracted Router VPN platform bundle folder.'; exit 1; }
+[[ -f "$BUNDLE/client.json" && -f "$BUNDLE/routers.json" && -d "$BUNDLE/generated" ]] || { echo 'Run from the extracted AI-Board-VPN platform bundle folder.'; exit 1; }
 command -v brew >/dev/null || { echo 'Install Homebrew first from brew.sh, then rerun.'; exit 1; }
 
 # Keep the normal install small. Heavy Rust/LLVM build dependencies are only
@@ -33,7 +33,7 @@ esac
 sudo install -m 755 "$BIN" /usr/local/bin/router-vpn-client
 sudo install -m 755 "$DNS_BIN" /usr/local/bin/router-vpn-dns
 
-# Tor Browser's reproducible build currently pins Lyrebird 0.8.1. Router VPN
+# Tor Browser's reproducible build currently pins Lyrebird 0.8.1. AI-Board-VPN
 # owns its PT helper under ROOT/bin rather than trusting an arbitrary PATH copy.
 # A root-owned source marker lets repeat installs reuse only the exact source
 # identity we already verified; an identity/build failure removes the private
@@ -47,7 +47,7 @@ if sudo test -x "$LYREBIRD_TARGET" && [[ "$(sudo cat "$LYREBIRD_SOURCE" 2>/dev/n
   LYREBIRD_READY=1
 fi
 if [[ $LYREBIRD_READY -ne 1 ]]; then
-  echo 'Building Router VPN-owned Lyrebird 0.8.1 for Tor obfs4/meek/Snowflake/WebTunnel...'
+  echo 'Building AI-Board-VPN-owned Lyrebird 0.8.1 for Tor obfs4/meek/Snowflake/WebTunnel...'
   sudo rm -f "$LYREBIRD_TARGET" "$LYREBIRD_SOURCE"
   TMP_LYREBIRD=$(mktemp -d)
   if git init "$TMP_LYREBIRD/lyrebird" \
@@ -112,8 +112,8 @@ fi
 
 sudo chmod +x "$ROOT/modes/"*.sh 2>/dev/null || true
 cat <<TXT
-Installed Router VPN client engines.
+Installed AI-Board-VPN client engines.
 The service installer starts the local controller automatically at http://127.0.0.1:8788.
-Tor bridge profiles use Router VPN's private pinned Lyrebird where available; unsupported PTs stay unavailable rather than falling back to an unrelated transport.
-If macOS quarantines a locally-built Router VPN binary, first verify its checksum, then use System Settings > Privacy & Security > Open Anyway. The Setup Center also includes the exact quarantine-removal command for trusted files.
+Tor bridge profiles use AI-Board-VPN's private pinned Lyrebird where available; unsupported PTs stay unavailable rather than falling back to an unrelated transport.
+If macOS quarantines a locally-built AI-Board-VPN binary, first verify its checksum, then use System Settings > Privacy & Security > Open Anyway. The Setup Center also includes the exact quarantine-removal command for trusted files.
 TXT

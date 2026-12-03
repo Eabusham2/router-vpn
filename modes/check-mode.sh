@@ -16,7 +16,7 @@ profile_dir(){
     printf '%s\n' "$legacy"
     return 0
   fi
-  echo "linked Router VPN profile '$PROFILE_ID' is missing its own generated '$mode' runtime; cross-node readiness fallback is forbidden" >&2
+  echo "linked AI-Board-VPN profile '$PROFILE_ID' is missing its own generated '$mode' runtime; cross-node readiness fallback is forbidden" >&2
   return 1
 }
 if [[ $MODE == all ]]; then CONF="$ROOT/generated/$PROFILE_ID/all"; else CONF=$(profile_dir "$MODE"); fi

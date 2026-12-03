@@ -2,7 +2,7 @@
   "adaptations": [
     "Captured VPN networking and DNS instead of default host/proxy fallbacks",
     "Joined session-owned NAT, WebRTC, broker, KCP and stream workers",
-    "Only the shared Router VPN bridge grammar rendezvous options are exposed"
+    "Only the shared AI-Board-VPN bridge grammar rendezvous options are exposed"
   ],
   "commit": "4f0256ed4f948d1c90fef465466c6b1e252cb3c4",
   "module": "gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake/v2",

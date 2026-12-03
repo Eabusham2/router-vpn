@@ -383,7 +383,7 @@ def prepare(vendor):
                 if raw.count(before) != 1:
                     raise ValueError('Pinned Wintun exclusive creation boundary changed')
                 raw = raw.replace(before, b'''\tif err != nil {
-\t\t// Router VPN owns each adapter it creates. A same-name adapter from
+\t\t// AI-Board-VPN owns each adapter it creates. A same-name adapter from
 \t\t// another process is not an MTU rollback or startup resource.
 \t\treturn nil, err
 \t}''')

@@ -51,7 +51,7 @@ type AmneziaRuntime struct {
 }
 
 // CompileAmneziaProfile retains every accepted AWG-specific option. The durable
-// Router VPN ID is anchored to its different standard WG key: a successful
+// AI-Board-VPN ID is anchored to its different standard WG key: a successful
 // AWG handshake is not that identity proof. The service must prove nodeID after
 // the encrypted path starts, just as it does with the raw AWG backend.
 func CompileAmneziaProfile(text, nodeID string) (string, error) {

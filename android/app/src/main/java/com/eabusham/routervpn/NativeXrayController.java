@@ -18,7 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** Builds bounded app-private Xray sessions from self-contained generated Router VPN profiles. */
+/** Builds bounded app-private Xray sessions from self-contained generated AI-Board-VPN profiles. */
 final class NativeXrayController {
     static final String PREFS = "router-vpn";
     static final String STATE_KEY = "xray_state_v1";

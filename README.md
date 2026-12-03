@@ -1,8 +1,10 @@
-# Router VPN
+# AI-Board-VPN
+
+Previously named Router VPN. Existing app identifiers, command names, package filenames and configuration paths remain compatible with earlier installations.
 
 Run a VPN and proxy server on an ARM64 Docker host and connect to it from Windows, macOS, Linux, Android, iPhone or iPad. The native apps let you link multiple nodes, choose a route on a map and measure the connection. The private **Setup Center** manages your server, pairing, downloads and recovery.
 
-**[Install the server](docs/INSTALL-PORTAINER.md) · [Download the apps](https://github.com/Eabusham2/router-vpn/releases) · [User guide](docs/CURRENT-GUIDE.md) · [Platform support](docs/CURRENT-STATUS.md)**
+**[Install the server](docs/INSTALL-PORTAINER.md) · [Download the apps](https://github.com/Eabusham2/AI-Board-VPN/releases) · [User guide](docs/CURRENT-GUIDE.md) · [Platform support](docs/CURRENT-STATUS.md)**
 
 ## Get started
 
@@ -35,11 +37,11 @@ The project is a development preview. Each release includes package checksums. D
 
 Use the [user guide](docs/CURRENT-GUIDE.md) for pairing, setup methods, port selection and recovery. The [update guide](docs/AUTO-UPDATES.md) covers client updates and server rollback. [Optional AI Help](docs/AI-HELP.md) explains diagnostics with an operator-configured provider.
 
-For a reproducible problem, [open an issue](https://github.com/Eabusham2/router-vpn/issues) with your app version, operating system, mode and what happened. Remove private keys, tokens and node bundles from diagnostics. Follow the [security policy](SECURITY.md) for sensitive reports. Contributors can find the native toolchains and focused test commands in the [build guide](docs/BUILDS.md).
+For a reproducible problem, [open an issue](https://github.com/Eabusham2/AI-Board-VPN/issues) with your app version, operating system, mode and what happened. Remove private keys, tokens and node bundles from diagnostics. Follow the [security policy](SECURITY.md) for sensitive reports. Contributors can find the native toolchains and focused test commands in the [build guide](docs/BUILDS.md).
 
 ## Related home-network projects
 
-These independent projects address other parts of a home network. They are not prerequisites for Router VPN; check each project's compatibility and release status before using it.
+These independent projects address other parts of a home network. They are not prerequisites for AI-Board-VPN; check each project's compatibility and release status before using it.
 
 | Project | Purpose |
 | --- | --- |
@@ -56,7 +58,7 @@ These independent projects address other parts of a home network. They are not p
 
 Keywords describe the project scope; platform and mode availability is documented above.
 
-`router-vpn`, `vpn`, `vpn-gateway`, `vpn-client`, `self-hosted`, `home-networking`,
+`ai-board-vpn`, `vpn`, `vpn-gateway`, `vpn-client`, `self-hosted`, `home-networking`,
 `home-router`, `asus-router`, `asuswrt-merlin`, `asus-ai-board`, `wireguard`, `amneziawg`,
 `socks5`, `proxy`, `multi-hop`, `split-tunneling`, `wireguard-go`, `rosenpass`,
 `post-quantum`, `vless`, `reality`, `shadowsocks`, `shadowsocks-2022`, `hysteria2`,

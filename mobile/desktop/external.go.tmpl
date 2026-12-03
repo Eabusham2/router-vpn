@@ -48,7 +48,7 @@ func routerVPNNewExternalCommand() *cobra.Command {
 	var directory, session, physicalSource, config, transfer, darwin string
 	var linux routerVPNNodeLinuxParentOptions
 	var journal routerVPNExternalJournalOptions
-	command := &cobra.Command{Use: "routervpn-external", Short: "Run one captured Router VPN external session", Args: cobra.NoArgs, SilenceUsage: true,
+	command := &cobra.Command{Use: "routervpn-external", Short: "Run one captured AI-Board-VPN external session", Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()

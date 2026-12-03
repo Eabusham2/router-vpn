@@ -47,7 +47,7 @@ final class AndroidKillSwitchPolicy {
     }
 
     static String requirementMessage() {
-        return "Strict kill switch requires Android Always-on VPN plus ‘Block connections without VPN’ for Router VPN. Open Android VPN settings, enable both, then connect an embedded libbox or native Xray mode. Raw WG/AWG backends are not accepted as strict until Router VPN can prove their lockdown service state.";
+        return "Strict kill switch requires Android Always-on VPN plus ‘Block connections without VPN’ for AI-Board-VPN. Open Android VPN settings, enable both, then connect an embedded libbox or native Xray mode. Raw WG/AWG backends are not accepted as strict until AI-Board-VPN can prove their lockdown service state.";
     }
 
     private static byte[] readLimited(FileInputStream input) throws Exception {

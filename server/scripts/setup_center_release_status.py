@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only release/recovery metadata for authenticated Router VPN Setup Center.
+"""Read-only release/recovery metadata for authenticated AI-Board-VPN Setup Center.
 
 Actual updates are delegated to the separate loopback-only exact-SHA update
 controller. This module never receives the Portainer API key and never talks to
@@ -41,7 +41,7 @@ def release_status(base: Path, controller: dict) -> dict:
         "self_update_available": available,
         "self_update_reason": reason,
         "recovery": {
-            "emergency_client_stop": "Use the Router VPN app Emergency stop for client-side rollback.",
+            "emergency_client_stop": "Use the AI-Board-VPN app Emergency stop for client-side rollback.",
             "server_config_present": config.is_dir(),
             "admin_state_present": admin_state.is_dir(),
             "downloads_present": downloads.is_dir(),

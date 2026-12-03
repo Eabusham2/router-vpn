@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Platform dispatcher for Router VPN Unix kill-switch policy.
+"""Platform dispatcher for AI-Board-VPN Unix kill-switch policy.
 
 Linux remains owned by the established kill-switch.py nftables implementation.
 Darwin uses darwin_kill_switch.py and a fail-closed watcher: pre-connect rules
@@ -540,7 +540,7 @@ def darwin_watch(generation: str = '', descriptor: int = -1) -> int:
             except Exception:
                 time.sleep(0.02)
                 continue
-            print('strict macOS kill switch promoted proven Router VPN utun', file=sys.stderr)
+            print('strict macOS kill switch promoted proven AI-Board-VPN utun', file=sys.stderr)
             return 0
         # Timeout only closes this captured lease. It never zeros a saved PID
         # or rewrites whichever replacement/native journal is now selected.
@@ -558,7 +558,7 @@ def darwin_release(force: bool = False, *, retain_protection: bool = False) -> i
             raise
         # Explicit local recovery for poisoned state: without a valid persisted
         # pf_token we cannot safely call pfctl -X, because that could interfere
-        # with another PF owner. Clear only Router VPN's fixed dispatches and
+        # with another PF owner. Clear only AI-Board-VPN's fixed dispatches and
         # independently prove both absent before discarding the poisoned leaf.
         # An unknown/failed removal retains that recovery record and reports
         # failure; global enablement and every foreign reference stay untouched.
@@ -572,7 +572,7 @@ def darwin_release(force: bool = False, *, retain_protection: bool = False) -> i
                     raise RuntimeError('explicit macOS force-off could not prove the owned dispatch absent')
         _linux.remove_state(root, force_recovery=True)
         print(
-            "strict macOS kill switch force-off cleared the Router VPN PF anchor; "
+            "strict macOS kill switch force-off cleared the AI-Board-VPN PF anchor; "
             "persisted PF reference token was unreadable, so global PF enablement was left untouched",
             file=sys.stderr,
         )

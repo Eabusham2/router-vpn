@@ -40,7 +40,7 @@ final class RouterVPNForwardingChannel: @unchecked Sendable {
             do {
                 let command = try Policy.decode(message)
                 guard let endpoint, !sessionID.isEmpty else {
-                    throw Policy.issue("Connect and prove a Router VPN node before using forwarding.")
+                    throw Policy.issue("Connect and prove a AI-Board-VPN node before using forwarding.")
                 }
                 try Policy.authorize(command, endpoint: endpoint, sessionID: sessionID)
                 guard operationID == nil else { throw Policy.issue("A forwarding operation is still settling; retry after it finishes.") }

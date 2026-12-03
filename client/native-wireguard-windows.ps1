@@ -4,7 +4,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 . $PrivateState
 
 function Fail([string]$Message) {
@@ -37,7 +37,7 @@ function Find-DnsProxy {
   if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { return $null }
   $item = Get-Item -LiteralPath $candidate -Force
   if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-    throw 'Refusing reparse-point Router VPN DNS enforcement binary.'
+    throw 'Refusing reparse-point AI-Board-VPN DNS enforcement binary.'
   }
   # The installer makes this package-owned binary mandatory. Do not fall back to
   # PATH because DNS enforcement is part of the exact raw-WireGuard dataplane.
@@ -56,7 +56,7 @@ function Has-Property($Object,[string]$Name) {
 
 function Safe-ProfileId([string]$Value) {
   if ([string]::IsNullOrWhiteSpace($Value) -or $Value -notmatch '^[A-Za-z0-9_-]{1,80}$') {
-    Fail 'A valid Router VPN profile is not selected.'
+    Fail 'A valid AI-Board-VPN profile is not selected.'
   }
   return $Value
 }
@@ -129,7 +129,7 @@ function Infer-DnsServerName([string]$DnsHost,[string]$Explicit='') {
 
 function Get-DnsSelection {
   $p = Get-SelectedProfile
-  if ($null -eq $p) { throw 'Selected Router VPN profile is unavailable for DNS policy.' }
+  if ($null -eq $p) { throw 'Selected AI-Board-VPN profile is unavailable for DNS policy.' }
   $mode = (Profile-String $p 'dns_mode' 'home').Trim().ToLowerInvariant()
   if ($mode -eq 'home') {
     $homeDNS = Get-RouterVPNHomeDnsSelection $p
@@ -219,7 +219,7 @@ function Start-DnsProxy($Dns) {
   $process = Start-Process -FilePath $dnsProxy -ArgumentList $args -WorkingDirectory $runDir -PassThru -WindowStyle Hidden
   Write-RouterVPNProcessRecord $dnsProcessFile $process
   Start-Sleep -Milliseconds 250
-  if ($process.HasExited) { throw "Router VPN selected-DNS proxy exited during startup with code $($process.ExitCode)." }
+  if ($process.HasExited) { throw "AI-Board-VPN selected-DNS proxy exited during startup with code $($process.ExitCode)." }
   $server = if ([string]$Dns.dns_host -match ':') { "[$($Dns.dns_host)]:$($Dns.port)" } else { "$($Dns.dns_host):$($Dns.port)" }
   $hint = "owner=$($script:dnsOwnerToken)`nmode=$($Dns.mode)`nprotocol=$($Dns.protocol)`nserver=$server`nserver_name=$($Dns.server_name)`npath=$($Dns.path)`n"
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dnsHint) | Out-Null
@@ -228,7 +228,7 @@ function Start-DnsProxy($Dns) {
 
 $wireguard = Find-WireGuard
 if (-not $wireguard) {
-  Fail 'Native Windows WireGuard is unavailable. Install the official WireGuard for Windows package; Router VPN will not fake native readiness through WSL or a PATH executable.'
+  Fail 'Native Windows WireGuard is unavailable. Install the official WireGuard for Windows package; AI-Board-VPN will not fake native readiness through WSL or a PATH executable.'
 }
 
 $rootText = [string]$env:HOMEVPN_ROOT
@@ -260,7 +260,7 @@ function Invoke-KillSwitch([string]$KillAction,[string]$EndpointValue='') {
 
 switch ($Action) {
   'check' {
-    if (-not (Is-Administrator)) { Fail 'Native WireGuard needs Administrator rights to manage the Windows tunnel service. Run Router VPN as Administrator.' }
+    if (-not (Is-Administrator)) { Fail 'Native WireGuard needs Administrator rights to manage the Windows tunnel service. Run AI-Board-VPN as Administrator.' }
     try {
       [void](Source-Profile-Path)
       [void](Get-DnsSelection)

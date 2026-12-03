@@ -78,7 +78,7 @@ struct IOSProfileSettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
-                Section("Selected Router VPN node") {
+                Section("Selected AI-Board-VPN node") {
                     Text("Disconnect before saving. These values persist in the private node profile and apply only where the iOS PacketTunnel/runtime actually supports them. A saved preference is not runtime proof.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -90,7 +90,7 @@ struct IOSProfileSettingsView: View {
                     Picker("WG/AWG base", selection: $baseTunnel) { ForEach(baseValues, id: \.1) { Text($0.0).tag($0.1) } }
                     Toggle("Allow WG/AWG base fallback", isOn: $baseFallback)
                     if baseTunnel == "awg" {
-                        Text("AmneziaWG uses Router VPN's pinned native Apple AmneziaWG PacketTunnel for the generated Fast/Strong profiles. PQ/MAX composites still require every additional layer to be owned by the Apple dataplane.")
+                        Text("AmneziaWG uses AI-Board-VPN's pinned native Apple AmneziaWG PacketTunnel for the generated Fast/Strong profiles. PQ/MAX composites still require every additional layer to be owned by the Apple dataplane.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -143,7 +143,7 @@ struct IOSProfileSettingsView: View {
                 }
                 Section("Startup") {
                     Picker("Startup behavior", selection: $startupMode) { ForEach(startupValues, id: \.1) { Text($0.0).tag($0.1) } }
-                    Toggle("Auto-connect when Router VPN starts", isOn: $autoConnect)
+                    Toggle("Auto-connect when AI-Board-VPN starts", isOn: $autoConnect)
                     Text(externalNode
                          ? "AUTO and SMART AUTO reconnect the saved external path. Last reuses its previous proved Local or Server choice when the complete saved path still matches; otherwise it runs the saved selection again. Every launch repeats the path proof. Auto-connect runs once when the app opens, not at device boot or whenever a view reappears."
                          : "SMART AUTO is the unified default. Auto-connect runs once when the app opens; it does not promise execution after device boot or while the app is closed.")
@@ -199,7 +199,7 @@ struct IOSProfileSettingsView: View {
     private func load() {
         loadedProfile = nil
         loadedTorEntry = nil
-        guard let p = selectedProfile() else { status = "Pair/import and select a Router VPN node first. Connection profiles remain available above."; return }
+        guard let p = selectedProfile() else { status = "Pair/import and select a AI-Board-VPN node first. Connection profiles remain available above."; return }
         guard ["router-vpn", "external"].contains(p.normalizedNodeKind) else { status = "This node has no supported settings."; return }
         do { startupMode = try IOSStartupPolicy.mode(p.startupMode) }
         catch {
@@ -273,7 +273,7 @@ struct IOSProfileSettingsView: View {
         guard var bundle = model.bundle,
               let selected = IOSDNSRuntimePolicy.selectedProfile(in: bundle),
               let index = bundle.routerProfiles.firstIndex(where: { $0.id == selected.id }) else {
-            status = "Pair/import and select a Router VPN node first."; return
+            status = "Pair/import and select a AI-Board-VPN node first."; return
         }
         guard let loadedProfile, selected == loadedProfile,
               bundle.routerProfiles.filter({ $0.id == selected.id }).count == 1 else {

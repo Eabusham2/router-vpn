@@ -1,28 +1,28 @@
-# Router VPN exact-SHA production release
+# AI-Board-VPN exact-SHA production release
 
 `server/portainer-current.yaml` is the tracked, image-only production **template/baseline**. It intentionally contains one previously approved exact runtime SHA so the tracked file is reproducible and validates as a real Compose file. It is not proof that its embedded SHA equals a newer source commit.
 
-For a release, the **Materialize exact-head production compose** job in the manual [Router VPN Release workflow](../.github/workflows/release.yml) runs `deploy/materialize-production-compose.py` against that template and produces:
+For a release, the **Materialize exact-head production compose** job in the manual [AI-Board-VPN Release workflow](../.github/workflows/release.yml) runs `deploy/materialize-production-compose.py` against that template and produces:
 
 ```text
 RouterVPN-Portainer-<40-character-release-SHA>.yaml
 RouterVPN-Portainer-<40-character-release-SHA>.yaml.sha256
 ```
 
-The materializer changes only Router VPN custom GHCR image tags and `ROUTER_VPN_GITHUB_SHA`. It requires all tracked custom image references and broker provenance to start from one full SHA, preserves pinned third-party images, refuses moving/local-build production constructs, and verifies the generated output is entirely pinned to the requested release SHA.
+The materializer changes only AI-Board-VPN custom GHCR image tags and `ROUTER_VPN_GITHUB_SHA`. It requires all tracked custom image references and broker provenance to start from one full SHA, preserves pinned third-party images, refuses moving/local-build production constructs, and verifies the generated output is entirely pinned to the requested release SHA.
 
 ## Release rule
 
 Use a generated production compose only when all of these are true for the **same SHA**:
 
 1. `main` points at that SHA.
-2. `Router VPN CI` and the package-publication `Router VPN Release` run are green for that SHA.
+2. `AI-Board-VPN CI` and the package-publication `AI-Board-VPN Release` run are green for that SHA.
 3. Every `Build and publish ARM64 images` matrix job succeeded for that SHA.
 4. The release's `Materialize exact-head production compose` job succeeded for that SHA.
 5. The generated compose artifact checksum passes.
-6. The generated file's Router VPN image tags and `ROUTER_VPN_GITHUB_SHA` all equal that SHA.
+6. The generated file's AI-Board-VPN image tags and `ROUTER_VPN_GITHUB_SHA` all equal that SHA.
 7. `server/scripts/verify-production-compose.py` accepts the generated YAML.
-8. A separate `Router VPN Release` run for the same SHA, dispatched with `production_run` set to the successful package run ID, has a successful `Approve production deployment` job. Both isolated macOS jobs and verification of the operator-held predeployment evidence must succeed in that run.
+8. A separate `AI-Board-VPN Release` run for the same SHA, dispatched with `production_run` set to the successful package run ID, has a successful `Approve production deployment` job. Both isolated macOS jobs and verification of the operator-held predeployment evidence must succeed in that run.
 
 Do not deploy the tracked baseline file merely because it is named `portainer-current.yaml`, and do not deploy an older generated RC after `main` has moved.
 
@@ -30,13 +30,13 @@ Do not deploy the tracked baseline file merely because it is named `portainer-cu
 
 The ordinary GitHub-hosted macOS jobs can build and launch the native AppKit packages, but the real protected connection gate deliberately refuses their shared control network. Do not remove this admission check, allow GitHub traffic around the kill switch, or count a UI launch as VPN proof.
 
-To qualify both architectures in the existing manual Router VPN Release workflow, provision dedicated, disposable self-hosted macOS environments with the original build tools, a working GUI session, noninteractive administrative access for the native test, and independent out-of-band control/recovery. Register an ARM64 runner and an X64 runner with their normal self-hosted macOS architecture labels and the explicit `routervpn-isolated` label. Apply that label only after verifying isolation and recovery; a label alone is not proof of safe network separation. Do not use a daily-use Mac or a shared production host. Restrict runner access to trusted workflows and remove the runners after qualification.
+To qualify both architectures in the existing manual AI-Board-VPN Release workflow, provision dedicated, disposable self-hosted macOS environments with the original build tools, a working GUI session, noninteractive administrative access for the native test, and independent out-of-band control/recovery. Register an ARM64 runner and an X64 runner with their normal self-hosted macOS architecture labels and the explicit `routervpn-isolated` label. Apply that label only after verifying isolation and recovery; a label alone is not proof of safe network separation. Do not use a daily-use Mac or a shared production host. Restrict runner access to trusted workflows and remove the runners after qualification.
 
 The existing workflow builds and publishes the exact-SHA packages independently of protected macOS qualification. With `isolated_macos=true`, the two `macos-live` jobs run on the respective dedicated runners after successful publication and verify the published packages before exercising the protected VPN. With the input off (default), these live jobs are skipped during package publication; the published packages are previews, and hosted build and self-test results do not establish protected VPN or production acceptance. For separate production approval, dispatch the workflow on the same `main` SHA with `production_run` set to its successful package run ID. That path requires both isolated Mac jobs to succeed, then validates the operator-held predeployment evidence on a `routervpn-release-evidence` runner. Unavailable or unqualified hardware blocks this production approval; no successful receipt may be manufactured or substituted.
 
 ## Portainer
 
-For the deliberate release update, use the generated exact-SHA YAML as the Router VPN stack definition and configure the values for your installation, or preserve them during an upgrade. These are examples:
+For the deliberate release update, use the generated exact-SHA YAML as the AI-Board-VPN stack definition and configure the values for your installation, or preserve them during an upgrade. These are examples:
 
 ```env
 WAN_INTERFACE=eth0
@@ -70,9 +70,9 @@ After the update, prove the one-shot init/finalizer exit cleanly, all expected l
 
 <a id="section-exact-sha-download-delivery"></a>
 
-# Router VPN exact-SHA download delivery
+# AI-Board-VPN exact-SHA download delivery
 
-Router VPN uses one immutable source identity from CI through the private Setup Center.
+AI-Board-VPN uses one immutable source identity from CI through the private Setup Center.
 
 ```text
 commit to main
@@ -126,7 +126,7 @@ RouterVPN-native-unsigned-resignable.ipa
 
 The release manifest records `production_ready: false`. Protected VPN qualification and operator-held predeployment approval remain separate same-SHA requirements for production deployment.
 
-Generic release assets contain no private Router VPN node, WireGuard private key, API token, Setup Center credential, SOCKS password, or home-specific endpoint secret. Private linking remains a separate authenticated bundle/pairing operation.
+Generic release assets contain no private AI-Board-VPN node, WireGuard private key, API token, Setup Center credential, SOCKS password, or home-specific endpoint secret. Private linking remains a separate authenticated bundle/pairing operation.
 
 ## Portainer and Setup Center boundary
 
@@ -142,7 +142,7 @@ This delivery pipeline does not make source, shipping, CI, artifact, physical ru
 
 ## Release validation
 
-Router VPN accepts GitHub/release completion only when one exact public `main` commit proves all of the following without borrowing evidence from an older SHA:
+AI-Board-VPN accepts GitHub/release completion only when one exact public `main` commit proves all of the following without borrowing evidence from an older SHA:
 
 - real shipping composition for Windows, macOS, Linux, Android and iOS/iPadOS;
 - unified map-first product, session-mutation, profile, durability and fail-open contracts;

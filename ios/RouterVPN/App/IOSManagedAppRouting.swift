@@ -5,7 +5,7 @@ import SwiftUI
 enum IOSManagedAppRouting {
     static func activeManager(_ owned: [NETunnelProviderManager]) throws -> NETunnelProviderManager? {
         let active = owned.filter { $0.connection.status != .disconnected && $0.connection.status != .invalid }
-        guard active.count <= 1 else { throw IOSRuntimeSelectionError.unsupportedMode("Multiple active Router VPN sessions make ownership ambiguous.") }
+        guard active.count <= 1 else { throw IOSRuntimeSelectionError.unsupportedMode("Multiple active AI-Board-VPN sessions make ownership ambiguous.") }
         return active.first
     }
 
@@ -81,7 +81,7 @@ struct IOSManagedAppRoutingView: View {
                 }
                 detail = apps.isEmpty
                     ? "Per-app VPN requires an MDM administrator to install an AppLayerVPN profile and assign its VPNUUID to managed apps. Personal installs use device-wide routing and cannot exclude individual apps."
-                    : (managedNodeID == nil ? "These are installed managed app rules. Ask your administrator to provision a matching whole-app assignment and Router VPN bundle for this node." :
+                    : (managedNodeID == nil ? "These are installed managed app rules. Ask your administrator to provision a matching whole-app assignment and AI-Board-VPN bundle for this node." :
                         "These apps use the administrator-provisioned VPN. Start it here, or open an assigned app when VPN On Demand is enabled.")
             } catch { detail = "The installed app assignments could not be read." }
         }

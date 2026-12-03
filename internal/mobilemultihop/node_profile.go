@@ -93,7 +93,7 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 	}
 	var profile map[string]any
 	if exactJSON([]byte(profileJSON), &profile, 256<<10) != nil || profile == nil || profile["node_kind"] != "router-vpn" {
-		return nil, errors.New("native node profile requires the complete captured Router VPN node")
+		return nil, errors.New("native node profile requires the complete captured AI-Board-VPN node")
 	}
 	if err := requireCapturedQuantum(profile, mode); err != nil {
 		return nil, err

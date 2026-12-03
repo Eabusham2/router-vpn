@@ -70,13 +70,13 @@ they do not provide a launcher with the HTTP acknowledgement above.
 
 # Durable state and transaction safety
 
-This document describes the **current source contract** for Router VPN durable/private state. It is not physical-device, production-deployment, off-LAN, or release evidence by itself. Exact-current CI/artifact/native/runtime gates remain separate.
+This document describes the **current source contract** for AI-Board-VPN durable/private state. It is not physical-device, production-deployment, off-LAN, or release evidence by itself. Exact-current CI/artifact/native/runtime gates remain separate.
 
 ## Core invariant
 
-If an operation reports failure, Router VPN must not silently leave a half-adopted state across RAM, disk, live networking, or recovery metadata.
+If an operation reports failure, AI-Board-VPN must not silently leave a half-adopted state across RAM, disk, live networking, or recovery metadata.
 
-If rollback itself cannot complete, Router VPN must report that truthfully and keep enough durable recovery state to retry safely. A successful source write is not the same thing as a proven shipped/runtime result.
+If rollback itself cannot complete, AI-Board-VPN must report that truthfully and keep enough durable recovery state to retry safely. A successful source write is not the same thing as a proven shipped/runtime result.
 
 ## Client private stores
 
@@ -116,7 +116,7 @@ Forwarding-extension ownership and Protected DMZ use transaction semantics acros
 
 Admin forwarding/LAN/ban/revoke mutations similarly surface rollback failures rather than silently discarding them.
 
-Stop / Emergency Stop / Resume state uses the same privileged private-state primitive. Emergency Stop remains scoped to Router VPN WG/AWG peers and does not become a generic Docker or host-destructive control.
+Stop / Emergency Stop / Resume state uses the same privileged private-state primitive. Emergency Stop remains scoped to AI-Board-VPN WG/AWG peers and does not become a generic Docker or host-destructive control.
 
 ## Endpoint synchronization
 
@@ -125,9 +125,9 @@ Endpoint synchronization is one staged multi-file transaction.
 It owns only:
 
 - raw WireGuard/AmneziaWG `Endpoint` fields; and
-- the owned home Router VPN profile endpoint (`id=home`, `node_kind=router-vpn`).
+- the owned home AI-Board-VPN profile endpoint (`id=home`, `node_kind=router-vpn`).
 
-It does **not** recursively rewrite arbitrary `server` or `address` fields and does not alter linked external nodes or unrelated Router VPN profiles.
+It does **not** recursively rewrite arbitrary `server` or `address` fields and does not alter linked external nodes or unrelated AI-Board-VPN profiles.
 
 All owned changes are computed and staged before adoption. If a later replacement fails, already-adopted files are restored from captured originals. The obsolete broad endpoint rewrite script remains removed.
 
@@ -376,7 +376,7 @@ child's retirement, and a modeled resolver cannot certify service compatibility.
 
 Exact-source native builds, package publication, deployment and physical-device
 acceptance remain distinct evidence requirements. No source or test result in
-this document establishes completion of the full Router VPN requirement set.
+this document establishes completion of the full AI-Board-VPN requirement set.
 
 
 ---
@@ -917,7 +917,7 @@ not be represented as successful Off, connected readiness or completed handoff.
 
 # Complete native desktop runtime delivery
 
-The native Router VPN connection paths consume `runtime/native`, alongside
+The native AI-Board-VPN connection paths consume `runtime/native`, alongside
 the corrected Xray runtime in `runtime/xray` and the smaller compatibility AWG
 runtime in `runtime/amnezia`. A package containing only the latter two cannot
 deliver the complete native path even if the application itself compiles.
@@ -1084,9 +1084,9 @@ native release and live acceptance records.
 
 <a id="section-native-vector-map"></a>
 
-# Native Router VPN vector basemap
+# Native AI-Board-VPN vector basemap
 
-The iOS/iPadOS and macOS map uses Router VPN's own opaque vector renderer for
+The iOS/iPadOS and macOS map uses AI-Board-VPN's own opaque vector renderer for
 land, coastline, ocean and graticule. MapKit supplies native pan/zoom and
 coordinate transforms. It is not a browser wrapper or a renamed street map.
 `RouterVPNVectorMapOverlay.canReplaceMapContent()` is true, and its renderer
@@ -1278,7 +1278,7 @@ identity/private-field behavior. The Windows workflow runs PowerShell 7 and
 
 ## iOS and iPadOS
 
-Auto-connect runs once per app model when Router VPN opens. It captures the
+Auto-connect runs once per app model when AI-Board-VPN opens. It captures the
 exact selected bundle, entry bundle and connection generation before reading
 system VPN preferences. A newer selection, credentials/policy change,
 Disconnect, or temporary Speed Lab owner retires that intent. Available VPNs
@@ -1320,7 +1320,7 @@ separate requirements.
 
 # Unified Map Control Center v2
 
-The daily Router VPN surface is map-first on every native platform. The map or custom vector globe remains visible above a swipe-up/bottom control sheet. The fixed order is Connection, Multihop, Settings, Mode, DNS.
+The daily AI-Board-VPN surface is map-first on every native platform. The map or custom vector globe remains visible above a swipe-up/bottom control sheet. The fixed order is Connection, Multihop, Settings, Mode, DNS.
 
 ## Interaction contract
 
@@ -1332,9 +1332,9 @@ Multihop uses color-coded device, bridge, entry, middle, custom and exit roles, 
 
 ## Bridges and encryption
 
-Supported profile forms include Router VPN, WireGuard, AmneziaWG, OpenVPN, Shadowsocks 2022, SOCKS5, HTTP CONNECT, HTTPS CONNECT and Tor bridge. Plain proxy/bridge types cannot be the final transport; they require an authenticated encrypted inner tunnel.
+Supported profile forms include AI-Board-VPN, WireGuard, AmneziaWG, OpenVPN, Shadowsocks 2022, SOCKS5, HTTP CONNECT, HTTPS CONNECT and Tor bridge. Plain proxy/bridge types cannot be the final transport; they require an authenticated encrypted inner tunnel.
 
-Authenticated transport is mandatory. Router VPN uses standard, reviewed constructions such as WireGuard/AmneziaWG Noise_IK with ChaCha20-Poly1305, TLS 1.3 AEAD, Shadowsocks 2022 BLAKE3/AEAD and Tor ntor-v3. It never invents XOR-based or custom packet encryption.
+Authenticated transport is mandatory. AI-Board-VPN uses standard, reviewed constructions such as WireGuard/AmneziaWG Noise_IK with ChaCha20-Poly1305, TLS 1.3 AEAD, Shadowsocks 2022 BLAKE3/AEAD and Tor ntor-v3. It never invents XOR-based or custom packet encryption.
 
 Jumbo TUN, DAITA-like padding, arbitrary forwarding and Tor are shown as enabled only when the current platform and selected path report real runtime support.
 
@@ -1343,15 +1343,15 @@ Jumbo TUN, DAITA-like padding, arbitrary forwarding and Tor are shown as enabled
 
 <a id="section-unified-native-ux"></a>
 
-# Router VPN unified native app UX
+# AI-Board-VPN unified native app UX
 
 This is the shipping interaction contract for iOS/iPadOS, Android, macOS, Windows and Linux. Platform controls may look native, but the information architecture and truth rules stay the same.
 
 ## Primary surface
 
 - The map is the app's primary surface. It opens first and consumes the upper/main region.
-- Apple platforms use the shared native [Router VPN vector basemap](PLATFORM-INTEGRATION.md#section-native-vector-map): bundled land outlines and a custom grid/palette replace the generic map content while native coordinate transforms and gestures remain available.
-- Plot only coordinates explicitly stored with linked Router VPN or external/custom nodes. Never infer, geolocate, or fabricate a map pin from an IP address.
+- Apple platforms use the shared native [AI-Board-VPN vector basemap](PLATFORM-INTEGRATION.md#section-native-vector-map): bundled land outlines and a custom grid/palette replace the generic map content while native coordinate transforms and gestures remain available.
+- Plot only coordinates explicitly stored with linked AI-Board-VPN or external/custom nodes. Never infer, geolocate, or fabricate a map pin from an IP address.
 - A selected path is visually distinct. Multihop entry, intermediate and exit nodes use stable, distinct hop colors and a path overlay; custom/external hops use the same path model.
 - Exactly one normal node is selected by default. The node control distinguishes `Router node` from `Custom / external`, with Add/Manage as a drill-in action rather than cluttering the primary surface.
 - Desktop uses a bottom dock/control card. Touch platforms use the equivalent draggable/swipe-up bottom sheet. The sheet must never cover its own controls with a floating banner or top popup.
@@ -1368,7 +1368,7 @@ Connection progress remains truthful and visible: preparing, engine, interface/T
 
 ## Modes and CUSTOM
 
-- `SMART AUTO` is the initial/default UI mode for a new Router VPN profile. It first obtains a proven path, remembers the last good runtime, tries simplification, validates each change and restores the last good runtime if a simplification fails.
+- `SMART AUTO` is the initial/default UI mode for a new AI-Board-VPN profile. It first obtains a proven path, remembers the last good runtime, tries simplification, validates each change and restores the last good runtime if a simplification fails.
 - `AUTO` is a mode, not a separate magic action button. It chooses the first eligible path that actually passes required connection/path proof.
 - Normal logical presets are shown together with readiness and exact unavailable reason.
 - `CUSTOM` is a preset system, not a comma-separated text prompt. The picker shows saved custom presets and `New custom preset…`.
@@ -1380,7 +1380,7 @@ Connection progress remains truthful and visible: preparing, engine, interface/T
 The detailed settings surface exposes, where supported by the selected node/runtime:
 
 - Kill switch policy. A compact quick toggle is also beside Connect.
-- IPv6, **On by default for newly normalized Router VPN profiles**.
+- IPv6, **On by default for newly normalized AI-Board-VPN profiles**.
 - Full home-LAN access policy.
 - WireGuard / AmneziaWG base preference and compatible fallback.
 - MTU policy: Auto measured by default, Fixed/manual override, current effective MTU and Retest. Retest is path/config specific; a fixed profile MTU applies until changed. On connection, Auto uses the best valid measurement available for that path/config and remains truthful about the source.
@@ -1543,9 +1543,9 @@ Microsoft primary references:
 
 # Windows ARM64 Tor helpers
 
-Windows ARM64 can use Router VPN's Tor bridge implementation with the
+Windows ARM64 can use AI-Board-VPN's Tor bridge implementation with the
 checksum-pinned x64 standalone Tor process under Windows 11's built-in
-userspace emulation. The Router VPN client, Go pluggable transports, sing-box
+userspace emulation. The AI-Board-VPN client, Go pluggable transports, sing-box
 packet engine and VPN kernel driver remain ARM64. No x64 driver is installed
 or emulated. The connection does not launch an external Lyrebird process.
 

@@ -55,7 +55,7 @@ final class AndroidExternalAmnezia {
     private static JSONObject compile(String raw)throws Exception{
         if(raw==null||raw.isEmpty()||raw.getBytes(StandardCharsets.UTF_8).length>1024*1024)throw new IllegalArgumentException("Import a bounded complete AmneziaWG configuration.");
         // The parser argument identifies this immutable input, not an
-        // authenticated Router VPN node. The external proof separately proves
+        // authenticated AI-Board-VPN node. The external proof separately proves
         // selected DNS and the expected public exit through the live endpoint.
         String capture=AndroidTorProfile.digest(raw.getBytes(StandardCharsets.UTF_8));
         String encoded=Libbox.routerCompileAmneziaProfile(raw,capture);

@@ -1,14 +1,14 @@
-# Install or repair Router VPN through SSH
+# Install or repair AI-Board-VPN through SSH
 
 Portainer is the normal ASUS AI Board deployment path. This terminal path is for Docker hosts where SSH access is actually available.
 
-The tracked `server/portainer-current.yaml` is only a reproducible image-only **template/baseline**. Terminal install/upgrade deliberately rejects it as a current release. First obtain and verify the generated `RouterVPN-Portainer-<release-sha>.yaml` from the **Materialize exact-head production compose** job in the **Router VPN Release** workflow for the exact release SHA, following `docs/PRODUCTION-RELEASE.md`.
+The tracked `server/portainer-current.yaml` is only a reproducible image-only **template/baseline**. Terminal install/upgrade deliberately rejects it as a current release. First obtain and verify the generated `RouterVPN-Portainer-<release-sha>.yaml` from the **Materialize exact-head production compose** job in the **AI-Board-VPN Release** workflow for the exact release SHA, following `docs/PRODUCTION-RELEASE.md`.
 
 Then:
 
 ```bash
-git clone https://github.com/Eabusham2/router-vpn.git
-cd router-vpn
+git clone https://github.com/Eabusham2/AI-Board-VPN.git
+cd AI-Board-VPN
 export ROUTER_VPN_PRODUCTION_COMPOSE=/absolute/path/RouterVPN-Portainer-<release-sha>.yaml
 sudo -E ./server/install.sh
 ```

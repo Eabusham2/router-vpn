@@ -215,7 +215,7 @@ func validateRouterProfileNodeChain(p *RouterProfile) error {
 			return errors.New("ordered multihop cannot also contain legacy entry/exit selection fields")
 		}
 		if p.NodeKind != "router-vpn" || p.External != nil {
-			return errors.New("ordered multihop currently requires a Router VPN control profile")
+			return errors.New("ordered multihop currently requires a AI-Board-VPN control profile")
 		}
 		return nil
 	}

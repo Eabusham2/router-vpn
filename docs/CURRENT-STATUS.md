@@ -1,6 +1,6 @@
 # Platform support
 
-Router VPN is a development preview. Each release identifies its source commit, the available client packages and the Android signing identity. See the [release downloads](https://github.com/Eabusham2/router-vpn/releases) and [native build results](https://github.com/Eabusham2/router-vpn/actions/workflows/release.yml) for the revision you plan to use.
+AI-Board-VPN is a development preview. Each release identifies its source commit, the available client packages and the Android signing identity. See the [release downloads](https://github.com/Eabusham2/AI-Board-VPN/releases) and [native build results](https://github.com/Eabusham2/AI-Board-VPN/actions/workflows/release.yml) for the revision you plan to use.
 
 | Platform | Package | What to verify on your device |
 | --- | --- | --- |

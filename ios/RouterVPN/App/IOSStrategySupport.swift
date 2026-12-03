@@ -139,7 +139,7 @@ extension RouterVPNModel {
     private func runIOSSmartAutoHeld() async {
         if selectedNodeProfile?.multihopEnabled == true { await connect(); return }
         guard let profile = iosStrategyProfile, profile.normalizedNodeKind == "router-vpn" else {
-            message = "SMART AUTO requires a selected Router VPN node."; return
+            message = "SMART AUTO requires a selected AI-Board-VPN node."; return
         }
         do {
             if !connected && !tunnelTransitioning { guard saveRouter() else { return } }
@@ -200,7 +200,7 @@ extension RouterVPNModel {
     private func runIOSCustomHeld(layers requestedRaw: [String], original: IOSNamedCustomSelection?) async {
         guard original?.admits(self) != false else { return }
         guard let profile = iosStrategyProfile, profile.normalizedNodeKind == "router-vpn", let bundle else {
-            message = "CUSTOM requires a selected Router VPN node."
+            message = "CUSTOM requires a selected AI-Board-VPN node."
             return
         }
         let requested = Array(Set(requestedRaw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })).sorted()

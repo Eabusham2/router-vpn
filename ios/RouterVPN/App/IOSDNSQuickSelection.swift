@@ -24,7 +24,7 @@ enum IOSDNSQuickSelection {
                       source.multihopExitID == source.id, source.multihopExitMode == source.external?.protocolName,
                       entry.nodeProofID?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
                       !entry.apiToken.isEmpty, !entry.routerAPI.isEmpty else {
-                    throw issue("Home AdGuard requires the selected paired Router VPN entry. Choose that entry in Multihop before selecting Home.")
+                    throw issue("Home AdGuard requires the selected paired AI-Board-VPN entry. Choose that entry in Multihop before selecting Home.")
                 }
                 home = entry
             } else { home = source }

@@ -730,7 +730,7 @@ final class AndroidConnectionProfileStore {
         }
         if(entry!=null)requireEntryMode(entry,mode);
         String dns=policy.optString("dns_mode","");
-        if(entry==null&&(dns.isEmpty()||"home".equals(dns)))throw new IllegalArgumentException("Home AdGuard needs a selected Router VPN entry; choose it in Edit hops.");
+        if(entry==null&&(dns.isEmpty()||"home".equals(dns)))throw new IllegalArgumentException("Home AdGuard needs a selected AI-Board-VPN entry; choose it in Edit hops.");
     }
 
     private static final class PreferenceUpdate {
@@ -762,7 +762,7 @@ final class AndroidConnectionProfileStore {
     }}
     private static Exception append(Exception aggregate,Exception error){if(aggregate==null)return error;aggregate.addSuppressed(error);return aggregate;}
 
-    private void requireIdle(String action){if(AndroidVpnMutationGuard.isBusy(context))throw new IllegalStateException("Disconnect Router VPN or let the active transition finish before "+action+"; live session identity and proof must remain immutable.");}
+    private void requireIdle(String action){if(AndroidVpnMutationGuard.isBusy(context))throw new IllegalStateException("Disconnect AI-Board-VPN or let the active transition finish before "+action+"; live session identity and proof must remain immutable.");}
     private AndroidNodeStore.Node findNode(String id) throws Exception { for(AndroidNodeStore.Node n:nodes.list())if(n.id.equals(id))return n;return null; }
     private SharedPreferences prefs(){return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE);}
     private JSONObject find(String id)throws Exception{if(!safeId(id))throw new IllegalArgumentException("Invalid connection profile id.");JSONArray rows=readRows();for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);if(id.equals(row.optString("id")))return row;}throw new IllegalArgumentException("Connection profile was not found.");}

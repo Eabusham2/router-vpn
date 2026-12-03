@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** App-private bounded Router VPN node store. IDs are locally derived, never trusted path input. */
+/** App-private bounded AI-Board-VPN node store. IDs are locally derived, never trusted path input. */
 final class AndroidNodeStore {
     private static final Object STORE_LOCK = new Object();
     // Process-local publication epoch: advance before writes/rollback so an
@@ -335,7 +335,7 @@ final class AndroidNodeStore {
     }
 
     synchronized Node importBundle(byte[] bytes) throws Exception { synchronized (STORE_LOCK) {
-        requireMutable("importing or replacing a Router VPN node");
+        requireMutable("importing or replacing a AI-Board-VPN node");
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_BUNDLE) throw new IllegalArgumentException("Router bundle size is invalid.");
         // Validate original bytes before JSONObject can collapse duplicate
         // credential or node-identity fields into one apparently valid value.
@@ -444,7 +444,7 @@ final class AndroidNodeStore {
     }
 
     synchronized void remove(String id) throws Exception { synchronized (STORE_LOCK) {
-        requireMutable("deleting a Router VPN node");
+        requireMutable("deleting a AI-Board-VPN node");
         if (!safeId(id)) throw new IllegalArgumentException("Invalid local node id.");
         File nodeFile = nodeFile(id);
         byte[] previousNode = snapshotOptional(nodeFile);
@@ -463,7 +463,7 @@ final class AndroidNodeStore {
                 if (previousActiveBundle != null) AndroidPrivateFileStore.remove(activeBundle, MAX_BUNDLE);
                 mutated = true;
                 if (!preferences().edit().remove(ACTIVE_ID).commit()) {
-                    throw new IllegalStateException("Could not persist removal of the selected Router VPN node.");
+                    throw new IllegalStateException("Could not persist removal of the selected AI-Board-VPN node.");
                 }
             }
         } catch (Exception failure) {
@@ -841,20 +841,20 @@ final class AndroidNodeStore {
         } catch (RuntimeException error) {
             throw error;
         } catch (Exception error) {
-            throw new IllegalStateException("Stored Router VPN node failed validation.", error);
+            throw new IllegalStateException("Stored AI-Board-VPN node failed validation.", error);
         }
     }
 
     private void requireSelectable(String id) {
         if (!safeId(id)) throw new IllegalArgumentException("Invalid local node id.");
         if (AndroidVpnMutationGuard.isBusy(context)) {
-            throw new IllegalStateException("Disconnect Router VPN or let the active transition/temporary VPN operation finish before selecting another node; live session identity is frozen until disconnect, while temporary path ownership remains frozen until that operation finishes.");
+            throw new IllegalStateException("Disconnect AI-Board-VPN or let the active transition/temporary VPN operation finish before selecting another node; live session identity is frozen until disconnect, while temporary path ownership remains frozen until that operation finishes.");
         }
     }
 
     private void requireMutable(String action) {
         if (AndroidVpnMutationGuard.isBusy(context)) {
-            throw new IllegalStateException("Disconnect Router VPN or let the active transition/temporary VPN operation finish before " + action + "; live node identity and proof must remain immutable for the session.");
+            throw new IllegalStateException("Disconnect AI-Board-VPN or let the active transition/temporary VPN operation finish before " + action + "; live node identity and proof must remain immutable for the session.");
         }
     }
 
@@ -875,7 +875,7 @@ final class AndroidNodeStore {
             atomicWrite(activeBundle, bytes);
             bundleAdopted = true;
             if (!preferences().edit().putString(ACTIVE_ID, id).commit()) {
-                throw new IllegalStateException("Could not persist the selected Router VPN node.");
+                throw new IllegalStateException("Could not persist the selected AI-Board-VPN node.");
             }
         } catch (Exception failure) {
             if (bundleAdopted) {
@@ -937,8 +937,8 @@ final class AndroidNodeStore {
 
     private static Node describe(String id, JSONObject bundle, File file) {
         JSONObject profile = selectedProfile(bundle);
-        String name = profile == null ? "Router VPN node" : profile.optString("name", "Router VPN node").trim();
-        if (name.isEmpty()) name = "Router VPN node";
+        String name = profile == null ? "AI-Board-VPN node" : profile.optString("name", "AI-Board-VPN node").trim();
+        if (name.isEmpty()) name = "AI-Board-VPN node";
         String endpoint = profile == null ? bundle.optString("endpoint", "").trim() : profile.optString("endpoint", bundle.optString("endpoint", "")).trim();
         return new Node(id, name, endpoint, file);
     }
@@ -991,14 +991,14 @@ final class AndroidNodeStore {
     }
 
     static void validateBundle(JSONObject bundle) {
-        if (bundle == null || !bundle.has("profiles") || !bundle.has("modes") || !bundle.has("routerProfiles")) throw new IllegalArgumentException("This is not a complete Router VPN node bundle.");
+        if (bundle == null || !bundle.has("profiles") || !bundle.has("modes") || !bundle.has("routerProfiles")) throw new IllegalArgumentException("This is not a complete AI-Board-VPN node bundle.");
         int profileSchema = bundle.optInt("profileSchemaVersion", 1);
         if (profileSchema < 1 || profileSchema > MAX_PROFILE_SCHEMA) throw new IllegalArgumentException("Router profile schema is newer than this Android app supports.");
         JSONArray routerProfiles = bundle.optJSONArray("routerProfiles");
-        if (routerProfiles == null || routerProfiles.length() == 0) throw new IllegalArgumentException("Router VPN node bundle has no router profiles.");
+        if (routerProfiles == null || routerProfiles.length() == 0) throw new IllegalArgumentException("AI-Board-VPN node bundle has no router profiles.");
         for (int i = 0; i < routerProfiles.length(); i++) {
             JSONObject profile = routerProfiles.optJSONObject(i);
-            if (profile == null) throw new IllegalArgumentException("Router VPN node bundle contains an invalid router profile.");
+            if (profile == null) throw new IllegalArgumentException("AI-Board-VPN node bundle contains an invalid router profile.");
             try {
                 if(profile.has("custom_transports")){
                     if(!"router-vpn".equals(profile.optString("node_kind","router-vpn"))||profile.has("external")||profile.has("custom_layers")||profile.optBoolean("multihop_enabled",false))throw new IllegalArgumentException("Ordered CUSTOM requires a single Router node and no legacy layer field.");
@@ -1014,10 +1014,10 @@ final class AndroidNodeStore {
             }
         }
         JSONObject profiles = bundle.optJSONObject("profiles");
-        if (profiles == null || profiles.length() == 0) throw new IllegalArgumentException("Router VPN node bundle has no generated profiles.");
+        if (profiles == null || profiles.length() == 0) throw new IllegalArgumentException("AI-Board-VPN node bundle has no generated profiles.");
         try { stableNodeIdentity(bundle); }
         catch (RuntimeException error) { throw error; }
-        catch (Exception error) { throw new IllegalArgumentException("Router VPN node identity validation failed.", error); }
+        catch (Exception error) { throw new IllegalArgumentException("AI-Board-VPN node identity validation failed.", error); }
     }
 
     private static JSONObject selectedProfile(JSONObject bundle) {

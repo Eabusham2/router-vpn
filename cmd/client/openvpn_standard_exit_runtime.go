@@ -29,9 +29,9 @@ func openVPNDNSLines(control common.RouterProfile, direct bool) ([]string, error
 		// to the entry node's private AdGuard address. Do not pretend 10.77/10.78
 		// DNS remains reachable after OpenVPN owns the default route.
 		if direct {
-			return nil, errors.New("Home AdGuard DNS requires a Router VPN DNS bridge; choose Fastest, Custom, DoH, DoT or Rescue for a direct OpenVPN exit")
+			return nil, errors.New("Home AdGuard DNS requires a AI-Board-VPN DNS bridge; choose Fastest, Custom, DoH, DoT or Rescue for a direct OpenVPN exit")
 		}
-		return nil, errors.New("Home AdGuard DNS over a Router VPN -> OpenVPN hop is not enabled until private DNS is explicitly bridged through the entry; choose Fastest, Custom, DoH, DoT or Rescue")
+		return nil, errors.New("Home AdGuard DNS over a AI-Board-VPN -> OpenVPN hop is not enabled until private DNS is explicitly bridged through the entry; choose Fastest, Custom, DoH, DoT or Rescue")
 	case "fastest":
 		host = strings.TrimSpace(control.FastestDNSHost)
 		protocol, port, sni = "udp", 53, ""
@@ -46,7 +46,7 @@ func openVPNDNSLines(control common.RouterProfile, direct bool) ([]string, error
 			port = 853
 		}
 	case "doh3":
-		return nil, errors.New("OpenVPN 2.7 does not expose a DoH3 DNS transport; choose DoH/DoT/plain DNS or use a Router VPN sing-box mode")
+		return nil, errors.New("OpenVPN 2.7 does not expose a DoH3 DNS transport; choose DoH/DoT/plain DNS or use a AI-Board-VPN sing-box mode")
 	case "rescue":
 		protocol = "doh"
 		if host == "" {
@@ -162,10 +162,10 @@ func prepareOpenVPNRuntime(root string, control, entry common.RouterProfile, exi
 	}
 	if !direct {
 		if entry.ID == "" {
-			return "", "", errors.New("OpenVPN hop requires a linked Router VPN entry")
+			return "", "", errors.New("OpenVPN hop requires a linked AI-Board-VPN entry")
 		}
 		if !openVPNProtocolIsTCP(exit.Method) {
-			return "", "", errors.New("Router VPN -> external OpenVPN hopping currently supports TCP OpenVPN profiles only because OpenVPN SOCKS5 transport is TCP; UDP profiles remain unavailable instead of leaking around the entry")
+			return "", "", errors.New("AI-Board-VPN -> external OpenVPN hopping currently supports TCP OpenVPN profiles only because OpenVPN SOCKS5 transport is TCP; UDP profiles remain unavailable instead of leaking around the entry")
 		}
 	}
 	dnsLines, err := openVPNDNSLines(control, direct)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve/apply Router VPN MTU policy and enforce pre-connect leak policy.
+"""Resolve/apply AI-Board-VPN MTU policy and enforce pre-connect leak policy.
 
 Normal connection startup owns only runtime config plus a private measurement
 cache. The Go controller is the sole writer of routers.json/profile policy.
@@ -50,7 +50,7 @@ def load_store(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         None,
     )
     if profile is None:
-        raise RuntimeError(f"selected Router VPN profile {selected!r} is missing")
+        raise RuntimeError(f"selected AI-Board-VPN profile {selected!r} is missing")
     return store, profile
 
 

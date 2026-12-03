@@ -30,7 +30,7 @@ func windowsOpenVPNRuntimeCapability() standardExitCapability {
 	root := filepath.Clean(getenv("HOMEVPN_ROOT", "/opt/router-vpn-client"))
 	helper := filepath.Join(root, "client", "native-openvpn-windows.ps1")
 	if st, statErr := os.Stat(helper); statErr != nil || st.IsDir() {
-		cap.Reason = "native-openvpn-windows.ps1 is missing from the Router VPN package"
+		cap.Reason = "native-openvpn-windows.ps1 is missing from the AI-Board-VPN package"
 		return cap
 	}
 	cap.Supported = true

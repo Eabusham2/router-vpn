@@ -175,7 +175,7 @@ func (a *app) beginAsyncMeasurementOperation(ctx context.Context, binding *async
 			return err
 		}
 		if !a.operationMu.TryLock() {
-			return errors.New("another Router VPN connection or settings transaction is already in progress")
+			return errors.New("another AI-Board-VPN connection or settings transaction is already in progress")
 		}
 		return nil
 	}

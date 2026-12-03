@@ -106,7 +106,7 @@ func requestShutdown(ctx context.Context, client *http.Client, url string, pid i
 // Keep the launcher alive until that exact child has acknowledged and exited.
 func waitForShutdown(owner *Owner, request func(context.Context, int, string) error, pending func()) error {
 	if owner == nil || owner.command == nil || owner.command.Process == nil || request == nil {
-		return errors.New("Router VPN launcher does not own this controller process")
+		return errors.New("AI-Board-VPN launcher does not own this controller process")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -144,7 +144,7 @@ func waitForShutdown(owner *Owner, request func(context.Context, int, string) er
 func Stop(cmd *exec.Cmd) error {
 	raw, exists := owners.Load(cmd)
 	if !exists {
-		return errors.New("Router VPN launcher cannot stop a controller from another launch")
+		return errors.New("AI-Board-VPN launcher cannot stop a controller from another launch")
 	}
 	owner := raw.(*Owner)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -158,7 +158,7 @@ func Stop(cmd *exec.Cmd) error {
 		return requestShutdown(ctx, client, localURL+"api/controller/shutdown", pid, token)
 	}, func() {
 		notice.Do(func() {
-			fmt.Fprintln(os.Stderr, "Router VPN is waiting for owned tunnel cleanup before exiting.")
+			fmt.Fprintln(os.Stderr, "AI-Board-VPN is waiting for owned tunnel cleanup before exiting.")
 		})
 	})
 	owners.CompareAndDelete(cmd, owner)

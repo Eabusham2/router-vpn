@@ -502,7 +502,7 @@ private final class RouterVPNMacOrderedLatencyPanel: NSWindowController, NSWindo
     init(profileID: String, selectionCurrent: @escaping () -> Bool, onClosed: @escaping () -> Void) {
         self.onClosed = onClosed; controller = RouterVPNMacOrderedLatencyController(base: routerVPNProductBaseURL, profileID: profileID, selectionCurrent: selectionCurrent)
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 440), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        super.init(window: panel); panel.delegate = self; panel.title = "Router VPN hop response times"; panel.minSize = NSSize(width: 580, height: 400)
+        super.init(window: panel); panel.delegate = self; panel.title = "AI-Board-VPN hop response times"; panel.minSize = NSSize(width: 580, height: 400)
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         let title = NSTextField(labelWithString: "50 responses through each hop"); title.font = .systemFont(ofSize: 23, weight: .bold); stack.addArrangedSubview(title)

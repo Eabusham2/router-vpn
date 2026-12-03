@@ -1,4 +1,4 @@
-# Router VPN — full tutorial
+# AI-Board-VPN — full tutorial
 
 The maintained full tutorial is:
 

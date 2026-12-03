@@ -579,7 +579,7 @@ final class NativeSingBoxController {
     String getError() { return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ERROR_KEY, ""); }
 
     private static JSONObject loadBundle(File file) throws Exception {
-        if (file == null || !file.isFile()) throw new IllegalStateException("Import/link a Router VPN node first.");
+        if (file == null || !file.isFile()) throw new IllegalStateException("Import/link a AI-Board-VPN node first.");
         if (file.length() <= 0 || file.length() > MAX_BUNDLE) throw new IllegalStateException("Private node bundle size is invalid.");
         return new JSONObject(new String(readLimited(file, (int) MAX_BUNDLE), StandardCharsets.UTF_8));
     }

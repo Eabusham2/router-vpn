@@ -248,7 +248,7 @@ def require_project_sources(text):
 def child_environment(original,sha):
     if not HEX40.fullmatch(sha):raise ValueError("Exact source identity required")
     env=dict(original)
-    env.update(GITHUB_SHA=sha,ROUTER_VPN_SOURCE_SHA=sha,GITHUB_REPOSITORY="Eabusham2/router-vpn",
+    env.update(GITHUB_SHA=sha,ROUTER_VPN_SOURCE_SHA=sha,GITHUB_REPOSITORY="Eabusham2/AI-Board-VPN",
                PYTHONDONTWRITEBYTECODE="1",CGO_ENABLED="1",GOWORK="off",GOTOOLCHAIN="local",GOFLAGS="")
     return env
 
@@ -412,7 +412,7 @@ def validate(source,sha,output):
         ipa=artifacts/"RouterVPN-native-unsigned-resignable.ipa"
         run("package-unsigned-ipa",["zip","-qry",str(ipa),"Payload"],180,package)
         run("original-ipa-container",["unzip","-tq",str(ipa)],120)
-        run("original-mobile-provenance",[sys.executable,str(ROOT/"server/scripts/mobile-artifact-provenance.py"),"--name","router-vpn-ios.ipa","--path",str(ipa),"--sha",sha,"--repo","Eabusham2/router-vpn"],120)
+        run("original-mobile-provenance",[sys.executable,str(ROOT/"server/scripts/mobile-artifact-provenance.py"),"--name","router-vpn-ios.ipa","--path",str(ipa),"--sha",sha,"--repo","Eabusham2/AI-Board-VPN"],120)
         receipt["artifacts"]=[]
         provenance=output/"provenance";provenance.mkdir()
         for path in (ipa,app_root/".deps/Libbox.xcframework.pin",app_root/".deps/Libbox.routervpn-openvpn.sha256",app_root/".deps/libbox-LICENSE.txt",app_root/".deps/xray-core-LICENSE.txt",app_root/".deps/native-amneziawg-LICENSE.txt",app_root/".deps/rosenpass-native/source.json"):

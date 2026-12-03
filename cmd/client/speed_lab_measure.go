@@ -654,7 +654,7 @@ func measureSpeedLab(ctx context.Context, duration speedLabDuration, minDuration
 		return speedLabMeasurement{}, err
 	}
 	return speedLabMeasurement{
-		Provider: "Cloudflare Speed Test edge (built-in Router VPN Speed Lab)",
+		Provider: "Cloudflare Speed Test edge (built-in AI-Board-VPN Speed Lab)",
 		Duration: duration, Idle: idle, Download: download, Upload: upload,
 		Started: started, Finished: time.Now().UTC(),
 	}, nil

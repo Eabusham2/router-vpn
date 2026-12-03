@@ -102,12 +102,12 @@ final class AndroidHomeSummary {
             boolean osConnected = vpn != null;
             boolean connected = runtime.connected && osConnected;
             if ("external".equals(runtime.logical)) return formatExternal(runtime,connected,osConnected,provedExit);
-            if (runtime.logical.startsWith("external-untracked")) return "Node/path: Untracked custom external runtime\nActual public VPN exit: Unproven\nConnection: "+(connected?"VPN engine is UP but unified external-session identity is missing":"not connected")+"\nWarnings: Reconnect this custom exit from the Router VPN Custom Exits screen before trusting identity/proof.";
+            if (runtime.logical.startsWith("external-untracked")) return "Node/path: Untracked custom external runtime\nActual public VPN exit: Unproven\nConnection: "+(connected?"VPN engine is UP but unified external-session identity is missing":"not connected")+"\nWarnings: Reconnect this custom exit from the AI-Board-VPN Custom Exits screen before trusting identity/proof.";
 
             JSONObject profile = proofProfile(nodeStore, runtime);
             String exit = connected ? (!provedExit.isEmpty() ? provedExit : "Unproven — tap Prove actual exit") : "Not connected";
             List<String> warnings = new ArrayList<>();
-            if (runtime.connected && !osConnected) warnings.add("Stored runtime says connected but Android has no Router VPN-owned VPN network");
+            if (runtime.connected && !osConnected) warnings.add("Stored runtime says connected but Android has no AI-Board-VPN-owned VPN network");
             if (connected && provedExit.isEmpty()) warnings.add("Actual public exit is not proven for this live Android VPN network");
             if (runtime.connected && !"multihop".equals(runtime.logical) && runtime.activeNodeId.isEmpty()) warnings.add("Connected session node identity is unavailable; reconnect before trusting node-specific proof");
             if ("multihop".equals(runtime.logical) && (runtime.activeEntryId.isEmpty() || runtime.activeExitId.isEmpty())) warnings.add("Multihop runtime identity is incomplete; exit proof is unavailable until the exact active graph is known");
@@ -131,7 +131,7 @@ final class AndroidHomeSummary {
             String logical = runtime.logical.isEmpty() ? runtime.runtime : runtime.logical;
             String base = runtime.base.isEmpty() ? inferredBase(runtime.runtime) : runtime.base;
             String fallback = runtime.fallback.isEmpty() ? "None" : runtime.fallback;
-            String nodeLabel = profile.optString("name", profile.optString("id", "Router VPN"));
+            String nodeLabel = profile.optString("name", profile.optString("id", "AI-Board-VPN"));
             String graphLabel = "multihop".equals(runtime.logical) && !runtime.activeEntryId.isEmpty() && !runtime.activeExitId.isEmpty()
                     ? nodeName(nodeStore, runtime.activeEntryId) + " → " + nodeName(nodeStore, runtime.activeExitId)
                     : nodeLabel;
@@ -159,7 +159,7 @@ final class AndroidHomeSummary {
 
     private static String formatExternal(RuntimeState runtime,boolean connected,boolean osConnected,String actual){
         List<String>warnings=new ArrayList<>();
-        if(runtime.connected&&!osConnected)warnings.add("Stored external session says connected but Android has no Router VPN-owned VPN network");
+        if(runtime.connected&&!osConnected)warnings.add("Stored external session says connected but Android has no AI-Board-VPN-owned VPN network");
         if(runtime.expectedExternalIp.isEmpty()&&!AndroidTorProfile.isTor(runtime.activeExternalProtocol))warnings.add("Expected custom-exit public IP is missing; reconnect before trusting proof");
         if(connected&&actual.isEmpty())warnings.add("Current external-session public exit is unproven");
         if(!runtime.warning.isEmpty())warnings.add(runtime.warning);
@@ -202,7 +202,7 @@ final class AndroidHomeSummary {
     private static void proveExternalExit(Activity activity,RuntimeState before,Callback callback)throws Exception{
         if(!before.connected)throw new IllegalStateException("Custom external exit is not in a proven connected state.");
         if(before.expectedExternalIp.isEmpty())throw new IllegalStateException("Custom external exit has no expected public IP proof target.");
-        Network network=AndroidTelemetryNetwork.ownedVpn(activity);if(network==null)throw new IllegalStateException("No active Android VPN network owned by Router VPN.");
+        Network network=AndroidTelemetryNetwork.ownedVpn(activity);if(network==null)throw new IllegalStateException("No active Android VPN network owned by AI-Board-VPN.");
         String beforeSignature=signature(network,before);String ip=fetchIP(network,before.expectedExternalIp);
         if(!AndroidNumericAddress.parse(ip).equals(AndroidNumericAddress.parse(before.expectedExternalIp)))throw new IllegalStateException("Custom exit reached "+ip+", expected "+before.expectedExternalIp+".");
         RuntimeState after=runtimeState(activity);Network afterNetwork=AndroidTelemetryNetwork.ownedVpn(activity);if(afterNetwork==null||!beforeSignature.equals(signature(afterNetwork,after)))throw new IllegalStateException("External VPN network/session/path generation changed while proving public exit; result discarded.");
@@ -210,7 +210,7 @@ final class AndroidHomeSummary {
     }
 
     static void emergencyDisconnect(Activity activity, Callback callback) {
-        AndroidHomeStateStore.warning(activity, "Emergency Disconnect requested; verifying every Router VPN transport stops.");
+        AndroidHomeStateStore.warning(activity, "Emergency Disconnect requested; verifying every AI-Board-VPN transport stops.");
         AndroidRuntimeRegistry runtime=AndroidRuntimeRegistry.get(activity);
         publicExit.set(null);
         new Thread(() -> {
@@ -245,7 +245,7 @@ final class AndroidHomeSummary {
                 if(runtime.standardExit.isActiveOrTransitioning())throw new IllegalStateException("Custom-exit runtime still owns an active/transitioning graph after Emergency Disconnect.");
                 if(runtime.nodeChain.isActiveOrTransitioning())throw new IllegalStateException("Ordered native runtime still owns an active/transitioning graph after Emergency Disconnect.");
                 AndroidHomeStateStore.disconnected(activity);
-                callback.done("Emergency Disconnect completed; all Router VPN engines proved terminal and no Router VPN-owned VPN network remains.", null);
+                callback.done("Emergency Disconnect completed; all AI-Board-VPN engines proved terminal and no AI-Board-VPN-owned VPN network remains.", null);
             } catch(Throwable error) { AndroidHomeStateStore.failed(activity, safe(error)); callback.done("Emergency Disconnect incomplete: "+safe(error), error); }
         }, "routervpn-emergency-verify").start();
     }
@@ -256,8 +256,8 @@ final class AndroidHomeSummary {
         if(AndroidNodeCandidatePreparation.busy()){out.connected=false;out.phase="Testing";out.logical=home.logicalMode;out.runtime=home.runtimeMode;out.base=home.actualBase;out.fallback=home.fallback;out.warning=home.warning;return out;}
         if(home.connected&&"passed".equals(home.pathProof)){out.connected=true;out.phase=home.phase;out.logical=home.logicalMode;out.runtime=home.runtimeMode;out.base=home.actualBase;out.fallback=home.fallback;out.warning=home.warning;return out;}
         SharedPreferences p=context.getSharedPreferences("router-vpn",Context.MODE_PRIVATE);String layered=p.getString(NativeSingBoxController.STATE_KEY,"DOWN");
-        if("UP".equals(layered)){out.connected=false;out.phase="engine-up-unproven";out.logical=home.logicalMode.isEmpty()?p.getString(NativeSingBoxController.MODE_KEY,""):home.logicalMode;out.runtime=p.getString(NativeSingBoxController.MODE_KEY,"");out.base="libbox";out.fallback=home.fallback;out.warning=combineWarnings(home.warning,p.getString(NativeSingBoxController.ERROR_KEY,""),"Libbox engine is UP but no current selected-path proof is passed; Router VPN refuses to call this Connected.");return out;}
-        String xray=p.getString(NativeXrayController.STATE_KEY,"DOWN");if("UP".equals(xray)){out.connected=false;out.phase="engine-up-unproven";out.logical=home.logicalMode.isEmpty()?p.getString(NativeXrayController.MODE_KEY,""):home.logicalMode;out.runtime=p.getString(NativeXrayController.MODE_KEY,"");out.base="xray";out.fallback=home.fallback;out.warning=combineWarnings(home.warning,p.getString(NativeXrayController.ERROR_KEY,""),"Xray engine is UP but no current selected-path proof is passed; Router VPN refuses to call this Connected.");return out;}out.phase=home.phase;out.logical=home.logicalMode;out.runtime=home.runtimeMode;out.base=home.actualBase;out.fallback=home.fallback;out.warning=home.connected?combineWarnings(home.warning,"Stored Connected state has no current passed path proof; Router VPN refuses to adopt it."):home.warning;return out;
+        if("UP".equals(layered)){out.connected=false;out.phase="engine-up-unproven";out.logical=home.logicalMode.isEmpty()?p.getString(NativeSingBoxController.MODE_KEY,""):home.logicalMode;out.runtime=p.getString(NativeSingBoxController.MODE_KEY,"");out.base="libbox";out.fallback=home.fallback;out.warning=combineWarnings(home.warning,p.getString(NativeSingBoxController.ERROR_KEY,""),"Libbox engine is UP but no current selected-path proof is passed; AI-Board-VPN refuses to call this Connected.");return out;}
+        String xray=p.getString(NativeXrayController.STATE_KEY,"DOWN");if("UP".equals(xray)){out.connected=false;out.phase="engine-up-unproven";out.logical=home.logicalMode.isEmpty()?p.getString(NativeXrayController.MODE_KEY,""):home.logicalMode;out.runtime=p.getString(NativeXrayController.MODE_KEY,"");out.base="xray";out.fallback=home.fallback;out.warning=combineWarnings(home.warning,p.getString(NativeXrayController.ERROR_KEY,""),"Xray engine is UP but no current selected-path proof is passed; AI-Board-VPN refuses to call this Connected.");return out;}out.phase=home.phase;out.logical=home.logicalMode;out.runtime=home.runtimeMode;out.base=home.actualBase;out.fallback=home.fallback;out.warning=home.connected?combineWarnings(home.warning,"Stored Connected state has no current passed path proof; AI-Board-VPN refuses to adopt it."):home.warning;return out;
     }
 
     private static boolean terminalEngineState(String state){if(state==null)return false;String normalized=state.trim().toUpperCase(Locale.ROOT);return "DOWN".equals(normalized)||"FAILED".equals(normalized)||"REVOKED".equals(normalized);}
@@ -274,11 +274,11 @@ final class AndroidHomeSummary {
             return AndroidNumericAddress.canonical(address);
         }finally{request.disconnect();}
     }
-    private static JSONObject proofProfile(AndroidNodeStore store,RuntimeState runtime)throws Exception{String id;if(runtime.connected){id="multihop".equals(runtime.logical)?runtime.activeExitId:runtime.activeNodeId;}else{id=store.activeId();}if(id==null||id.isEmpty())throw new IllegalStateException(runtime.connected?"Active session node identity is unavailable.":"Pair/import and select a Router VPN node first.");return AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));}
+    private static JSONObject proofProfile(AndroidNodeStore store,RuntimeState runtime)throws Exception{String id;if(runtime.connected){id="multihop".equals(runtime.logical)?runtime.activeExitId:runtime.activeNodeId;}else{id=store.activeId();}if(id==null||id.isEmpty())throw new IllegalStateException(runtime.connected?"Active session node identity is unavailable.":"Pair/import and select a AI-Board-VPN node first.");return AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));}
     private static String nodeName(AndroidNodeStore store,String id){try{JSONObject p=AndroidUnifiedNodeCatalog.selectedProfile(store.file(id));String name=p.optString("name",id).trim();return name.isEmpty()?id:name;}catch(Throwable ignored){return id==null||id.isEmpty()?"unknown":id;}}
     private static String inferredBase(String runtime){if(runtime==null)return"";if(runtime.startsWith("awg"))return"awg";if("wg".equals(runtime)||runtime.contains("-wg"))return"wg";if(!runtime.isEmpty())return"embedded";return"";}
     private static String empty(String value){return value==null||value.isEmpty()?"—":value;}
     private static byte[] readLimited(InputStream input,int max)throws Exception{try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[]b=new byte[128];int n,total=0;while((n=input.read(b))!=-1){total+=n;if(total>max)throw new IllegalStateException("Public-exit response exceeded safety limit.");out.write(b,0,n);}return out.toByteArray();}}
-    private static String safe(Throwable e){String v=e==null?"":e.getMessage();return v==null||v.trim().isEmpty()?"Router VPN error":v.replace('\n',' ').replace('\r',' ').trim();}
+    private static String safe(Throwable e){String v=e==null?"":e.getMessage();return v==null||v.trim().isEmpty()?"AI-Board-VPN error":v.replace('\n',' ').replace('\r',' ').trim();}
     private AndroidHomeSummary(){}
 }

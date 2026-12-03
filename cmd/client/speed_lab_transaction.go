@@ -235,7 +235,7 @@ func (a *app) beginSpeedLabTemporaryOperationExpectedContext(ctx context.Context
 		return nil, speedLabTemporarySnapshot{}, nil, err
 	}
 	if !a.operationMu.TryLock() {
-		return nil, speedLabTemporarySnapshot{}, nil, errors.New("another Router VPN connection or settings transaction is already in progress")
+		return nil, speedLabTemporarySnapshot{}, nil, errors.New("another AI-Board-VPN connection or settings transaction is already in progress")
 	}
 	ok := false
 	defer func() {

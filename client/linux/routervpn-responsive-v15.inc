@@ -87,7 +87,7 @@ static void linux_reflow_controls_v15(GtkWidget *box, const char *name) {
 
 static GtkWidget *linux_scroll_page_v15(GtkStack *stack, const char *name, GtkPolicyType horizontal) {
     GtkWidget *page = gtk_stack_get_child_by_name(stack, name);
-    if (page == NULL) g_error("Router VPN responsive page contract drifted: %s", name);
+    if (page == NULL) g_error("AI-Board-VPN responsive page contract drifted: %s", name);
     g_object_ref(page);
     gtk_container_remove(GTK_CONTAINER(stack), page);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
@@ -104,7 +104,7 @@ static void linux_install_responsive_v15(App *app) {
     GtkWidget *main = gtk_stack_get_child_by_name(GTK_STACK(base->stack), "map");
     GtkWidget *settings = linux_telemetry_find_button_v9(main, "Open settings");
     if (main == NULL || !GTK_IS_BOX(main) || settings == NULL || !GTK_IS_BOX(gtk_widget_get_parent(settings)))
-        g_error("Router VPN responsive settings composition drifted");
+        g_error("AI-Board-VPN responsive settings composition drifted");
 
     /* Long runtime status belongs on its own line, not in the node selector's
      * minimum width. Keep every node-management button and the original label. */
@@ -121,7 +121,7 @@ static void linux_install_responsive_v15(App *app) {
     linux_reflow_controls_v15(top, "router-vpn-node-actions");
     linux_reflow_controls_v15(gtk_widget_get_parent(base->connect), "router-vpn-connection-actions");
     GtkWidget *external = linux_telemetry_find_button_v9(main, "Direct / entry · Local / Server / Compare…");
-    if (external == NULL) g_error("Router VPN responsive external-path action missing");
+    if (external == NULL) g_error("AI-Board-VPN responsive external-path action missing");
     gtk_orientable_set_orientation(GTK_ORIENTABLE(gtk_widget_get_parent(external)), GTK_ORIENTATION_VERTICAL);
     linux_reflow_controls_v15(gtk_widget_get_parent(base->mode), "router-vpn-mode-actions");
     /* Ask the flow for its height at the width left beside the Settings label.
@@ -261,7 +261,7 @@ static int linux_responsive_check_sizes_v15(App *app, const char *scenario) {
                 return 7;
             }
         }
-        printf("Router VPN rendered layout: %dx%d; all %u actions and %u primary controls reachable; minimum %dx%d (%s)\n", sizes[n][0], sizes[n][1], (unsigned)G_N_ELEMENTS(actions), (unsigned)G_N_ELEMENTS(primary) - (!telemetry->comparable_nodes ? 1 : 0), minimum_width, minimum_height, scenario);
+        printf("AI-Board-VPN rendered layout: %dx%d; all %u actions and %u primary controls reachable; minimum %dx%d (%s)\n", sizes[n][0], sizes[n][1], (unsigned)G_N_ELEMENTS(actions), (unsigned)G_N_ELEMENTS(primary) - (!telemetry->comparable_nodes ? 1 : 0), minimum_width, minimum_height, scenario);
     }
     return 0;
 }

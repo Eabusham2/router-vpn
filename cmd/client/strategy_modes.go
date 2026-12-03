@@ -67,7 +67,7 @@ func scheduleStartupPolicy(a *app) {
 	if err != nil || capture == nil {
 		cancel()
 		if err != nil {
-			log.Printf("Router VPN startup capture failed closed: %v", err)
+			log.Printf("AI-Board-VPN startup capture failed closed: %v", err)
 		}
 		return
 	}
@@ -179,14 +179,14 @@ func (a *app) strategyCustom(w http.ResponseWriter, r *http.Request) {
 	if request.ExpectedSelectedNodeID != nil {
 		var id string
 		if err := json.Unmarshal(request.ExpectedSelectedNodeID, &id); err != nil || !validProfileID(id) {
-			http.Error(w, "invalid selected Router VPN node", http.StatusBadRequest)
+			http.Error(w, "invalid selected AI-Board-VPN node", http.StatusBadRequest)
 			return
 		}
 		a.mu.Lock()
 		matches := a.profiles.SelectedID == id
 		a.mu.Unlock()
 		if !matches {
-			http.Error(w, "selected Router VPN node changed; refresh before connecting the CUSTOM preset", http.StatusConflict)
+			http.Error(w, "selected AI-Board-VPN node changed; refresh before connecting the CUSTOM preset", http.StatusConflict)
 			return
 		}
 	}
@@ -229,7 +229,7 @@ func (a *app) strategyProfile() (common.RouterProfile, error) {
 		return common.RouterProfile{}, err
 	}
 	if strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") || p.External != nil {
-		return common.RouterProfile{}, errors.New("AUTO/SMART/CUSTOM Router VPN mode strategies require a Router VPN node; use the external direct/hop controls for external nodes")
+		return common.RouterProfile{}, errors.New("AUTO/SMART/CUSTOM AI-Board-VPN mode strategies require a AI-Board-VPN node; use the external direct/hop controls for external nodes")
 	}
 	return p, nil
 }
@@ -753,7 +753,7 @@ func (a *app) runOrderedCustomStrategy(transports []string) (strategyResult, err
 		return result, err
 	}
 	if profile.MultihopEnabled {
-		return result, errors.New("ordered CUSTOM requires the selected single Router VPN node; turn Multihop off")
+		return result, errors.New("ordered CUSTOM requires the selected single AI-Board-VPN node; turn Multihop off")
 	}
 	if err := a.checkConnectionOperation(); err != nil {
 		return result, err
@@ -949,7 +949,7 @@ func (a *app) recordLastSuccessfulRuntime(ctx context.Context) {
 		err := a.saveStartupSelection(selection)
 		a.operationMu.Unlock()
 		if err != nil {
-			log.Printf("Router VPN could not persist last successful runtime: %v", err)
+			log.Printf("AI-Board-VPN could not persist last successful runtime: %v", err)
 			continue
 		}
 		lastKey = key
@@ -963,7 +963,7 @@ func (a *app) applyStartupPolicy() {
 func (a *app) applyStartupPolicyWithContext(scheduleCtx context.Context) {
 	capture, err := a.captureStartupPolicy()
 	if err != nil {
-		log.Printf("Router VPN startup capture failed closed: %v", err)
+		log.Printf("AI-Board-VPN startup capture failed closed: %v", err)
 		return
 	}
 	a.applyCapturedStartupPolicy(scheduleCtx, capture, externalConnectRuntime{})
@@ -985,7 +985,7 @@ func (a *app) applyCapturedStartupPolicyOwned(scheduleCtx context.Context, captu
 	}
 	operation, finish, guardErr := a.beginConnectionTransactionContext(scheduleCtx)
 	if guardErr != nil {
-		log.Printf("Router VPN startup auto-connect skipped while another transaction is active: %v", guardErr)
+		log.Printf("AI-Board-VPN startup auto-connect skipped while another transaction is active: %v", guardErr)
 		return
 	}
 	defer finish()
@@ -998,18 +998,18 @@ func (a *app) applyCapturedStartupPolicyOwned(scheduleCtx context.Context, captu
 	profile := cloneRouterProfile(capture.profile)
 	mode := strings.ToLower(strings.TrimSpace(profile.StartupMode))
 	if mode == "" || mode == "manual" {
-		log.Printf("Router VPN auto-connect is enabled but startup mode is Manual; leaving the app disconnected")
+		log.Printf("AI-Board-VPN auto-connect is enabled but startup mode is Manual; leaving the app disconnected")
 		return
 	}
 	if capture.nodeChain != nil {
 		if err := a.startNodeChainStartupOwned(operation, capture, ordered); err != nil {
-			log.Printf("Router VPN ordered startup auto-connect failed closed: %v", err)
+			log.Printf("AI-Board-VPN ordered startup auto-connect failed closed: %v", err)
 		}
 		return
 	}
 	if profile.NodeKind == "external" || profile.External != nil {
 		if err := a.startExternalStartupOwned(capture, native); err != nil {
-			log.Printf("Router VPN external startup auto-connect failed closed: %v", err)
+			log.Printf("AI-Board-VPN external startup auto-connect failed closed: %v", err)
 		}
 		return
 	}
@@ -1044,12 +1044,12 @@ func (a *app) applyCapturedStartupPolicyOwned(scheduleCtx context.Context, captu
 		if scheduleCtx.Err() != nil || errors.Is(a.checkConnectionOperation(), errConnectionOperationCancelled) {
 			return
 		}
-		log.Printf("Router VPN last-mode auto-connect had no restorable proven runtime for the current profile/path policy; falling back to AUTO")
+		log.Printf("AI-Board-VPN last-mode auto-connect had no restorable proven runtime for the current profile/path policy; falling back to AUTO")
 		_, err = a.runAutoStrategy("auto")
 	default:
 		err = fmt.Errorf("unsupported startup mode %q", mode)
 	}
 	if err != nil {
-		log.Printf("Router VPN startup auto-connect failed closed: %v", err)
+		log.Printf("AI-Board-VPN startup auto-connect failed closed: %v", err)
 	}
 }

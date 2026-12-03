@@ -6,8 +6,8 @@ set -euo pipefail
 BUNDLE=$(cd -- "${1:-.}" && pwd -P)
 APP_SRC="$BUNDLE/RouterVPN.app"
 [[ -x "$APP_SRC/Contents/MacOS/RouterVPN" ]] || { echo 'This package does not contain the native RouterVPN.app.' >&2; exit 1; }
-[[ -x "$BUNDLE/router-vpn-client" && -f "$BUNDLE/client.json" ]] || { echo 'Native Router VPN runtime files are missing from this package.' >&2; exit 1; }
-[[ -f "$BUNDLE/LICENSE" ]] || { echo 'Router VPN LICENSE is missing from this package.' >&2; exit 1; }
+[[ -x "$BUNDLE/router-vpn-client" && -f "$BUNDLE/client.json" ]] || { echo 'Native AI-Board-VPN runtime files are missing from this package.' >&2; exit 1; }
+[[ -f "$BUNDLE/LICENSE" ]] || { echo 'AI-Board-VPN LICENSE is missing from this package.' >&2; exit 1; }
 
 # Enter the fixed sibling wrapper exactly once. The native transaction owns
 # protected installation, private-state preservation and download quarantine.

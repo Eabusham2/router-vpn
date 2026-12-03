@@ -62,7 +62,7 @@ enum RouterVPNForwardingPolicy {
                   let url = URLComponents(string: raw), url.scheme == "http",
                   url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
                   url.path.isEmpty || url.path == "/", let rawHost = url.host else {
-                throw issue("Forwarding requires a proved Router VPN node with a private HTTP agent.")
+                throw issue("Forwarding requires a proved AI-Board-VPN node with a private HTTP agent.")
             }
             let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
             let port = url.port ?? 80

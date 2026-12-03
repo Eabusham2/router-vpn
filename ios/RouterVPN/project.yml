@@ -75,11 +75,11 @@ targets:
         PRODUCT_NAME: RouterVPN
         PRODUCT_BUNDLE_IDENTIFIER: com.eabusham.routervpn
         CODE_SIGN_ENTITLEMENTS: Resources/RouterVPN.entitlements
-        INFOPLIST_KEY_CFBundleDisplayName: Router VPN
+        INFOPLIST_KEY_CFBundleDisplayName: AI-Board-VPN
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Router VPN connects to your home VPN node on the local network to import its private profile and manage tunnel-only services.
-        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Router VPN can show your real device location on the VPN map when you explicitly tap the location button. Location is not required for the VPN and is never inferred from your IP address.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: AI-Board-VPN connects to your home VPN node on the local network to import its private profile and manage tunnel-only services.
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: AI-Board-VPN can show your real device location on the VPN map when you explicitly tap the location button. Location is not required for the VPN and is never inferred from your IP address.
         INFOPLIST_KEY_RouterVPNSourceSHA: "$(ROUTER_VPN_SOURCE_SHA)"
         INFOPLIST_KEY_RouterVPNSourceRepository: "Eabusham2/router-vpn"
         INFOPLIST_KEY_RouterVPNArtifactFamily: "ios-app"
@@ -140,7 +140,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: PacketTunnel/RVPNTunnelTCPConnection.h
         PRODUCT_BUNDLE_IDENTIFIER: com.eabusham.routervpn.PacketTunnel
         CODE_SIGN_ENTITLEMENTS: Resources/PacketTunnel.entitlements
-        INFOPLIST_KEY_CFBundleDisplayName: Router VPN Tunnel
+        INFOPLIST_KEY_CFBundleDisplayName: AI-Board-VPN Tunnel
         INFOPLIST_KEY_RouterVPNSourceSHA: "$(ROUTER_VPN_SOURCE_SHA)"
         INFOPLIST_KEY_RouterVPNSourceRepository: "Eabusham2/router-vpn"
         INFOPLIST_KEY_RouterVPNArtifactFamily: "ios-packet-tunnel"

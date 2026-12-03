@@ -29,7 +29,7 @@ def ensure_child(root: Path, path: Path, label: str) -> Path:
     try:
         rel = candidate.relative_to(root)
     except ValueError as exc:
-        raise RuntimeError(f"{label} escapes Router VPN root") from exc
+        raise RuntimeError(f"{label} escapes AI-Board-VPN root") from exc
     current = root
     for part in rel.parts[:-1]:
         current = current / part
@@ -305,7 +305,7 @@ def prepare(root_text: str, profile_id: str, mode: str, endpoint: str) -> Path:
                 source = root / "generated" / mode
             else:
                 raise RuntimeError(
-                    f"linked Router VPN profile {profile_id!r} is missing its own generated {mode!r} runtime; cross-node fallback is forbidden"
+                    f"linked AI-Board-VPN profile {profile_id!r} is missing its own generated {mode!r} runtime; cross-node fallback is forbidden"
                 )
             source = ensure_child(root, source, "runtime profile source")
             copy_profile(source, stage, dest, endpoint)

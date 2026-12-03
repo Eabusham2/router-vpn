@@ -36,7 +36,7 @@ final class AndroidUnifiedControlCenterPolicy {
     static final Map<String,String> UNAVAILABLE_TYPES;
     static {
         Map<String,String> unavailable = new HashMap<>();
-        unavailable.put("tor-bridge", "Tor bridges are unavailable on Android until Router VPN ships a native Tor + pluggable-transport VpnService dataplane with dynamic Tor-exit proof.");
+        unavailable.put("tor-bridge", "Tor bridges are unavailable on Android until AI-Board-VPN ships a native Tor + pluggable-transport VpnService dataplane with dynamic Tor-exit proof.");
         UNAVAILABLE_TYPES = Collections.unmodifiableMap(unavailable);
     }
 

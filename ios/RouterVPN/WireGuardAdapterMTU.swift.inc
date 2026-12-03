@@ -1,5 +1,5 @@
 
-// Router VPN changes only the MTU in the already-resolved live settings.
+// AI-Board-VPN changes only the MTU in the already-resolved live settings.
 // The original adapter queue owns the handle, settings generator and peer keys.
 extension WireGuardAdapter {
     public final class RouterVPNBackendLease: @unchecked Sendable {

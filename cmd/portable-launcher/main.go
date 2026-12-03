@@ -112,7 +112,7 @@ func legacyMain() {
 		return cause
 	}
 	if !waitForController(30 * time.Second) {
-		portableFatal(dataDir, selfTest, stopOwned(errors.New("local Router VPN controller did not become ready on 127.0.0.1:8788 within 30 seconds")))
+		portableFatal(dataDir, selfTest, stopOwned(errors.New("local AI-Board-VPN controller did not become ready on 127.0.0.1:8788 within 30 seconds")))
 	}
 	if selfTest {
 		if err := runSelfTest(dataDir, nativeApp); err != nil {
@@ -121,7 +121,7 @@ func legacyMain() {
 		if err := stopOwned(nil); err != nil {
 			portableFatal(dataDir, selfTest, err)
 		}
-		fmt.Println("Router VPN Portable self-test: OK")
+		fmt.Println("AI-Board-VPN Portable self-test: OK")
 		return
 	}
 	nativeCmd, err := openNativeApp(nativeApp)
@@ -267,7 +267,7 @@ func prepareWindowsModeCatalog(src, dst, windowsModesDir string) (bool, string, 
 			if !strings.HasPrefix(first, "./") {
 				continue
 			}
-			msg := fmt.Sprintf("Mode '%s' has no native Windows adapter yet. Router VPN will not pretend this mode is ready through a compatibility layer.", modeID)
+			msg := fmt.Sprintf("Mode '%s' has no native Windows adapter yet. AI-Board-VPN will not pretend this mode is ready through a compatibility layer.", modeID)
 			mode[key] = []any{"cmd.exe", "/d", "/c", "echo " + strings.ReplaceAll(msg, "&", "and") + " 1>&2 & exit /b 127"}
 		}
 	}
@@ -354,6 +354,6 @@ func portableFatal(dataDir string, selfTest bool, err error) {
 }
 
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "Router VPN Portable:", err)
+	fmt.Fprintln(os.Stderr, "AI-Board-VPN Portable:", err)
 	os.Exit(1)
 }

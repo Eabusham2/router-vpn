@@ -243,7 +243,7 @@ final class AndroidTelemetry {
     private static Exception exception(Throwable error){return error instanceof Exception?(Exception)error:new IllegalStateException("Captured telemetry failed.",error);}
     void speedTest(AndroidNodeStore.Node node,int bytes,Callback<SpeedResult> callback){
         try{
-            if(node==null)throw new IllegalArgumentException("Choose a Router VPN hop first.");
+            if(node==null)throw new IllegalArgumentException("Choose a AI-Board-VPN hop first.");
             validateRoutedHopIdentity(node);
             AndroidHomeStateStore.Snapshot state=AndroidHomeStateStore.snapshot(context);
             AndroidNodeStore.Node entry=storedNode(state.activeEntryId),exit=storedNode(state.activeExitId);

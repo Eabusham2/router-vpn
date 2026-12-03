@@ -251,7 +251,7 @@ function UnifiedMultihopStartupTimeout($Body){
 }
 function StartUnifiedApiAsync([string]$Label,[string]$Path,[string]$Method='GET',$Body=$null,[int]$Timeout=180,[scriptblock]$OnSuccess=$null,[scriptblock]$OnFailure=$null,[scriptblock]$OnFinally=$null,[scriptblock]$OnComparison=$null){
     if($script:UnifiedAsyncClosed){return $false}
-    if(UnifiedAsyncBusy){Log ("$Label refused: another Router VPN action is still running.");return $false}
+    if(UnifiedAsyncBusy){Log ("$Label refused: another AI-Board-VPN action is still running.");return $false}
     Assert-RouterVPNProfileAdmission $PSScriptRoot $Path $Method
     $script:UnifiedAsyncActive=$true
     $Req=$null;$Cts=$null
@@ -613,7 +613,7 @@ function UnifiedConnect{
     if($script:UnifiedAsyncOwnedStopRetry){return}
     if(UnifiedAsyncBusy){
         [void](CancelUnifiedApiAsync $true)
-        Log 'Cancelling active Router VPN action; disconnect will follow cleanup.'
+        Log 'Cancelling active AI-Board-VPN action; disconnect will follow cleanup.'
         return
     }
     try{
@@ -843,7 +843,7 @@ function PollUnifiedCandidates($State){
     if(-not$State.Closed){UpdateUnifiedCandidateButtons $State}
 }
 function ShowUnifiedCandidates{
-    if(UnifiedAsyncBusy){Log 'Candidate measurement refused: another Router VPN action is still running.';return}
+    if(UnifiedAsyncBusy){Log 'Candidate measurement refused: another AI-Board-VPN action is still running.';return}
     $Entry=[string]$MultihopEntryCombo.SelectedValue;$Names=[ordered]@{};$EntryName=$Entry
     foreach($Node in @($MultihopExitCombo.ItemsSource)){$ID=[string](UnifiedMultihopValue $Node 'id' '');if($ID-eq$Entry){$EntryName=[string](UnifiedMultihopValue $Node 'name' $ID)}elseif($ID -and -not$Names.Contains($ID)){$Names[$ID]=[string](UnifiedMultihopValue $Node 'name' $ID)}}
     if(-not$Entry -or $Names.Count-eq0){Log 'Choose a Router entry and add at least one different Router exit before measuring candidates.';return}
@@ -923,7 +923,7 @@ function ShowUnifiedOrderedNodes {
         $store=Api '/api/profiles' -Timeout 5;$id=[string]$RouterCombo.SelectedValue
         if([string]$store.selected_id-cne$id){throw 'Refresh the selected exit before editing the path.'}
         $selected=@($store.profiles|Where-Object{[string]$_.id-ceq$id})
-        if($selected.Count-ne1-or[string](Get-RouterVPNOrderedValue $selected[0] 'node_kind' '')-cnotin@('','router-vpn')){throw 'Select a linked Router VPN exit first.'}
+        if($selected.Count-ne1-or[string](Get-RouterVPNOrderedValue $selected[0] 'node_kind' '')-cnotin@('','router-vpn')){throw 'Select a linked AI-Board-VPN exit first.'}
         $draft=(Control 'UnifiedNodeChainButton').Tag
         $initial=@();if($null-ne$draft-and[string]$draft.control_id-ceq$id-and@($draft.nodes).Count){[void](New-RouterVPNOrderedConnectPayload $draft $store);$initial=@(Copy-RouterVPNOrderedNodes $draft.nodes $id)}
         [xml]$x=@"
@@ -1249,7 +1249,7 @@ function StartUnifiedSavedCustom($Saved){
     $Nodes=@($Store.profiles|Where-Object{[string]$_.id -ceq $ID})
     if(-not $ID -or [string]$RouterCombo.SelectedValue -cne $ID -or [string]$Store.selected_id -cne $ID -or
        $Nodes.Count -ne 1 -or [string]$Nodes[0].node_kind -cnotin @('router-vpn','')){
-        throw 'Preset saved. Select the original Router VPN node before connecting this CUSTOM preset.'
+        throw 'Preset saved. Select the original AI-Board-VPN node before connecting this CUSTOM preset.'
     }
     $Body=Get-RouterVPNCustomFields $Saved;$Body.expected_selected_node_id=$ID
     [void](StartUnifiedApiAsync 'Connecting saved CUSTOM preset…' '/api/strategy/custom' 'POST' $Body 240 {param($R)Log ('Connected CUSTOM winner: '+[string]$R.runtime_mode)} {param($E)Log ('CUSTOM connection failed: '+$E)} $null)
@@ -1351,7 +1351,7 @@ $Body=@{mode=$Mode;base=(BaseChoice)};[void](StartUnifiedApiAsync 'Connecting se
 $DnsButton.Add_Click({try{$Displayed=[string]$RouterCombo.SelectedValue;$Profile=$RouterCombo.SelectedItem;if(-not$Displayed-or-not$Profile-or[string]$Profile.id-cne$Displayed){throw 'Refresh the displayed node before DNS Retest.'};$Kind=([string]$Profile.node_kind).ToLowerInvariant();if($Kind-ceq'external'){Show-RouterVPNDNSMeasurement -BaseUrl $BaseUrl -Owner $Window -DisplayedProfileID $Displayed;return};if($Kind-cnotin@('','router-vpn')){throw 'The selected node type is invalid.'};$Result=Api '/api/dns/retest' 'POST' @{} 90;Log ("DNS winner: $($Result.winner.address) $($Result.winner.latency_ms)ms")}catch{Log $_.Exception.Message};RefreshDnsPolicy;RefreshProduct})
 '@
     $legacyDnsNew = @'
-$DnsButton.Add_Click({if(UnifiedAsyncBusy){Log 'DNS Retest refused: another Router VPN action is running.';return};try{$Displayed=[string]$RouterCombo.SelectedValue;$Profile=$RouterCombo.SelectedItem;if(-not$Displayed-or-not$Profile-or[string]$Profile.id-cne$Displayed){throw 'Refresh the displayed node before DNS Retest.'};$Kind=([string]$Profile.node_kind).ToLowerInvariant();if($Kind-ceq'external'){Show-RouterVPNDNSMeasurement -BaseUrl $BaseUrl -Owner $Window -DisplayedProfileID $Displayed;return};if($Kind-cnotin@('','router-vpn')){throw 'The selected node type is invalid.'};[void](StartUnifiedApiAsync 'Retesting DNS…' '/api/dns/retest' 'POST' @{} 90 {param($R)Log ("DNS winner: $($R.winner.address) $($R.winner.latency_ms)ms")} {param($E)Log ("DNS Retest failed: $E")} $null)}catch{Log $_.Exception.Message}})
+$DnsButton.Add_Click({if(UnifiedAsyncBusy){Log 'DNS Retest refused: another AI-Board-VPN action is running.';return};try{$Displayed=[string]$RouterCombo.SelectedValue;$Profile=$RouterCombo.SelectedItem;if(-not$Displayed-or-not$Profile-or[string]$Profile.id-cne$Displayed){throw 'Refresh the displayed node before DNS Retest.'};$Kind=([string]$Profile.node_kind).ToLowerInvariant();if($Kind-ceq'external'){Show-RouterVPNDNSMeasurement -BaseUrl $BaseUrl -Owner $Window -DisplayedProfileID $Displayed;return};if($Kind-cnotin@('','router-vpn')){throw 'The selected node type is invalid.'};[void](StartUnifiedApiAsync 'Retesting DNS…' '/api/dns/retest' 'POST' @{} 90 {param($R)Log ("DNS winner: $($R.winner.address) $($R.winner.latency_ms)ms")} {param($E)Log ("DNS Retest failed: $E")} $null)}catch{Log $_.Exception.Message}})
 '@
     $legacyLatencyOld = @'
 (Control 'LatencyButton').Add_Click({try{$Profile=SelectedNode;$Result=Api '/api/profile/latency' 'POST' @{id=[string]$Profile.id;samples=50} 180;Log ("Latency median=$($Result.median_ms)ms p90=$($Result.p90_ms)ms")}catch{Log $_.Exception.Message};RefreshProduct})

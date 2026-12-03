@@ -26,7 +26,7 @@ final class AndroidUpdateSnapshot {
                 || target == null || !target.matches("[0-9a-f]{40}") || target.equals(installed)
                 || digest == null || !digest.matches("[0-9a-f]{64}") || bytes <= 0 || bytes > 768L*1024L*1024L
                 || at <= 0 || now < at || now-at > MAX_AGE_MS || url == null) return null;
-        String expected="https://github.com/Eabusham2/router-vpn/releases/download/router-vpn-sha-"+target+"/app-debug.apk";
+        String expected="https://github.com/Eabusham2/AI-Board-VPN/releases/download/router-vpn-sha-"+target+"/app-debug.apk";
         try {
             URI uri=new URI(url);
             if (!expected.equals(url) || uri.getUserInfo()!=null || uri.getPort()!=-1 || uri.getQuery()!=null || uri.getFragment()!=null) return null;

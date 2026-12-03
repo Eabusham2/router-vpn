@@ -4,7 +4,7 @@ import hashlib
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE_SHA='475d0ff95255b72e8c447aca6ebc1020dcc2ddc5'
 OLD='\tif sockopt == nil {\n\t\treturn effectiveSystemDialer.Dial(ctx, src, dest, sockopt)\n\t}'
-NEW="\t// Router VPN native instances own their exact encrypted underlay. Handle\n\t// their requests before resolver/socket-option fallbacks, without replacing\n\t// the ordinary system dialer used by Android's legacy Xray service.\n\tif conn, err, owned := routerVPNScopedDial(ctx, src, dest, sockopt); owned {\n\t\treturn conn, err\n\t}\n\tif sockopt == nil {\n\t\treturn effectiveSystemDialer.Dial(ctx, src, dest, sockopt)\n\t}"
+NEW="\t// AI-Board-VPN native instances own their exact encrypted underlay. Handle\n\t// their requests before resolver/socket-option fallbacks, without replacing\n\t// the ordinary system dialer used by Android's legacy Xray service.\n\tif conn, err, owned := routerVPNScopedDial(ctx, src, dest, sockopt); owned {\n\t\treturn conn, err\n\t}\n\tif sockopt == nil {\n\t\treturn effectiveSystemDialer.Dial(ctx, src, dest, sockopt)\n\t}"
 
 def blobsha(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
 def inputs():return [Path(__file__).resolve(), ROOT / 'mobile/applexray/scoped_dialer.go.tmpl']

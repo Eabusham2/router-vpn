@@ -43,7 +43,7 @@ extension RouterVPNModel {
     fileprivate func connectNamedCustom(_ preset: IOSUnifiedCustomPreset) {
         guard !profileMutationBlocked, unifiedSelectedProfile?.normalizedNodeKind == "router-vpn",
               let bundle, let source = try? iosStrategySource(bundle) else {
-            message = "Select an idle Router VPN node before connecting this CUSTOM preset."
+            message = "Select an idle AI-Board-VPN node before connecting this CUSTOM preset."
             return
         }
         let mode = IOSUnifiedModeSelection.customPrefix + preset.name
@@ -102,7 +102,7 @@ extension RouterVPNModel {
               let selected = IOSDNSRuntimePolicy.selectedProfile(in: current),
               let index = current.routerProfiles.firstIndex(where: { $0.id == selected.id }),
               current.routerProfiles[index].normalizedNodeKind == "router-vpn" else {
-            message = "Select a Router VPN node before changing AUTO / SMART requirements."; return
+            message = "Select a AI-Board-VPN node before changing AUTO / SMART requirements."; return
         }
         if kind == "pq" { current.routerProfiles[index].autoRequirePQ = enabled }
         else if kind == "obfuscation" { current.routerProfiles[index].autoRequireObfuscation = enabled }
@@ -111,7 +111,7 @@ extension RouterVPNModel {
         do {
             try importBundle(JSONEncoder().encode(current))
             let label = kind == "pq" ? "Post-quantum key exchange" : kind == "obfuscation" ? "Require obfuscation" : "Require encrypted"
-            message = "\(label) \(enabled ? "enabled" : "disabled") for AUTO / SMART on the selected Router VPN node."
+            message = "\(label) \(enabled ? "enabled" : "disabled") for AUTO / SMART on the selected AI-Board-VPN node."
         } catch { message = "AUTO requirement update failed: \(error.localizedDescription)" }
     }
 
@@ -134,14 +134,14 @@ extension RouterVPNModel {
     }
 
     func runUnifiedIOSAuto() async {
-        guard unifiedSelectedProfile != nil else { message = "Pair/import a Router VPN node first."; return }
+        guard unifiedSelectedProfile != nil else { message = "Pair/import a AI-Board-VPN node first."; return }
         auto = true
         await connect()
         if connected { recordIOSLastRuntime() }
     }
 
     func runUnifiedIOSSmartAuto() async {
-        guard unifiedSelectedProfile != nil else { message = "Pair/import a Router VPN node first."; return }
+        guard unifiedSelectedProfile != nil else { message = "Pair/import a AI-Board-VPN node first."; return }
         await runIOSSmartAuto()
     }
 }
@@ -521,7 +521,7 @@ struct IOSUnifiedProductView: View {
                 Image(systemName: "speedometer").frame(width: 44, height: 44)
                     .background(.regularMaterial, in: Circle())
             }
-            .accessibilityLabel("Open Router VPN Speed Lab")
+            .accessibilityLabel("Open AI-Board-VPN Speed Lab")
             Button(action: addExternalNode) {
                 Image(systemName: "plus.circle.fill").frame(width: 44, height: 44)
                     .background(.regularMaterial, in: Circle())
@@ -1028,7 +1028,7 @@ private struct IOSUnifiedSettingsView: View {
                 Section("Defaults") {
                     LabeledContent("IPv6", value: (model.unifiedSelectedProfile?.ipv6Mode ?? "on").capitalized)
                     LabeledContent("MTU", value: (model.unifiedSelectedProfile?.mtuPolicy ?? "auto") == "manual" ? "Fixed \(model.unifiedSelectedProfile?.manualMTU ?? 0)" : "Auto measured")
-                    Text("IPv6 On, SMART AUTO and Auto measured MTU are the unified defaults for newly normalized Router VPN profiles.").font(.caption).foregroundStyle(.secondary)
+                    Text("IPv6 On, SMART AUTO and Auto measured MTU are the unified defaults for newly normalized AI-Board-VPN profiles.").font(.caption).foregroundStyle(.secondary)
                     Button("Advanced node settings / MTU…") { showingAdvanced = true }
                 }
                 Section("Performance") {
@@ -1048,7 +1048,7 @@ private struct IOSUnifiedSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Platform truth") {
-                    Text("Padding and Jumbo settings apply to compatible native paths. Multihop preserves each selected node and layer; external and Tor exits use their own DNS and exit proofs. Incoming forwarding requires a routable Router VPN path and the authenticated node's forwarding API.").font(.caption).foregroundStyle(.secondary)
+                    Text("Padding and Jumbo settings apply to compatible native paths. Multihop preserves each selected node and layer; external and Tor exits use their own DNS and exit proofs. Incoming forwarding requires a routable AI-Board-VPN path and the authenticated node's forwarding API.").font(.caption).foregroundStyle(.secondary)
                     Button("DNS details / Retest…") { showingDNS = true }
                     Button("Port forwarding / Protected DMZ…") { showingForwarding = true }
                 }
@@ -1104,7 +1104,7 @@ private struct IOSUnifiedPerformanceView: View {
                         if let speed = telemetry.lastSpeedResult {
                             Text(speed.detail).font(.caption.monospaced()).textSelection(.enabled)
                         }
-                        Text("Real speed transfers 8 MiB down and 8 MiB up through the captured PacketTunnel after its private Router VPN node proves its identity. Auto MTU is held until native sockets finish cleanup. Response time includes a new TCP connection and the complete private health response.").font(.caption).foregroundStyle(.secondary)
+                        Text("Real speed transfers 8 MiB down and 8 MiB up through the captured PacketTunnel after its private AI-Board-VPN node proves its identity. Auto MTU is held until native sockets finish cleanup. Response time includes a new TCP connection and the complete private health response.").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Section("Nodes") {
@@ -1141,7 +1141,7 @@ private struct IOSUnifiedPerformanceView: View {
                     if let p = model.unifiedSelectedProfile, let mbps = p.effectiveMTUMbps, mbps > 0 {
                         Text(String(format: "Last Auto-MTU optimizer result: %.1f Mbps • MTU %d • RTT %.1f ms", mbps, p.effectiveMTU ?? 0, p.effectiveMTUMedianRTTMs ?? 0))
                     } else { Text("No proven Auto-MTU optimizer result is stored for this path yet.").foregroundStyle(.secondary) }
-                    Text("Auto-MTU throughput and the real 8 MiB down/up speed test are separate measurements. Hop-specific Mbps is shown only when that hop's private benchmark is actually reachable; Router VPN never derives it from latency arithmetic.").font(.caption).foregroundStyle(.secondary)
+                    Text("Auto-MTU throughput and the real 8 MiB down/up speed test are separate measurements. Hop-specific Mbps is shown only when that hop's private benchmark is actually reachable; AI-Board-VPN never derives it from latency arithmetic.").font(.caption).foregroundStyle(.secondary)
                 }
                 if telemetry.measuring {
                     Section(telemetry.cleanupPending ? "Cleanup pending" : "Measurement") {

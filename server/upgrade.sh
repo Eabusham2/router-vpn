@@ -18,19 +18,19 @@ COMPOSE="$VERIFIED_DIR/compose.yaml"
 ENV_FILE=/opt/router-vpn/.env
 INIT_MARKER=/opt/router-vpn/.initialized
 if ! python3 "$VERIFIED_READ" --private "$ENV_FILE" >/dev/null; then
-  echo 'Existing Router VPN environment is missing, redirected, non-private, or unsafe: /opt/router-vpn/.env' >&2
+  echo 'Existing AI-Board-VPN environment is missing, redirected, non-private, or unsafe: /opt/router-vpn/.env' >&2
   exit 1
 fi
 marker=$(python3 "$VERIFIED_READ" --private "$INIT_MARKER") || {
-  echo 'Existing Router VPN initialization marker is missing, redirected, non-private, or unsafe.' >&2
+  echo 'Existing AI-Board-VPN initialization marker is missing, redirected, non-private, or unsafe.' >&2
   exit 1
 }
 [[ "$marker" == initialized ]] || {
-  echo 'Existing Router VPN initialization marker is invalid; refusing upgrade.' >&2
+  echo 'Existing AI-Board-VPN initialization marker is invalid; refusing upgrade.' >&2
   exit 1
 }
 
-echo "Refreshing Router VPN release $RELEASE_SHA from exact published images..."
+echo "Refreshing AI-Board-VPN release $RELEASE_SHA from exact published images..."
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE" up -d --force-recreate init finalize-current
 for container in router-vpn-init router-vpn-finalize; do
   docker wait "$container" >/dev/null 2>&1 || true
@@ -60,7 +60,7 @@ fi
 
 bash "$ROOT_DIR/server/scripts/cleanup-router-vpn-docker.sh"
 echo
-echo "Upgrade to Router VPN $RELEASE_SHA complete."
+echo "Upgrade to AI-Board-VPN $RELEASE_SHA complete."
 echo 'Server services remain exact-image-only and were launched from the verified generated release compose.'
 echo 'Current-version profile credentials were preserved by the finalizer migration path.'
 echo 'Private node material remains under client-bundle and is linked/downloaded only through authenticated on-demand paths.'

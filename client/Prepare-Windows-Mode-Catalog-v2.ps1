@@ -42,7 +42,7 @@ foreach ($mode in $modes) {
     $value = $mode.$property
     if (-not $value -or $value.Count -eq 0) { continue }
     if (-not ([string]$value[0]).StartsWith('./')) { continue }
-    $message = "Mode '$($mode.id)' has no native Windows adapter yet. Router VPN will not pretend this mode is ready through a compatibility layer."
+    $message = "Mode '$($mode.id)' has no native Windows adapter yet. AI-Board-VPN will not pretend this mode is ready through a compatibility layer."
     $mode.$property = @('cmd.exe','/d','/c',"echo $message 1>&2 & exit /b 127")
   }
 }

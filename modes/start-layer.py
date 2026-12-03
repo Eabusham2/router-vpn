@@ -42,7 +42,7 @@ def profile(root: Path, profile_id: str) -> dict:
     for row in store.get("profiles", []):
         if isinstance(row, dict) and str(row.get("id") or "") == profile_id:
             return row
-    raise RuntimeError(f"Router VPN profile {profile_id!r} is missing")
+    raise RuntimeError(f"AI-Board-VPN profile {profile_id!r} is missing")
 
 
 def read_json(path: Path) -> dict:
@@ -154,7 +154,7 @@ def ss_source(root: Path, profile_id: str) -> Path:
     if profile_id == "router":
         raise RuntimeError("generated Shadowsocks 2022 AES profile is missing")
     raise RuntimeError(
-        f"linked Router VPN profile {profile_id!r} is missing its own Shadowsocks 2022 AES profile; cross-node key fallback is forbidden"
+        f"linked AI-Board-VPN profile {profile_id!r} is missing its own Shadowsocks 2022 AES profile; cross-node key fallback is forbidden"
     )
 
 
@@ -183,7 +183,7 @@ def prepare(root_text: str, profile_id: str, mode: str, conf_text: str, endpoint
         atomic_json(conf / "start-layer.json", state)
         return state
     if str(row.get("node_kind") or "router-vpn").lower() != "router-vpn":
-        raise RuntimeError("start layer currently supports Router VPN home nodes only")
+        raise RuntimeError("start layer currently supports AI-Board-VPN home nodes only")
     if mode not in SUPPORTED:
         raise RuntimeError(f"{mode} does not yet have a proved start-layer composition path")
 

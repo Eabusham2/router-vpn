@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 . $PrivateState
 function Test-Administrator{$id=[Security.Principal.WindowsIdentity]::GetCurrent();$p=New-Object Security.Principal.WindowsPrincipal($id);return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}
 $Root=Resolve-RouterVPNPrivateRoot ([string]$env:HOMEVPN_ROOT)
@@ -80,7 +80,7 @@ if($PhysicalOwned){
   $null=Invoke-RouterVPNOwnedWindowsProtection -ClientDirectory $PSScriptRoot -Operation status
 }else{Invoke-RouterVPNNativeKillSwitch 'check'}
 if($Action-eq'check'){Write-Output 'native Windows multihop graph ready';exit 0}
-if(-not(Test-Administrator)){throw 'Native Windows multihop requires an elevated Router VPN process.'}
+if(-not(Test-Administrator)){throw 'Native Windows multihop requires an elevated AI-Board-VPN process.'}
 if(-not$PhysicalOwned){Invoke-RouterVPNNativeKillSwitch 'prepare'}
 $controllerStopping=$false
 try{
@@ -105,7 +105,7 @@ try{
     try{$p.Refresh()}catch{}
   }
   if(-not$controllerStopping-and$p.HasExited-and$p.ExitCode-ne0){throw "sing-box multihop exited with code $($p.ExitCode)"}
-  if($controllerStopping){Write-Output 'Router VPN controller requested graceful Windows multihop shutdown.'}
+  if($controllerStopping){Write-Output 'AI-Board-VPN controller requested graceful Windows multihop shutdown.'}
 }finally{
   Stop-Owned
   if(-not$controllerStopping){

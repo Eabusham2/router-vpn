@@ -144,7 +144,7 @@ def materialize(text: str, target_sha: str) -> str:
     if validate_template(out) != target_sha:
         fail("materialized compose does not resolve to the requested exact SHA")
     return (
-        f"# GENERATED exact-SHA Router VPN production compose: {target_sha}\n"
+        f"# GENERATED exact-SHA AI-Board-VPN production compose: {target_sha}\n"
         f"# Source template baseline SHA: {baseline}\n"
         "# Generated from server/portainer-current.yaml; do not overwrite the tracked baseline.\n"
         + out

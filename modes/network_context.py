@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Privacy-preserving path fingerprints for Router VPN MTU learning.
+"""Privacy-preserving path fingerprints for AI-Board-VPN MTU learning.
 
 Only SHA-256 fingerprints are returned/persisted. Raw interface, gateway, local
 address, SSID-like override text, profile secrets, and generated config contents

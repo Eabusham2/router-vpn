@@ -14,7 +14,7 @@ PRIVATE_BATCH="$SCRIPT_DIR/atomic-private-batch.py"
 command -v openssl >/dev/null 2>&1 || { echo 'openssl is required to pin the local Portainer TLS certificate.' >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo 'curl is required to validate the Portainer API key.' >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo 'python3 is required for private Portainer credential publication.' >&2; exit 1; }
-[ -f "$PRIVATE_BATCH" ] && [ ! -L "$PRIVATE_BATCH" ] || { echo 'Router VPN private batch publisher is missing or unsafe.' >&2; exit 1; }
+[ -f "$PRIVATE_BATCH" ] && [ ! -L "$PRIVATE_BATCH" ] || { echo 'AI-Board-VPN private batch publisher is missing or unsafe.' >&2; exit 1; }
 
 case "$PORTAINER_HOST" in
   127.0.0.1|::1) ;;

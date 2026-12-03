@@ -479,7 +479,7 @@ func (s *adminForwardingExtensionServer) validateTunnelTarget(raw string) error 
 			return nil
 		}
 	}
-	return errors.New("Protected DMZ target must be inside a Router VPN tunnel subnet")
+	return errors.New("Protected DMZ target must be inside a AI-Board-VPN tunnel subnet")
 }
 
 func (s *adminForwardingExtensionServer) applyProtectedDMZ() error {

@@ -27,7 +27,7 @@ func hasInternalMutationContext(r *http.Request) bool {
 
 func (a *app) beginNodeBoundOperation() (func(), error) {
 	if !a.operationMu.TryLock() {
-		return nil, errors.New("another Router VPN connection or settings transaction is already in progress")
+		return nil, errors.New("another AI-Board-VPN connection or settings transaction is already in progress")
 	}
 	if a.controllerClosing() {
 		a.operationMu.Unlock()
@@ -76,7 +76,7 @@ func (a *app) beginProtectionAwareMutationOperation(r *http.Request, allowOffRet
 		return func() {}, nil
 	}
 	if !a.operationMu.TryLock() {
-		return nil, errors.New("another Router VPN connection or settings transaction is already in progress")
+		return nil, errors.New("another AI-Board-VPN connection or settings transaction is already in progress")
 	}
 	if err := desktopnetwork.LockContext(r.Context(), &a.mu); err != nil {
 		a.operationMu.Unlock()
@@ -91,7 +91,7 @@ func (a *app) beginProtectionAwareMutationOperation(r *http.Request, allowOffRet
 	}
 	if busy {
 		a.operationMu.Unlock()
-		return nil, errors.New("disconnect and wait for Router VPN to become fully idle before changing session or profile state")
+		return nil, errors.New("disconnect and wait for AI-Board-VPN to become fully idle before changing session or profile state")
 	}
 	if !allowOffRetry {
 		if err := a.guardSessionDNSStopPending(r.Context()); err != nil {
@@ -164,7 +164,7 @@ func (a *app) beginConnectionTransactionContext(caller context.Context) (context
 		return nil, nil, errors.New("connection transaction requires its original live caller")
 	}
 	if !a.operationMu.TryLock() {
-		return nil, nil, errors.New("another Router VPN connection or settings transaction is already in progress")
+		return nil, nil, errors.New("another AI-Board-VPN connection or settings transaction is already in progress")
 	}
 	return a.beginOwnedConnectionTransaction(caller)
 }
@@ -189,7 +189,7 @@ func (a *app) beginOwnedConnectionTransaction(caller context.Context) (context.C
 	}
 	if busy {
 		a.operationMu.Unlock()
-		return nil, nil, errors.New("Router VPN is connected or transitioning; disconnect before starting another connection")
+		return nil, nil, errors.New("AI-Board-VPN is connected or transitioning; disconnect before starting another connection")
 	}
 	if err := a.guardSessionDNSStopPending(caller); err != nil {
 		a.operationMu.Unlock()
@@ -232,7 +232,7 @@ func (a *app) beginOwnedConnectionTransaction(caller context.Context) (context.C
 	if a.controllerClosingLocked() || profileSettingsBusy(a.state.Connected, a.state.Phase) {
 		releasePublication()
 		a.operationMu.Unlock()
-		return nil, nil, errors.New("Router VPN state changed while validating private connection runtime")
+		return nil, nil, errors.New("AI-Board-VPN state changed while validating private connection runtime")
 	}
 	if err := deviceMTU.current(); err != nil {
 		releasePublication()

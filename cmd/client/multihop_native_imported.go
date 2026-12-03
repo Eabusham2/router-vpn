@@ -29,7 +29,7 @@ func desktopImportedEntryFinalMode(protocol, mode string) bool {
 }
 
 func resolveDesktopImportedSelection(control, entry, exit common.RouterProfile, q multihopConnectRequest) (multihopSelection, error) {
-	bad := errors.New("imported entry requires its original supported external profile, the selected paired Router VPN final, and Local execution")
+	bad := errors.New("imported entry requires its original supported external profile, the selected paired AI-Board-VPN final, and Local execution")
 	if entry.NodeKind != "external" || entry.External == nil || !desktopImportedEntryProtocol(entry.External.Protocol) ||
 		exit.External != nil || exit.NodeKind != "" && exit.NodeKind != "router-vpn" || control.ID != exit.ID ||
 		q.Execution != "" && q.Execution != "local" || q.Execution == "" && control.MultihopExecution != "" && control.MultihopExecution != "local" ||

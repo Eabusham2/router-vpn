@@ -75,7 +75,7 @@ namespace RouterVPN {
                 return member;
             } }
         }
-        public override string ToString() { return "Router VPN private native owner (PID " + processId + ")"; }
+        public override string ToString() { return "AI-Board-VPN private native owner (PID " + processId + ")"; }
 
         static Win32Exception NativeError(string message) { return new Win32Exception(Marshal.GetLastWin32Error(), message); }
         static void Milliseconds(int value) { if (value < 0 || value > 60000) throw new ArgumentOutOfRangeException("milliseconds"); }
@@ -354,7 +354,7 @@ $routerVPNPrivateJobSource = $routerVPNPrivateJobSource.Replace('__ROUTERVPN_JOB
 if (-not ('RouterVPN.PrivateJobOwner' -as [type])) {
     Add-RouterVPNPrivateJobType -TypeDefinition $routerVPNPrivateJobSource
 } elseif ([RouterVPN.PrivateJobOwner]::SourceIdentity -cne $routerVPNPrivateJobHash) {
-    throw 'A different Router VPN private Job helper is already loaded in this process.'
+    throw 'A different AI-Board-VPN private Job helper is already loaded in this process.'
 }
 Remove-Variable routerVPNPrivateJobSource,routerVPNPrivateJobHash,routerVPNPrivateJobHasher
 

@@ -27,14 +27,14 @@ static void controller_launch_credentials_close(App *app) {
 
 static gboolean controller_fixed_install(App *app,char **error_out) {
     if(getuid()==0||geteuid()!=getuid()){
-        if(error_out!=NULL)*error_out=g_strdup("Open Router VPN from your normal desktop account. The system authentication dialog authorizes its tunnel controller.");
+        if(error_out!=NULL)*error_out=g_strdup("Open AI-Board-VPN from your normal desktop account. The system authentication dialog authorizes its tunnel controller.");
         return FALSE;
     }
     struct stat info;
     if(g_strcmp0(app->package_root,RV_CONTROLLER_INSTALLED_ROOT)!=0||
        lstat(RV_CONTROLLER_INSTALLED_EXEC,&info)!=0||!S_ISREG(info.st_mode)||info.st_uid!=0||info.st_gid!=0||
        (info.st_mode&0022)!=0||info.st_nlink!=1||access(RV_CONTROLLER_INSTALLED_EXEC,X_OK)!=0||access("/usr/bin/pkexec",X_OK)!=0){
-        if(error_out!=NULL)*error_out=g_strdup("Install Router VPN with sudo ./install-router-vpn.sh, then open the installed Router VPN desktop entry. Its privileged controller must use the protected installation.");
+        if(error_out!=NULL)*error_out=g_strdup("Install AI-Board-VPN with sudo ./install-router-vpn.sh, then open the installed AI-Board-VPN desktop entry. Its privileged controller must use the protected installation.");
         return FALSE;
     }
     return TRUE;
@@ -111,7 +111,7 @@ static void controller_launch_join_failed(App *app) {
     GtkWidget *dialog=NULL;
     while(controller_child_observe(app->controller_pid)==0){
         if(dialog==NULL){
-            dialog=gtk_message_dialog_new(NULL,0,GTK_MESSAGE_INFO,GTK_BUTTONS_NONE,"Closing Router VPN controller startup");
+            dialog=gtk_message_dialog_new(NULL,0,GTK_MESSAGE_INFO,GTK_BUTTONS_NONE,"Closing AI-Board-VPN controller startup");
             gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),"Waiting for this launch to exit. Close any pending system authentication dialog. Active native work is being cleaned up.");
             g_signal_connect(dialog,"delete-event",G_CALLBACK(controller_shutdown_keep_window),NULL);gtk_widget_show(dialog);
         }
@@ -132,7 +132,7 @@ static void controller_launch_join_failed(App *app) {
  * arguments, the fixed installation and the ordinary desktop user. */
 static gboolean controller_launch_owned(App *app,char **error_out,RVControllerExec execute,long budget_ms) {
     if(app->owns_controller||app->controller_pid!=0||execute==NULL||budget_ms<1||budget_ms>120000||!controller_loopback_available()){
-        if(error_out!=NULL)*error_out=g_strdup("Another Router VPN window or program owns the local controller port. Close that instance before opening this one.");
+        if(error_out!=NULL)*error_out=g_strdup("Another AI-Board-VPN window or program owns the local controller port. Close that instance before opening this one.");
         return FALSE;
     }
     if(!controller_owner_token_create(app->controller_owner)||!controller_owner_token_create(app->controller_access)||
@@ -170,7 +170,7 @@ static gboolean controller_launch_owned(App *app,char **error_out,RVControllerEx
         g_usleep(100000);
     }
     controller_launch_join_failed(app);
-    if(error_out!=NULL)*error_out=g_strdup("Router VPN could not authorize and verify this tunnel controller. The system dialog may have been cancelled, or the installed configuration needs repair.");
+    if(error_out!=NULL)*error_out=g_strdup("AI-Board-VPN could not authorize and verify this tunnel controller. The system dialog may have been cancelled, or the installed configuration needs repair.");
     return FALSE;
 }
 

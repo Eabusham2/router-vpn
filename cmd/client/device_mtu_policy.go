@@ -275,7 +275,7 @@ func (a *app) requireDeviceMTUNativeOwner(ctx context.Context, owned bool) error
 		return err
 	}
 	if capture.policy.FixedMTU != 0 && !owned {
-		return errors.New("this older connection adapter cannot verify the fixed device MTU; use this node from Add / select node in the current Router VPN app")
+		return errors.New("this older connection adapter cannot verify the fixed device MTU; use this node from Add / select node in the current AI-Board-VPN app")
 	}
 	return ctx.Err()
 }
@@ -356,7 +356,7 @@ func (a *app) deviceMTUSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if a.controllerClosingLocked() || profileSettingsBusy(a.state.Connected, a.state.Phase) || a.profileCatalogEpoch == ^uint64(0) {
 			a.mu.Unlock()
-			http.Error(w, "wait for Router VPN to be idle before changing device MTU", http.StatusConflict)
+			http.Error(w, "wait for AI-Board-VPN to be idle before changing device MTU", http.StatusConflict)
 			return
 		}
 		_, err = atomicWritePrivateChecked(capture.path, body, func() error {

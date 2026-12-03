@@ -5,7 +5,7 @@ exact-commit `router-vpn-init` image. The `xray-pq` service invokes
 `/usr/local/bin/xray` with the generated
 `/opt/router-vpn/config/xray/server.json` configuration.
 
-Deploy it as part of the complete Router VPN stack using the
+Deploy it as part of the complete AI-Board-VPN stack using the
 [Portainer installation guide](../../docs/INSTALL-PORTAINER.md). The generated
 configuration belongs to the server's private state; it is not a public example
 to copy between installations. Use the Setup Center and supported environment

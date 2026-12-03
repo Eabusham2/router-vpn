@@ -403,7 +403,7 @@ func captureAsyncMeasurementSessionContext(ctx context.Context, a *app) (connect
 		return connectionSession{}, err
 	}
 	if strings.TrimSpace(session.ID) == "" || !session.Connected || strings.TrimSpace(session.Phase) != "connected" || session.PathProof != "passed" {
-		return connectionSession{}, errors.New("current Router VPN session has not proved a stable connected path")
+		return connectionSession{}, errors.New("current AI-Board-VPN session has not proved a stable connected path")
 	}
 	return session, ctx.Err()
 }
@@ -558,11 +558,11 @@ func (a *app) retestDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") || p.External != nil {
-		http.Error(w, "DNS Retest requires the active Router VPN home node", http.StatusConflict)
+		http.Error(w, "DNS Retest requires the active AI-Board-VPN home node", http.StatusConflict)
 		return
 	}
 	if strings.TrimSpace(p.RouterAPI) == "" || strings.TrimSpace(p.APIToken) == "" {
-		http.Error(w, "active Router VPN node has no private DNS benchmark API/token", http.StatusConflict)
+		http.Error(w, "active AI-Board-VPN node has no private DNS benchmark API/token", http.StatusConflict)
 		return
 	}
 	profileAtStart := asyncMeasurementProfileToken(p)
@@ -709,5 +709,5 @@ func (a *app) emergencyStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("content-type", "application/json")
-	_, _ = io.WriteString(w, `{"ok":true,"message":"local Router VPN transports stopped"}`)
+	_, _ = io.WriteString(w, `{"ok":true,"message":"local AI-Board-VPN transports stopped"}`)
 }

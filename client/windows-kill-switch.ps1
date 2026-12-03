@@ -90,7 +90,7 @@ function Read-SafeJsonFile([string]$Path,[string]$Label,[int]$Limit=1048576) {
 }
 function Safe-ProfileId([string]$Value) {
   if ([string]::IsNullOrWhiteSpace($Value)) { return 'router' }
-  if ($Value -notmatch '^[A-Za-z0-9_.-]{1,128}$') { throw 'Invalid Router VPN profile id.' }
+  if ($Value -notmatch '^[A-Za-z0-9_.-]{1,128}$') { throw 'Invalid AI-Board-VPN profile id.' }
   return $Value
 }
 function Resolve-Root {
@@ -286,7 +286,7 @@ function Resolve-Settings {
   $effectiveLAN = if ($HomeLANAccess) { Parse-Bool $HomeLANAccess $false } elseif ($profile) { [bool]$profile.home_lan_access } else { $false }
   $ip = $null
   if ($effectivePolicy -ne 'off' -and -not [System.Net.IPAddress]::TryParse($effectiveEndpoint.Trim().Trim('[',']'), [ref]$ip)) {
-    throw 'Strict Windows kill switch requires the selected Router VPN endpoint to be a literal IPv4/IPv6 address; a hostname would require pre-tunnel DNS.'
+    throw 'Strict Windows kill switch requires the selected AI-Board-VPN endpoint to be a literal IPv4/IPv6 address; a hostname would require pre-tunnel DNS.'
   }
   $settings=[pscustomobject]@{
     endpoint = $effectiveEndpoint.Trim().Trim('[',']')
@@ -387,7 +387,7 @@ function Assert-Blocked {
 }
 
 # Rollback/recovery actions are owned by the persisted firewall state itself and
-# must not depend on whichever Router VPN profile happens to be selected now.
+# must not depend on whichever AI-Board-VPN profile happens to be selected now.
 $settings = $null
 if ($Action -in @('plan','check','prepare')) { $settings = Resolve-Settings }
 

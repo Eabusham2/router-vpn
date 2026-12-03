@@ -463,7 +463,7 @@ func newOrderedInventoryContext(ctx context.Context, engine Engine, hops []Hop, 
 				return nil, err
 			}
 			if h.Label == "" {
-				h.Label = "Router VPN " + h.Role + " private API"
+				h.Label = "AI-Board-VPN " + h.Role + " private API"
 			}
 		case "public-path":
 			if h.API != "" || h.Token != "" || h.Proof != "" || h.Tag != "custom-exit" && h.Tag != "external-entry" && !(ordered && publicPositions[index]) {

@@ -86,8 +86,8 @@ def prepare(vendor, *, mobile=True):
         ('\tinbound := &Inbound{','\tinbound := &Inbound{\n\t\troutervpnInitial: options,'),
       ],
       'experimental/libbox/internal/oomprofile/linkname.go':[
-        ('//go:linkname stdParseProcSelfMaps runtime/pprof.parseProcSelfMaps\nfunc stdParseProcSelfMaps(data []byte, addMapping func(lo uint64, hi uint64, offset uint64, file string, buildID string))','// Router VPN supplies the licensed proc-maps parser locally.'),
-        ('//go:linkname stdELFBuildID runtime/pprof.elfBuildID\nfunc stdELFBuildID(file string) (string, error)','// Router VPN supplies the licensed ELF build-ID reader locally.'),
+        ('//go:linkname stdParseProcSelfMaps runtime/pprof.parseProcSelfMaps\nfunc stdParseProcSelfMaps(data []byte, addMapping func(lo uint64, hi uint64, offset uint64, file string, buildID string))','// AI-Board-VPN supplies the licensed proc-maps parser locally.'),
+        ('//go:linkname stdELFBuildID runtime/pprof.elfBuildID\nfunc stdELFBuildID(file string) (string, error)','// AI-Board-VPN supplies the licensed ELF build-ID reader locally.'),
       ],
       'experimental/libbox/service.go':[
         ('\tmyTunName              string','\troutervpnTunAccess sync.RWMutex\n\tmyTunName              string'),

@@ -323,7 +323,7 @@ extension RouterVPNExternalExitBuilder {
                       let graph = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let inbounds = graph["inbounds"] as? [[String: Any]], inbounds.count == 1, inbounds[0]["type"] as? String == "tun",
                       let route = graph["route"] as? [String: Any], let final = route["final"] as? String, !final.isEmpty else {
-                    throw error("The Router VPN entry requires its complete captured native graph.")
+                    throw error("The AI-Board-VPN entry requires its complete captured native graph.")
                 }
                 // The shared compiler imports and namespaces the whole graph.
                 // Do not extract one endpoint and discard its Start Layer,

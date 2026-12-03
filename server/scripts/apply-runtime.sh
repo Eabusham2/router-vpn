@@ -147,7 +147,7 @@ install_iptables_guard(){
   else
     echo 'Warning: no usable IPv6 iptables filter backend; IPv6 fallback guard is unavailable.' >&2
   fi
-  echo "Router VPN firewall: iptables-compatible fallback active on $WAN."
+  echo "AI-Board-VPN firewall: iptables-compatible fallback active on $WAN."
 }
 
 NFT_OK=0
@@ -169,7 +169,7 @@ add rule inet router_vpn_guard input iifname "$WAN" drop
 NFT
   then
     NFT_OK=1
-    echo "Router VPN firewall: nftables active on $WAN."
+    echo "AI-Board-VPN firewall: nftables active on $WAN."
   else
     echo 'Warning: nftables is unsupported on this host; trying iptables-compatible backends.' >&2
     nft delete table inet router_vpn_guard >/dev/null 2>&1 || true

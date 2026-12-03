@@ -210,7 +210,7 @@ struct MacProfileDeviceSettings: Decodable, Sendable {
         let state = try JSONDecoder().decode(State.self, from: data)
         let phase = (state.phase ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !state.connected && ["", "off", "failed"].contains(phase) else {
-            throw issue("Disconnect Router VPN and let its active transition finish before saving Settings.")
+            throw issue("Disconnect AI-Board-VPN and let its active transition finish before saving Settings.")
         }
     }
 

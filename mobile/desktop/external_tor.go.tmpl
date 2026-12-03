@@ -19,7 +19,7 @@ import (
 func init() {
 	var directory, session, binary, source, config, transfer string
 	var linux routerVPNNodeLinuxParentOptions
-	command := &cobra.Command{Use: "routervpn-tor", Short: "Run one captured Router VPN standalone Tor session", Args: cobra.NoArgs, SilenceUsage: true,
+	command := &cobra.Command{Use: "routervpn-tor", Short: "Run one captured AI-Board-VPN standalone Tor session", Args: cobra.NoArgs, SilenceUsage: true,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()

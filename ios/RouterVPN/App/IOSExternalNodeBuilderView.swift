@@ -433,7 +433,7 @@ struct IOSExternalNodeBuilderView: View {
                 }
                 if selected.isTor {
                     Section("Tor connection") {
-                        Text("The app builds a circuit and verifies its current Tor exit before showing Connected. Home AdGuard is the default and uses your paired Router VPN entry. For Tor without an entry, choose a public TCP, DoT, DoH or Rescue resolver in DNS settings.")
+                        Text("The app builds a circuit and verifies its current Tor exit before showing Connected. Home AdGuard is the default and uses your paired AI-Board-VPN entry. For Tor without an entry, choose a public TCP, DoT, DoH or Rescue resolver in DNS settings.")
                             .font(.caption).foregroundStyle(.secondary)
                         if selected == .torBridge {
                             Picker("Bridge transport", selection: $torTransport) {
@@ -457,7 +457,7 @@ struct IOSExternalNodeBuilderView: View {
                             Text("Use this Shadowsocks 2022 hostname as an ordered middle hop. Its resolver must be reachable through the preceding WireGuard or AmneziaWG node. The final node keeps its own DNS settings.")
                                 .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("Home AdGuard is the default and uses your paired Router VPN entry. You can save this node now, then choose its entry in Multihop. To connect directly, select a reachable resolver in DNS settings.")
+                            Text("Home AdGuard is the default and uses your paired AI-Board-VPN entry. You can save this node now, then choose its entry in Multihop. To connect directly, select a reachable resolver in DNS settings.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -481,7 +481,7 @@ struct IOSExternalNodeBuilderView: View {
                         TextEditor(text: $serverPeerJSON).font(.system(.caption, design: .monospaced)).frame(minHeight: 110)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .accessibilityLabel("Provisioned server peer public descriptor JSON")
-                        Text("Paste the public descriptor supplied when a separate client peer is provisioned on the Router VPN entry: public_key, addresses, mtu and optional persistent_keepalive_interval. Its client public key and assigned addresses must differ from this device's peer. Keep the server private key and preshared key on the entry. Leave this blank for Local only.")
+                        Text("Paste the public descriptor supplied when a separate client peer is provisioned on the AI-Board-VPN entry: public_key, addresses, mtu and optional persistent_keepalive_interval. Its client public key and assigned addresses must differ from this device's peer. Keep the server private key and preshared key on the entry. Leave this blank for Local only.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -503,7 +503,7 @@ struct IOSExternalNodeBuilderView: View {
                     Section("Server / Compare response measurement") {
                         TextField("HTTPS URL on this server IP (optional)", text: $responseProbeURL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         TextField("Certificate server name (optional)", text: $responseProbeServerName).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Text("Use an HTTPS response endpoint hosted on the exact server IP above. Its certificate must verify against this name or the IP. Server and Compare also require this exit to be paired in the Router VPN entry's private relay settings. Local remains available without this endpoint.")
+                        Text("Use an HTTPS response endpoint hosted on the exact server IP above. Its certificate must verify against this name or the IP. Server and Compare also require this exit to be paired in the AI-Board-VPN entry's private relay settings. Local remains available without this endpoint.")
                             .font(.caption).foregroundStyle(.secondary)
                         if selected == .openvpn {
                             TextEditor(text: $openVPNResponseProbesJSON).font(.system(.caption, design: .monospaced)).frame(minHeight: 120)

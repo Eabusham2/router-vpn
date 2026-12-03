@@ -37,7 +37,7 @@ fi
 
 [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || { echo 'prepared multihop sing-box.json is missing or unsafe' >&2; exit 1; }
 [[ -f "$KILL_SWITCH" && ! -L "$KILL_SWITCH" ]] || { echo 'macOS kill-switch dispatcher is missing or unsafe' >&2; exit 1; }
-[[ -f "$PID_REGISTRY" && ! -L "$PID_REGISTRY" ]] || { echo 'verified Router VPN PID registry is missing or unsafe' >&2; exit 1; }
+[[ -f "$PID_REGISTRY" && ! -L "$PID_REGISTRY" ]] || { echo 'verified AI-Board-VPN PID registry is missing or unsafe' >&2; exit 1; }
 [[ -f "$OWNER_HELPER" && ! -L "$OWNER_HELPER" ]] || { echo 'native child ownership helper is missing or unsafe' >&2; exit 1; }
 
 stop_owned() {

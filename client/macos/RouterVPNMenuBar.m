@@ -34,11 +34,11 @@
         NSImage *image = NSApp.applicationIconImage;
         image.size = NSMakeSize(18.0, 18.0);
         button.image = image;
-        button.toolTip = @"Router VPN";
+        button.toolTip = @"AI-Board-VPN";
     }
 
     NSMenu *menu = [NSMenu new];
-    [menu addItemWithTitle:@"Open Router VPN" action:@selector(showRouterVPN:) keyEquivalent:@""];
+    [menu addItemWithTitle:@"Open AI-Board-VPN" action:@selector(showRouterVPN:) keyEquivalent:@""];
     menu.itemArray.lastObject.target = self;
     [menu addItemWithTitle:@"Tor Bridges…" action:@selector(showTorBridges:) keyEquivalent:@""];
     menu.itemArray.lastObject.target = self;
@@ -47,7 +47,7 @@
     [menu addItemWithTitle:@"Emergency Stop" action:@selector(emergencyStop:) keyEquivalent:@""];
     menu.itemArray.lastObject.target = self;
     [menu addItem:[NSMenuItem separatorItem]];
-    [menu addItemWithTitle:@"Quit Router VPN" action:@selector(quitRouterVPN:) keyEquivalent:@"q"];
+    [menu addItemWithTitle:@"Quit AI-Board-VPN" action:@selector(quitRouterVPN:) keyEquivalent:@"q"];
     menu.itemArray.lastObject.target = self;
     self.statusItem.menu = menu;
 }
@@ -74,13 +74,13 @@
     task.standardError = nullHandle;
     NSError *error = nil;
     if (![task launchAndReturnError:&error]) {
-        NSLog(@"Router VPN update check could not start: %@", error.localizedDescription);
+        NSLog(@"AI-Board-VPN update check could not start: %@", error.localizedDescription);
     }
 }
 
 - (NSWindow *)routerVPNWindow {
     for (NSWindow *window in NSApp.windows) {
-        if ([window.title isEqualToString:@"Router VPN"]) return window;
+        if ([window.title isEqualToString:@"AI-Board-VPN"]) return window;
     }
     return NSApp.windows.firstObject;
 }
@@ -117,7 +117,7 @@
         [NSApp sendAction:action to:controller from:sender]) return;
     NSAlert *alert = [NSAlert new];
     alert.messageText = @"Emergency Stop is unavailable";
-    alert.informativeText = @"The Router VPN window controller is unavailable.";
+    alert.informativeText = @"The AI-Board-VPN window controller is unavailable.";
     [alert runModal];
 }
 

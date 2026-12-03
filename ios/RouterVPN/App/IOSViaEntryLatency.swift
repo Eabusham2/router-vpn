@@ -51,7 +51,7 @@ final class IOSViaEntryCapture {
         guard !model.profileMutationBlocked, !model.iosSpeedLabOwnership.active,
               IOSRuntimeSelector.multihopModeIDs.contains(mode),
               let bytes = IOSNodeBundleStore.shared.bundleData(containing: entryID, current: model.persistedNodeBundle) else {
-            throw Self.issue("Disconnect and select a linked Router VPN entry before measuring its exit candidates.")
+            throw Self.issue("Disconnect and select a linked AI-Board-VPN entry before measuring its exit candidates.")
         }
         initialSelection = try IOSViaEntrySelection(model)
         var entry = try JSONDecoder().decode(ClientBundle.self, from: bytes)
@@ -59,7 +59,7 @@ final class IOSViaEntryCapture {
               let index = entry.routerProfiles.firstIndex(where: { $0.id == entryID }),
               entry.routerProfiles[index].normalizedNodeKind == "router-vpn",
               entry.routerProfiles[index].nodeProofID?.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else {
-            throw Self.issue("The selected entry needs its exact paired Router VPN identity.")
+            throw Self.issue("The selected entry needs its exact paired AI-Board-VPN identity.")
         }
         let profile = entry.routerProfiles[index]
         allowsIPv6 = (profile.ipv6Mode ?? "on").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "off"

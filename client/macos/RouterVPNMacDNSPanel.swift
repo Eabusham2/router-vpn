@@ -28,7 +28,7 @@ final class RouterVPNMacDNSPanel: NSWindowController, NSWindowDelegate, NSTableV
         controller = RouterVPNMacDNSController(baseURL: baseURL, profileID: profileID)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 660),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "Router VPN DNS measurements"; window.minSize = NSSize(width: 850, height: 570)
+        window.title = "AI-Board-VPN DNS measurements"; window.minSize = NSSize(width: 850, height: 570)
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self; buildUI()

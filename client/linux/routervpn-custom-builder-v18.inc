@@ -12,7 +12,7 @@ static gboolean linux_custom_connect_v18(LinuxUnifiedV8 *state, const char *laye
     }
     if (!opened_id || !opened_id[0] ||
         g_strcmp0(opened_id, gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->node))) != 0) {
-        append_diag(state->app, "Preset saved. Select the original Router VPN node before connecting it.");
+        append_diag(state->app, "Preset saved. Select the original AI-Board-VPN node before connecting it.");
         return FALSE;
     }
     Buffer out = {0}; char *error = NULL;
@@ -29,7 +29,7 @@ static gboolean linux_custom_connect_v18(LinuxUnifiedV8 *state, const char *laye
     }
     g_free(error); free(out.data);
     if (!linked) {
-        append_diag(state->app, "Preset saved. Select the original Router VPN node before connecting it.");
+        append_diag(state->app, "Preset saved. Select the original AI-Board-VPN node before connecting it.");
         return FALSE;
     }
     if (!routervpn_require_mutation_idle(state->app, "starting the saved CUSTOM preset")) return FALSE;

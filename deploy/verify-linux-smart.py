@@ -2909,6 +2909,8 @@ def ordered_ci_archive(archive,evidence):
     import tarfile
     commit=os.environ.get('GITHUB_SHA','')
     repository=os.environ.get('GITHUB_REPOSITORY','')
+    if repository=='Eabusham2/AI-Board-VPN':
+        repository='Eabusham2/router-vpn'  # Stable embedded package identity.
     ordered_require(re.fullmatch('[0-9a-f]{40}',commit) and
                     re.fullmatch('[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repository),
                     'The installed CI gate needs its actual workflow source identity')

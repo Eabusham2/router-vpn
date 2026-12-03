@@ -40,7 +40,7 @@ final class AndroidSessionRevalidator {
         if ("raw-tunnel".equals(observed.logicalMode) || engines.orchestrator.rawRevalidates(observed)) return;
         AndroidHomeStateStore.Snapshot token=AndroidHomeStateStore.beginPathRevalidation(
                 context, observed,
-                "Underlying network changed; re-proving the frozen Router VPN session before keeping Connected.");
+                "Underlying network changed; re-proving the frozen AI-Board-VPN session before keeping Connected.");
         if(token==null)return;
         try {
             Thread.sleep(650L);

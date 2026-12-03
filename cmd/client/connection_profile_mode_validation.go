@@ -34,7 +34,7 @@ func normalizePersistedConnectionProfileMode(mode string, prefs *connectionProfi
 	if err != nil {
 		return "", err
 	}
-	// Since schema v1, Router VPN records carry a non-secret preferences
+	// Since schema v1, AI-Board-VPN records carry a non-secret preferences
 	// snapshot while external-node records intentionally omit it. Keep that
 	// representation bound to the persisted mode so a hand-edited/corrupt store
 	// cannot cross-wire an external node into a Router mode (or vice versa).
@@ -42,7 +42,7 @@ func normalizePersistedConnectionProfileMode(mode string, prefs *connectionProfi
 		return "", errors.New("external connection profile must use external mode")
 	}
 	if prefs != nil && mode == "external" {
-		return "", errors.New("Router VPN connection profile cannot use external mode")
+		return "", errors.New("AI-Board-VPN connection profile cannot use external mode")
 	}
 	switch mode {
 	case "smart-auto", "auto":

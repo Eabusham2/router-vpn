@@ -14,8 +14,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Secret-free product catalog combining linked Router VPN nodes and custom
- * non-Router-VPN exits. The catalog copies only display/runtime-selection
+ * Secret-free product catalog combining linked AI-Board-VPN nodes and custom
+ * non-AI-Board-VPN exits. The catalog copies only display/runtime-selection
  * metadata; protocol credentials never leave AndroidStandardExitStore.Entry.
  */
 final class AndroidUnifiedNodeCatalog {
@@ -131,7 +131,7 @@ final class AndroidUnifiedNodeCatalog {
         AndroidNodeStatistics.Record measured=AndroidNodeStatistics.load(node);
         if(measured!=null&&measured.eligible()){latency=measured.median;p90=measured.p90;samples=measured.samples;}
         int useCount=usage.count;
-        return new Item(KIND_ROUTER_VPN,node.id,node.name,node.endpoint,"Router VPN","",location,latitude,longitude,latency,p90,samples,useCount,lastUsed,current,node.file,usage.available,measured==null?null:measured.trimmedMean);
+        return new Item(KIND_ROUTER_VPN,node.id,node.name,node.endpoint,"AI-Board-VPN","",location,latitude,longitude,latency,p90,samples,useCount,lastUsed,current,node.file,usage.available,measured==null?null:measured.trimmedMean);
     }
 
     static JSONObject selectedProfile(File file) throws Exception {

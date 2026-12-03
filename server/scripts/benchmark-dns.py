@@ -20,7 +20,7 @@ _PRIVATE_SPEC = importlib.util.spec_from_file_location(
     Path(__file__).with_name("atomic-private-write.py"),
 )
 if _PRIVATE_SPEC is None or _PRIVATE_SPEC.loader is None:
-    raise RuntimeError("cannot load Router VPN private publisher")
+    raise RuntimeError("cannot load AI-Board-VPN private publisher")
 PRIVATE_WRITER = importlib.util.module_from_spec(_PRIVATE_SPEC)
 _PRIVATE_SPEC.loader.exec_module(PRIVATE_WRITER)
 

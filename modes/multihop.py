@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build a real two-node Router VPN multihop runtime.
+"""Build a real two-node AI-Board-VPN multihop runtime.
 
 Supported first dataplane:
   client -> WG/AWG split entry -> entry private SOCKS5 ->
   exit Shadowsocks/Hysteria2 -> exit node -> Internet
 
 The entry split route is narrowed to the entry SOCKS host only, so overlapping
-private Router VPN/LAN addresses on entry and exit cannot steal exit DNS/proof
+private AI-Board-VPN/LAN addresses on entry and exit cannot steal exit DNS/proof
 traffic. The exit transport's `proxy` outbound has `detour=entry-hop`; the exit
 public endpoint is therefore requested through entry SOCKS and never opened as
 an OS/firewall exception.

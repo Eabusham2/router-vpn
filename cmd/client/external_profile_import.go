@@ -17,7 +17,7 @@ type externalProfileImportEnvelope struct {
 // externalProfileImport keeps external credentials in the private profile
 // store while returning only the secret-free public node view. It accepts a
 // single canonical schema-v4 external RouterProfile or a bundle envelope containing one
-// selected external profile; Router VPN bundles remain on /api/profile/import
+// selected external profile; AI-Board-VPN bundles remain on /api/profile/import
 // because they require staged raw WG/sing-box identity assets.
 func (a *app) externalProfileImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -111,7 +111,7 @@ func decodeExternalImport(raw []byte) (common.RouterProfile, error) {
 	// Decide the wire shape before unmarshalling into RouterProfile. Its custom
 	// UnmarshalJSON intentionally normalizes an omitted node_kind to router-vpn,
 	// so using the normalized struct to distinguish a bundle envelope from a
-	// direct profile misclassifies envelopes as blank Router VPN profiles.
+	// direct profile misclassifies envelopes as blank AI-Board-VPN profiles.
 	var shape map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &shape); err != nil {
 		return common.RouterProfile{}, errors.New("external import JSON must be an object")

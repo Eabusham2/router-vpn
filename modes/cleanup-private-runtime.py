@@ -81,9 +81,9 @@ def quarantine_name(run_fd: int) -> str:
 
 def verify_directory(root_value: str, target_value: str) -> Path:
     root = lexical(root_value)
-    require_directory(root, "Router VPN root")
+    require_directory(root, "AI-Board-VPN root")
     run_root = root / "run"
-    run_info = require_directory(run_root, "Router VPN run directory")
+    run_info = require_directory(run_root, "AI-Board-VPN run directory")
     target = lexical(target_value)
     try:
         rel = target.relative_to(run_root)
@@ -92,7 +92,7 @@ def verify_directory(root_value: str, target_value: str) -> Path:
     if not rel.parts or rel.parts[0] not in ALLOWED_ROOTS | VERIFY_ONLY_ROOTS or len(rel.parts) > 2:
         raise RuntimeError("refusing unrelated/deep private runtime directory")
 
-    run_fd = open_directory(run_root, run_info, "Router VPN run directory")
+    run_fd = open_directory(run_root, run_info, "AI-Board-VPN run directory")
     parent_fd: int | None = None
     try:
         if len(rel.parts) == 1:
@@ -139,7 +139,7 @@ def verify_directory(root_value: str, target_value: str) -> Path:
 
 def cleanup(root_value: str, target_value: str) -> None:
     root = lexical(root_value)
-    require_directory(root, "Router VPN root")
+    require_directory(root, "AI-Board-VPN root")
     run_root = root / "run"
     target = lexical(target_value)
     try:
@@ -152,12 +152,12 @@ def cleanup(root_value: str, target_value: str) -> None:
         raise RuntimeError("refusing unexpectedly deep runtime cleanup path")
 
     try:
-        run_info = require_directory(run_root, "Router VPN run directory")
+        run_info = require_directory(run_root, "AI-Board-VPN run directory")
     except FileNotFoundError:
         # First launch may not have created run/ yet. With a lexically confined
         # target there is then nothing to clean.
         return
-    run_fd = open_directory(run_root, run_info, "Router VPN run directory")
+    run_fd = open_directory(run_root, run_info, "AI-Board-VPN run directory")
     parent_fd: int | None = None
     try:
         if len(rel.parts) == 1:

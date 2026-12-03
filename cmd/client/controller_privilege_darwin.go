@@ -53,7 +53,7 @@ func validateNativeOwnedStartup(owned *ownedDesktopController) error {
 		return err
 	}
 	if os.Geteuid() == 0 && executable == macOSOwnedExecutable() {
-		return errors.New("open the installed Router VPN desktop app to authorize its owned controller")
+		return errors.New("open the installed AI-Board-VPN desktop app to authorize its owned controller")
 	}
 	return nil
 }
@@ -86,7 +86,7 @@ func macOSOwnedInstallIdentity() (uint32, error) {
 	}
 	executable, err := os.Executable()
 	if err != nil || executable != macOSOwnedExecutable() {
-		return 0, errors.New("only the fixed installed Router VPN controller can be elevated")
+		return 0, errors.New("only the fixed installed AI-Board-VPN controller can be elevated")
 	}
 	if err = ownedDesktopInstall(macOSOwnedControllerRoot); err != nil {
 		return 0, err
@@ -418,7 +418,7 @@ func runMacOSControllerSupervisor(ctx context.Context) error {
 	}
 	install, err := ownedDesktopLock(macOSOwnedInstallLock, false)
 	if err != nil {
-		return errors.New("Router VPN installation or upgrade is in progress")
+		return errors.New("AI-Board-VPN installation or upgrade is in progress")
 	}
 	defer install.Close()
 	uid, err := macOSOwnedInstallIdentity()
@@ -427,7 +427,7 @@ func runMacOSControllerSupervisor(ctx context.Context) error {
 	}
 	supervisor, err := ownedDesktopLock(macOSOwnedSupervisorLock, true)
 	if err != nil {
-		return errors.New("an installed Router VPN supervisor is already running")
+		return errors.New("an installed AI-Board-VPN supervisor is already running")
 	}
 	defer supervisor.Close()
 	startupProcess, err := ownedDesktopLock(macOSOwnedProcessLock, true)
@@ -514,7 +514,7 @@ func runMacOSControllerSupervisor(ctx context.Context) error {
 			defer func() { <-capacity }()
 			defer connection.Close()
 			if err := runMacOSOwnedChild(ownedContext, connection, uid); err != nil {
-				fmt.Fprintln(os.Stderr, "Router VPN owned controller launch or join failed:", err)
+				fmt.Fprintln(os.Stderr, "AI-Board-VPN owned controller launch or join failed:", err)
 			}
 		}()
 	}
@@ -561,7 +561,7 @@ func runMacOSOwnedChild(ctx context.Context, connection *net.UnixConn, registere
 	}
 	install, err := ownedDesktopLock(macOSOwnedInstallLock, false)
 	if err != nil {
-		return errors.New("Router VPN installation or upgrade is in progress")
+		return errors.New("AI-Board-VPN installation or upgrade is in progress")
 	}
 	defer install.Close()
 	process, err := ownedDesktopLock(macOSOwnedProcessLock, true)

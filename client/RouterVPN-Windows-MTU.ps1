@@ -141,7 +141,7 @@ function global:Complete-RouterVPNMTURequest {
 function global:Start-RouterVPNMTURetest {
     param($State)
     if($State.Closed-or$State.Detaching-or$State.Closing-or$State.Retired-or-not$State.OptimizationAllowed-or-not$State.Session-or-not$State.RunDone-or$null-ne$State.Run-or$null-ne$State.Cancel-or($State.Request-and-not$State.Terminal)){return $false}
-    if(Get-Command UnifiedAsyncBusy -ErrorAction SilentlyContinue){if(UnifiedAsyncBusy){$State.Status='Another Router VPN action is running. Wait for it to finish.';return $false}}
+    if(Get-Command UnifiedAsyncBusy -ErrorAction SilentlyContinue){if(UnifiedAsyncBusy){$State.Status='Another AI-Board-VPN action is running. Wait for it to finish.';return $false}}
     if($null-ne$State.Poll){$State.Poll.Cts.Cancel()}
     $State.Generation++;$State.Request=[Guid]::NewGuid().ToString('N');$State.Seen=$false;$State.Own=$true
     $State.Terminal=$false;$State.Cancelled=$false;$State.CancelAck=$false;$State.RunDone=$false;$State.PostError=''
@@ -250,7 +250,7 @@ function global:Show-RouterVPNMTUDialog {
     $State=New-RouterVPNMTUState $BaseUrl
     $State.Client=New-RouterVPNMTUClient
     [xml]$Xaml=@'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Router VPN MTU" Width="690" Height="460" MinWidth="540" MinHeight="330" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="AI-Board-VPN MTU" Width="690" Height="460" MinWidth="540" MinHeight="330" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF">
 <Grid Margin="20"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
 <TextBlock Text="MTU on the connected path" FontSize="23" FontWeight="Bold"/>
 <TextBlock Grid.Row="1" Margin="0,8,0,12" Foreground="#A8B6D5" TextWrapping="Wrap" Text="A running Auto measurement appears here. Retest starts a fresh measurement for this connection. Cancel waits for the captured test to finish or restore the previous MTU."/>

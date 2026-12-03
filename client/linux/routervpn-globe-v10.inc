@@ -233,7 +233,7 @@ static void linux_globe_paint_v10(App *app, cairo_t *cr, double width, double he
         }
     }
     cairo_stroke(cr);
-    cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);cairo_set_font_size(cr,11);cairo_set_source_rgba(cr,.73,.82,.94,.92);cairo_move_to(cr,20,24);cairo_show_text(cr,"ROUTER VPN GLOBE • REAL COORDINATES");
+    cairo_select_font_face(cr,"Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);cairo_set_font_size(cr,11);cairo_set_source_rgba(cr,.73,.82,.94,.92);cairo_move_to(cr,20,24);cairo_show_text(cr,"AI-Board-VPN GLOBE • REAL COORDINATES");
 
     MapNode *hops[ROUTERVPN_PHYSICAL_TRAVERSAL_DEPTH] = {0};
     guint count = g ? MIN(g->route_ids->len, G_N_ELEMENTS(hops)) : 0;
@@ -294,7 +294,7 @@ static void linux_globe_paint_v10(App *app, cairo_t *cr, double width, double he
         cairo_set_source_rgb(cr,.43,.92,.62); cairo_arc(cr,x,y,6,0,2*G_PI); cairo_fill(cr);
         cairo_move_to(cr,x+9,y+12); cairo_show_text(cr,"YOU");
     }
-    if(plotted==0){cairo_set_source_rgba(cr,.75,.80,.88,.92);cairo_move_to(cr,24,height/2.0);cairo_show_text(cr,"No real node coordinates — Router VPN never invents map locations.");}
+    if(plotted==0){cairo_set_source_rgba(cr,.75,.80,.88,.92);cairo_move_to(cr,24,height/2.0);cairo_show_text(cr,"No real node coordinates — AI-Board-VPN never invents map locations.");}
     cairo_set_font_size(cr,9);cairo_set_source_rgba(cr,.55,.65,.78,.82);cairo_move_to(cr,20,height-14);cairo_show_text(cr,"Only linked real coordinates • device location is not fabricated");
 }
 

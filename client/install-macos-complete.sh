@@ -5,7 +5,7 @@ BUNDLE=${1:-$(pwd)}
 if [[ -x "$BUNDLE/router-vpn-client" && -d "$BUNDLE/RouterVPN.app" && -f "$BUNDLE/client/install-macos-native.sh" ]]; then
   exec /bin/bash "$BUNDLE/client/install-macos-native.sh" "$BUNDLE"
 fi
-[[ -f "$BUNDLE/client/install-macos-current.sh" ]] || { echo 'Run from the extracted Router VPN client package.'; exit 1; }
+[[ -f "$BUNDLE/client/install-macos-current.sh" ]] || { echo 'Run from the extracted AI-Board-VPN client package.'; exit 1; }
 
 bash "$BUNDLE/client/install-macos-current.sh" "$BUNDLE"
 
@@ -35,4 +35,4 @@ if ! /usr/local/bin/sing-box version 2>&1 | grep -q 'with_naive_outbound'; then
   sudo launchctl kickstart -k system/com.routervpn.client >/dev/null 2>&1 || true
 fi
 
-echo 'macOS Router VPN engines/controller prerequisites are installed. The native AppKit app is the daily-use UI; http://127.0.0.1:8788 is recovery/API plumbing only.'
+echo 'macOS AI-Board-VPN engines/controller prerequisites are installed. The native AppKit app is the daily-use UI; http://127.0.0.1:8788 is recovery/API plumbing only.'

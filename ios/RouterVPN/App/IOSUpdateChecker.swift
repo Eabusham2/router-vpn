@@ -25,7 +25,7 @@ final class IOSUpdateChecker: ObservableObject {
     @Published var releaseURL: URL?
     @Published var message = ""
 
-    private let repository = "Eabusham2/router-vpn"
+    private let repository = "Eabusham2/AI-Board-VPN"
     private let prefix = "router-vpn-sha-"
     private let manifestName = "RouterVPN-RELEASE.json"
     private let ipaName = "RouterVPN-native-unsigned-resignable.ipa"
@@ -53,10 +53,11 @@ final class IOSUpdateChecker: ObservableObject {
                   Self.trustedReleaseURL(manifestURLValue) else { return }
 
             let manifestData = try await fetchReleaseAsset(manifestURLValue, maximum: maxMetadata, session: session)
+            // Legacy release manifests keep their wire identity for installed updaters.
             guard let manifest = try Self.exactObject(manifestData),
                   Set(manifest.keys) == Set(["schema_version", "repository", "source_sha", "tag", "producer_workflow", "assets", "production_ready", "android_delivery"]),
                   (manifest["schema_version"] as? NSNumber)?.intValue == 1,
-                  manifest["repository"] as? String == repository,
+                  (manifest["repository"] as? String == repository || manifest["repository"] as? String == "Eabusham2/router-vpn"),
                   (manifest["source_sha"] as? String)?.lowercased() == target,
                   (manifest["tag"] as? String)?.lowercased() == prefix + target,
                   manifest["producer_workflow"] as? String == producer,
@@ -73,7 +74,7 @@ final class IOSUpdateChecker: ObservableObject {
 
             availableSHA = target
             releaseURL = URL(string: "https://github.com/\(repository)/releases/tag/\(tag)")
-            message = "A newer exact-SHA Router VPN release has verified published IPA size and SHA-256 metadata (\(signedDigest.prefix(12))…). Apple/TestFlight/sideload signing remains the installation authority; Router VPN never silently replaces its own app bundle."
+            message = "A newer exact-SHA AI-Board-VPN release has verified published IPA size and SHA-256 metadata (\(signedDigest.prefix(12))…). Apple/TestFlight/sideload signing remains the installation authority; AI-Board-VPN never silently replaces its own app bundle."
         } catch {
             // Update discovery must never interfere with VPN startup.
         }

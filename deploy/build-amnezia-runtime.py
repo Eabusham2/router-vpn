@@ -104,7 +104,7 @@ def build(target, destination, source=None):
             fetch_source(source)
         source = Path(source).resolve()
         # Existing prepare() verifies the exact core, adds the same upstream
-        # AWG endpoint/registry and copies only Router VPN-owned packages.
+        # AWG endpoint/registry and copies only AI-Board-VPN-owned packages.
         POLICY.prepare(source)
         # The same native AWG regression suite includes authenticated Start
         # Layer transport tests; retain its real adapter and shared package.

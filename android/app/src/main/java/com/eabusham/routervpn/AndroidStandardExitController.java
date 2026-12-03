@@ -15,7 +15,7 @@ final class AndroidStandardExitController {
 
     NativeSingBoxController.SessionInfo prepare(File entryBundle, AndroidStandardExitStore.Entry exit, String entryMode) throws Exception {
         AndroidStandardExitStore.validate(exit);
-        if(entryBundle==null)throw new IllegalArgumentException("Choose the captured Router VPN entry.");
+        if(entryBundle==null)throw new IllegalArgumentException("Choose the captured AI-Board-VPN entry.");
         if(AndroidTorProfile.isTor(exit.protocol))return AndroidTorProfile.prepare(context, entryBundle, exit, entryMode);
         if(AndroidExternalPolicy.supports(exit.protocol))return AndroidExternalPolicy.prepare(context, entryBundle, exit, entryMode);
         throw new IllegalArgumentException("The selected external protocol has no captured native policy owner.");

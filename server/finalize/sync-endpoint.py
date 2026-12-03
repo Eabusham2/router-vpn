@@ -140,7 +140,7 @@ def build_changes(base: pathlib.Path, endpoint: str, rendered: str) -> list[Chan
     changes: list[Change] = []
     raw_patched = 0
 
-    # Endpoint sync owns only direct Router VPN WireGuard-family endpoint fields.
+    # Endpoint sync owns only direct AI-Board-VPN WireGuard-family endpoint fields.
     # It must never scan/replace arbitrary JSON server/address fields or rewrite a
     # linked external node simply because it also has an `endpoint` property.
     for mode, names in RAW_PROFILES.items():
@@ -185,8 +185,8 @@ def build_changes(base: pathlib.Path, endpoint: str, rendered: str) -> list[Chan
             for profile in profiles:
                 if not isinstance(profile, dict):
                     continue
-                # create-bundle-json.py owns exactly the local home Router VPN
-                # profile. Other linked Router VPN nodes and all external nodes
+                # create-bundle-json.py owns exactly the local home AI-Board-VPN
+                # profile. Other linked AI-Board-VPN nodes and all external nodes
                 # are user/import data and are outside this server's authority.
                 if str(profile.get("id") or "").strip() != "home":
                     continue
@@ -194,7 +194,7 @@ def build_changes(base: pathlib.Path, endpoint: str, rendered: str) -> list[Chan
                 if kind == "router-vpn":
                     owned.append(profile)
         if len(owned) > 1:
-            raise RuntimeError("routers.json contains multiple owned home Router VPN profiles")
+            raise RuntimeError("routers.json contains multiple owned home AI-Board-VPN profiles")
         if owned:
             owned[0]["endpoint"] = endpoint
             after = (json.dumps(routers, indent=2) + "\n").encode("utf-8")
@@ -340,7 +340,7 @@ def main(argv: list[str]) -> int:
     endpoint, _ = parse_endpoint(argv[2])
     print(
         f"Synced endpoint {endpoint} into {patched} raw tunnel profile files "
-        "and the owned home Router VPN profile only."
+        "and the owned home AI-Board-VPN profile only."
     )
     return 0
 

@@ -28,11 +28,11 @@ extension RouterVPNModel {
             if ["wireguard", "amneziawg", "socks5", "http-connect", "https-connect", "shadowsocks", "hysteria2", "openvpn"].contains(protocolName) { return "External \(protocolName) — selected DNS and exact exit proved by the native tunnel" }
             return "External \(protocolName) — unsupported"
         }
-        return "Router VPN node — WireGuardKit / Libbox modes + exact private node proof"
+        return "AI-Board-VPN node — WireGuardKit / Libbox modes + exact private node proof"
     }
 
     /// Selects a linked node together with the exact full bundle that owns its
-    /// raw runtime profiles. This is what makes multiple Router VPN homes real
+    /// raw runtime profiles. This is what makes multiple AI-Board-VPN homes real
     /// on iOS instead of merely keeping several metadata rows beside one set of
     /// node-specific wg/sing-box files.
     @discardableResult
@@ -72,7 +72,7 @@ extension RouterVPNModel {
     }
 
     /// Add/link a complete node bundle while preserving the current bundle in
-    /// the per-node store first. Router VPN bundles get a deterministic id from
+    /// the per-node store first. AI-Board-VPN bundles get a deterministic id from
     /// their 64-hex selected-node proof so every home keeps its own raw profile
     /// assets. External-only bundles retain their validated profile ids.
     func linkNodeBundle(_ data: Data) throws {
@@ -81,7 +81,7 @@ extension RouterVPNModel {
             throw NSError(domain: "RouterVPN.NodeMutation", code: 1, userInfo: [NSLocalizedDescriptionKey: "Disconnect or let the active VPN transition finish before linking node data."])
         }
         try commitLinkedNodeBundle(data)
-        message = "Linked node bundle • \(allNodeProfiles.count) node(s) available without reinstalling Router VPN"
+        message = "Linked node bundle • \(allNodeProfiles.count) node(s) available without reinstalling AI-Board-VPN"
     }
 
     func connectSelectedExternal(nodeID: String? = nil) async {
@@ -179,7 +179,7 @@ extension RouterVPNModel {
             proto.excludeAPNs = false
             proto.excludeCellularServices = false
             manager.protocolConfiguration = proto
-            manager.localizedDescription = profile.name.isEmpty ? "Router VPN External" : profile.name
+            manager.localizedDescription = profile.name.isEmpty ? "AI-Board-VPN External" : profile.name
             manager.isEnabled = true
             if strict { manager.onDemandRules = [NEOnDemandRuleConnect()]; manager.isOnDemandEnabled = true }
             else { manager.onDemandRules = []; manager.isOnDemandEnabled = false }

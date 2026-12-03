@@ -48,7 +48,7 @@ func registerPairingRoute(h *http.ServeMux, a *app) {
 	h.HandleFunc("/api/profile/pair", a.pairProfileBundle)
 	// Node-data routes intentionally share this registration point because all
 	// desktop native shells call it exactly once through registerDesktopMultihopRoutes.
-	// Router VPN bundle import remains /api/profile/import; external schema-v3
+	// AI-Board-VPN bundle import remains /api/profile/import; external schema-v3
 	// profiles use the separate validated path so no WG identity file is faked.
 	h.HandleFunc("/api/external-profile/import", a.externalProfileImport)
 	registerExternalProfileCreateRoute(h, a)
@@ -181,7 +181,7 @@ func normalizePairingHost(raw string) (string, error) {
 		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	}
 	if strings.Count(host, ":") == 1 {
-		return "", fmt.Errorf("do not include a port; Router VPN pairing uses private port 8786")
+		return "", fmt.Errorf("do not include a port; AI-Board-VPN pairing uses private port 8786")
 	}
 	return host, nil
 }

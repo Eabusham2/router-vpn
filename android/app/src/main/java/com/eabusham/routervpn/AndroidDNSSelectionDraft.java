@@ -29,7 +29,7 @@ final class AndroidDNSSelectionDraft {
             java.io.File current=nodes.file(entryID).getCanonicalFile();
             if(!entryFile.equals(current)||!digest.equals(AndroidTorProfile.digest(AndroidPrivateFileStore.read(current,AndroidNodeStore.MAX_BUNDLE))))throw changed();
         }
-        private static IllegalStateException changed(){return new IllegalStateException("The measured Router VPN entry or its complete saved path changed. Retest before choosing DNS.");}
+        private static IllegalStateException changed(){return new IllegalStateException("The measured AI-Board-VPN entry or its complete saved path changed. Retest before choosing DNS.");}
     }
     final String nodeID,requestID,sessionID,transport,rowID;
     private final Path path;

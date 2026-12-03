@@ -316,7 +316,7 @@ func (t *DesktopLinuxStandardNodeTransfer) Finish(ctx context.Context) (bool, er
 }
 
 // Exclusive observes the original reserved source beside absence of every
-// other Router VPN protection table. It is the narrow journal-create exception;
+// other AI-Board-VPN protection table. It is the narrow journal-create exception;
 // neither its receipt nor an arbitrary table name can call this method.
 func (t *DesktopLinuxStandardNodeTransfer) Exclusive(ctx context.Context) error {
 	if t == nil || t.source == nil {

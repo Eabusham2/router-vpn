@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Post-connect, fail-closed Router VPN MTU optimizer.
+"""Post-connect, fail-closed AI-Board-VPN MTU optimizer.
 
 The pre-connect mtu-policy.py finds a safe PMTU ceiling. This helper is an
 explicit post-connect optimization pass: it tests several safe live tunnel MTUs
-against the private Router VPN node, measures bidirectional packet success, RTT
+against the private AI-Board-VPN node, measures bidirectional packet success, RTT
 and aggregate transfer rate through the existing bounded DAITA test sink, then
 remembers the best candidate for the same network/path context.
 
@@ -59,7 +59,7 @@ def load_profile(root: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     except ValueError as exc:
         raise RuntimeError("MTU optimizer selected profile id is invalid") from exc
     if not selected:
-        raise RuntimeError("MTU optimizer requires one selected Router VPN node")
+        raise RuntimeError("MTU optimizer requires one selected AI-Board-VPN node")
     profiles = [p for p in store.get("profiles", []) if isinstance(p, dict)]
     profile = next((p for p in profiles if str(p.get("id") or "") == selected), None)
     if profile is None:
@@ -84,7 +84,7 @@ def validate_proof_url(raw: str) -> str:
         raise RuntimeError("MTU optimizer proof URL must be private literal HTTP")
     private_ip(parsed.hostname)
     if parsed.path not in {"", "/health"}:
-        raise RuntimeError("MTU optimizer proof URL must use the Router VPN /health endpoint")
+        raise RuntimeError("MTU optimizer proof URL must use the AI-Board-VPN /health endpoint")
     return raw
 
 
@@ -141,7 +141,7 @@ def route_interface(host: str) -> str:
         out = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], text=True, timeout=6).strip()
         if out:
             return out.splitlines()[0].strip()
-    raise RuntimeError("could not identify the active Router VPN tunnel interface")
+    raise RuntimeError("could not identify the active AI-Board-VPN tunnel interface")
 
 
 def interface_mtu(alias: str, family: int) -> int:

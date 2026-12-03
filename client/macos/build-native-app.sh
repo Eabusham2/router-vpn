@@ -191,11 +191,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string><key>CFBundleExecutable</key><string>RouterVPN</string>
   <key>CFBundleIdentifier</key><string>com.eabusham.routervpn.macos</string><key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>Router VPN</string><key>CFBundleDisplayName</key><string>Router VPN</string>
+  <key>CFBundleName</key><string>AI-Board-VPN</string><key>CFBundleDisplayName</key><string>AI-Board-VPN</string>
   <key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>RouterVPN</string>
   <key>CFBundleShortVersionString</key><string>0.9.0</string><key>CFBundleVersion</key><string>14</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><true/><key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSLocationUsageDescription</key><string>Router VPN shows your real Mac location on the VPN map only after you press Show my location. It never infers a device pin from your IP address.</string>
+  <key>NSLocationUsageDescription</key><string>AI-Board-VPN shows your real Mac location on the VPN map only after you press Show my location. It never infers a device pin from your IP address.</string>
 </dict></plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
@@ -211,14 +211,14 @@ for marker in 'self.mutationBusy(from: statusObject)' 'Disconnect already in pro
 for marker in 'func mutationBusy(from status:' 'redeeming the one-time pairing code' 'committing the lowest-latency node selection' 'committing linked-node removal' 'saving DNS policy'; do grep -Fq "$marker" "$HARDENED_SRC"; done
 for marker in 'installUnifiedTelemetryUI' 'unified-fastest-node' 'unified-live-latency' 'unified-multihop-latency' '/api/profile/fastest' '/api/connection/live-latency' '/api/multihop/live-latency' '/api/forwarding/master' 'Forward ON' 'Forward OFF' 'toggleUnifiedForwardingMaster' 'Performance' 'Throughput + Auto MTU'; do grep -Fq "$marker" "$TELEMETRY_SRC"; done
 for marker in 'installUnifiedSpeedLabUI' 'unified-speed-lab' '/api/speed-lab/options' '/api/speed-lab/run' 'Current path' 'Temporary config' 'System direct' 'Multihop' 'External exit / hop' 'Auto timing' 'Custom timing' 'download_loaded_ms' 'upload_loaded_ms' 'bufferbloat'; do grep -Fq "$marker" "$SPEED_LAB_SRC"; done
-for marker in 'installUnifiedMapChrome' 'ROUTER VPN • LIVE ROUTE' 'Only linked real coordinates' 'no IP geolocation or fabricated device pin' 'map.mapType = .mutedStandard' 'Timer.scheduledTimer(withTimeInterval: 0.05' '/api/multihop/status' '/api/multihop/live-latency' 'PATH %.1f ms'; do grep -Fq "$marker" "$GLOBE_SRC"; done
+for marker in 'installUnifiedMapChrome' 'AI-Board-VPN • LIVE ROUTE' 'Only linked real coordinates' 'no IP geolocation or fabricated device pin' 'map.mapType = .mutedStandard' 'Timer.scheduledTimer(withTimeInterval: 0.05' '/api/multihop/status' '/api/multihop/live-latency' 'PATH %.1f ms'; do grep -Fq "$marker" "$GLOBE_SRC"; done
 for marker in 'manageConnectionProfiles' '/api/connection-profile/setup/save' '/api/connection-profile/setup/update' '/api/connection-profile/setup/load' '/api/connection-profile/setup/delete' 'multihop_entry_id' 'multihop_exit_id' 'multihop_exit_mode' 'Loading never connects automatically'; do grep -Fq "$marker" "$PROFILE_SRC"; done
 for marker in 'installUnifiedConnectionProfileChrome' 'unified-connection-profiles' 'Profiles' 'complete non-secret connection setups'; do grep -Fq "$marker" "$PROFILE_CHROME_SRC"; done
 for marker in 'buildUnifiedUI(); installUnifiedTelemetryUI(); installUnifiedSpeedLabUI(); installUnifiedMapChrome(); installUnifiedConnectionProfileChrome(); refreshAll(); refreshUnifiedModeMenu(); refreshUnifiedChrome(); refreshUnifiedTelemetry()' '/api/strategy/auto' '/api/strategy/smart-auto' 'openUnifiedCustomBuilder()' 'refreshHomeSummary()' 'button("Edit profile settings", #selector(editProfileSettings))' 'button("Run onboarding", #selector(runProductOnboarding))' 'RouterVPNProductOnboarding.shared.presentIfNeeded(parent: w.window)'; do grep -Fq "$marker" "$ADAPTIVE_SRC"; done
 for marker in 'RouterVPNProductOnboardingDoneV2' 'Add or link a node' 'router-vpn-bundle.json' 'AUTO' 'WireGuard' 'AmneziaWG' 'DNS' 'LAN Off' 'MTU/Jumbo' 'kill-switch' 'Multihop' 'forwarding' 'permissions' 'Disconnect' 'private identity/path proof' 'Public exit' 'Diagnostics' 'Emergency stop' 'Setup Center Full Guide' 'Run onboarding'; do grep -Fq "$marker" "$ONBOARDING_SRC"; done
 for marker in '/api/home-summary' '/api/home-summary/prove-exit' 'actualExitStatus == "proved"' 'Node latency' 'LAN access' 'Kill switch' 'Effective MTU' 'Warnings'; do grep -Fq "$marker" "$HOME_SRC"; done
 for marker in '/api/profile/settings' 'Allow home LAN access' 'Always / strict' 'AmneziaWG' 'Auto — default' 'DAITA-like' 'Jumbo TUN' 'SOCKS5' 'startup' 'auto-connect'; do grep -Fiq "$marker" "$SETTINGS_SRC"; done
-grep -Fq 'NSStatusBar' "$MENU_SRC"; grep -Fq 'Open Router VPN' "$MENU_SRC"; grep -Fq 'Emergency Stop' "$MENU_SRC"; grep -Fq 'Quit Router VPN' "$MENU_SRC"
+grep -Fq 'NSStatusBar' "$MENU_SRC"; grep -Fq 'Open AI-Board-VPN' "$MENU_SRC"; grep -Fq 'Emergency Stop' "$MENU_SRC"; grep -Fq 'Quit AI-Board-VPN' "$MENU_SRC"
 strings "$BIN" >"$BUILD_WORK/RouterVPN.strings"
 grep -Fq 'RouterVPNMenuBarBootstrap' "$BUILD_WORK/RouterVPN.strings"
 otool -L "$BIN" >"$BUILD_WORK/RouterVPN.otool"

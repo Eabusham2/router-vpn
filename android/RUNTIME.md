@@ -1,4 +1,4 @@
-# Router VPN Android runtime contract
+# AI-Board-VPN Android runtime contract
 
 This document describes implemented Android source behavior. It is not a substitute for the final physical-device/off-LAN release gates.
 
@@ -10,7 +10,7 @@ This document describes implemented Android source behavior. It is not a substit
 - Self-contained Xray profiles use Xray-core `v26.7.11` through pinned `XTLS/libXray` commit `294fb37343205b9b0cb7b7b1b423d3d4b60d9998`, which pins Xray-core commit `50231eaff98c`.
 - Native Xray rejects composite stack/sidecar profiles instead of presenting one sidecar as the complete mode.
 
-All embedded `VpnService` paths must pass selected-node private path proof before Router VPN reports Connected/UP.
+All embedded `VpnService` paths must pass selected-node private path proof before AI-Board-VPN reports Connected/UP.
 
 ## AUTO / SMART AUTO / CUSTOM / ALL
 
@@ -22,7 +22,7 @@ All embedded `VpnService` paths must pass selected-node private path proof befor
 
 ## Kill switch and network changes
 
-Strict Android embedded sessions require Android 10+ Always-on VPN plus **Block connections without VPN**. The libbox and Xray services verify those platform states before starting a strict session. Raw WireGuard/AmneziaWG remain fail-closed for strict policy until Router VPN can prove their lockdown service state.
+Strict Android embedded sessions require Android 10+ Always-on VPN plus **Block connections without VPN**. The libbox and Xray services verify those platform states before starting a strict session. Raw WireGuard/AmneziaWG remain fail-closed for strict policy until AI-Board-VPN can prove their lockdown service state.
 
 libbox and Xray react to underlying-network transitions and revalidate the selected-node path before returning to UP. Final leak/reconnect behavior remains a physical-device release gate.
 
@@ -32,7 +32,7 @@ The implemented Android multihop subset is one real graph:
 
 `standard WireGuard entry -> self-contained Shadowsocks or Hysteria2 exit -> Internet`
 
-Entry and exit must be different stored node identities. The exit transport is detoured through the WireGuard endpoint inside one embedded sing-box/VpnService graph. Router VPN does not report Connected until the selected **exit node** passes private path proof. AWG-entry and mixed desktop MAX multihop combinations remain gated rather than simulated.
+Entry and exit must be different stored node identities. The exit transport is detoured through the WireGuard endpoint inside one embedded sing-box/VpnService graph. AI-Board-VPN does not report Connected until the selected **exit node** passes private path proof. AWG-entry and mixed desktop MAX multihop combinations remain gated rather than simulated.
 
 ## Release evidence still required
 

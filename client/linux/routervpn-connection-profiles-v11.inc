@@ -361,7 +361,7 @@ static void linux_profile_manager_v11(GtkButton *button, gpointer data) {
         GtkWidget *response_button = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), response_id);
         if (response_button != NULL) gtk_widget_set_sensitive(response_button, !mutation_busy);
     }
-    if (mutation_busy) gtk_label_set_text(GTK_LABEL(status), "Disconnect Router VPN or let the active transition finish before Add / Load / Update / Delete.");
+    if (mutation_busy) gtk_label_set_text(GTK_LABEL(status), "Disconnect AI-Board-VPN or let the active transition finish before Add / Load / Update / Delete.");
     LinuxProfileEditorV22 editor = {dialog, name, saved, multi, entry, exit, mode, execution, entry_mode, mutation_busy, ordered, FALSE};
     g_signal_connect(dialog, "destroy", G_CALLBACK(linux_profile_editor_closed_v1), &editor);
     GtkWidget *selection_controls[] = {name, saved, entry, exit, mode, execution, entry_mode};
@@ -386,7 +386,7 @@ static void linux_profile_manager_v11(GtkButton *button, gpointer data) {
                 GtkWidget *response_button = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), response_id);
                 if (response_button != NULL) gtk_widget_set_sensitive(response_button, FALSE);
             }
-            gtk_label_set_text(GTK_LABEL(status), "Disconnect Router VPN or let the active transition finish before changing connection profiles.");
+            gtk_label_set_text(GTK_LABEL(status), "Disconnect AI-Board-VPN or let the active transition finish before changing connection profiles.");
             continue;
         }
         const char *id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(saved));

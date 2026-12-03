@@ -42,7 +42,7 @@ enum IOSNativePQProfile {
                         compiler: (String, String, String) throws -> String) throws -> [String: Data] {
         let assets = try decode(mode: mode, encoded: encoded)
         guard nodeID.utf8.count == 64, nodeID.allSatisfy({ "0123456789abcdef".contains($0) }) else {
-            throw issue("Native PQ requires the exact captured Router VPN node identity.")
+            throw issue("Native PQ requires the exact captured AI-Board-VPN node identity.")
         }
         let input = try JSONSerialization.data(withJSONObject: encoded, options: [.sortedKeys])
         guard input.count <= 12 * 1024 * 1024 else { throw issue("Native PQ asset map exceeds its bound.") }

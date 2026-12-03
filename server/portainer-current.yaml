@@ -232,7 +232,7 @@ services:
       ROUTER_VPN_UPDATE_LISTEN: 127.0.0.1:8793
       ROUTER_VPN_PORTAINER_URL: https://127.0.0.1:9443
       ROUTER_VPN_PORTAINER_STACK: router-vpn
-      ROUTER_VPN_GITHUB_REPO: Eabusham2/router-vpn
+      ROUTER_VPN_GITHUB_REPO: Eabusham2/AI-Board-VPN
       ROUTER_VPN_GITHUB_BRANCH: main
       ROUTER_VPN_AUTO_UPDATE: ${ROUTER_VPN_AUTO_UPDATE:-1}
       ROUTER_VPN_AUTO_UPDATE_INTERVAL: ${ROUTER_VPN_AUTO_UPDATE_INTERVAL:-1h}
@@ -260,7 +260,7 @@ services:
       - /opt/router-vpn/enrollments:ro,nosuid,nodev,noexec,mode=000,size=1m
     environment:
       ROUTER_VPN_ENROLLMENT_DISCOVERY: /run/router-vpn-enrollment-discovery/manager.json
-      ROUTER_VPN_GITHUB_REPO: Eabusham2/router-vpn
+      ROUTER_VPN_GITHUB_REPO: Eabusham2/AI-Board-VPN
       ROUTER_VPN_GITHUB_BRANCH: main
       ROUTER_VPN_GITHUB_SHA: e2a616278142ff4579a11728f05b081bd7e4d665
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}

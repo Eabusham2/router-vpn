@@ -23,7 +23,7 @@ import java.util.concurrent.Executors;
 import io.nekohasekai.libbox.Libbox;
 import io.nekohasekai.libbox.RouterXrayDialerController;
 
-/** Full-device Xray-core Android VpnService inside Router VPN's one pinned gomobile runtime. */
+/** Full-device Xray-core Android VpnService inside AI-Board-VPN's one pinned gomobile runtime. */
 public final class XrayVpnService extends VpnService {
     static final String ACTION_START = "com.eabusham.routervpn.XRAY_START";
     static final String ACTION_STOP = "com.eabusham.routervpn.XRAY_STOP";
@@ -149,7 +149,7 @@ public final class XrayVpnService extends VpnService {
             if (!digest.equals(AndroidPathProbe.digest(AndroidPathProbe.load(bundle)))) throw new IllegalStateException("The prepared Xray node source changed.");
 
             Builder builder = new Builder()
-                    .setSession("Router VPN — Xray " + modeId)
+                    .setSession("AI-Board-VPN — Xray " + modeId)
                     .setMtu(mtu)
                     .addAddress("198.18.0.1", 30)
                     .addAddress("fd00:5256:504e::1", 126)
@@ -194,7 +194,7 @@ public final class XrayVpnService extends VpnService {
 
     private void registerSocketProtection() throws Exception {
         if (!EXPECTED_LIBXRAY_REVISION.equals(Libbox.routerXrayBridgeRevision())) {
-            throw new IllegalStateException("Combined Android Xray bridge revision does not match the pinned Router VPN source contract.");
+            throw new IllegalStateException("Combined Android Xray bridge revision does not match the pinned AI-Board-VPN source contract.");
         }
         if (controllerRegistered) return;
         Libbox.routerXrayRegisterDialerController(socketProtector);
@@ -349,12 +349,12 @@ public final class XrayVpnService extends VpnService {
     private void ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager manager = getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Router VPN Xray", NotificationManager.IMPORTANCE_LOW));
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL, "AI-Board-VPN Xray", NotificationManager.IMPORTANCE_LOW));
     }
 
     private Notification notification(String text) {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        return builder.setContentTitle("Router VPN").setContentText(text).setSmallIcon(android.R.drawable.stat_sys_warning).setOngoing(true).build();
+        return builder.setContentTitle("AI-Board-VPN").setContentText(text).setSmallIcon(android.R.drawable.stat_sys_warning).setOngoing(true).build();
     }
 
     private void updateForeground(String text) {

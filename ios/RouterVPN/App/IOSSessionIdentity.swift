@@ -415,7 +415,7 @@ struct IOSDeviceMTUPreference: Equatable, Sendable {
 
     private static func issue() -> NSError {
         NSError(domain: "RouterVPN.DeviceMTU", code: 1, userInfo: [NSLocalizedDescriptionKey:
-            "The device MTU setting changed or could not be verified. Reopen Settings or reconnect from Router VPN."])
+            "The device MTU setting changed or could not be verified. Reopen Settings or reconnect from AI-Board-VPN."])
     }
     static func decode(_ raw: Any?) throws -> Self {
         guard let raw else { return .initial }

@@ -3,8 +3,8 @@ import Libbox
 @preconcurrency import Network
 @preconcurrency import NetworkExtension
 
-/// Minimal Router VPN NetworkExtension bridge for the exact pinned Libbox 1.14.1 API.
-/// It intentionally implements only Router VPN policy and does not inherit another app's UI/preferences model.
+/// Minimal AI-Board-VPN NetworkExtension bridge for the exact pinned Libbox 1.14.1 API.
+/// It intentionally implements only AI-Board-VPN policy and does not inherit another app's UI/preferences model.
 final class RouterVPNLibboxPlatform: NSObject, LibboxPlatformInterfaceProtocol, LibboxCommandServerHandlerProtocol {
     weak var tunnel: PacketTunnelProvider?
     var includeAllNetworksRequested = false
@@ -24,7 +24,7 @@ final class RouterVPNLibboxPlatform: NSObject, LibboxPlatformInterfaceProtocol, 
 
     func openTun(_ options: LibboxTunOptionsProtocol?, ret0_: UnsafeMutablePointer<Int32>?) throws {
         guard let options, let ret0_, let tunnel else { throw error("Libbox requested TUN with missing options/provider/output pointer") }
-        guard options.getAutoRoute() else { throw error("Router VPN iOS Libbox requires auto_route=true for a full-device PacketTunnel") }
+        guard options.getAutoRoute() else { throw error("AI-Board-VPN iOS Libbox requires auto_route=true for a full-device PacketTunnel") }
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let mtu = Int(options.getMTU())
         guard (1280...9000).contains(mtu) else { throw error("Libbox requested unsafe MTU \(mtu)") }
@@ -117,7 +117,7 @@ final class RouterVPNLibboxPlatform: NSObject, LibboxPlatformInterfaceProtocol, 
     func autoDetectControl(_: Int32) throws {}
     func autoDetectInterfaceControl(_ fd: Int32) throws { try autoDetectControl(fd) }
 
-    func findConnectionOwner(_ ipProtocol: Int32, sourceAddress: String?, sourcePort: Int32, destinationAddress: String?, destinationPort: Int32) throws -> LibboxConnectionOwner { throw error("Process-owner lookup is intentionally unavailable inside the Router VPN iOS extension") }
+    func findConnectionOwner(_ ipProtocol: Int32, sourceAddress: String?, sourcePort: Int32, destinationAddress: String?, destinationPort: Int32) throws -> LibboxConnectionOwner { throw error("Process-owner lookup is intentionally unavailable inside the AI-Board-VPN iOS extension") }
     func useProcFS() -> Bool { false }
     func writeLog(_ message: String?) { if let message { onLog?(message) } }
     func writeDebugMessage(_ message: String?) { if let message { onLog?(message) } }
@@ -191,27 +191,27 @@ final class RouterVPNLibboxPlatform: NSObject, LibboxPlatformInterfaceProtocol, 
     func systemCertificates() -> (any LibboxStringIteratorProtocol)? { nil }
     func cancelNotification(_ identifier: String?, typeID: Int32) throws {}
     func startNeighborMonitor(_ listener: LibboxNeighborUpdateListenerProtocol?) throws {
-        throw error("Neighbor discovery is not enabled by Router VPN tunnel configurations")
+        throw error("Neighbor discovery is not enabled by AI-Board-VPN tunnel configurations")
     }
     func closeNeighborMonitor(_ listener: LibboxNeighborUpdateListenerProtocol?) throws {}
     func registerMyInterface(_ name: String?) { mtu.registerInterface(name) }
     func usePlatformShell() -> Bool { false }
-    func checkPlatformShell() throws { throw error("Router VPN does not expose a platform shell") }
-    func openShellSession(_ user: LibboxPlatformUser?, command: String?, environ: LibboxStringIteratorProtocol?, term: String?, rows: Int32, cols: Int32) throws -> LibboxShellSessionProtocol { throw error("Router VPN does not expose a platform shell") }
-    func lookupUser(_ username: String?) throws -> LibboxPlatformUser { throw error("Router VPN does not expose OS user lookup") }
+    func checkPlatformShell() throws { throw error("AI-Board-VPN does not expose a platform shell") }
+    func openShellSession(_ user: LibboxPlatformUser?, command: String?, environ: LibboxStringIteratorProtocol?, term: String?, rows: Int32, cols: Int32) throws -> LibboxShellSessionProtocol { throw error("AI-Board-VPN does not expose a platform shell") }
+    func lookupUser(_ username: String?) throws -> LibboxPlatformUser { throw error("AI-Board-VPN does not expose OS user lookup") }
     func lookupSFTPServer(_ failure: NSErrorPointer) -> String {
-        failure?.pointee = error("Router VPN does not expose SFTP")
+        failure?.pointee = error("AI-Board-VPN does not expose SFTP")
         return ""
     }
     func readSystemSSHHostKey(_ failure: NSErrorPointer) -> String {
-        failure?.pointee = error("Router VPN does not expose SSH host keys")
+        failure?.pointee = error("AI-Board-VPN does not expose SSH host keys")
         return ""
     }
     func tailscaleHostname() -> String { "router-vpn" }
     func usePlatformBridge() -> Bool { false }
-    func createBridge(_ options: LibboxBridgeOptions?) throws -> LibboxBridgeSessionProtocol { throw error("Router VPN does not create a platform bridge") }
+    func createBridge(_ options: LibboxBridgeOptions?) throws -> LibboxBridgeSessionProtocol { throw error("AI-Board-VPN does not create a platform bridge") }
     func triggerNativeCrash() throws { throw error("Intentional native crashes are disabled") }
-    func connectSSHAgent(_ ret0_: UnsafeMutablePointer<Int32>?) throws { throw error("Router VPN does not expose an SSH agent") }
+    func connectSSHAgent(_ ret0_: UnsafeMutablePointer<Int32>?) throws { throw error("AI-Board-VPN does not expose an SSH agent") }
 
     func reset() {
         mtu.stop()

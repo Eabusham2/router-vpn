@@ -301,7 +301,7 @@ func (a *app) saveExternalStartupSelection(native *desktopNodeLaunch, sourceToke
 	selection := startupSelection{RouterID: profile.ID, RuntimeMode: st.RuntimeMode, LogicalMode: st.LogicalMode, Base: st.Base,
 		ProfileToken: startupExternalProfileToken(profile), UpdatedAt: time.Now().UTC(), External: last}
 	if err := a.saveStartupSelection(selection); err != nil {
-		log.Printf("Router VPN could not persist the proved external startup selection: %v", err)
+		log.Printf("AI-Board-VPN could not persist the proved external startup selection: %v", err)
 	}
 }
 

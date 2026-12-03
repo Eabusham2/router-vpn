@@ -14,14 +14,14 @@ Verify the release checksum, extract the package, and run its installer:
 sudo ./install-router-vpn.sh
 ```
 
-Close an existing Router VPN window and wait for its tunnel cleanup before
+Close an existing AI-Board-VPN window and wait for its tunnel cleanup before
 upgrading. A legacy `router-vpn-client.service` must also be stopped before
 upgrading; the installer refuses to replace a running controller. It preserves
 linked nodes, credentials, generated node files, saved settings and connection
 state. A generic package contains no linked private node.
 
-Open **Router VPN** from the desktop application menu using your normal user
-account. Approve the system's administrator request for the Router VPN
+Open **AI-Board-VPN** from the desktop application menu using your normal user
+account. Approve the system's administrator request for the AI-Board-VPN
 connection controller. The GTK window stays under your desktop user. The
 controller needs administrator access for the device tunnel, routes and client
 protection. Do not run the GTK window with `sudo`.
@@ -87,7 +87,7 @@ For local emergency recovery:
 sudo router-vpn-killswitch-recovery
 ```
 
-This operates only on Router VPN's client protection using the fixed installed
+This operates only on AI-Board-VPN's client protection using the fixed installed
 helper. Review the saved policy before rebooting, because a saved Always choice
 will be reasserted again. This client protection is separate from the ASUS
 forwarding helper's household fail-open behavior.

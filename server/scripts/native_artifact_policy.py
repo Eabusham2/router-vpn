@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exact artifact routing for authenticated Router VPN downloads.
+"""Exact artifact routing for authenticated AI-Board-VPN downloads.
 
 Public Setup Center request names stay stable and generic/node-secret-free. Each
 request prefers the immutable exact-SHA GitHub Release asset produced by

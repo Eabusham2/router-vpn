@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Router VPN desktop PNG/ICO icons using only the Python stdlib."""
+"""Generate AI-Board-VPN desktop PNG/ICO icons using only the Python stdlib."""
 from __future__ import annotations
 
 import argparse
@@ -148,7 +148,7 @@ def main() -> int:
             write(png, make_png(1024))
             write(ico, make_ico())
             validate(png, ico)
-        print("Router VPN desktop icon generator self-test: OK")
+        print("AI-Board-VPN desktop icon generator self-test: OK")
         return 0
     if not args.png or not args.ico:
         parser.error("--png and --ico are required unless --self-test is used")

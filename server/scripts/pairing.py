@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""In-memory one-time LAN pairing codes for Router VPN node linking."""
+"""In-memory one-time LAN pairing codes for AI-Board-VPN node linking."""
 from __future__ import annotations
 
 import ipaddress

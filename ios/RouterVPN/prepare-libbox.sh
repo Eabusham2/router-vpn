@@ -53,7 +53,7 @@ for x in libs:
     path=x.get('LibraryPath') or 'Libbox.framework'
     # XCFramework may expose framework path or a static library. Require a
     # real payload under every iOS slice; module/header details are checked by
-    # Xcode when Router VPN links it.
+    # Xcode when AI-Board-VPN links it.
     import os
     assert os.path.exists(os.path.join(sys.argv[1].rsplit('/',1)[0],ident,path)), (ident,path)
 print('Libbox XCFramework iOS + simulator slices OK')

@@ -32,7 +32,7 @@ func ComposeNativeBaseStartLayer(config, shadowsocks, metadata string) (string, 
 		return "", errors.New("invalid captured Start Layer policy")
 	}
 	if policy.NodeKind != "router-vpn" || (policy.RawMode != "wg" && policy.RawMode != "awg2-fast" && policy.RawMode != "awg2-strong" && !IsPQMode(policy.RawMode)) {
-		return "", errors.New("native Start Layer requires an exact Router VPN WG/AWG mode")
+		return "", errors.New("native Start Layer requires an exact AI-Board-VPN WG/AWG mode")
 	}
 	if policy.Mode != "aes-256-gcm" && policy.Mode != "aes-256-gcm+xor-whitening" {
 		return "", errors.New("native Start Layer requires authenticated AES; XOR alone is not encryption")

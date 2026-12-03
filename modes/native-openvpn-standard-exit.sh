@@ -26,10 +26,10 @@ PID_MODE_OPENVPN=native-openvpn-standard-exit
 PID_MODE_BRIDGE=native-openvpn-entry-bridge
 KILL_SWITCH="$SCRIPT_DIR/kill-switch-platform.py"
 [[ -f "$CONFIG" && ! -L "$CONFIG" ]] || { echo 'prepared OpenVPN client.ovpn is missing or unsafe' >&2; exit 1; }
-[[ -f "$KILL_SWITCH" && ! -L "$KILL_SWITCH" ]] || { echo 'Router VPN platform kill switch is missing or unsafe' >&2; exit 1; }
-[[ -f "$PID_REGISTRY" && ! -L "$PID_REGISTRY" ]] || { echo 'verified Router VPN PID registry is missing or unsafe' >&2; exit 1; }
+[[ -f "$KILL_SWITCH" && ! -L "$KILL_SWITCH" ]] || { echo 'AI-Board-VPN platform kill switch is missing or unsafe' >&2; exit 1; }
+[[ -f "$PID_REGISTRY" && ! -L "$PID_REGISTRY" ]] || { echo 'verified AI-Board-VPN PID registry is missing or unsafe' >&2; exit 1; }
 [[ -x "$OPENVPN_BIN" ]] || { echo 'OpenVPN runtime is missing/not executable' >&2; exit 1; }
-"$OPENVPN_BIN" --version | head -n1 | grep -Eq '^OpenVPN 2\.7\.' || { echo 'Router VPN requires OpenVPN 2.7.x for custom exits' >&2; exit 1; }
+"$OPENVPN_BIN" --version | head -n1 | grep -Eq '^OpenVPN 2\.7\.' || { echo 'AI-Board-VPN requires OpenVPN 2.7.x for custom exits' >&2; exit 1; }
 
 SINGBOX=''
 if [[ -e "$BRIDGE_CONFIG" ]]; then
@@ -37,7 +37,7 @@ if [[ -e "$BRIDGE_CONFIG" ]]; then
   [[ -f "$SCRIPT_DIR/select-standard-engine.sh" && ! -L "$SCRIPT_DIR/select-standard-engine.sh" ]] || { echo 'Owned engine selector is missing' >&2; exit 1; }
   source "$SCRIPT_DIR/select-standard-engine.sh"
   SINGBOX=$(router_vpn_standard_engine) || { echo 'The captured entry engine is unavailable' >&2; exit 1; }
-  [[ -n "$SINGBOX" ]] || { echo 'sing-box is required for Router VPN -> OpenVPN hopping' >&2; exit 1; }
+  [[ -n "$SINGBOX" ]] || { echo 'sing-box is required for AI-Board-VPN -> OpenVPN hopping' >&2; exit 1; }
   "$SINGBOX" check -D "$RUNTIME_DIR" -c "$BRIDGE_CONFIG" >/dev/null
 fi
 
@@ -90,8 +90,8 @@ trap cleanup EXIT INT TERM HUP
 
 if [[ "$ACTION" == "down" ]]; then release_guard; cleanup; fi
 
-# Apply strict policy before either the Router VPN entry bridge or final
-# OpenVPN TUN can emit traffic. For a hop, ENDPOINT is the physical Router VPN
+# Apply strict policy before either the AI-Board-VPN entry bridge or final
+# OpenVPN TUN can emit traffic. For a hop, ENDPOINT is the physical AI-Board-VPN
 # entry endpoint; the external OpenVPN server is reachable only inside entry-wg.
 HOMEVPN_ROOT="$ROOT" HOMEVPN_PROFILE_ID="$PROFILE_ID" HOMEVPN_POLICY_PROFILE_ID="$POLICY_PROFILE_ID" HOMEVPN_ENDPOINT="$ENDPOINT" \
   python3 "$KILL_SWITCH" apply
@@ -123,7 +123,7 @@ for _ in range(50):
         s=socket.create_connection(('127.0.0.1',1100),timeout=.15);s.close();raise SystemExit(0)
     except OSError as exc:
         last=exc;time.sleep(.1)
-raise SystemExit(f'Router VPN OpenVPN entry bridge did not become ready: {last}')
+raise SystemExit(f'AI-Board-VPN OpenVPN entry bridge did not become ready: {last}')
 PY
 fi
 
@@ -157,7 +157,7 @@ fi
 # endpoint exception.
 while kill -0 "$child" 2>/dev/null || "${root_prefix[@]}" kill -0 "$child" 2>/dev/null; do
   if [[ -n "$BRIDGE_PID" ]] && ! kill -0 "$BRIDGE_PID" 2>/dev/null; then
-    echo 'Router VPN entry bridge exited while OpenVPN hop was active' >&2
+    echo 'AI-Board-VPN entry bridge exited while OpenVPN hop was active' >&2
     exit 1
   fi
   sleep 0.25

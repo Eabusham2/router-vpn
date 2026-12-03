@@ -32,7 +32,7 @@ private final class RouterVPNMacSupervisorSocket {
 
     init() throws {
         guard getuid() != 0, getuid() == geteuid() else {
-            throw RouterVPNMacLocalAuthorization.failure("Open Router VPN as the desktop user authorized during installation.")
+            throw RouterVPNMacLocalAuthorization.failure("Open AI-Board-VPN as the desktop user authorized during installation.")
         }
         var parent = Self.directory
         while true {
@@ -196,12 +196,12 @@ final class RouterVPNMacOwnedProcess: RouterVPNMacShutdownProcess, @unchecked Se
             }
             lock.lock()
             joined = true; result = receipt.exitCode
-            if receipt.exitCode != 0 { failure = "The captured controller exited without a successful cleanup result. Router VPN cannot confirm a clean shutdown." }
+            if receipt.exitCode != 0 { failure = "The captured controller exited without a successful cleanup result. AI-Board-VPN cannot confirm a clean shutdown." }
             channel.close()
             lock.unlock()
         } catch {
             lock.lock()
-            failure = "The privileged supervisor channel ended without proving the captured controller joined. Router VPN has retained an unconfirmed shutdown."
+            failure = "The privileged supervisor channel ended without proving the captured controller joined. AI-Board-VPN has retained an unconfirmed shutdown."
             channel.close()
             lock.unlock()
         }

@@ -7,7 +7,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 
-/** Captures a complete native Router VPN entry and its owned helper lifecycle. */
+/** Captures a complete native AI-Board-VPN entry and its owned helper lifecycle. */
 final class AndroidExternalEntry implements AutoCloseable {
     final JSONObject profile;
     final String config;
@@ -21,12 +21,12 @@ final class AndroidExternalEntry implements AutoCloseable {
     }
 
     static AndroidExternalEntry prepare(Context context, File sourceFile, JSONObject bundle, String mode) throws Exception {
-        if(!NativeSingBoxController.nativeMultihopEntry(mode))throw new IllegalArgumentException("Choose the exact native Router VPN entry mode.");
+        if(!NativeSingBoxController.nativeMultihopEntry(mode))throw new IllegalArgumentException("Choose the exact native AI-Board-VPN entry mode.");
         AndroidNodeStore.validateBundle(bundle);
-        if(bundle.optString("selectedRouterID",bundle.optString("selected_id","")).trim().isEmpty())throw new IllegalArgumentException("Select the exact Router VPN entry profile.");
+        if(bundle.optString("selectedRouterID",bundle.optString("selected_id","")).trim().isEmpty())throw new IllegalArgumentException("Select the exact AI-Board-VPN entry profile.");
         JSONObject profile=new JSONObject(AndroidProfileSelection.selectedRouterProfile(bundle).toString());
         String node=AndroidNodeStore.stableNodeIdentity(bundle);
-        if(!node.matches("[0-9a-f]{64}")||!node.equals(profile.optString("node_proof_id"))||!"router-vpn".equals(profile.optString("node_kind")))throw new IllegalArgumentException("The captured entry lost its Router VPN node identity.");
+        if(!node.matches("[0-9a-f]{64}")||!node.equals(profile.optString("node_proof_id"))||!"router-vpn".equals(profile.optString("node_kind")))throw new IllegalArgumentException("The captured entry lost its AI-Board-VPN node identity.");
         JSONObject assets=bundle.getJSONObject("profiles").getJSONObject(mode);
         AndroidMAXProfilePreparation max=null;
         AndroidStartLayer.RelayPlan relay=null;

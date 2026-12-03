@@ -25,15 +25,15 @@ The block page remains on TCP 80; with no listener on TCP 443, blocked HTTPS con
 
 **Do not blindly redeploy and expect your existing listener or clients to move.** Upgrade logic intentionally preserves the current 443 port unless you explicitly opt in.
 
-1. Before touching production, verify 24443/TCP is unused, maintain an independent management route or alternative VPN mode, and back up the Portainer stack config, ASUS router forwarding config, and private Router VPN state. Do not publish credentials to GitHub.
+1. Before touching production, verify 24443/TCP is unused, maintain an independent management route or alternative VPN mode, and back up the Portainer stack config, ASUS router forwarding config, and private AI-Board-VPN state. Do not publish credentials to GitHub.
 2. Use only a verified, exact-SHA production release compose with matching successful ARM64 images. The tracked `server/portainer-current.yaml` is **not** a ready-to-deploy release.
 3. In Portainer set `REALITY_PORT_MIGRATE_TO=24443` on the `router-vpn` stack. The generated compose passes this flag to **`finalize-current` only**. Without it, upgrades keep the preserved port. The finalizer validates the requested port, regenerates Xray server and standard/PQ client configs when their ports disagree, and preserves REALITY identity.
 4. Redeploy using the exact-SHA release procedure. Verify the `router-vpn-finalize` job succeeded and `/opt/router-vpn/config/xray/server.json` contains the new `reality-in` port. Restart or recreate **only** `router-vpn-xray` as necessary to pick up atomically replaced read-only bind-mounted config. Confirm it listens on 24443 and no longer owns 443.
-5. Update ASUS owned WAN forwards using the existing verified helper: from the **ASUS router**, `REALITY_PORT=24443 /jffs/scripts/router-vpn-forward.sh install` and then `/jffs/scripts/router-vpn-forward.sh verify`. `install` removes/replaces only Router VPN-owned rules and saves the new configuration; it must pass its health preflight. Confirm every other existing forward remains untouched.
+5. Update ASUS owned WAN forwards using the existing verified helper: from the **ASUS router**, `REALITY_PORT=24443 /jffs/scripts/router-vpn-forward.sh install` and then `/jffs/scripts/router-vpn-forward.sh verify`. `install` removes/replaces only AI-Board-VPN-owned rules and saves the new configuration; it must pass its health preflight. Confirm every other existing forward remains untouched.
 6. Re-download/reimport authenticated client profiles so standard REALITY now dials the correct **24443/TCP** port. Old clients configured with 443 will not work after the cutover. Verify external access and VPN leak/fail-closed properties.
 7. Verify `http://xtramath.org/` still displays the block page and `https://xtramath.org/` no longer reaches the Microsoft/Akamai fallback. No AdGuard DNS change is necessary.
 
-**Rollback:** Remove `REALITY_PORT_MIGRATE_TO` after reverting to saved 443 state, redeploy the verified release or known-good backup, restart the Xray container, and reinstall the old `REALITY_PORT=443` Router VPN-owned ASUS forwarding config. Verify old clients reconnect. Do not rotate any credentials.
+**Rollback:** Remove `REALITY_PORT_MIGRATE_TO` after reverting to saved 443 state, redeploy the verified release or known-good backup, restart the Xray container, and reinstall the old `REALITY_PORT=443` AI-Board-VPN-owned ASUS forwarding config. Verify old clients reconnect. Do not rotate any credentials.
 
 ## Temporary stop
 
@@ -58,7 +58,7 @@ See the [platform support](CURRENT-STATUS.md) and [production release procedure]
 
 ## Captured path and native interface
 
-Ordinary Router VPN native paths and compatible Router VPN multihop use the
+Ordinary AI-Board-VPN native paths and compatible AI-Board-VPN multihop use the
 retained `routervpn-node` process. Its system TUN belongs to the exact native
 Box, private runtime directory, session nonce and configuration digest. Changing
 the TUN MTU retains the graph, DNS, independent entry parameters and credentials;
@@ -92,7 +92,7 @@ lost. The optimizer's deferred result is checked against the original interface
 and path, persisted transactionally, re-proved and committed. A failure after
 persistence can undo only the measurement fields written by that operation.
 
-## Router VPN multihop
+## AI-Board-VPN multihop
 
 Multihop captures the control profile, entry, exit, both node proofs, running
 native graph and already-proved Local or Server execution. Server execution
@@ -105,7 +105,7 @@ underlay PMTU measurement. Selected control-profile protection and the physical
 entry's firewall exception remain captured. The exit's selected DNS policy
 continues to govern the path.
 
-The compatible Router VPN graph family remains distinct from the external-node
+The compatible AI-Board-VPN graph family remains distinct from the external-node
 catalog. The retained compiler uses `NodeMultihopEntryModes()` and
 `NodeMultihopExitModes()` in `internal/mobilemultihop`, currently 19 raw modes
 each, including packet, proxy, PQ and complete composite/MAX graphs.
@@ -265,7 +265,7 @@ optimizer's candidate ceiling remains 1500; configured capacity is reported as
 
 ## Entry and exit preferences
 
-The Tor exit and a captured Router VPN predecessor share the same TUN. Their
+The Tor exit and a captured AI-Board-VPN predecessor share the same TUN. Their
 preferences therefore have to be compatible:
 
 | Captured request | Effective interface | Optimization |

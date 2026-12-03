@@ -7,7 +7,7 @@ function Test-Administrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 if (-not (Test-Administrator)) {
-    throw 'Router VPN Windows installation must run as Administrator so private ProgramData ACLs can be enforced.'
+    throw 'AI-Board-VPN Windows installation must run as Administrator so private ProgramData ACLs can be enforced.'
 }
 
 $Bundle = [IO.Path]::GetFullPath($Bundle)
@@ -18,12 +18,12 @@ foreach ($required in @('client.json','routers.json','modes.json','logical-modes
 }
 foreach ($requiredDir in @('modes','generated','client','runtime')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Bundle $requiredDir) -PathType Container)) {
-        throw "Router VPN package is missing $requiredDir/"
+        throw "AI-Board-VPN package is missing $requiredDir/"
     }
 }
 $AclHelper = Join-Path $Bundle 'client\Protect-RouterVPN-Windows-PrivateRoot.ps1'
 if (-not (Test-Path -LiteralPath $AclHelper -PathType Leaf)) {
-    throw 'Router VPN package is missing the Windows private-root ACL hardener.'
+    throw 'AI-Board-VPN package is missing the Windows private-root ACL hardener.'
 }
 $AclHelperItem = Get-Item -LiteralPath $AclHelper -Force
 if (($AclHelperItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -32,21 +32,21 @@ if (($AclHelperItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
 $RuntimeHelper = Join-Path $Bundle 'client\Install-Bundled-Desktop-Runtimes.ps1'
 if (-not (Test-Path -LiteralPath $RuntimeHelper -PathType Leaf) -or
     (((Get-Item -LiteralPath $RuntimeHelper -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
-    throw 'Router VPN package is missing its regular desktop runtime installer.'
+    throw 'AI-Board-VPN package is missing its regular desktop runtime installer.'
 }
 $MachineArchitecture = $env:PROCESSOR_ARCHITEW6432
 if ([string]::IsNullOrWhiteSpace($MachineArchitecture)) { $MachineArchitecture = $env:PROCESSOR_ARCHITECTURE }
 $RuntimeArchitecture = switch ($MachineArchitecture.ToLowerInvariant()) {
     'amd64' { 'amd64' }
     'arm64' { 'arm64' }
-    default { throw 'Router VPN Windows installation requires an amd64 or arm64 host.' }
+    default { throw 'AI-Board-VPN Windows installation requires an amd64 or arm64 host.' }
 }
 
 $Root = Join-Path $env:ProgramData 'RouterVPN'
 New-Item -Force -ItemType Directory $Root | Out-Null
 # Harden the destination before any private node/store bytes are copied. This
 # deliberately removes inherited grants; only the installing user, SYSTEM and
-# Administrators retain access to Router VPN's private per-machine tree.
+# Administrators retain access to AI-Board-VPN's private per-machine tree.
 & $AclHelper -Root $Root | Out-Host
 
 # Immutable application/runtime material may be refreshed on upgrade.
@@ -95,25 +95,25 @@ if (-not (Test-Path -LiteralPath $InstalledAclHelper -PathType Leaf)) {
 & $InstalledAclHelper -Root $Root | Out-Host
 
 # Normal Windows application integration: Start Menu launches the native GUI
-# launcher and uses the Router VPN icon. No browser/PWA/WSL shortcut is created.
+# launcher and uses the AI-Board-VPN icon. No browser/PWA/WSL shortcut is created.
 $Programs = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
 New-Item -Force -ItemType Directory $Programs | Out-Null
-$ShortcutPath = Join-Path $Programs 'Router VPN.lnk'
+$ShortcutPath = Join-Path $Programs 'AI-Board-VPN.lnk'
 $Shell = New-Object -ComObject WScript.Shell
 $Shortcut = $Shell.CreateShortcut($ShortcutPath)
 $Shortcut.TargetPath = Join-Path $Root 'RouterVPN.exe'
 $Shortcut.WorkingDirectory = $Root
 $Shortcut.IconLocation = (Join-Path $Root 'RouterVPN.ico') + ',0'
-$Shortcut.Description = 'Router VPN native Windows client'
+$Shortcut.Description = 'AI-Board-VPN native Windows client'
 $Shortcut.Save()
 
 $env:HOMEVPN_ROOT = $Root
 $env:HOMEVPN_CLIENT_CONFIG = Join-Path $Root 'client.json'
-Write-Host 'Router VPN installed in' $Root
-Write-Host 'Start it from the Windows Start Menu: Router VPN'
-Write-Host 'Existing linked Router VPN nodes were preserved if already present.'
+Write-Host 'AI-Board-VPN installed in' $Root
+Write-Host 'Start it from the Windows Start Menu: AI-Board-VPN'
+Write-Host 'Existing linked AI-Board-VPN nodes were preserved if already present.'
 Write-Host 'Windows private node/runtime state ACLs are restricted to this user, SYSTEM, and Administrators.'
 Write-Host 'Raw WireGuard uses the official WireGuard for Windows tunnel service plus the package-owned DNS enforcement binary.'
 Write-Host 'AES+XOR mode uses the package-owned start-layer relay; XOR is obfuscation only over authenticated AES-256-GCM.'
 Write-Host 'For native layered TUN modes, run client\Setup-Windows-Runtime.ps1 -PackageRoot' $Root
-Write-Host 'Unsupported engines stay unavailable with an exact readiness reason; Router VPN does not use WSL as a substitute.'
+Write-Host 'Unsupported engines stay unavailable with an exact readiness reason; AI-Board-VPN does not use WSL as a substitute.'

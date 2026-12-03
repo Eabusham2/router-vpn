@@ -152,7 +152,7 @@ struct IOSUserLocationControl: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(controller.detail)
-        .accessibilityLabel(controller.requestedByUser ? "Hide or cancel my real device location on the Router VPN map" : "Show my real device location on the Router VPN map")
+        .accessibilityLabel(controller.requestedByUser ? "Hide or cancel my real device location on the AI-Board-VPN map" : "Show my real device location on the AI-Board-VPN map")
     }
 }
 

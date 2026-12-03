@@ -170,7 +170,7 @@ func captureSpeedLabIdentityContext(ctx context.Context, a *app) (speedLabPathId
 		identity.Linux = linuxPath
 		identity.ProfileToken = desktopOwnedNodeProfileToken(profile)
 	}
-	path := speedLabPath{Scope: "current", Topology: "router", NodeID: profile.ID, NodeName: profile.Name, RuntimeMode: st.RuntimeMode, LogicalMode: st.LogicalMode, Base: st.Base, Description: "actual currently connected Router VPN path; mutable selection is not used as path proof"}
+	path := speedLabPath{Scope: "current", Topology: "router", NodeID: profile.ID, NodeName: profile.Name, RuntimeMode: st.RuntimeMode, LogicalMode: st.LogicalMode, Base: st.Base, Description: "actual currently connected AI-Board-VPN path; mutable selection is not used as path proof"}
 	if st.RuntimeMode == "custom" {
 		path.CustomTransports = cloneStrings(profile.CustomTransports)
 	}
@@ -661,7 +661,7 @@ func (a *app) startSpeedLabRouterPath(q speedLabRequest) (path speedLabPath, res
 	if _, err := waitForSpeedLabConnectedIdentity(a, 2500*time.Millisecond); err != nil {
 		return speedLabPath{}, err
 	}
-	path = speedLabPath{Scope: "temporary", Topology: "router", Temporary: true, NodeID: profile.ID, NodeName: profile.Name, RequestedMode: mode, RuntimeMode: runtimeID, LogicalMode: logical, Base: actualBase, Description: "temporary Router VPN path; linked-node selection and profile settings are restored after the test"}
+	path = speedLabPath{Scope: "temporary", Topology: "router", Temporary: true, NodeID: profile.ID, NodeName: profile.Name, RequestedMode: mode, RuntimeMode: runtimeID, LogicalMode: logical, Base: actualBase, Description: "temporary AI-Board-VPN path; linked-node selection and profile settings are restored after the test"}
 	if runtimeID == "custom" {
 		path.CustomTransports = cloneStrings(profile.CustomTransports)
 	}
@@ -890,7 +890,7 @@ func speedLabExternalEntry(profiles []common.RouterProfile, external common.Rout
 			return common.RouterProfile{}, "", false, err
 		}
 		if strings.TrimSpace(entry.Endpoint) == "" {
-			return common.RouterProfile{}, "", false, errors.New("Router VPN external-entry hop has no public endpoint")
+			return common.RouterProfile{}, "", false, errors.New("AI-Board-VPN external-entry hop has no public endpoint")
 		}
 	case "external":
 		if q.EntryMode != "" {

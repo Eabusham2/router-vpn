@@ -2049,7 +2049,7 @@ final class RouterVPNOrderedNodeEditor: NSWindowController, NSMenuDelegate {
     }
 
     @objc private func applyPath() {
-        do { guard let owner = productOwner else { throw RouterVPNOrderedNodes.issue("Reopen the editor from the current Router VPN window.") }; try owner.applyOrderedNodeDraft(draft); close() }
+        do { guard let owner = productOwner else { throw RouterVPNOrderedNodes.issue("Reopen the editor from the current AI-Board-VPN window.") }; try owner.applyOrderedNodeDraft(draft); close() }
         catch { status.stringValue = error.localizedDescription }
     }
     @objc private func cancelEditing() { close() }

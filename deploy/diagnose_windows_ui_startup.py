@@ -110,7 +110,7 @@ def app_post_channel_stages(source):
     # Console output changes PowerShell's $?. Never insert it between an
     # original invocation and its status guard, including across the if/else.
     product = "        & $ProductScript -BaseUrl $BaseUrl -SelfTest"
-    checked = "    if(-not$?){throw 'Router VPN native Windows product shell failed.'}"
+    checked = "    if(-not$?){throw 'AI-Board-VPN native Windows product shell failed.'}"
     source = NATIVE.replace_once(source, product,
         "        " + marker("app-product-selftest-begin") + "\n" + product)
     source = NATIVE.replace_once(source, checked,
@@ -126,14 +126,14 @@ def app_post_channel_stages(source):
     # helper group still took 31s. Separate actual input reads from parsing/
     # dot-sourcing so neither module lookup nor a single helper is guessed.
     helpers = (
-        ("MTU", "MTU", "mtu", "Router VPN MTU helpers are missing"),
-        ("DNSMeasurement", "DNSMeasurement", "dns", "Router VPN DNS measurement helpers are missing"),
-        ("ProfileSettings", "ProfileSettings", "profile", "Router VPN profile settings helpers are missing"),
-        ("SessionMutation", "SessionMutation", "session", "Router VPN Windows session-mutation helpers are missing"),
-        ("UnifiedShell", "UnifiedShell", "unified", "Router VPN unified shell helpers are missing"),
-        ("Telemetry", "Telemetry", "telemetry", "Router VPN telemetry helpers are missing"),
-        ("SpeedLab", "SpeedLab", "speedlab", "Router VPN Speed Lab helpers are missing"),
-        ("TorBridge", "TorBridge", "tor", "Router VPN Tor bridge UI helpers are missing"),
+        ("MTU", "MTU", "mtu", "AI-Board-VPN MTU helpers are missing"),
+        ("DNSMeasurement", "DNSMeasurement", "dns", "AI-Board-VPN DNS measurement helpers are missing"),
+        ("ProfileSettings", "ProfileSettings", "profile", "AI-Board-VPN profile settings helpers are missing"),
+        ("SessionMutation", "SessionMutation", "session", "AI-Board-VPN Windows session-mutation helpers are missing"),
+        ("UnifiedShell", "UnifiedShell", "unified", "AI-Board-VPN unified shell helpers are missing"),
+        ("Telemetry", "Telemetry", "telemetry", "AI-Board-VPN telemetry helpers are missing"),
+        ("SpeedLab", "SpeedLab", "speedlab", "AI-Board-VPN Speed Lab helpers are missing"),
+        ("TorBridge", "TorBridge", "tor", "AI-Board-VPN Tor bridge UI helpers are missing"),
     )
     for path_name, source_name, label, missing in helpers:
         boundary = ("if(-not(Test-Path -LiteralPath $" + path_name + "Helpers)){throw \"" + missing +

@@ -87,7 +87,7 @@ func NewSnowflakeClient(ctx context.Context, config ClientConfig, network Networ
 }
 
 // Dial creates one session with one replaceable proxy peer, the upstream
-// default. The shared Router VPN bridge grammar has no max-peer option.
+// default. The shared AI-Board-VPN bridge grammar has no max-peer option.
 func (t *Transport) Dial() (net.Conn, error) {
 	t.mu.Lock()
 	if t.dialed || t.ctx.Err() != nil {

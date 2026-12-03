@@ -61,7 +61,7 @@ final class RouterVpnNodeMapView extends View {
             this.explicitCoordinates=explicitCoordinates;this.measurement=measurement;
         }
         String label(){
-            String label=name==null||name.trim().isEmpty()?"Router VPN node":name.trim();
+            String label=name==null||name.trim().isEmpty()?"AI-Board-VPN node":name.trim();
             if(label.length()>18)label=label.substring(0,17)+"…";
             if(bridge)label="Bridge • "+label;
             if(latencyMs>0)label+="  "+String.format(Locale.US,"%.1f ms",latencyMs);
@@ -333,7 +333,7 @@ final class RouterVpnNodeMapView extends View {
     private void refreshLocationControl(){
         String status = validUserLocation() ? "Your location is visible." :
                 "LOCATE ME".equals(locationState) ? "Your location is hidden until you choose Locate me." : locationState.toLowerCase(Locale.ROOT);
-        setContentDescription("Router VPN globe. Only real coordinates from linked profiles are shown. " + (markers.isEmpty()?EMPTY_LABEL+". ":"") + status);
+        setContentDescription("AI-Board-VPN globe. Only real coordinates from linked profiles are shown. " + (markers.isEmpty()?EMPTY_LABEL+". ":"") + status);
         invalidate();
     }
 

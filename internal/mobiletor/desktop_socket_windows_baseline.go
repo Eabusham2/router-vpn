@@ -364,7 +364,7 @@ func (p *DesktopWindowsSocketPolicy) finishBaseline(ctx context.Context) error {
 }
 
 // DesktopWindowsProtectionRecovery is an explicit, elevated removal request.
-// It can remove only the complete known Router VPN baseline while no native
+// It can remove only the complete known AI-Board-VPN baseline while no native
 // socket session owns the lock. Close completes the exact removal/readback.
 // A nonnil partial result must also be closed; failed/cancelled preparation
 // releases its own lock without changing the existing protection.

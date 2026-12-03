@@ -279,7 +279,7 @@ def main():
     ss_source = base64.b64decode(profiles["shadowsocks"]["sing-box.json"])
     paired_ss = cap["pair"](encoded(transports), ss_source)
     # The supervisor uses the exact pinned upstream binary copied into the
-    # Router VPN init image. State its engine source without misidentifying the
+    # AI-Board-VPN init image. State its engine source without misidentifying the
     # enclosing managed container as the standalone upstream image.
     claim = {"schema": 2, "node_id": bundle["nodeProofId"], "owner_kind": "named-device-native",
              "owner_image_repository": "ghcr.io/eabusham2/router-vpn-init", "engine_version": "1.13.12", "engine_source_image": cap["IMAGE"], "enrollment_id": args.id,

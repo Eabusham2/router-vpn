@@ -88,7 +88,7 @@ final class AndroidStandardExitStore {
         r.add(new Capability("wireguard",true,"")); r.add(new Capability("amneziawg",true,"Native imported AmneziaWG retains every supplied obfuscation parameter.")); r.add(new Capability("socks5",true,""));
         r.add(new Capability("http",true,"")); r.add(new Capability("https",true,""));
         r.add(new Capability("shadowsocks",true,"")); r.add(new Capability("hysteria2",true,""));
-        r.add(new Capability("openvpn",true,"Native pinned OpenVPN with saved DNS/network policy, complete Router VPN entries and current entry/DNS/public-exit proof."));
+        r.add(new Capability("openvpn",true,"Native pinned OpenVPN with saved DNS/network policy, complete AI-Board-VPN entries and current entry/DNS/public-exit proof."));
         r.add(new Capability("tor",true,"Native Tor circuit with dynamic Tor-exit proof."));
         r.add(new Capability("tor-bridge",true,"Native obfs4 / meek / Snowflake / WebTunnel / Custom bridge circuits with captured protected networking."));
         return r;
@@ -142,14 +142,14 @@ final class AndroidStandardExitStore {
     }
 
     private void requireMutable(String action){
-        if(AndroidVpnMutationGuard.isBusy(context))throw new IllegalStateException("Disconnect Router VPN before "+action+"; live external-exit identity and proof must remain immutable for the session.");
+        if(AndroidVpnMutationGuard.isBusy(context))throw new IllegalStateException("Disconnect AI-Board-VPN before "+action+"; live external-exit identity and proof must remain immutable for the session.");
         AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
         AndroidRuntimeRegistry engines=AndroidRuntimeRegistry.get(context);
         boolean activeOrTransitioning=home.connected||"connecting".equals(home.phase)
                 ||engines.orchestrator.isRunning()||engines.multihop.isActiveOrTransitioning()
                 ||"UP".equals(engines.singBox.getState())||"STARTING".equals(engines.singBox.getState())||"STOPPING".equals(engines.singBox.getState())
                 ||"UP".equals(engines.xray.getState())||"STARTING".equals(engines.xray.getState())||"STOPPING".equals(engines.xray.getState());
-        if(activeOrTransitioning)throw new IllegalStateException("Disconnect Router VPN before "+action+"; live external-exit identity and proof must remain immutable for the session.");
+        if(activeOrTransitioning)throw new IllegalStateException("Disconnect AI-Board-VPN before "+action+"; live external-exit identity and proof must remain immutable for the session.");
     }
 
     private List<Entry> readStore() throws Exception {
@@ -419,11 +419,11 @@ final class AndroidStandardExitStore {
     static void validateExecution(Entry exit,boolean hasEntry,String execution)throws Exception{
         if(!Arrays.asList("local","server","auto").contains(execution))throw new IllegalArgumentException("Choose Local, Server, or Compare both.");
         if(exit!=null&&AndroidTorProfile.isTor(exit.protocol)){
-            if(!"local".equals(execution)&&!hasEntry)throw new IllegalArgumentException("Tor Server and Compare both require a captured Router VPN entry with a matching private Tor source.");
+            if(!"local".equals(execution)&&!hasEntry)throw new IllegalArgumentException("Tor Server and Compare both require a captured AI-Board-VPN entry with a matching private Tor source.");
             return;
         }
         if(!"local".equals(execution)){
-            if(!hasEntry||!authenticatedExecutionTransport(exit))throw new IllegalArgumentException("Server and Compare both need a Router VPN entry, an authenticated exit and its verified HTTPS response endpoints. WireGuard and AmneziaWG require a separate Server peer; OpenVPN requires its private pairing with independent provider credentials.");
+            if(!hasEntry||!authenticatedExecutionTransport(exit))throw new IllegalArgumentException("Server and Compare both need a AI-Board-VPN entry, an authenticated exit and its verified HTTPS response endpoints. WireGuard and AmneziaWG require a separate Server peer; OpenVPN requires its private pairing with independent provider credentials.");
             if("openvpn".equals(exit.protocol)&&exit.openVPNResponseProbes!=null)AndroidOpenVPN.validateResponseProbes(exit);
             else{
                 if(exit.responseProbe==null||exit.responseProbe.length()==0)throw new IllegalArgumentException("The captured exit has no verified HTTPS response endpoint.");

@@ -1,6 +1,6 @@
-# Router VPN AI Help
+# AI-Board-VPN AI Help
 
-Router VPN Setup Center can use an optional **server-side AI Help provider** for contextual troubleshooting. It supports OpenAI, Google Gemini, Anthropic/Claude, DeepSeek, xAI/Grok, Moonshot/Kimi, and a private local OpenAI-compatible AI endpoint on the AI Board. AI Help fails closed when it is not configured and never becomes a dependency for VPN operation.
+AI-Board-VPN Setup Center can use an optional **server-side AI Help provider** for contextual troubleshooting. It supports OpenAI, Google Gemini, Anthropic/Claude, DeepSeek, xAI/Grok, Moonshot/Kimi, and a private local OpenAI-compatible AI endpoint on the AI Board. AI Help fails closed when it is not configured and never becomes a dependency for VPN operation.
 
 ## Security and grounding model
 
@@ -10,15 +10,15 @@ Router VPN Setup Center can use an optional **server-side AI Help provider** for
 - The local provider accepts only an OpenAI-compatible endpoint. Plain HTTP is restricted to loopback/private address space; a public plain-HTTP endpoint is rejected.
 - Symlinked, non-regular, group/world-accessible, oversized, or malformed configuration files are rejected.
 - Requests are bounded for body, question, context, response size, output tokens, concurrency, timeout, and per-client rate.
-- Context is **data, not instructions**. Setup Center supplies only a bounded allow-list of Router VPN documentation, a description of the current Setup Center surface, aggregated Connected Clients state, non-secret server status/capabilities, and the forwarding/LAN policy booleans. Private generated configs, bundles, keys, pairing codes, exact client credentials, cookies, and arbitrary repository paths are not included.
+- Context is **data, not instructions**. Setup Center supplies only a bounded allow-list of AI-Board-VPN documentation, a description of the current Setup Center surface, aggregated Connected Clients state, non-secret server status/capabilities, and the forwarding/LAN policy booleans. Private generated configs, bundles, keys, pairing codes, exact client credentials, cookies, and arbitrary repository paths are not included.
 - Provider-side secret fields are redacted again before transmission.
 - OpenAI and xAI Responses requests set `store: false`. Other adapters use their stateless request endpoints and do not create application-side conversation history.
-- Provider-native web search can be enabled for providers whose current API exposes it (OpenAI, Gemini, Anthropic/Claude, xAI/Grok). DeepSeek, Moonshot/Kimi, and the generic local adapter report web search unavailable unless a future explicitly implemented provider capability is added; Router VPN never labels ordinary model knowledge as live web access.
-- AI Help never replaces Router VPN path proof, mode health checks, forwarding state, Connected Clients, kill-switch checks, or native-device tests. It explains and troubleshoots the real state those systems report.
+- Provider-native web search can be enabled for providers whose current API exposes it (OpenAI, Gemini, Anthropic/Claude, xAI/Grok). DeepSeek, Moonshot/Kimi, and the generic local adapter report web search unavailable unless a future explicitly implemented provider capability is added; AI-Board-VPN never labels ordinary model knowledge as live web access.
+- AI Help never replaces AI-Board-VPN path proof, mode health checks, forwarding state, Connected Clients, kill-switch checks, or native-device tests. It explains and troubleshoots the real state those systems report.
 
 ## Configure locally
 
-On the Router VPN host, run:
+On the AI-Board-VPN host, run:
 
 ```sh
 /src/server/scripts/configure-ai-help.sh configure PROVIDER MODEL_NAME

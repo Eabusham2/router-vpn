@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * Security remains Shadowsocks 2022 AES-256-GCM. This relay only XOR-whitens
  * the already-authenticated ciphertext with the same derived stream used by the
- * Router VPN server relay. Every upstream socket is protected by VpnService so
+ * AI-Board-VPN server relay. Every upstream socket is protected by VpnService so
  * it cannot route back into the TUN it is helping establish.
  */
 final class AndroidStartLayerRelay implements AutoCloseable {

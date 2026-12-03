@@ -93,7 +93,7 @@ struct IOSMTUCard: View {
             Button(canCancel ? "Cancel MTU test" : "Retest current native MTU") {
                 if canCancel { probe.cancel(includeObserved: true) } else { probe.start(model: model) }
             }.disabled(!model.connected || (!canCancel && (!probe.optimizationAllowed || IOSMTUMeasurementGate.held)))
-            Text("Router VPN nodes use authenticated packets and transfers. External and Tor exits use HTTPS response and transfer tests through the actual system VPN interface, with native DNS and exit verification. Tor tests can take up to four minutes; Cancel stops the owned test. Saved values and restored settings are not fresh measurements. Manual and Jumbo policies do not enter Auto-MTU.")
+            Text("AI-Board-VPN nodes use authenticated packets and transfers. External and Tor exits use HTTPS response and transfer tests through the actual system VPN interface, with native DNS and exit verification. Tor tests can take up to four minutes; Cancel stops the owned test. Saved values and restored settings are not fresh measurements. Manual and Jumbo policies do not enter Auto-MTU.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task {

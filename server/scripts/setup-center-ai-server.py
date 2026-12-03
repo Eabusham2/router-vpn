@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authenticated Router VPN Setup Center + Full Guide + device UX + AI Help."""
+"""Authenticated AI-Board-VPN Setup Center + Full Guide + device UX + AI Help."""
 from __future__ import annotations
 
 import argparse
@@ -36,7 +36,7 @@ AI_PANEL = r'''
 #rvpn-ai-help summary{cursor:pointer;padding:14px 16px;font-weight:750;list-style:none;background:#172033}#rvpn-ai-help .rvpn-ai-body{padding:14px;display:grid;gap:10px}#rvpn-ai-help textarea{box-sizing:border-box;width:100%;min-height:100px;resize:vertical;background:#0b1220;color:#f8fafc;border:1px solid #334155;border-radius:12px;padding:10px}#rvpn-ai-help button{border:0;border-radius:11px;padding:9px 14px;background:#3157e3;color:white;font-weight:700;cursor:pointer}#rvpn-ai-help button:disabled{opacity:.55;cursor:not-allowed}#rvpn-ai-answer{white-space:pre-wrap;max-height:300px;overflow:auto;background:#0b1220;border-radius:12px;padding:10px;display:none}#rvpn-ai-status{color:#94a3b8;font-size:12px}
 @media(max-width:560px){#rvpn-ai-help{right:12px;bottom:12px;width:calc(100vw - 24px)}}
 </style>
-<details id="rvpn-ai-help"><summary>AI Help</summary><div class="rvpn-ai-body"><div id="rvpn-ai-status">Checking provider…</div><textarea id="rvpn-ai-question" maxlength="4000" placeholder="Ask about setup, DNS, forwarding, kill switch, multihop, MTU, a method, or a failed connection…"></textarea><button id="rvpn-ai-ask" type="button">Ask AI Help</button><div id="rvpn-ai-answer"></div><small>The server supplies bounded Router VPN docs, this Setup Center surface, and non-secret live status. Provider keys stay server-side. Do not paste private keys, passwords, tokens, or full private bundles.</small></div></details>
+<details id="rvpn-ai-help"><summary>AI Help</summary><div class="rvpn-ai-body"><div id="rvpn-ai-status">Checking provider…</div><textarea id="rvpn-ai-question" maxlength="4000" placeholder="Ask about setup, DNS, forwarding, kill switch, multihop, MTU, a method, or a failed connection…"></textarea><button id="rvpn-ai-ask" type="button">Ask AI Help</button><div id="rvpn-ai-answer"></div><small>The server supplies bounded AI-Board-VPN docs, this Setup Center surface, and non-secret live status. Provider keys stay server-side. Do not paste private keys, passwords, tokens, or full private bundles.</small></div></details>
 <script>(()=>{const status=document.getElementById('rvpn-ai-status'),ask=document.getElementById('rvpn-ai-ask'),q=document.getElementById('rvpn-ai-question'),answer=document.getElementById('rvpn-ai-answer');const show=(t,b=false)=>{answer.style.display='block';answer.textContent=t;answer.style.color=b?'#fda4af':'#e2e8f0'};const label=p=>({openai:'OpenAI',gemini:'Gemini',anthropic:'Claude',deepseek:'DeepSeek',xai:'Grok/xAI',moonshot:'Kimi/Moonshot',local:'Local AI Board'}[p]||p||'AI');async function refresh(){try{const r=await fetch('/api/ai-help/status',{credentials:'same-origin',cache:'no-store'}),j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);const web=j.web_access?' • web search on':'';status.textContent=j.available?`${label(j.provider)} ready • ${j.model}${web}`:`AI Help unavailable • ${j.reason||'not configured'}`;ask.disabled=!j.available}catch(e){status.textContent='AI Help status unavailable';ask.disabled=true}}ask.addEventListener('click',async()=>{const question=q.value.trim();if(!question)return;ask.disabled=true;show('Thinking…');try{const r=await fetch('/api/ai-help',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({question})}),j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);show(j.answer||'No answer returned.')}catch(e){show(e.message||'AI Help failed',true)}finally{await refresh()}});refresh()})();</script>
 '''
 
@@ -201,7 +201,7 @@ def main() -> int:
     static = _core._broker.validate_private_directory(base / "downloads")
     _core._broker.cleanup_stale_temp()
     server = Server((args.bind, args.port), Handler, base, static)
-    print(f"Router VPN Setup Center on {args.bind}:{args.port}; authenticated admin/downloads + Full Guide + device UX + multi-provider server-side AI Help", flush=True)
+    print(f"AI-Board-VPN Setup Center on {args.bind}:{args.port}; authenticated admin/downloads + Full Guide + device UX + multi-provider server-side AI Help", flush=True)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:

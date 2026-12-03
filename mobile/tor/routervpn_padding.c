@@ -1,4 +1,4 @@
-/* Router VPN: bounded, outgoing-only cover on the captured Tor circuits.
+/* AI-Board-VPN: bounded, outgoing-only cover on the captured Tor circuits.
  * All state and hooks run on Tor's main event loop. No new socket, circuit,
  * stream, relay protocol, or thread is introduced. See docs/TOR-PADDING.md. */
 
@@ -28,7 +28,7 @@
 
 /* A single budget covers every eligible circuit in this daemon. At most one
  * of our cells may wait in a circuit queue. Existing Tor padding is separate
- * and is neither disabled nor counted as Router VPN cover. */
+ * and is neither disabled nor counted as AI-Board-VPN cover. */
 static struct {
   control_connection_t *owner;
   tor_timer_t *timer;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict read-only access to controller-owned Router VPN profile state."""
+"""Strict read-only access to controller-owned AI-Board-VPN profile state."""
 from __future__ import annotations
 
 import json
@@ -33,9 +33,9 @@ def private_root(raw: str) -> Path:
     try:
         info = root.lstat()
     except FileNotFoundError as exc:
-        raise RuntimeError(f"Router VPN private root is missing: {root}") from exc
+        raise RuntimeError(f"AI-Board-VPN private root is missing: {root}") from exc
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        raise RuntimeError(f"Router VPN private root is not a real directory: {root}")
+        raise RuntimeError(f"AI-Board-VPN private root is not a real directory: {root}")
     return root
 
 
@@ -73,7 +73,7 @@ def read_private_json(path: Path, limit: int = MAX_PROFILE_STORE_BYTES) -> Any:
     try:
         value = json.loads(read_private_bytes(path, limit).decode("utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError, RuntimeError) as exc:
-        raise RuntimeError(f"cannot safely read private Router VPN state {path}: {exc}") from exc
+        raise RuntimeError(f"cannot safely read private AI-Board-VPN state {path}: {exc}") from exc
     return value
 
 

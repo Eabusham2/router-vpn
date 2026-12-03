@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	repository        = "Eabusham2/router-vpn"
+	repository        = "Eabusham2/AI-Board-VPN"
 	releaseTagPrefix  = "router-vpn-sha-"
 	maxMetadata       = 512 << 10
 	maxReleaseAsset   = int64(768 << 20)
@@ -247,7 +247,7 @@ func exactRelease() (release, string, error) {
 			return rel, sha, nil
 		}
 	}
-	return release{}, "", errors.New("no immutable exact-SHA Router VPN release is available")
+	return release{}, "", errors.New("no immutable exact-SHA AI-Board-VPN release is available")
 }
 
 func compareProvesStrictUpgrade(current, target string, comparison compareResult) bool {
@@ -352,7 +352,7 @@ func verifiedManifest(rel release, target string) (releaseManifest, error) {
 	if err != nil {
 		return releaseManifest{}, err
 	}
-	if manifest.SchemaVersion != 1 || manifest.Repository != repository || manifest.SourceSHA != target || manifest.Tag != releaseTagPrefix+target || manifest.Producer != "release.yml" {
+	if manifest.SchemaVersion != 1 || manifest.Repository != "Eabusham2/router-vpn" || manifest.SourceSHA != target || manifest.Tag != releaseTagPrefix+target || manifest.Producer != "release.yml" {
 		return releaseManifest{}, errors.New("release manifest identity does not match the exact release")
 	}
 	return manifest, nil
@@ -500,21 +500,21 @@ func checkOnce(current string, portable, download bool, directory string) (resul
 	}
 	out := result{OK: true, CurrentSHA: current, TargetSHA: target, Asset: assetName, ArtifactSHA256: assetDigest, InstallMode: installMode}
 	if current == target {
-		out.Message = "Router VPN is already on the newest verified exact-SHA release"
+		out.Message = "AI-Board-VPN is already on the newest verified exact-SHA release"
 		return out, nil
 	}
 	if err := verifyStrictUpgrade(current, target); err != nil {
 		return result{}, err
 	}
 	out.Available = true
-	out.Message = "A newer verified exact-SHA Router VPN package is available"
+	out.Message = "A newer verified exact-SHA AI-Board-VPN package is available"
 	if download {
 		path, err := stageAsset(rel, manifest, assetName, target, directory)
 		if err != nil {
 			return result{}, err
 		}
 		out.StagedPath = path
-		out.Message = "A newer verified exact-SHA Router VPN package was downloaded and staged"
+		out.Message = "A newer verified exact-SHA AI-Board-VPN package was downloaded and staged"
 	}
 	return out, nil
 }
@@ -563,8 +563,8 @@ func notifyStagedUpdate(out result) {
 	if strings.TrimSpace(os.Getenv("ROUTER_VPN_UPDATE_LAUNCH")) == "" || !out.Available || out.StagedPath == "" || len(out.TargetSHA) < 12 {
 		return
 	}
-	title := "Router VPN update ready"
-	message := fmt.Sprintf("Verified exact release %s is staged. Close Router VPN, then use the staged package to update.", out.TargetSHA[:12])
+	title := "AI-Board-VPN update ready"
+	message := fmt.Sprintf("Verified exact release %s is staged. Close AI-Board-VPN, then use the staged package to update.", out.TargetSHA[:12])
 	notifyDesktopUpdate(title, message)
 }
 
@@ -631,7 +631,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "persist automatic update status:", persistErr)
 		}
 		if checkErr != nil {
-			fmt.Fprintln(os.Stderr, "Router VPN automatic update check:", checkErr)
+			fmt.Fprintln(os.Stderr, "AI-Board-VPN automatic update check:", checkErr)
 		} else if out.Available {
 			if notify {
 				notifyStagedUpdate(out)

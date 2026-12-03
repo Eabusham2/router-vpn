@@ -56,9 +56,9 @@ IMAGE_UPGRADE_ARGUMENT = '--linux-standard-owner-image-upgrade'
 IMAGE_WORK_NS = 120 * 1_000_000_000
 IMAGE_CLEANUP_NS = 30 * 1_000_000_000
 IMAGE_FRAME_LIMIT = 64 << 10
-EARLY_UNIT = '''# Router VPN retained original protection owner; no HTTP controller runs at boot.
+EARLY_UNIT = '''# AI-Board-VPN retained original protection owner; no HTTP controller runs at boot.
 [Unit]
-Description=Router VPN persistent always kill switch
+Description=AI-Board-VPN persistent always kill switch
 DefaultDependencies=no
 After=local-fs.target
 Before=network-pre.target
@@ -78,7 +78,7 @@ ExecStart=/opt/router-vpn-client/router-vpn-client --linux-standard-owner-servic
 WantedBy=multi-user.target
 RequiredBy=network-pre.target
 '''
-NETWORK_DROPIN = '''# Router VPN owned: a failed Always reassertion blocks network startup.
+NETWORK_DROPIN = '''# AI-Board-VPN owned: a failed Always reassertion blocks network startup.
 [Unit]
 Requires=router-vpn-standard-owner.service
 After=router-vpn-standard-owner.service
@@ -94,7 +94,7 @@ set -eu
 [ "$(/usr/bin/id -u)" -eq 0 ] || { echo 'Run with sudo.' >&2; exit 1; }
 /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOMEVPN_ROOT=/opt/router-vpn-client /usr/bin/python3 -Es /opt/router-vpn-client/modes/kill-switch.py force-off
 /usr/bin/systemctl reset-failed router-vpn-killswitch-early.service || :
-printf '%s\n' 'Router VPN Always protection disabled for local recovery. Review the saved policy before rebooting.'
+printf '%s\n' 'AI-Board-VPN Always protection disabled for local recovery. Review the saved policy before rebooting.'
 '''
 
 
@@ -126,7 +126,7 @@ def installation_lock(root: Path):
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise RuntimeError('Close Router VPN and wait for its tunnel cleanup before upgrading.') from error
+            raise RuntimeError('Close AI-Board-VPN and wait for its tunnel cleanup before upgrading.') from error
         yield descriptor
     finally:
         os.close(descriptor)
@@ -150,7 +150,7 @@ def installation_transaction(root: Path):
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise RuntimeError('Close Router VPN and wait for its original cleanup or other installation before upgrading.') from error
+                raise RuntimeError('Close AI-Board-VPN and wait for its original cleanup or other installation before upgrading.') from error
         yield
     finally:
         for descriptor in reversed(descriptors):
@@ -162,7 +162,7 @@ def reject_retained_protection(root: Path):
     # creator. Existing protection must be released by its live original owner.
     state = root / 'run' / 'kill-switch.json'
     if state.exists() or state.is_symlink():
-        raise RuntimeError('Original Router VPN protection is retained; select Off and complete its owned cleanup before upgrading.')
+        raise RuntimeError('Original AI-Board-VPN protection is retained; select Off and complete its owned cleanup before upgrading.')
 
 
 def reject_running_previous(root: Path, proc=Path('/proc'), *, original_pins=()):
@@ -181,7 +181,7 @@ def reject_running_previous(root: Path, proc=Path('/proc'), *, original_pins=())
         if executable.startswith(prefixes):
             if original_pins and any(pin.excludes(process) for pin in original_pins):
                 continue
-            raise RuntimeError('Close Router VPN and its owned native processes before upgrading.')
+            raise RuntimeError('Close AI-Board-VPN and its owned native processes before upgrading.')
         legacy = False
         if Path(executable).name == 'router-vpn-client':
             try:
@@ -190,7 +190,7 @@ def reject_running_previous(root: Path, proc=Path('/proc'), *, original_pins=())
             except FileNotFoundError:
                 continue
         if legacy:
-            raise RuntimeError('Close Router VPN and its owned native processes before upgrading.')
+            raise RuntimeError('Close AI-Board-VPN and its owned native processes before upgrading.')
 
 
 def copy_checked(source: Path, destination: Path, *, private=False):
@@ -1466,7 +1466,7 @@ if __name__ == '__main__':
             raise RuntimeError('This native installer requires a running systemd manager for persistent Always protection.')
         install(Path(os.path.abspath(sys.argv[1])))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        print('Router VPN installation failed: ' + str(error), file=sys.stderr)
+        print('AI-Board-VPN installation failed: ' + str(error), file=sys.stderr)
         raise SystemExit(1)
-    print('Router VPN installed. Open Router VPN from the application menu and approve its administrator request.')
+    print('AI-Board-VPN installed. Open AI-Board-VPN from the application menu and approve its administrator request.')
     print('Linked nodes and private state were preserved. Emergency local recovery: sudo router-vpn-killswitch-recovery')

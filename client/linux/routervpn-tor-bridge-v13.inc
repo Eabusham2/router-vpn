@@ -327,7 +327,7 @@ static void on_linux_tor_bridge_v13(GtkButton *button, gpointer data) {
     if (app == NULL) return;
     char *blocked_reason = NULL;
     if (!linux_tor_mutation_idle_v13(app, &blocked_reason)) {
-        append_diag(app, blocked_reason != NULL ? blocked_reason : "Tor profile mutation is locked while Router VPN is connected or transitioning.");
+        append_diag(app, blocked_reason != NULL ? blocked_reason : "Tor profile mutation is locked while AI-Board-VPN is connected or transitioning.");
         g_free(blocked_reason);
         return;
     }

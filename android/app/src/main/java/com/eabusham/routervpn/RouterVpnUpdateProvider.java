@@ -35,13 +35,14 @@ import java.util.List;
 /**
  * Startup-safe exact-SHA update check.
  *
- * Android deliberately retains installation ownership: Router VPN verifies the
+ * Android deliberately retains installation ownership: AI-Board-VPN verifies the
  * immutable exact-SHA release identity and published APK digest metadata, then
  * notifies the user. It never grants itself REQUEST_INSTALL_PACKAGES, silently
  * replaces its APK, or bypasses Android's package-signature confirmation.
  */
 public final class RouterVpnUpdateProvider extends ContentProvider {
-    private static final String REPOSITORY = "Eabusham2/router-vpn";
+    private static final String REPOSITORY = "Eabusham2/AI-Board-VPN";
+    private static final String SOURCE_REPOSITORY = "Eabusham2/router-vpn";
     private static final String TAG_PREFIX = "router-vpn-sha-";
     private static final String RELEASE_MANIFEST = "RouterVPN-RELEASE.json";
     private static final String APK_ASSET = "app-debug.apk";
@@ -141,7 +142,7 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
             if (update == null || !compatibleInstalledSigning(context, current, update)) {
                 String message = update == null
                         ? "No newer release with verified APK metadata is available."
-                        : "A newer APK is available. Router VPN could not verify a matching signing certificate and higher version for this installation.";
+                        : "A newer APK is available. AI-Board-VPN could not verify a matching signing certificate and higher version for this installation.";
                 context.getSharedPreferences("router_vpn_updates", Context.MODE_PRIVATE).edit()
                         .remove("available_sha").remove("apk_url").remove("apk_size").remove("apk_sha256")
                         .remove("apk_signing").remove("apk_version_code").remove("apk_certificate_sha256")
@@ -189,8 +190,10 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
         byte[] manifestBytes = downloadTrustedReleaseAsset(
                 manifestAsset.optString("browser_download_url", ""), MAX_METADATA);
         JSONObject manifest = parseObject(manifestBytes);
+        // Legacy release manifests keep their wire identity for installed updaters.
+        String releaseRepository = manifest.optString("repository", "");
         if (manifest.optInt("schema_version", 0) != 1
-                || !REPOSITORY.equals(manifest.optString("repository", ""))
+                || !(REPOSITORY.equals(releaseRepository) || SOURCE_REPOSITORY.equals(releaseRepository))
                 || !target.equals(manifest.optString("source_sha", "").toLowerCase(Locale.ROOT))
                 || !(TAG_PREFIX + target).equals(manifest.optString("tag", "").toLowerCase(Locale.ROOT))
                 || !PRODUCER.equals(manifest.optString("producer_workflow", ""))) {
@@ -267,7 +270,7 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
     private static String sourceSha(Context context) throws Exception {
         try (InputStream input = context.getAssets().open("ROUTER-VPN-SOURCE.json")) {
             JSONObject manifest = parseObject(readLimited(input, MAX_METADATA));
-            if (!REPOSITORY.equals(manifest.optString("repository"))) return "";
+            if (!SOURCE_REPOSITORY.equals(manifest.optString("repository"))) return "";
             return manifest.optString("source_sha", "").toLowerCase(Locale.ROOT);
         }
     }
@@ -445,7 +448,7 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
             return;
         }
         if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "Router VPN updates", NotificationManager.IMPORTANCE_DEFAULT));
+            manager.createNotificationChannel(new NotificationChannel(CHANNEL, "AI-Board-VPN updates", NotificationManager.IMPORTANCE_DEFAULT));
         }
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(update.apkUrl));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -454,7 +457,7 @@ public final class RouterVpnUpdateProvider extends ContentProvider {
                 ? new android.app.Notification.Builder(context, CHANNEL) : new android.app.Notification.Builder(context);
         android.app.Notification notification = builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("Router VPN update available")
+                .setContentTitle("AI-Board-VPN update available")
                 .setContentText("Exact release " + update.target.substring(0, 12) + " has verified published APK digest metadata. Android will confirm installation.")
                 .setContentIntent(pending)
                 .setAutoCancel(true)

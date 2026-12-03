@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Fail-closed Router VPN client kill switch for shell/native Unix runtimes.
+"""Fail-closed AI-Board-VPN client kill switch for shell/native Unix runtimes.
 
 Linux enforcement uses a dedicated nftables output chain with policy drop. Only
-loopback, the physical Router VPN entry endpoint, active Router VPN tunnel
+loopback, the physical AI-Board-VPN entry endpoint, active AI-Board-VPN tunnel
 interfaces, essential link maintenance, and (optionally) private LAN ranges are
 allowed. For multihop, the policy may belong to one control profile while the
 physical public exception belongs to a different entry profile; both IDs are
@@ -143,14 +143,14 @@ def profile_from_store(store: dict[str, Any], profile_id: str) -> dict[str, Any]
 def required_profile(store: dict[str, Any], profile_id: str, role: str) -> dict[str, Any]:
     profile = profile_from_store(store, profile_id)
     if profile is None:
-        raise RuntimeError(f"{role} Router VPN profile {profile_id!r} was not found")
+        raise RuntimeError(f"{role} AI-Board-VPN profile {profile_id!r} was not found")
     return profile
 
 
 def resolve_literal_endpoint(endpoint: str) -> list[ipaddress._BaseAddress]:
     value = endpoint.strip().strip("[]")
     if not value:
-        raise RuntimeError("selected Router VPN endpoint is empty")
+        raise RuntimeError("selected AI-Board-VPN endpoint is empty")
     try:
         return [ipaddress.ip_address(value)]
     except ValueError:
@@ -1170,14 +1170,14 @@ def reassert() -> int:
     except RuntimeError:
         if state_always:
             raise
-        print("no Router VPN profile store; no persistent always policy to reassert", file=sys.stderr)
+        print("no AI-Board-VPN profile store; no persistent always policy to reassert", file=sys.stderr)
         return 0
 
     control_id = str(state.get("policy_profile_id") or store.get("selected_id") or "").strip()
     if not control_id:
         if state_always:
             raise RuntimeError("persistent always kill-switch state has no policy profile id")
-        print("no selected Router VPN profile; no persistent always policy to reassert", file=sys.stderr)
+        print("no selected AI-Board-VPN profile; no persistent always policy to reassert", file=sys.stderr)
         return 0
     control_id = validate_profile_id(control_id, "persistent kill-switch policy profile id")
     control_profile = profile_from_store(store, control_id)

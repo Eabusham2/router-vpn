@@ -20,7 +20,7 @@ $CapturedBase=Initialize-RouterVPNControllerTransport @Handoff
 try{
 if(-not$PSBoundParameters.ContainsKey('BaseUrl')){$BaseUrl=$CapturedBase}
 $BaseUrl=$BaseUrl.TrimEnd('/')
-if($BaseUrl-cne$CapturedBase){throw 'Router VPN requires the fixed local controller captured by this UI owner.'}
+if($BaseUrl-cne$CapturedBase){throw 'AI-Board-VPN requires the fixed local controller captured by this UI owner.'}
 Assert-RouterVPNControllerBaseUrl $BaseUrl
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -39,7 +39,7 @@ public static class RouterVPNWindowNative {
 $Root = Microsoft.PowerShell.Management\Split-Path -Parent $PSScriptRoot
 $IconPath = Join-Path $Root 'RouterVPN.ico'
 $PrivateState = Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if (-not (Test-Path -LiteralPath $PrivateState -PathType Leaf)) { throw 'Router VPN private-state helper is missing.' }
+if (-not (Test-Path -LiteralPath $PrivateState -PathType Leaf)) { throw 'AI-Board-VPN private-state helper is missing.' }
 . $PrivateState
 
 if ($SelfTest) {
@@ -47,17 +47,17 @@ if ($SelfTest) {
         $CapturedStatus=Invoke-RouterVPNControllerRequest -Uri "$BaseUrl/api/status" -Method Get -TimeoutSec 10
         if($null-eq$CapturedStatus-or[string]::IsNullOrEmpty([string]$CapturedStatus.mode)){throw 'The owned Tray did not read its real controller status.'}
     }
-    if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) { throw "Router VPN tray icon missing: $IconPath" }
+    if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) { throw "AI-Board-VPN tray icon missing: $IconPath" }
     $Source = Get-Content -LiteralPath $MyInvocation.MyCommand.Path -Raw
-    foreach ($Marker in @('System.Windows.Forms.NotifyIcon','Open Router VPN','Emergency Stop','Exit Router VPN','/api/emergency-stop','ShowWindowAsync','SetForegroundWindow','PostMessage','IsIconic','Get-RouterVPNProcessIdentity','start_time_utc_ticks','executable_path')) {
-        if ($Source -notlike "*$Marker*") { throw "Router VPN tray self-test missing $Marker" }
+    foreach ($Marker in @('System.Windows.Forms.NotifyIcon','Open AI-Board-VPN','Emergency Stop','Exit AI-Board-VPN','/api/emergency-stop','ShowWindowAsync','SetForegroundWindow','PostMessage','IsIconic','Get-RouterVPNProcessIdentity','start_time_utc_ticks','executable_path')) {
+        if ($Source -notlike "*$Marker*") { throw "AI-Board-VPN tray self-test missing $Marker" }
     }
-    Write-Host 'Router VPN Windows system-tray self-test: OK'
+    Write-Host 'AI-Board-VPN Windows system-tray self-test: OK'
     exit 0
 }
 
-if ($UiPid -le 0) { throw 'Router VPN tray requires the native WPF process ID.' }
-if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) { throw "Router VPN tray icon missing: $IconPath" }
+if ($UiPid -le 0) { throw 'AI-Board-VPN tray requires the native WPF process ID.' }
+if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) { throw "AI-Board-VPN tray icon missing: $IconPath" }
 
 $InitialUiProcess = Get-Process -Id $UiPid -ErrorAction Stop
 $UiIdentity = Get-RouterVPNProcessIdentity $InitialUiProcess
@@ -90,11 +90,11 @@ function Show-RouterVPNWindow {
 function Emergency-StopRouterVPN {
     try {
         Invoke-RouterVPNControllerRequest -Uri "$BaseUrl/api/emergency-stop" -Method Post -ContentType 'application/json' -Body '{}' -TimeoutSec 3 | Out-Null
-        $Notify.BalloonTipTitle = 'Router VPN'
+        $Notify.BalloonTipTitle = 'AI-Board-VPN'
         $Notify.BalloonTipText = 'Emergency stop completed.'
         $Notify.ShowBalloonTip(1500)
     } catch {
-        $Notify.BalloonTipTitle = 'Router VPN'
+        $Notify.BalloonTipTitle = 'AI-Board-VPN'
         $Notify.BalloonTipText = "Emergency stop failed: $($_.Exception.Message)"
         $Notify.ShowBalloonTip(2500)
     }
@@ -110,11 +110,11 @@ function Close-RouterVPNWindow {
 $Notify = New-Object System.Windows.Forms.NotifyIcon
 $TrayIcon = New-Object System.Drawing.Icon($IconPath)
 $Notify.Icon = $TrayIcon
-$Notify.Text = 'Router VPN'
+$Notify.Text = 'AI-Board-VPN'
 $Menu = New-Object System.Windows.Forms.ContextMenuStrip
-$OpenItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Open Router VPN'
+$OpenItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Open AI-Board-VPN'
 $EmergencyItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Emergency Stop'
-$ExitItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Exit Router VPN'
+$ExitItem = New-Object System.Windows.Forms.ToolStripMenuItem 'Exit AI-Board-VPN'
 [void]$Menu.Items.Add($OpenItem)
 [void]$Menu.Items.Add($EmergencyItem)
 [void]$Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -150,7 +150,7 @@ function Show-StagedUpdateNotice {
         $StagedItem.Visible = $true
         if ($sha -cne $script:LastUpdateNotice) {
             $script:LastUpdateNotice = $sha
-            $Notify.ShowBalloonTip(6000, 'Router VPN update', $StagedItem.Text + '. Close Router VPN, then install the staged package.', [System.Windows.Forms.ToolTipIcon]::Info)
+            $Notify.ShowBalloonTip(6000, 'AI-Board-VPN update', $StagedItem.Text + '. Close AI-Board-VPN, then install the staged package.', [System.Windows.Forms.ToolTipIcon]::Info)
         }
     } catch { $StagedItem.Visible = $false }
 }

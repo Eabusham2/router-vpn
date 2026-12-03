@@ -203,7 +203,7 @@ def adopt(items: list[Item]) -> None:
             # Bind ownership to the exact staged inode before rename. A foreign
             # actor can replace the destination immediately after os.replace;
             # recording a fresh lstat without this identity would make rollback
-            # mistake that foreign inode for Router VPN state and overwrite it.
+            # mistake that foreign inode for AI-Board-VPN state and overwrite it.
             tmp = staged[item.dest]
             staged_stat = tmp.lstat()
             if (

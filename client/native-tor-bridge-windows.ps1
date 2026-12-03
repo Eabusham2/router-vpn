@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 . $PrivateState
 $Root=Resolve-RouterVPNPrivateRoot ([string]$env:HOMEVPN_ROOT)
 $RuntimeDir=Resolve-RouterVPNPrivateChild $Root $RuntimeDir
@@ -576,7 +576,7 @@ try{
   if($Action -eq 'check'){exit 0}
   $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
   $principal=New-Object Security.Principal.WindowsPrincipal($identity)
-  if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Native Windows Tor requires an elevated Router VPN process.'}
+  if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'Native Windows Tor requires an elevated AI-Board-VPN process.'}
   if(-not $PhysicalCapture.physical_broker){Invoke-RouterVPNTorKillSwitch 'prepare'}
   Invoke-RouterVPNTorOwnedNative -NativeBinary $NativeBinary -RuntimeDir $RuntimeDir -Session $Session -TorBinary $TorBinary -CapturedEnvironment $CapturedEnvironment -LaunchState $LaunchState
 }catch{

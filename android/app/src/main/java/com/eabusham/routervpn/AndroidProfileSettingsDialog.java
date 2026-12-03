@@ -17,21 +17,21 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 
-/** Edits only non-secret Router VPN node policy fields in the private app store. */
+/** Edits only non-secret AI-Board-VPN node policy fields in the private app store. */
 final class AndroidProfileSettingsDialog {
     static void show(Activity activity, AndroidNodeStore store, Runnable onSaved, Runnable onForwarding) {
         try {
-            if (AndroidVpnMutationGuard.isBusy(activity)) throw new IllegalStateException("Disconnect Router VPN or let the active transition finish before changing persistent Router VPN profile settings.");
+            if (AndroidVpnMutationGuard.isBusy(activity)) throw new IllegalStateException("Disconnect AI-Board-VPN or let the active transition finish before changing persistent AI-Board-VPN profile settings.");
             final AndroidNodeStore.SelectionSnapshot source=store.snapshotSelection();
-            if(source.activeBundle==null)throw new IllegalStateException("Select a Router VPN node first.");
+            if(source.activeBundle==null)throw new IllegalStateException("Select a AI-Board-VPN node first.");
             final String originalNodeId=source.id;
             JSONObject bundle=new JSONObject(new String(source.activeBundle,StandardCharsets.UTF_8));
             JSONObject profile = AndroidProfileSelection.selectedRouterProfile(bundle);
-            if (profile == null) throw new IllegalStateException("Pair/import and select a Router VPN node first.");
+            if (profile == null) throw new IllegalStateException("Pair/import and select a AI-Board-VPN node first.");
             if ("external".equalsIgnoreCase(profile.optString("node_kind", "router-vpn"))) throw new IllegalStateException("External exits own their protocol settings.");
 
             LinearLayout body = new LinearLayout(activity); body.setOrientation(LinearLayout.VERTICAL); int p=dp(activity,16); body.setPadding(p,p,p,p);
-            TextView note = new TextView(activity); note.setText("Persistent settings for the selected Router VPN node. SMART AUTO, IPv6 On and Auto measured MTU are the unified defaults. An active or transitioning VPN blocks mutation. Saved values are preferences for supported runtimes, not runtime proof."); body.addView(note);
+            TextView note = new TextView(activity); note.setText("Persistent settings for the selected AI-Board-VPN node. SMART AUTO, IPv6 On and Auto measured MTU are the unified defaults. An active or transitioning VPN blocks mutation. Saved values are preferences for supported runtimes, not runtime proof."); body.addView(note);
             CheckBox lan=check(activity,"Allow home LAN access",profile.optBoolean("home_lan_access",true)); body.addView(lan);
             Spinner kill=spinner(activity,new String[]{"Off","On connect","Always / strict"},index(new String[]{"off","on-connect","always"},AndroidKillSwitchPolicy.savedPolicy(profile))); body.addView(label(activity,"Kill switch policy")); body.addView(kill);
             Spinner ipv6=spinner(activity,new String[]{"On — default","Auto","Off"},index(new String[]{"on","auto","off"},profile.optString("ipv6_mode","on"))); body.addView(label(activity,"IPv6 policy")); body.addView(ipv6);
@@ -101,7 +101,7 @@ final class AndroidProfileSettingsDialog {
                     if (AndroidVpnMutationGuard.isBusy(activity)) throw new IllegalStateException("VPN became active or began transitioning before settings commit; refusing to rewrite node policy.");
                     byte[] updated=bundle.toString().getBytes(StandardCharsets.UTF_8);
                     String updatedId=AndroidNodeStore.deriveId(bundle,updated);
-                    if(originalNodeId==null||originalNodeId.isEmpty()||!originalNodeId.equals(updatedId))throw new IllegalStateException("This legacy Router node has no stable proof-bound identity, so rewriting settings would change its local node ID. Re-import a current Router VPN bundle before editing persistent settings.");
+                    if(originalNodeId==null||originalNodeId.isEmpty()||!originalNodeId.equals(updatedId))throw new IllegalStateException("This legacy Router node has no stable proof-bound identity, so rewriting settings would change its local node ID. Re-import a current AI-Board-VPN bundle before editing persistent settings.");
                     store.applySettings(source,updated);
                     Toast.makeText(activity,"Settings saved for the next supported connection.",Toast.LENGTH_LONG).show(); dialog.dismiss(); if(onSaved!=null)onSaved.run();
                 } catch(Throwable error){Toast.makeText(activity,"Settings save failed: "+safe(error),Toast.LENGTH_LONG).show();}
@@ -187,13 +187,13 @@ final class AndroidProfileSettingsDialog {
             form.addView(label(activity,"Per-app routing"));form.addView(mode);
             Button select=new Button(activity);select.setText("Select installed apps");form.addView(select);
             select.setOnClickListener(v->{try{editApps(activity,draft);}catch(Exception error){Toast.makeText(activity,safe(error),Toast.LENGTH_LONG).show();}});
-            form.addView(label(activity,"Per-app routing requires Android 10+, the kill switch Off and Android Block connections without VPN disabled. A strict entry keeps its independent protection. Router VPN stays in the tunnel for connection checks."));
+            form.addView(label(activity,"Per-app routing requires Android 10+, the kill switch Off and Android Block connections without VPN disabled. A strict entry keeps its independent protection. AI-Board-VPN stays in the tunnel for connection checks."));
         }
         void apply(JSONObject target,boolean strict)throws Exception{
             target.put("split_tunnel_mode",MODES[mode.getSelectedItemPosition()]);
             if(draft.has("split_tunnel_apps"))target.put("split_tunnel_apps",new org.json.JSONArray(draft.getJSONArray("split_tunnel_apps").toString()));
             java.util.List<String> selected=AndroidNativeProfilePolicy.splitPackages(target);
-            if(selected.contains(activity.getPackageName()))throw new IllegalArgumentException("Router VPN owns its tunnel and connection checks; choose other apps.");
+            if(selected.contains(activity.getPackageName()))throw new IllegalArgumentException("AI-Board-VPN owns its tunnel and connection checks; choose other apps.");
             if(!selected.isEmpty()&&(android.os.Build.VERSION.SDK_INT<29||strict))
                 throw new IllegalArgumentException("Per-app routing requires Android 10+ and the kill switch Off. Disable Android Block connections without VPN before connecting.");
         }
@@ -225,6 +225,6 @@ final class AndroidProfileSettingsDialog {
     private static TextView label(Activity a,String text){TextView v=new TextView(a);v.setText(text);v.setPadding(0,dp(a,8),0,0);return v;}
     private static int index(String[]values,String value){for(int i=0;i<values.length;i++)if(values[i].equalsIgnoreCase(value))return i;return 0;}
     private static int dp(Activity a,int v){return Math.round(v*a.getResources().getDisplayMetrics().density);}
-    private static String safe(Throwable e){String v=e==null?"":e.getMessage();return v==null||v.trim().isEmpty()?"Router VPN error":v.trim();}
+    private static String safe(Throwable e){String v=e==null?"":e.getMessage();return v==null||v.trim().isEmpty()?"AI-Board-VPN error":v.trim();}
     private AndroidProfileSettingsDialog(){}
 }

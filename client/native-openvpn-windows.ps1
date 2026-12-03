@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference='Stop'
 $PrivateState=Join-Path $PSScriptRoot 'Private-RouterVPN-State.ps1'
-if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'Router VPN private-state helper is missing.'}
+if(-not(Test-Path -LiteralPath $PrivateState -PathType Leaf)){throw 'AI-Board-VPN private-state helper is missing.'}
 . $PrivateState
 
 function Test-Administrator {
@@ -52,7 +52,7 @@ function Wait-LoopbackPort([int]$Port,[int]$Attempts=60) {
     try{$iar=$c.BeginConnect('127.0.0.1',$Port,$null,$null);if($iar.AsyncWaitHandle.WaitOne(150)){ $c.EndConnect($iar);$c.Close();return }}catch{$last=$_.Exception}finally{$c.Close()}
     Start-Sleep -Milliseconds 100
   }
-  throw "Router VPN entry bridge did not become ready on 127.0.0.1:$Port. $last"
+  throw "AI-Board-VPN entry bridge did not become ready on 127.0.0.1:$Port. $last"
 }
 function Find-OpenVPNTunnelAlias([int]$Attempts=120) {
   for($i=0;$i-lt$Attempts;$i++){
@@ -77,7 +77,7 @@ if($Action-eq'down'){
   Remove-PrivateRuntime
   exit 0
 }
-if(-not(Test-Administrator)){throw 'Native Windows OpenVPN requires an elevated Router VPN process.'}
+if(-not(Test-Administrator)){throw 'Native Windows OpenVPN requires an elevated AI-Board-VPN process.'}
 Assert-RouterVPNNoReparseAncestors $Config
 Assert-RouterVPNNoReparseAncestors $OpenVPNBin
 Assert-RouterVPNNoReparseAncestors $KillSwitch
@@ -85,7 +85,7 @@ if(-not(Test-Path -LiteralPath $Config -PathType Leaf)){throw 'Prepared OpenVPN 
 if(-not(Test-Path -LiteralPath $OpenVPNBin -PathType Leaf)){throw 'OpenVPN 2.7 executable is missing.'}
 if(-not(Test-Path -LiteralPath $KillSwitch -PathType Leaf)){throw 'Windows kill-switch helper is missing.'}
 $first=(& $OpenVPNBin --version 2>&1|Select-Object -First 1)
-if([string]$first-notmatch'^OpenVPN 2\.7\.'){throw "Router VPN requires OpenVPN 2.7.x; found '$first'."}
+if([string]$first-notmatch'^OpenVPN 2\.7\.'){throw "AI-Board-VPN requires OpenVPN 2.7.x; found '$first'."}
 if(Test-Path -LiteralPath $BridgeConfig -PathType Leaf){
   $EngineSelector=Join-Path $PSScriptRoot 'Select-Standard-Engine.ps1'
   Assert-RouterVPNNoReparseAncestors $EngineSelector
@@ -135,7 +135,7 @@ try{
     if($bridge){try{$bridge.Refresh()}catch{}}
   }
   if(-not$controllerStopping-and$openvpn.HasExited-and$openvpn.ExitCode-ne0){throw "OpenVPN exited with code $($openvpn.ExitCode)."}
-  if($controllerStopping){Write-Output 'Router VPN controller requested graceful Windows OpenVPN shutdown.'}
+  if($controllerStopping){Write-Output 'AI-Board-VPN controller requested graceful Windows OpenVPN shutdown.'}
 }finally{
   Stop-Owned
   if(-not$controllerStopping){Write-Warning 'Windows OpenVPN runtime ended unexpectedly; preserving kill-switch ownership until controller recovery/disconnect.'}

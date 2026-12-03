@@ -20,7 +20,7 @@ final class RouterVPNMacMTUPanel: NSWindowController, NSWindowDelegate {
         self.onClosed = onClosed
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 790, height: 660),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-        window.title = "Router VPN MTU"
+        window.title = "AI-Board-VPN MTU"
         window.minSize = NSSize(width: 680, height: 530)
         super.init(window: window)
         window.delegate = self

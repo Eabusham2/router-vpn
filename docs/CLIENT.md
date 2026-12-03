@@ -1,4 +1,4 @@
-# Install and use Router VPN clients
+# Install and use AI-Board-VPN clients
 
 The complete server/router walkthrough is in `docs/CURRENT-GUIDE.md`. This file focuses on installing the generic app once and linking one or more private nodes afterward.
 
@@ -9,7 +9,7 @@ You normally **do not need a permanent `router-vpn-client-bundle.zip`**.
 1. Stay on the home LAN.
 2. Open `http://AI_BOARD_IP:8786/`.
 3. Install the generic client package for the device, or use one of the Setup Center Simple Methods in a compatible external app.
-4. Link Router VPN using the small private `router-vpn-bundle.json`, LAN import/pairing where exposed, or the validated external-profile import path for a custom standard exit.
+4. Link AI-Board-VPN using the small private `router-vpn-bundle.json`, LAN import/pairing where exposed, or the validated external-profile import path for a custom standard exit.
 5. The default is **SMART AUTO**. For an explicit basic-path check, choose **Raw tunnel** with **Base: Auto**; it uses the saved/default base and may select the alternate compatible base only when the saved fallback policy permits it.
 6. Verify the exact selected node/public exit before moving to stronger methods.
 
@@ -37,7 +37,7 @@ QR images are generated only for a real supported import payload. Treat private 
 
 ## Simple Methods
 
-Setup Center Methods is intentionally limited to simple, interoperable external/native-compatible configurations. Complex Router VPN logical stacks remain inside the Router VPN app.
+Setup Center Methods is intentionally limited to simple, interoperable external/native-compatible configurations. Complex AI-Board-VPN logical stacks remain inside the AI-Board-VPN app.
 
 Current Simple Methods are:
 
@@ -55,7 +55,7 @@ External-app interoperability is a live release gate: off-LAN import → connect
 
 ## Logical modes and base selection
 
-The Router VPN app shows one row per logical method instead of duplicating WireGuard and AmneziaWG runtime variants. The server still retains the raw 20-mode catalog internally for AUTO and compatibility.
+The AI-Board-VPN app shows one row per logical method instead of duplicating WireGuard and AmneziaWG runtime variants. The server still retains the raw 20-mode catalog internally for AUTO and compatibility.
 
 For compatible logical methods, choose:
 
@@ -67,7 +67,7 @@ The current logical mapping lives in `configs/client/logical-modes.json`. Availa
 
 ## Windows — x64 and ARM64
 
-GitHub Actions produces native WPF Windows packages and Router VPN's own no-install Portable ZIPs for both architectures. Installed and Portable packages use the loopback controller as private implementation plumbing and launch the WPF app rather than a browser/WebView shell.
+GitHub Actions produces native WPF Windows packages and AI-Board-VPN's own no-install Portable ZIPs for both architectures. Installed and Portable packages use the loopback controller as private implementation plumbing and launch the WPF app rather than a browser/WebView shell.
 
 PortableApps.com/PAF packages are not produced or supported. Use `RouterVPN-Portable-Windows-amd64.zip` or `RouterVPN-Portable-Windows-arm64.zip` for the no-install layout.
 
@@ -143,7 +143,7 @@ Coordinate-less nodes remain usable in the list. Never invent map coordinates or
 
 ## Custom standard exits
 
-Custom standard exits are separate from Router VPN's `CUSTOM` transport selector and separate from Setup Center Methods. They can be direct exits or, where the platform/runtime safely supports it, be reached through a selected entry while preserving one fail-closed full-device path.
+Custom standard exits are separate from AI-Board-VPN's `CUSTOM` transport selector and separate from Setup Center Methods. They can be direct exits or, where the platform/runtime safely supports it, be reached through a selected entry while preserving one fail-closed full-device path.
 
 The current native external-node implementations on Windows, macOS, Linux, Android and iOS/iPadOS include these protocol families:
 
@@ -156,7 +156,7 @@ The current native external-node implementations on Windows, macOS, Linux, Andro
 
 OpenVPN Server/Compare through a paired Router entry requires independent provider credentials for Local and Server plus authenticated response-probe metadata. An unmanaged provider import alone does not authorize server execution. Scripts, plugins, local file references, active compression and interactive authentication are outside the supported inline OpenVPN subset; see [MOBILE-OPENVPN.md](MOBILE-OPENVPN.md).
 
-Desktop native Router VPN node-to-node multihop captures both nodes from the shared transport catalog: WG/AWG, PQ, proxy/Xray, SS-V2Ray, Split, the raw MAX composite and complete MAX families. Each accepted composition preserves its full entry/exit ownership, independent Start Layers and selected Local/Server/Compare execution. Complete MAX validates its PQ packet endpoint, middle and outer transports; it is distinct from the raw composite named `max`. Server/Compare requires authenticated paired identities and an updated agent; packet/PQ exits also require independently paired server client identities, and older agents that cannot enforce those identity pins are rejected. Carrier, DNS and protection compatibility still bound each accepted graph. Linux's legacy helper path retains its narrower entry selection; the installed native controller uses the shared catalog. See [MULTIHOP-EXECUTION.md](MULTIHOP-EXECUTION.md).
+Desktop native AI-Board-VPN node-to-node multihop captures both nodes from the shared transport catalog: WG/AWG, PQ, proxy/Xray, SS-V2Ray, Split, the raw MAX composite and complete MAX families. Each accepted composition preserves its full entry/exit ownership, independent Start Layers and selected Local/Server/Compare execution. Complete MAX validates its PQ packet endpoint, middle and outer transports; it is distinct from the raw composite named `max`. Server/Compare requires authenticated paired identities and an updated agent; packet/PQ exits also require independently paired server client identities, and older agents that cannot enforce those identity pins are rejected. Carrier, DNS and protection compatibility still bound each accepted graph. Linux's legacy helper path retains its narrower entry selection; the installed native controller uses the shared catalog. See [MULTIHOP-EXECUTION.md](MULTIHOP-EXECUTION.md).
 
 Tor uses a separate circuit/DNS proof and has no fixed expected public exit. The native desktop runtime supports Direct and compatible captured Router or ordinary imported entries with the selected DNS and protection policy. Authorized paired entries can provide Server execution with an owned lease. Compare requires an independently measurable last node as well as a public-exit observation. Supported native paths retain their selected bounded Tor padding. Mobile also supports plain Tor and compatible bridge paths. The app validates each selected transport and path before connecting. See [NATIVE-APPS.md](NATIVE-APPS.md), [server execution](MULTIHOP-EXECUTION.md#desktop-tor-bridge-server-execution) and [Tor padding](TOR-PADDING.md).
 
@@ -195,7 +195,7 @@ Prefer modern Shadowsocks 2022 for new setups.
 
 ## Port forwarding / Protected DMZ
 
-Explicit inbound forwarding from a daily Router VPN app requires an authenticated peer-capable path, normally WireGuard or AmneziaWG, and is owned by that requesting tunnel peer. Clearing peer forwarding removes only that peer's rules. Proxy-only modes do not magically gain arbitrary inbound forwarding.
+Explicit inbound forwarding from a daily AI-Board-VPN app requires an authenticated peer-capable path, normally WireGuard or AmneziaWG, and is owned by that requesting tunnel peer. Clearing peer forwarding removes only that peer's rules. Proxy-only modes do not magically gain arbitrary inbound forwarding.
 
 **Protected DMZ is broader and is intentionally an authenticated Setup Center/server-admin action, not a peer-app mutation.** It excludes reserved VPN, SSH, DNS, management, Portainer, Setup Center/API and internal SOCKS5 ports, and also excludes enabled explicit forwarding ranges so ownership does not collide.
 

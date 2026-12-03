@@ -73,10 +73,10 @@ extension RouterVPNModel {
     }
 
     func applyProductDNSPolicy(mode: String, protocolName: String, host: String, port: Int, serverName: String, path: String) throws {
-        guard var current = bundle else { throw NSError(domain: "RouterVPN.DNS", code: 1, userInfo: [NSLocalizedDescriptionKey: "Import or pair a Router VPN node first."]) }
+        guard var current = bundle else { throw NSError(domain: "RouterVPN.DNS", code: 1, userInfo: [NSLocalizedDescriptionKey: "Import or pair a AI-Board-VPN node first."]) }
         guard let selected = IOSDNSRuntimePolicy.selectedProfile(in: current),
               let index = current.routerProfiles.firstIndex(where: { $0.id == selected.id }) else {
-            throw NSError(domain: "RouterVPN.DNS", code: 2, userInfo: [NSLocalizedDescriptionKey: "No selected Router VPN profile."])
+            throw NSError(domain: "RouterVPN.DNS", code: 2, userInfo: [NSLocalizedDescriptionKey: "No selected AI-Board-VPN profile."])
         }
         guard !profileMutationBlocked else {
             throw NSError(domain: "RouterVPN.DNS", code: 4, userInfo: [NSLocalizedDescriptionKey: "Disconnect or let the active VPN transition finish before changing DNS policy."])
@@ -96,7 +96,7 @@ extension RouterVPNModel {
             return
         }
         guard current.routerProfiles[index].normalizedNodeKind == "router-vpn" else {
-            throw NSError(domain: "RouterVPN.DNS", code: 3, userInfo: [NSLocalizedDescriptionKey: "External nodes own their DNS runtime; Router VPN DNS policy applies to home nodes only."])
+            throw NSError(domain: "RouterVPN.DNS", code: 3, userInfo: [NSLocalizedDescriptionKey: "External nodes own their DNS runtime; AI-Board-VPN DNS policy applies to home nodes only."])
         }
         guard !connected else {
             throw NSError(domain: "RouterVPN.DNS", code: 4, userInfo: [NSLocalizedDescriptionKey: "Disconnect before changing DNS policy so the next PacketTunnel starts coherently."])
@@ -149,11 +149,11 @@ extension RouterVPNModel {
     }
 
     func retestProductDNS() async {
-        guard connected else { message = "Connect the selected Router VPN node before DNS Retest."; return }
+        guard connected else { message = "Connect the selected AI-Board-VPN node before DNS Retest."; return }
         guard var current = bundle,
-              let index = current.routerProfiles.firstIndex(where: { $0.id == current.selectedRouterID }) ?? current.routerProfiles.indices.first else { message = "No selected Router VPN node."; return }
+              let index = current.routerProfiles.firstIndex(where: { $0.id == current.selectedRouterID }) ?? current.routerProfiles.indices.first else { message = "No selected AI-Board-VPN node."; return }
         let profile = current.routerProfiles[index]
-        guard profile.normalizedNodeKind == "router-vpn", !profile.routerAPI.isEmpty, !profile.apiToken.isEmpty else { message = "Selected node has no authenticated Router VPN DNS benchmark path."; return }
+        guard profile.normalizedNodeKind == "router-vpn", !profile.routerAPI.isEmpty, !profile.apiToken.isEmpty else { message = "Selected node has no authenticated AI-Board-VPN DNS benchmark path."; return }
         guard let url = URL(string: profile.routerAPI.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/dns/benchmark") else { message = "Selected router DNS benchmark URL is invalid."; return }
         do {
             var request = URLRequest(url: url)

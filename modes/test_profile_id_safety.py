@@ -167,7 +167,7 @@ class ProfileIdSafety(unittest.TestCase):
         env["HOMEVPN_PROFILE_ID"] = "../escape"
         proc = subprocess.run([sys.executable, str(HERE / "dns-policy.py"), "json"], env=env, text=True, capture_output=True, check=False)
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("invalid Router VPN profile id", proc.stderr + proc.stdout)
+        self.assertIn("invalid AI-Board-VPN profile id", proc.stderr + proc.stdout)
 
 
 if __name__ == "__main__":

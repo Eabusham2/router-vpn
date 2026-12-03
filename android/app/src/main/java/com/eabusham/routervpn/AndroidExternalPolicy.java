@@ -232,7 +232,7 @@ final class AndroidExternalPolicy {
             if (captured==null&&!"wg".equals(entryMode)) throw new IllegalArgumentException("The selected entry requires its complete native graph capture.");
             AndroidNodeStore.validateBundle(entry);
             String selectedID = entry.optString("selectedRouterID", entry.optString("selected_id", ""));
-            if (selectedID.isEmpty()) throw new IllegalArgumentException("Select the exact Router VPN entry profile before connecting.");
+            if (selectedID.isEmpty()) throw new IllegalArgumentException("Select the exact AI-Board-VPN entry profile before connecting.");
             predecessor = copy(AndroidProfileSelection.selectedRouterProfile(entry));
             String node = AndroidNodeStore.stableNodeIdentity(entry);
             if (!node.matches("[0-9a-f]{64}") || !node.equals(predecessor.optString("node_proof_id"))) throw new IllegalArgumentException("The entry lost its captured node identity.");
@@ -331,7 +331,7 @@ final class AndroidExternalPolicy {
 
     static String digest(String text) throws Exception { return AndroidTorProfile.digest(text.getBytes(StandardCharsets.UTF_8)); }
     static String entryDigest(File file) throws Exception {
-        if (file == null) throw new IllegalArgumentException("Select the captured Router VPN entry.");
+        if (file == null) throw new IllegalArgumentException("Select the captured AI-Board-VPN entry.");
         return AndroidTorProfile.digest(AndroidPrivateFileStore.read(file, AndroidNodeStore.MAX_BUNDLE));
     }
     private static JSONObject copy(JSONObject value) throws Exception { return new JSONObject(value.toString()); }
