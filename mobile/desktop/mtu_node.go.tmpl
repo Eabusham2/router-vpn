@@ -584,7 +584,8 @@ func routerVPNNodeFailure(phase string, cause error) error {
 		"native-construction", "physical-preparation", "native-start", "physical-activation",
 		"retained-tun", "mtu-owner", "live-input", "readiness", "post-ready", "runtime-heartbeat",
 		"ready-admission", "ready-policy", "ready-binding", "ready-transfer",
-		"ready-dns", "ready-tun", "ready-cover", "ready-record", "ready-publish", "ready-currentness",
+		"ready-dns", "ready-public-owner", "ready-public-exit", "ready-tun", "ready-cover", "ready-record", "ready-publish", "ready-currentness",
+		"paired-startup-capture", "paired-startup-proof",
 		"native-retirement", "admission-retirement", "protection-retirement", "stopped-receipt":
 	default:
 		phase = "command"

@@ -1985,6 +1985,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
     import socketserver
     import stat
     import signal
+    import ssl
+    from urllib.parse import parse_qs, urlsplit
 
     windows = os.name == 'nt'
     android = family == 'android'
@@ -2003,6 +2005,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
     app = peer = None
     peer_log_capture = None
     android_session = None
+    witness_trust = {}
     workers, servers, logs = [], [], []
     command_children = []
     workers_stop = threading.Event()
@@ -2056,7 +2059,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
             raise ValueError('Desktop connection phase changed during readback')
         return value
 
-    def command(argv, timeout=20, inspection=None, env=None, input_data=None, android_inspection=None):
+    def command(argv, timeout=20, inspection=None, env=None, input_data=None, android_inspection=None, owned_cleanup=False):
         # Fixed OS inspection / package commands only. The original child is
         # retained before wait, and every timeout joins that child before error.
         if inspection not in (None, 'before', 'during', 'after', 'cleanup'):
@@ -2081,7 +2084,7 @@ def desktop_connect(package, family, evidence, android_apk=None):
             if (not (network or publication) or kind not in fixed_android or
                     [str(v) for v in argv] != [str(v) for v in android_session.adb_prefix+fixed_android[kind]]):
                 raise ValueError('Android inspection changed its original command owner')
-        command_deadline = min(deadline_all, time.monotonic()+timeout)
+        command_deadline = time.monotonic()+timeout if owned_cleanup else min(deadline_all, time.monotonic()+timeout)
         if inspection == 'before':
             command_deadline = min(command_deadline, deadline_all-280)
         if command_deadline <= time.monotonic():
@@ -2174,6 +2177,45 @@ def desktop_connect(package, family, evidence, android_apk=None):
         if len(data) > 1 << 20 or diagnostic_size > 1 << 20 or code != 0:
             raise ValueError('A fixed desktop inspection or installation command failed')
         return data.decode('utf-8-sig').strip()
+
+    def windows_witness_trust(action):
+        script = r'''
+$ErrorActionPreference='Stop'
+$store=[Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+$hash=[Security.Cryptography.SHA256]::Create()
+$store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+try {
+  $find=[Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint
+  $found=$store.Certificates.Find($find,$env:ROUTERVPN_WITNESS_THUMBPRINT,$false)
+  if($env:ROUTERVPN_WITNESS_ACTION -eq 'install') {
+    if($found.Count -ne 0){throw 'Witness certificate already exists'}
+    $cert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($env:ROUTERVPN_WITNESS_CERT)
+    $digest=[BitConverter]::ToString($hash.ComputeHash($cert.RawData)).Replace('-','').ToLowerInvariant()
+    if($cert.Thumbprint -ne $env:ROUTERVPN_WITNESS_THUMBPRINT -or $digest -ne $env:ROUTERVPN_WITNESS_SHA256){throw 'Witness certificate changed'}
+    $marker=[IO.File]::Open($env:ROUTERVPN_WITNESS_OWNER,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    try {$bytes=[Text.Encoding]::ASCII.GetBytes($digest);$marker.Write($bytes,0,$bytes.Length);$marker.Flush($true)} finally {$marker.Dispose()}
+    $store.Add($cert)
+    if($store.Certificates.Find($find,$env:ROUTERVPN_WITNESS_THUMBPRINT,$false).Count -ne 1){throw 'Witness trust installation was not confirmed'}
+  } else {
+    if(-not [IO.File]::Exists($env:ROUTERVPN_WITNESS_OWNER)){if($found.Count -ne 0){throw 'Witness trust ownership is unavailable'};return}
+    if([IO.File]::ReadAllText($env:ROUTERVPN_WITNESS_OWNER) -ne $env:ROUTERVPN_WITNESS_SHA256){throw 'Witness trust ownership changed'}
+    foreach($cert in $found) {
+      $digest=[BitConverter]::ToString($hash.ComputeHash($cert.RawData)).Replace('-','').ToLowerInvariant()
+      if($digest -ne $env:ROUTERVPN_WITNESS_SHA256){throw 'Witness trust identity changed'}
+      $store.Remove($cert)
+    }
+    if($store.Certificates.Find($find,$env:ROUTERVPN_WITNESS_THUMBPRINT,$false).Count -ne 0){throw 'Witness trust did not retire'}
+  }
+} finally {$store.Close();$hash.Dispose()}
+'''
+        env = dict(os.environ, ROUTERVPN_WITNESS_ACTION=action,
+                   ROUTERVPN_WITNESS_CERT=str(witness_trust['certificate']),
+                   ROUTERVPN_WITNESS_OWNER=str(witness_trust['owner']),
+                   ROUTERVPN_WITNESS_THUMBPRINT=witness_trust['thumbprint'],
+                   ROUTERVPN_WITNESS_SHA256=witness_trust['sha256'])
+        command(['powershell', '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                 base64.b64encode(script.encode('utf-16le')).decode('ascii')],
+                timeout=15, env=env, owned_cleanup=action == 'remove')
 
     def snapshot(inspection):
         if windows:
@@ -2380,7 +2422,15 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 if getattr(self.server,'routervpn_control_only',False) and self.path!='/control/'+run_id:
                     self.send_error(404)
                     return
-                if self.path == '/health':
+                if getattr(self.server, 'routervpn_isolated_witness', False):
+                    target = urlsplit(self.path)
+                    nonce = parse_qs(target.query).get('routervpn_proof', [])
+                    if target.path != '/cdn-cgi/trace' or len(nonce) != 1 or not re.fullmatch('[0-9a-f]{32}', nonce[0]):
+                        self.send_error(404)
+                        return
+                    data = ('h=1.1.1.1\nip='+str(expected_exit)+'\n').encode('ascii')
+                    counted('public_witness')
+                elif self.path == '/health':
                     data = json.dumps({'ok': True, 'node_id': node_id, 'proof': 'router-vpn-private-agent-v1'}).encode()
                     counted('health')
                 elif self.path == path:
@@ -2471,11 +2521,13 @@ def desktop_connect(package, family, evidence, android_apk=None):
         def serve(server):
             while not workers_stop.is_set():
                 server.handle_request()
-        for server in servers:
+        def start_server(server):
             server.timeout = 0.1
             thread = threading.Thread(target=serve, args=(server,))
             workers.append((thread, server))  # retain the pair before attempting Start
             thread.start()
+        for server in servers:
+            start_server(server)
         # WG opens wildcard IPv4 and IPv6 UDP on the same port. Probe that
         # exact listener set, including Windows excluded UDP ranges.
         port = None
@@ -2537,9 +2589,58 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 raise ValueError('The selected peer has no public IPv4 exit')
         finally:
             witness.close()
-        rules.append({'inbound': ['peer'], 'source_ip_cidr': [client_address+'/32'],
-                      'ip_cidr': ['1.1.1.1/32'], 'network': 'tcp', 'port': [443],
-                      'action': 'route', 'outbound': 'local'})
+        witness_rule = {'inbound': ['peer'], 'source_ip_cidr': [client_address+'/32'],
+                        'ip_cidr': ['1.1.1.1/32'], 'network': 'tcp', 'port': [443],
+                        'action': 'route', 'outbound': 'local'}
+        if windows:
+            # This controlled peer shares the client's Windows routes. Its TLS
+            # witness stays behind WG without any physical WFP exception.
+            if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+                raise ValueError('Isolated witness trust requires a disposable hosted Windows runner')
+            stage = 'isolated-tls-witness'
+            git = shutil.which('git')
+            openssl = shutil.which('openssl')
+            if not openssl and git:
+                candidate = Path(git).resolve().parent.parent/'usr/bin/openssl.exe'
+                if candidate.is_file():
+                    openssl = str(candidate)
+            if not openssl:
+                raise ValueError('The hosted Windows image has no OpenSSL certificate tool')
+            root_key, root_cert = work/'witness-root.key', work/'witness-root.pem'
+            key, request, cert = work/'witness.key', work/'witness.csr', work/'witness.pem'
+            command([openssl, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                     '-subj', '/CN=RouterVPN-isolated-witness-'+run_id, '-addext', 'basicConstraints=critical,CA:TRUE',
+                     '-addext', 'keyUsage=critical,keyCertSign,cRLSign', '-keyout', root_key, '-out', root_cert])
+            command([openssl, 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=1.1.1.1',
+                     '-keyout', key, '-out', request])
+            extensions = work/'witness.ext'
+            extensions.write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n'
+                                  'extendedKeyUsage=serverAuth\nsubjectAltName=IP:1.1.1.1\n')
+            command([openssl, 'x509', '-req', '-in', request, '-CA', root_cert, '-CAkey', root_key,
+                     '-set_serial', '0x'+os.urandom(16).hex(), '-days', '1', '-extfile', extensions, '-out', cert])
+            encoded = ssl.PEM_cert_to_DER_cert(root_cert.read_text())
+            certificate = work/'witness-root.cer'
+            certificate.write_bytes(encoded)
+            witness_trust.update(certificate=certificate, owner=work/'witness-root.owned',
+                                 thumbprint=hashlib.sha1(encoded).hexdigest().upper(),
+                                 sha256=hashlib.sha256(encoded).hexdigest())
+            result['public_witness'] = {'kind': 'isolated-tls-witness', 'wan_acceptance': False,
+                                        'normal_system_tls': True, 'root_sha256': witness_trust['sha256']}
+            windows_witness_trust('install')
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(cert, key)
+            witness_server = http.server.HTTPServer(('127.0.0.1', 0), HTTP)
+            servers.append(witness_server)
+            witness_server.routervpn_isolated_witness = True
+            witness_server.socket = context.wrap_socket(witness_server.socket, server_side=True,
+                                                         do_handshake_on_connect=False)
+            start_server(witness_server)
+            witness_rule.update(override_address='127.0.0.1', override_port=witness_server.server_address[1])
+        else:
+            result['public_witness'] = {'kind': 'public-https-witness', 'wan_acceptance': True,
+                                        'normal_system_tls': True}
+        rules.append(witness_rule)
         config = {'log': {'level': 'info'}, 'endpoints': [{'type': 'wireguard', 'tag': 'peer',
                   'system': False, 'mtu': 1280, 'address': [private+'/32'], 'private_key': server_key['PrivateKey'],
                   'listen_port': port, 'peers': [{'public_key': client_key['PublicKey'],
@@ -2719,6 +2820,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 first_counts = dict(counts)
             if any(first_counts.get(k, 0) < 1 for k in ('health', 'payload', 'dns_nonce', 'dns_readiness')):
                 raise ValueError('The real private HTTP/DNS peer did not observe all connection proofs')
+            if windows and first_counts.get('public_witness', 0) < 1:
+                raise ValueError('The selected encrypted peer did not reach its isolated TLS witness')
             result.update(connected=connected, tunnel_interface=created[0], connected_peer_counters=first_counts)
             stage = 'peer-loss'
             stop_peer()
@@ -2743,7 +2846,8 @@ def desktop_connect(package, family, evidence, android_apk=None):
                     (not windows and final.get('cleanup_proved') is not True)):
                 raise ValueError('The original App did not prove its full connection and shutdown')
             with lock:
-                if counts['payload'] != first_counts['payload']:
+                if (counts['payload'] != first_counts['payload'] or
+                        windows and counts['public_witness'] != first_counts['public_witness']):
                     raise ValueError('The stopped encrypted peer was bypassed')
             stage = 'restoration'
             after = snapshot('after')
@@ -2794,6 +2898,13 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 server.server_close()
             except BaseException as failure:
                 cleanup.append(type(failure).__name__)
+        if witness_trust:
+            try:
+                windows_witness_trust('remove')
+                result['public_witness']['root_removed'] = True
+            except BaseException as failure:
+                result['public_witness']['root_removed'] = False
+                cleanup.append('witness-trust-'+type(failure).__name__)
         for log in logs:
             try:
                 log.close()
