@@ -433,6 +433,7 @@ extension RouterVPNModel {
               value.routerProfiles[index].normalizedNodeKind == "router-vpn" else { throw IOSNodeCandidateAppendSource.issue() }
         try IOSMultihopNodeSelection.validate(nodes,execution:"local",entryID:nil,entryMode:nil,exitID:nil,exitMode:nil,controlID:controlID)
         value.selectedRouterID = controlID
+        value.routerProfiles[index].customTransports = nil
         value.routerProfiles[index].multihopEnabled = true
         value.routerProfiles[index].multihopExecution = "local"
         value.routerProfiles[index].multihopNodes = nodes
@@ -498,6 +499,7 @@ extension RouterVPNModel {
             throw IOSMultihopNodeSelection.issue("Choose a paired Router VPN node as the final node.")
         }
         value.selectedRouterID = final.id
+        value.routerProfiles[index].customTransports = nil
         value.routerProfiles[index].multihopEnabled = true
         value.routerProfiles[index].multihopExecution = execution
         value.routerProfiles[index].multihopNodes = nodes

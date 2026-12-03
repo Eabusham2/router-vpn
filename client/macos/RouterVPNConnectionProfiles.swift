@@ -1600,7 +1600,7 @@ extension ProductWindowController {
                 let list = try JSONDecoder().decode(MacConnectionProfileList.self, from: data)
                 let alert = NSAlert()
                 alert.messageText = "Connection profiles"
-                alert.informativeText = "Save or restore the selected node, Mode/CUSTOM layers, DNS/settings and exact multihop entry → exit → exit transport. Node keys, API tokens and external credentials remain only in the private node store. Loading never connects automatically."
+                alert.informativeText = "Save or restore the selected node, Mode/CUSTOM choices, DNS/settings and exact multihop entry → exit → exit transport. Node keys, API tokens and external credentials remain only in the private node store. Loading never connects automatically."
                 alert.addButton(withTitle: "Load")
                 alert.addButton(withTitle: "Add current")
                 alert.addButton(withTitle: "Update")

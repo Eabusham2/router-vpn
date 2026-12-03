@@ -512,11 +512,20 @@ func readEnrollmentIPTIngress(ctx context.Context, command, wan string) (*enroll
 	}
 	wantInput := []string{"-A", "INPUT", "-i", wan, "-j", "ROUTER_VPN_GUARD"}
 	hooks := 0
-	for index, rule := range input {
+	inputIndex, denialHooks := 0, 0
+	for _, rule := range input {
+		if reflect.DeepEqual(rule, enrollmentIPTGuardHook("INPUT")) {
+			denialHooks++
+			if denialHooks > 1 {
+				return nil, errors.New("duplicate enrollment denial INPUT hook")
+			}
+			continue
+		}
+		inputIndex++
 		for i := 0; i+1 < len(rule); i++ {
 			if (rule[i] == "-j" || rule[i] == "-g") && rule[i+1] == "ROUTER_VPN_GUARD" {
 				hooks++
-				if index != 1 || !reflect.DeepEqual(rule, wantInput) {
+				if inputIndex != 2 || !reflect.DeepEqual(rule, wantInput) {
 					return nil, errors.New("original iptables WAN hook changed")
 				}
 			}

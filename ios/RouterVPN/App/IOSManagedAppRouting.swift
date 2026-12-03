@@ -80,7 +80,7 @@ struct IOSManagedAppRoutingView: View {
                     apps = Set(rules.map(\.matchSigningIdentifier)).sorted()
                 }
                 detail = apps.isEmpty
-                    ? "To assign apps, your administrator installs an AppLayerVPN profile and assigns its VPNUUID to managed apps. Personal VPN uses device-wide routing."
+                    ? "Per-app VPN requires an MDM administrator to install an AppLayerVPN profile and assign its VPNUUID to managed apps. Personal installs use device-wide routing and cannot exclude individual apps."
                     : (managedNodeID == nil ? "These are installed managed app rules. Ask your administrator to provision a matching whole-app assignment and Router VPN bundle for this node." :
                         "These apps use the administrator-provisioned VPN. Start it here, or open an assigned app when VPN On Demand is enabled.")
             } catch { detail = "The installed app assignments could not be read." }

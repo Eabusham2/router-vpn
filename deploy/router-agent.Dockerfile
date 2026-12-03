@@ -79,7 +79,10 @@ RUN python3 /routervpn-source/deploy/prepare-relay-core.py /core /xray-core \
 
 FROM alpine:3.22
 ARG TARGETARCH
-RUN apk add --no-cache nftables ca-certificates wireguard-tools iproute2 python3
+RUN apk add --no-cache nftables iptables iptables-legacy ca-certificates wireguard-tools iproute2 python3 \
+ && for tool in iptables-legacy ip6tables-legacy iptables-legacy-save ip6tables-legacy-save iptables-legacy-restore ip6tables-legacy-restore; do \
+      command -v "$tool" >/dev/null; \
+    done
 COPY --from=build /router-vpn-agent /usr/local/bin/router-vpn-agent
 COPY --from=relay-core /usr/local/bin/sing-box /usr/local/bin/sing-box
 COPY --from=standalone-tor-build /tor-package/bin/routervpn-tor /usr/local/bin/routervpn-tor

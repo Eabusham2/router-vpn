@@ -13,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -379,7 +381,7 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 		if os.Getenv("ROUTER_VPN_NATIVE_KERNEL_TESTS") != "1" {
 			t.Skip("set ROUTER_VPN_NATIVE_KERNEL_TESTS=1 for isolated native firewall proof")
 		}
-		for _, tool := range []string{"sudo", "unshare", "ip", "nft", "iptables-legacy", "ip6tables-legacy", "iptables-legacy-restore", "ip6tables-legacy-restore"} {
+		for _, tool := range []string{"sudo", "unshare", "ip", "nft", "python3", "iptables-legacy", "ip6tables-legacy", "iptables-legacy-save", "ip6tables-legacy-save", "iptables-legacy-restore", "ip6tables-legacy-restore"} {
 			if _, err := exec.LookPath(tool); err != nil {
 				t.Fatalf("required native firewall tool %s unavailable: %v", tool, err)
 			}
@@ -412,9 +414,10 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wan := "lo"
 	reapply := func(backend string) {
 		t.Helper()
-		command := exec.CommandContext(ctx, "bash", script, "lo", "192.168.50.0/24")
+		command := exec.CommandContext(ctx, "bash", script, wan, "192.168.50.0/24")
 		command.Env = append(os.Environ(), "ROUTER_VPN_FIREWALL_BACKEND="+backend)
 		if body, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("original %s guard reapply: %v\n%s", backend, err, body)
@@ -465,16 +468,16 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 		if err := enrollment.ValidateAccess(access); err != nil {
 			t.Fatal(err)
 		}
-		if err := applyEnrollmentGuard(ctx, "lo", access, paused, pending); err != nil {
+		if err := applyEnrollmentGuard(ctx, wan, access, paused, pending); err != nil {
 			t.Fatal(err)
 		}
-		if err := verifyEnrollmentGuard(ctx, "lo", enrollmentGuardRules(access, paused, pending)); err != nil {
+		if err := verifyEnrollmentGuard(ctx, wan, enrollmentExpectedGuardRules(ctx, access, paused, pending)); err != nil {
 			t.Fatal(err)
 		}
-		if err := applyEnrollmentLegacyIngress(ctx, access, "lo", paused, pending); err != nil {
+		if err := applyEnrollmentLegacyIngress(ctx, access, wan, paused, pending); err != nil {
 			t.Fatal(err)
 		}
-		if err := verifyEnrollmentLegacyIngress(ctx, access, "lo", paused, pending); err != nil {
+		if err := verifyEnrollmentLegacyIngress(ctx, access, wan, paused, pending); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -598,5 +601,216 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 	forwarded, err := collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test")
 	if err != nil || !reflect.DeepEqual(forwarded, []int{30050, 30051, 30052, 30055, 30060}) {
 		t.Fatalf("native explicit forwarding range/set ownership lost or DMZ consumed all ports: %v %v", forwarded, err)
+	}
+
+	// Require the complete legacy path with nft genuinely absent from PATH.
+	// These are real native binaries and real kernel packets in this same
+	// private namespace; an executable returning canned success cannot pass.
+	run("nft", "", "delete", "table", "inet", "router_vpn_forwarding_test")
+	run("nft", "", "delete", "table", "inet", enrollmentGuardTable)
+	reapply("iptables")
+	for _, tool := range []string{"iptables-legacy", "ip6tables-legacy"} {
+		run(tool, "", "-D", "INPUT", "-i", "lo", "-j", "ROUTER_VPN_GUARD")
+	}
+	for _, pair := range [][2]string{{"rvwan0", "rvwanp"}, {"wg0", "rvwgp"}, {"awg0", "rvawgp"}} {
+		run("ip", "", "link", "add", pair[0], "type", "veth", "peer", "name", pair[1])
+		run("ip", "", "link", "set", pair[0], "up")
+		run("ip", "", "link", "set", pair[1], "up")
+	}
+	run("ip", "", "addr", "add", "192.0.2.1/24", "dev", "rvwan0")
+	run("ip", "", "-6", "addr", "add", "2001:db8:1::1/64", "dev", "rvwan0", "nodad")
+	run("ip", "", "addr", "add", "10.77.0.1/24", "dev", "wg0")
+	run("ip", "", "-6", "addr", "add", "fd77:77::1/64", "dev", "wg0", "nodad")
+	run("ip", "", "addr", "add", "10.78.0.1/24", "dev", "awg0")
+	run("ip", "", "-6", "addr", "add", "fd78:78::1/64", "dev", "awg0", "nodad")
+	run("ip", "", "link", "add", "rvegress", "type", "dummy")
+	run("ip", "", "link", "set", "rvegress", "up")
+	run("ip", "", "addr", "add", "198.51.100.1/24", "dev", "rvegress")
+	run("ip", "", "-6", "addr", "add", "2001:db8:2::1/64", "dev", "rvegress", "nodad")
+	wan = "rvwan0"
+	privatePath := t.TempDir()
+	for _, tool := range []string{"bash", "sh", "python3", "sysctl", "iptables-legacy", "ip6tables-legacy", "iptables-legacy-save", "ip6tables-legacy-save", "iptables-legacy-restore", "ip6tables-legacy-restore"} {
+		path, err := exec.LookPath(tool)
+		if err != nil || os.Symlink(path, filepath.Join(privatePath, tool)) != nil {
+			t.Fatalf("cannot retain real legacy tool %s: %v", tool, err)
+		}
+	}
+	t.Setenv("PATH", privatePath)
+	if _, err := exec.LookPath("nft"); err == nil {
+		t.Fatal("fallback proof still has an nft executable")
+	}
+	reapply("iptables")
+	for _, tool := range []string{"iptables-legacy", "ip6tables-legacy"} {
+		run(tool, "", "-t", "raw", "-A", "PREROUTING", "-m", "comment", "--comment", "unrelated host raw accept", "-j", "ACCEPT")
+		run(tool, "", "-A", "FORWARD", "-m", "comment", "--comment", "unrelated host forward accept", "-j", "ACCEPT")
+	}
+	access.Devices[0] = device
+	apply(false, "")
+	for _, tool := range []string{"iptables-legacy", "ip6tables-legacy"} {
+		run(tool, "", "-t", "raw", "-C", "PREROUTING", "-m", "comment", "--comment", "unrelated host raw accept", "-j", "ACCEPT")
+		run(tool, "", "-C", "FORWARD", "-m", "comment", "--comment", "unrelated host forward accept", "-j", "ACCEPT")
+	}
+	inject := func(peer, incoming, source, destination string, port int) {
+		t.Helper()
+		run("python3", "", "-c", `import fcntl,os,socket,struct,sys
+peer,incoming,source,destination,port=sys.argv[1:];port=int(port)
+def checksum(value):
+ if len(value)%2:value+=b'\0'
+ total=sum(struct.unpack('!%dH'%(len(value)//2),value));total=(total&65535)+(total>>16);total=(total&65535)+(total>>16)
+ return (~total)&65535
+def mac(name):
+ probe=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+ try:return fcntl.ioctl(probe.fileno(),0x8927,struct.pack('256s',name.encode()))[18:24]
+ finally:probe.close()
+payload=b'enrollment-native-kernel-proof';udp=struct.pack('!HHHH',40000+os.getpid()%20000,port,len(payload)+8,0)+payload
+if ':' in source:
+ src=socket.inet_pton(socket.AF_INET6,source);dst=socket.inet_pton(socket.AF_INET6,destination)
+ value=checksum(src+dst+struct.pack('!I3xB',len(udp),17)+udp) or 65535;udp=udp[:6]+struct.pack('!H',value)+udp[8:]
+ header=struct.pack('!IHBB16s16s',6<<28,len(udp),17,64,src,dst);protocol=b'\x86\xdd'
+else:
+ header=struct.pack('!BBHHHBBH4s4s',0x45,0,len(udp)+20,0,0,64,17,0,socket.inet_aton(source),socket.inet_aton(destination))
+ header=header[:10]+struct.pack('!H',checksum(header))+header[12:];protocol=b'\x08\x00'
+sock=socket.socket(socket.AF_PACKET,socket.SOCK_RAW);sock.bind((peer,0));sock.send(mac(incoming)+mac(peer)+protocol+header+udp);sock.close()
+`, peer, incoming, source, destination, strconv.Itoa(port))
+	}
+	public4, err := net.ListenPacket("udp4", "192.0.2.1:30002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer public4.Close()
+	public6, err := net.ListenPacket("udp6", "[2001:db8:1::1]:30002")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer public6.Close()
+	legacy4, err := net.ListenPacket("udp4", "192.0.2.1:51820")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy4.Close()
+	legacy6, err := net.ListenPacket("udp6", "[2001:db8:1::1]:51820")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy6.Close()
+	receive := func(listener net.PacketConn, peer, incoming, source, destination string, port int, want bool) {
+		t.Helper()
+		inject(peer, incoming, source, destination, port)
+		_ = listener.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		buffer := make([]byte, 128)
+		n, _, err := listener.ReadFrom(buffer)
+		if (err == nil && string(buffer[:n]) == "enrollment-native-kernel-proof") != want {
+			t.Fatalf("native legacy packet delivered=%t want=%t from=%s to=%s:%d: %v", err == nil, want, source, destination, port, err)
+		}
+	}
+	public := func(want bool) {
+		receive(public4, "rvwanp", wan, "192.0.2.2", "192.0.2.1", 30002, want)
+		receive(public6, "rvwanp", wan, "2001:db8:1::2", "2001:db8:1::1", 30002, want)
+	}
+	public(true)
+	apply(false, device.ID)
+	public(false)
+	apply(false, "")
+	public(true)
+	access.Devices[0].Enabled, access.Devices[0].Published = false, false
+	apply(false, "")
+	public(false)
+	// These packets arrive on the named tunnel interfaces. The early INPUT
+	// and FORWARD hooks must beat unrelated/legacy accepts in both families.
+	count := func(tool, table, comment string) uint64 {
+		t.Helper()
+		body := run(tool+"-save", "", "-c", "-t", table)
+		for _, line := range strings.Split(string(body), "\n") {
+			if strings.Contains(line, "--comment \""+comment+"\"") {
+				match := regexp.MustCompile(`^\[([0-9]+):[0-9]+\] `).FindStringSubmatch(line)
+				if len(match) == 2 {
+					value, _ := strconv.ParseUint(match[1], 10, 64)
+					return value
+				}
+			}
+		}
+		t.Fatalf("native rule counter missing: %s", comment)
+		return 0
+	}
+	for _, row := range []struct{ tool, peer, iface, source, local, remote string }{
+		{"iptables-legacy", "rvwgp", "wg0", "10.77.0.16", "192.0.2.1", "198.51.100.9"},
+		{"ip6tables-legacy", "rvwgp", "wg0", "fd77:77::10", "2001:db8:1::1", "2001:db8:2::9"},
+		{"iptables-legacy", "rvawgp", "awg0", "10.78.0.16", "192.0.2.1", "198.51.100.9"},
+		{"ip6tables-legacy", "rvawgp", "awg0", "fd78:78::10", "2001:db8:1::1", "2001:db8:2::9"},
+	} {
+		for _, chain := range []string{"input", "forward"} {
+			comment := "router-vpn enrollment deny " + chain + " " + row.iface + " " + row.source + " v1"
+			before := count(row.tool, "filter", comment)
+			destination := row.local
+			if chain == "forward" {
+				destination = row.remote
+			}
+			inject(row.peer, row.iface, row.source, destination, 39000)
+			if count(row.tool, "filter", comment) != before+1 {
+				t.Fatalf("real %s %s source packet bypassed its denial", row.iface, chain)
+			}
+		}
+	}
+	access.Devices[0] = device
+	apply(false, "")
+	stateRoot := t.TempDir()
+	t.Setenv("ROUTER_VPN_ENROLLMENT_ACCESS", filepath.Join(stateRoot, "access.json"))
+	t.Setenv("ROUTER_VPN_ENROLLMENT_PEERS_STATE", filepath.Join(stateRoot, "peers.json"))
+	if err := enrollmentWrite(enrollmentAccessPath(), access); err != nil {
+		t.Fatal(err)
+	}
+	ledger := enrollmentPeerLedger{Version: 1, ControlPorts: access.ControlPorts, Devices: map[string]enrollmentPeerOwnership{device.ID: {Revision: device.Revision, Peers: device.Peers, Ports: device.Ports}}}
+	if err := enrollmentWrite(enrollmentPeerStatePath(), ledger); err != nil {
+		t.Fatal(err)
+	}
+	control := &adminServerControl{cfg: cfg{WANInterface: wan, ReservedPorts: []int{51820}}, state: defaultServerControlState(), statePath: filepath.Join(stateRoot, "server-control.json")}
+	legacy := func(want bool) {
+		receive(legacy4, "rvwanp", wan, "192.0.2.2", "192.0.2.1", 51820, want)
+		receive(legacy6, "rvwanp", wan, "2001:db8:1::2", "2001:db8:1::1", 51820, want)
+	}
+	legacy(true)
+	if err := control.setState(true, false); err != nil {
+		t.Fatal(err)
+	}
+	legacy(false)
+	apply(true, "") // Enrollment reconciliation must retain the global Stop.
+	legacy(false)
+	if err := control.setState(false, false); err != nil {
+		t.Fatal(err)
+	}
+	legacy(true)
+	public(true)
+	for _, row := range []struct{ tool, source, destination string }{{"iptables-legacy", "192.0.2.2", "198.51.100.9:39999"}, {"ip6tables-legacy", "2001:db8:1::2", "[2001:db8:2::9]:39999"}} {
+		run(row.tool, "", "-t", "nat", "-A", "PREROUTING", "-i", wan, "-p", "udp", "--dport", "30002", "-j", "DNAT", "--to-destination", row.destination)
+		comment := "router-vpn enrollment deny forward udp 30002 v1"
+		before := count(row.tool, "filter", comment)
+		local := "192.0.2.1"
+		if strings.HasPrefix(row.tool, "ip6") {
+			local = "2001:db8:1::1"
+		}
+		inject("rvwanp", wan, row.source, local, 30002)
+		if count(row.tool, "filter", comment) != before+1 {
+			t.Fatal("DNAT changed the visible destination port and bypassed the original-port fence")
+		}
+		run(row.tool, "", "-t", "nat", "-D", "PREROUTING", "-i", wan, "-p", "udp", "--dport", "30002", "-j", "DNAT", "--to-destination", row.destination)
+	}
+	// The real original installer may put its WAN/FORWARD accepts first.
+	// Reconciliation restores only our owned hook order and retains those rules.
+	reapply("iptables")
+	if verifyEnrollmentGuard(ctx, wan, enrollmentGuardRules(access, false, "")) == nil {
+		t.Fatal("legacy installer displaced a denial hook without invalidating verification")
+	}
+	apply(false, "")
+	public(true)
+	run("iptables-legacy", "", "-t", "nat", "-A", "PREROUTING", "-p", "tcp", "-m", "multiport", "--dports", "30050:30052,30055", "-m", "comment", "--comment", "router-vpn admin rule native-range", "-j", "DNAT", "--to-destination", "198.51.100.9")
+	run("iptables-legacy", "", "-t", "nat", "-A", "PREROUTING", "-p", "udp", "--dport", "30060", "-m", "comment", "--comment", "router-vpn admin rule native-udp", "-j", "DNAT", "--to-destination", "198.51.100.9")
+	run("iptables-legacy", "", "-t", "nat", "-A", "PREROUTING", "-p", "tcp", "--dport", "1:65535", "-m", "comment", "--comment", adminProtectedDMZComment, "-j", "DNAT", "--to-destination", "198.51.100.9")
+	forwarded, err = collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test")
+	if err != nil || !reflect.DeepEqual(forwarded, []int{30050, 30051, 30052, 30055, 30060}) {
+		t.Fatalf("real legacy NAT ownership range/UDP/DMZ accounting failed with nft unavailable: %v %v", forwarded, err)
+	}
+	run("iptables-legacy", "", "-t", "raw", "-R", "RV_ENROLL_DENY_PRE", "1", "-i", wan, "-p", "tcp", "--dport", "34009", "-m", "comment", "--comment", "router-vpn enrollment deny prerouting tcp 34001 v1", "-j", "DROP")
+	if verifyEnrollmentGuard(ctx, wan, enrollmentGuardRules(access, false, "")) == nil || applyEnrollmentGuard(ctx, wan, access, false, "") == nil {
+		t.Fatal("legacy denial owner comment hid a changed port or allowed a foreign rule to be rewritten")
 	}
 }

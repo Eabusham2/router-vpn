@@ -89,6 +89,8 @@ The Linux release qualification exercises those transitions with independent pee
 
 Saved presets and connection profiles retain the exact `custom_transports` sequence; source hashes include all captured unit assets and policy. Existing `custom_layers` presets retain their earlier required-property catalog selection behavior. REALITY, Vision, TLS, PQ and other protocol-internal properties remain inside their native units.
 
+Ordered CUSTOM runs on one selected Router VPN node with Multihop off; registered multi-node graphs reject CUSTOM as a member.
+
 ## MAX / ALL
 
 MAX modes use validated multi-engine chains and fail closed when their requested branch is not valid. `ALL` keeps mutually exclusive outer transports as separate branches: strongest validated MAX TLS first, then MAX QUIC fallback. It reports any fallback instead of pretending incompatible transports are simultaneously nested.

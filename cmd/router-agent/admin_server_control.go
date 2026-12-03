@@ -262,14 +262,30 @@ func (s *adminServerControl) applyLocked() error {
 	if err != nil {
 		return err
 	}
+	services := serverControlServicePorts(ports, s.cfg.ProxyControllerOnlyPorts)
+	enrollmentStopServices.Store(&enrollmentStopPortSnapshot{ports: append([]int(nil), services...)})
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if !enrollmentNFTAvailable(ctx) {
+		if err := applyEnrollmentGuard(ctx, s.cfg.WANInterface, admitted, s.state.Paused, ""); err != nil {
+			return err
+		}
+		if len(snapshot.body) != 0 {
+			if err := applyEnrollmentLegacyIngress(ctx, admitted, s.cfg.WANInterface, s.state.Paused, ""); err != nil {
+				return err
+			}
+		}
+		if !snapshot.current() {
+			return errors.New("enrollment changed during fallback Stop policy application")
+		}
+		return nil
+	}
 	if err := nftScript(renderServerControlRules(serverControlTable, s.cfg.WANInterface, s.state.Paused, serverControlServicePorts(ports, s.cfg.ProxyControllerOnlyPorts))); err != nil {
 		return err
 	}
 	if len(snapshot.body) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
 	if err := applyEnrollmentLegacyIngress(ctx, admitted, s.cfg.WANInterface, s.state.Paused, ""); err != nil {
 		return err
 	}

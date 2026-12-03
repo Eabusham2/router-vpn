@@ -20,6 +20,12 @@ The SwiftUI iOS/iPadOS app ships a real Packet Tunnel target. Current source inc
 
 The app follows real NetworkExtension status. It does not mark itself Connected merely because tunnel startup was requested.
 
+## Per-app routing
+
+Personal iPhone/iPad installs use device-wide routing and cannot choose individual apps to include or exclude. Per-app VPN requires an MDM-installed AppLayerVPN profile and matching managed-app assignments. The app can use the installed include assignment for the selected node; it cannot create app exclusions.
+
+Apple documents `NETestAppMapping` as a development-only testing facility that has no effect with Distribution provisioning. It does not provide personal per-app routing for a distributed build. See [Apple's per-app VPN configuration requirements](https://developer.apple.com/documentation/networkextension/netunnelprovidermanager).
+
 ## Native modes and multihop
 
 Raw WireGuard and AmneziaWG can use the pinned Apple WireGuard-family engine. Adaptive MTU uses a supported Libbox session; WireGuardKit has no in-place adaptive Retest. Supported Libbox paths include WG/AWG with Rosenpass, REALITY, Shadowsocks, Hysteria2, Naive and composite transports. Complete MAX TLS and MAX QUIC require the selected node’s packet, transport and Rosenpass assets.

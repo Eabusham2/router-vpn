@@ -576,7 +576,7 @@ func (a *adminServer) status(w http.ResponseWriter, r *http.Request) {
 	listeners, listenerErr := collectListeners()
 	forwardCount, forwardErr := countForwardRules(a.cfg.NftTable)
 	forwardContext, stopForwardRead := context.WithTimeout(r.Context(), 1500*time.Millisecond)
-	forwarded, forwardPortErr := collectEnrollmentForwardedPorts(forwardContext, a.cfg.NftTable)
+	forwarded, forwardPortErr := collectEnrollmentForwardedPorts(forwardContext, a.cfg.NftTable, a.cfg.WANInterface)
 	stopForwardRead()
 	reserved, reservedErr := withEnrollmentReservedPorts(a.cfg.ReservedPorts)
 	reservationSource := "current-projection"

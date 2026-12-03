@@ -33,6 +33,34 @@ const enrollmentGuardTable = "router_vpn_enrollments"
 var enrollmentApplyMu sync.Mutex
 var enrollmentForwardingOwner atomic.Pointer[adminForwardingExtensionServer]
 var enrollmentServerPolicy atomic.Pointer[enrollmentStopPolicy]
+var enrollmentStopServices atomic.Pointer[enrollmentStopPortSnapshot]
+
+type enrollmentStopPortSnapshot struct{ ports []int }
+
+func enrollmentNFTAvailable(ctx context.Context) bool {
+	return exec.CommandContext(ctx, "nft", "-j", "list", "tables").Run() == nil
+}
+
+func enrollmentFallbackGuardRules(access enrollment.Access, paused bool, pending string) []enrollmentGuardRule {
+	rules := enrollmentGuardRules(access, paused, pending)
+	if paused {
+		if service := enrollmentStopServices.Load(); service != nil {
+			for _, port := range service.ports {
+				for _, protocol := range []string{"tcp", "udp"} {
+					rules = append(rules, enrollmentGuardRule{Chain: "input", Protocol: protocol, Port: port})
+				}
+			}
+		}
+	}
+	return rules
+}
+
+func enrollmentExpectedGuardRules(ctx context.Context, access enrollment.Access, paused bool, pending string) []enrollmentGuardRule {
+	if !enrollmentNFTAvailable(ctx) {
+		return enrollmentFallbackGuardRules(access, paused, pending)
+	}
+	return enrollmentGuardRules(access, paused, pending)
+}
 
 type enrollmentStopPolicy struct {
 	state    adminServerControlState
@@ -275,6 +303,9 @@ func renderEnrollmentGuard(wan string, rules []enrollmentGuardRule) string {
 // Read the actual native rules back. A successful command exit alone cannot
 // certify a reservation, and comments alone cannot certify a rule's meaning.
 func verifyEnrollmentGuard(ctx context.Context, wan string, expected []enrollmentGuardRule) error {
+	if !enrollmentNFTAvailable(ctx) {
+		return verifyEnrollmentIPTGuard(ctx, wan, expected)
+	}
 	body, err := exec.CommandContext(ctx, "nft", "-j", "-nn", "list", "table", "inet", enrollmentGuardTable).Output()
 	if err != nil || len(body) > 4<<20 {
 		return errors.New("enrollment ingress guard readback unavailable")
@@ -408,6 +439,9 @@ func verifyEnrollmentGuard(ctx context.Context, wan string, expected []enrollmen
 
 func applyEnrollmentGuard(ctx context.Context, wan string, access enrollment.Access, paused bool, pending string) error {
 	rules := enrollmentGuardRules(access, paused, pending)
+	if !enrollmentNFTAvailable(ctx) {
+		return applyEnrollmentIPTGuard(ctx, wan, enrollmentFallbackGuardRules(access, paused, pending))
+	}
 	if err := nftScript(renderEnrollmentGuard(wan, rules)); err != nil {
 		return err
 	}
@@ -467,9 +501,15 @@ func enrollmentPeerIdentity(peers []enrollment.Peer, ports []enrollment.Port) st
 	return hex.EncodeToString(digest[:])
 }
 
-func collectEnrollmentForwardedPorts(ctx context.Context, table string) ([]int, error) {
+func collectEnrollmentForwardedPorts(ctx context.Context, table string, interfaces ...string) ([]int, error) {
 	body, err := exec.CommandContext(ctx, "nft", "-j", "-nn", "list", "chain", "inet", table, "prerouting").Output()
-	if err != nil || len(body) > 4<<20 {
+	if err != nil {
+		if len(interfaces) == 1 && interfaces[0] != "" {
+			return collectEnrollmentIPTForwardedPorts(ctx, interfaces[0])
+		}
+		return nil, errors.New("live forwarding port ownership unavailable")
+	}
+	if len(body) > 4<<20 {
 		return nil, errors.New("live forwarding port ownership unavailable")
 	}
 	var listing struct {
@@ -558,6 +598,75 @@ func collectEnrollmentForwardedPorts(ctx context.Context, table string) ([]int, 
 		}
 		if !matched {
 			return nil, errors.New("unbounded existing forwarding rule prevents a new port claim")
+		}
+	}
+	return sortedIntKeys(ports), nil
+}
+
+func collectEnrollmentIPTForwardedPorts(ctx context.Context, wan string) ([]int, error) {
+	states, err := selectEnrollmentIPTIngress(ctx, wan)
+	if err != nil {
+		return nil, err
+	}
+	ports := map[int]bool{}
+	for _, state := range states {
+		body, err := enrollmentFirewallCommand(ctx, state.command, "", "-w", "2", "-t", "nat", "-S")
+		if err != nil {
+			return nil, errors.New("legacy NAT ownership readback unavailable")
+		}
+		for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+			args, err := ingressIPTArgs(line)
+			if err != nil {
+				return nil, err
+			}
+			if len(args) < 2 || args[0] != "-A" {
+				continue
+			}
+			nat, dmz := false, false
+			for index := 0; index+1 < len(args); index++ {
+				if (args[index] == "-j" || args[index] == "--jump") && (args[index+1] == "DNAT" || args[index+1] == "REDIRECT") {
+					nat = true
+				}
+				if args[index] == "--comment" && args[index+1] == adminProtectedDMZComment {
+					dmz = true
+				}
+			}
+			if !nat || dmz {
+				continue
+			}
+			found := false
+			for index := 0; index+1 < len(args); index++ {
+				if args[index] != "--dport" && args[index] != "--destination-port" && args[index] != "--dports" {
+					continue
+				}
+				if index > 0 && args[index-1] == "!" {
+					return nil, errors.New("inverted legacy NAT port ownership is unbounded")
+				}
+				for _, part := range strings.Split(args[index+1], ",") {
+					bounds := strings.Split(part, ":")
+					if len(bounds) > 2 {
+						return nil, errors.New("invalid legacy NAT range")
+					}
+					first, err := strconv.Atoi(bounds[0])
+					if err != nil || first < 1 || first > 65535 {
+						return nil, errors.New("unknown legacy NAT service port")
+					}
+					last := first
+					if len(bounds) == 2 {
+						last, err = strconv.Atoi(bounds[1])
+						if err != nil || last < first || last > 65535 {
+							return nil, errors.New("invalid legacy NAT range")
+						}
+					}
+					for port := first; port <= last; port++ {
+						ports[port] = true
+					}
+				}
+				found = true
+			}
+			if !found {
+				return nil, errors.New("unbounded legacy forwarding rule prevents a new port claim")
+			}
 		}
 	}
 	return sortedIntKeys(ports), nil
@@ -845,7 +954,7 @@ func (a *adminMutationServer) reconcileEnrollment(w http.ResponseWriter, r *http
 		return
 	}
 	if owned, exists := ledger.Devices[device.ID]; exists && owned.AppliedSourceSHA256 == device.SourceSHA256 && verifyEnrollmentPeerSnapshot(ctx, *device, live) == nil {
-		if verifyEnrollmentGuard(ctx, a.cfg.WANInterface, enrollmentGuardRules(guardAccess, state.Paused, "")) == nil && verifyEnrollmentLegacyIngress(ctx, guardAccess, a.cfg.WANInterface, state.Paused, "") == nil && snapshot.current() {
+		if verifyEnrollmentGuard(ctx, a.cfg.WANInterface, enrollmentExpectedGuardRules(ctx, guardAccess, state.Paused, "")) == nil && verifyEnrollmentLegacyIngress(ctx, guardAccess, a.cfg.WANInterface, state.Paused, "") == nil && snapshot.current() {
 			writeAdminJSON(w, 200, map[string]any{"ok": true, "device_id": device.ID, "revision": device.Revision, "source_sha256": device.SourceSHA256, "state": map[bool]string{true: "enabled", false: "stopped"}[device.Enabled && !device.Revoked], "peers_verified": true, "guards_verified": true, "server_paused": state.Paused})
 			return
 		}
@@ -855,7 +964,7 @@ func (a *adminMutationServer) reconcileEnrollment(w http.ResponseWriter, r *http
 		return
 	}
 	if _, exists := ledger.Devices[device.ID]; !exists {
-		forwarded, readErr := collectEnrollmentForwardedPorts(ctx, a.cfg.NftTable)
+		forwarded, readErr := collectEnrollmentForwardedPorts(ctx, a.cfg.NftTable, a.cfg.WANInterface)
 		if readErr != nil {
 			fail(readErr)
 			return

@@ -93,6 +93,7 @@ GUIDE_PANEL = r'''
         <li>The imported node identity is bound to the server WireGuard public key and must match the private path proof before Connected is accepted.</li>
       </ul>
       <p>For Apple platforms, Local Network permission is requested only for local discovery/import/control that actually needs it; it is not described as a VPN permission.</p>
+      <p>On iPhone/iPad, personal installs use device-wide routing. Per-app VPN requires MDM-assigned managed apps; Router VPN cannot create individual app exclusions.</p>
     </section>
     <section class="rg-step" data-step="5">
       <h3>6. First connection</h3>
@@ -105,6 +106,7 @@ GUIDE_PANEL = r'''
         <li>Connect and watch connection progress. Connected is not accepted until selected-node private identity/path proof succeeds.</li>
       </ol>
       <div class="rg-note">AUTO stops at the first proven working candidate. SMART AUTO may connect first, test simplifications, and must restore the last proven stack if a reduction fails.</div>
+      <p>CUSTOM orders one to eight complete native transports from application to outer network while keeping each protocol's internal order. Older required-layer presets retain catalog selection. Incompatible carrier, credential or MTU combinations remain unavailable with a reason.</p>
     </section>
     <section class="rg-step" data-step="6">
       <h3>7. Forwarding, SOCKS5, and safety</h3>

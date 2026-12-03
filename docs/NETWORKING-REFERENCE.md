@@ -382,13 +382,16 @@ validation. The Darwin native-runtime contract invokes it before the iOS compile
 smoke and authoritative release builds. Storage and native marshalling boundaries
 are substituted; fresh circuit/DNS/entry proof and physical acceptance remain
 separate. Direct Home DNS can be saved as an unresolved draft and still needs its
-paired entry at Connect. Server/Compare, unsupported Tor predecessor families and
-standalone Tor padding remain separate implementation requirements.
+paired entry at Connect. Current Tor Server/Compare support requires the captured
+private Router entry and matching private Tor source; see the
+[measurement contract](TOR-LAST-RELAY-PROBE.md). Additional predecessor families
+retain their own graph-admission requirements.
 
 Android and Apple real-device interface readback, traffic segmentation, reconnect,
 network transitions, leak checks, and signed-package upgrade acceptance require
-their own device evidence. Standalone Tor padding and additional graph families
-are separate requirements and are not closed by virtual Jumbo support.
+their own device evidence. A virtual Jumbo setting alone establishes neither an
+additional graph family nor outgoing cover support; see the supported paths in
+[Tor padding](TOR-PADDING.md).
 
 
 ---

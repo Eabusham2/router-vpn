@@ -264,6 +264,8 @@ extension RouterVPNModel {
             throw iosMultihopError("Choose a Router VPN exit or the external node's exact imported protocol.")
         }
         value.selectedRouterID = exitID
+        // This explicit graph replaces the standalone selection in this copy.
+        value.routerProfiles[index].customTransports = nil
         value.routerProfiles[index].multihopEnabled = true
         value.routerProfiles[index].multihopEntryID = entryID
         value.routerProfiles[index].multihopEntryMode = entryMode
