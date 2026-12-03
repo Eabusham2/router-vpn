@@ -43,9 +43,11 @@ def prepare_reference_tools(directory):
     agent = prepare_reference_agent(directory)
     target = agent.parent
     # This is the same upstream binary copied into the shipping Rosenpass peer.
-    source = (ROOT/'server/rosenpass/Dockerfile').read_text().splitlines()[0].split()
-    if source[:1] != ['FROM'] or source[2:] != ['AS', 'rosenpass']:
+    sources = [line.split() for line in (ROOT/'server/rosenpass/Dockerfile').read_text().splitlines()
+               if re.match(r'(?i)^\s*FROM\b.*\bAS\s+rosenpass(?:\s|$)', line)]
+    if len(sources) != 1 or sources[0][:1] != ['FROM'] or sources[0][2:] != ['AS', 'rosenpass']:
         raise ValueError('Unrecognized Rosenpass reference build')
+    source = sources[0]
     container = output(['docker', 'create', '--entrypoint', '/usr/local/bin/rosenpass', source[1], '--version']).decode().strip()
     try:
         subprocess.run(['docker', 'cp', container+':/usr/local/bin/rosenpass', str(target/'rosenpass')], check=True)
