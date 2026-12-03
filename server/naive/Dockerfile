@@ -1,6 +1,14 @@
+FROM golang:1.26.3-alpine AS enrollment-build
+WORKDIR /src
+COPY go.mod ./
+COPY cmd/enrollment-supervisor ./cmd/enrollment-supervisor
+COPY internal/enrollment ./internal/enrollment
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollment-supervisor ./cmd/enrollment-supervisor
+
 FROM pocat/naiveproxy:v2.11.4-uot
 
 USER root
+COPY --from=enrollment-build /out/router-vpn-enrollment-supervisor /usr/local/bin/router-vpn-enrollment-supervisor
 COPY --chmod=0755 server/naive/entrypoint.sh /usr/local/bin/router-vpn-naive
 RUN mkdir -p /srv \
  && printf '%s\n' '<!doctype html><html><head><title>Welcome</title></head><body><h1>Welcome</h1><p>This site is online.</p></body></html>' >/srv/index.html \

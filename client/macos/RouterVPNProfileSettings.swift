@@ -108,14 +108,14 @@ struct MacProfileProtectionSettings: Decodable, Sendable {
     }
 }
 
-func macCurrentConnectionModeSnapshot() throws -> (mode: String, layers: [String]) {
+func macCurrentConnectionModeSnapshot() throws -> (mode: String, layers: [String], transports: [String]) {
     let mode = UserDefaults.standard.string(forKey: macConnectionModeKey) ?? "smart-auto"
-    guard let name = macCustomPresetName(in: mode) else { return (mode, []) }
+    guard let name = macCustomPresetName(in: mode) else { return (mode, [], []) }
     let presets = try MacConnectionCustomPreset.catalog(UserDefaults.standard.data(forKey: macConnectionCustomPresetsKey))
-    guard let index = try MacConnectionCustomPreset.target(name, in: presets), !presets[index].layers.isEmpty else {
-        throw RouterVPNOrderedNodes.issue("Select the original CUSTOM preset with its saved layers before saving the profile.")
+    guard let index = try MacConnectionCustomPreset.target(name, in: presets), (!presets[index].layers.isEmpty || !presets[index].transports.isEmpty) else {
+        throw RouterVPNOrderedNodes.issue("Select the original CUSTOM preset with its saved layers or ordered complete transports before saving the profile.")
     }
-    return (mode, presets[index].layers)
+    return (mode, presets[index].layers, presets[index].transports)
 }
 
 private func macMutationBusy(_ api: ProductAPI) -> Bool {
@@ -300,7 +300,7 @@ private final class MacConnectionProfileControls: NSObject {
         let hops = try currentMultihopSnapshot()
         let snapshot = try macCurrentConnectionModeSnapshot()
         var body: [String: Any] = [
-            "name": clean, "mode": snapshot.mode, "custom_layers": snapshot.layers,
+            "name": clean, "mode": snapshot.mode, "custom_layers": snapshot.layers, "custom_transports": snapshot.transports,
             "multihop_enabled": hops.enabled, "multihop_entry_id": hops.entry,
             "multihop_exit_id": hops.exit, "multihop_exit_mode": hops.exitMode, "multihop_execution": hops.execution, "multihop_entry_mode": hops.entryMode
         ]

@@ -22,10 +22,11 @@ const NativeStartLayerMethod = "2022-blake3-aes-256-gcm"
 // that address is resolved by the remote AES node, not on the phone's LAN.
 func ComposeNativeBaseStartLayer(config, shadowsocks, metadata string) (string, error) {
 	var policy struct {
-		Mode      string `json:"mode"`
-		RawMode   string `json:"raw_mode"`
-		NodeKind  string `json:"node_kind"`
-		RouterAPI string `json:"router_api"`
+		Mode           string `json:"mode"`
+		RawMode        string `json:"raw_mode"`
+		NodeKind       string `json:"node_kind"`
+		RouterAPI      string `json:"router_api"`
+		StartLayerPort int    `json:"start_layer_port,omitempty"`
 	}
 	if exactJSON([]byte(metadata), &policy, 16384) != nil {
 		return "", errors.New("invalid captured Start Layer policy")
@@ -35,6 +36,9 @@ func ComposeNativeBaseStartLayer(config, shadowsocks, metadata string) (string, 
 	}
 	if policy.Mode != "aes-256-gcm" && policy.Mode != "aes-256-gcm+xor-whitening" {
 		return "", errors.New("native Start Layer requires authenticated AES; XOR alone is not encryption")
+	}
+	if policy.StartLayerPort != 0 && (policy.StartLayerPort < 1024 || policy.StartLayerPort > 65535) {
+		return "", errors.New("invalid captured Start Layer port")
 	}
 	api, err := url.Parse(policy.RouterAPI)
 	if err != nil || api == nil || (api.Scheme != "http" && api.Scheme != "https") || api.User != nil || api.RawQuery != "" || api.Fragment != "" || api.RawPath != "" || (api.Path != "" && api.Path != "/") {
@@ -237,7 +241,11 @@ func ComposeNativeBaseStartLayer(config, shadowsocks, metadata string) (string, 
 	}
 	if policy.Mode == "aes-256-gcm+xor-whitening" {
 		outer["type"] = "routervpn-aes-xor"
-		outer["server_port"] = 8389
+		port := policy.StartLayerPort
+		if port == 0 {
+			port = 8389
+		}
+		outer["server_port"] = port
 	}
 	outer["tag"] = NativeStartLayerTag
 	peer["address"] = service.String()

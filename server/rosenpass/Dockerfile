@@ -1,3 +1,10 @@
+FROM golang:1.26.3-alpine AS enrollment-build
+WORKDIR /src
+COPY go.mod ./
+COPY cmd/enrollment-supervisor ./cmd/enrollment-supervisor
+COPY internal/enrollment ./internal/enrollment
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollment-supervisor ./cmd/enrollment-supervisor
+
 FROM ghcr.io/rosenpass/rosenpass:sha-00569eb AS rosenpass
 
 FROM debian:bookworm AS tools-build
@@ -26,6 +33,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends bash ca-certificates diffutils iproute2 procps wireguard-tools \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=rosenpass /usr/local/bin/rosenpass /usr/local/bin/rosenpass
+COPY --from=enrollment-build /out/router-vpn-enrollment-supervisor /usr/local/bin/router-vpn-enrollment-supervisor
 COPY --from=tools-build /src/amneziawg-tools/src/wg /usr/local/bin/awg
 COPY modes/rosenpass-key-watch.sh /usr/local/lib/router-vpn/rosenpass-key-watch.sh
 COPY server/rosenpass/entrypoint.sh /entrypoint.sh

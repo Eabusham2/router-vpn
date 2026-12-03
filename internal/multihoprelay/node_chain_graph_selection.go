@@ -52,11 +52,11 @@ func (m *Manager) selectedGraphLocked(peer string) *nodeChainPrefixSelectionAtte
 	return a
 }
 
-func (m *Manager) graphSelectionOverlapsLocked(complete NodeChainDescriptor) bool {
+func (m *Manager) graphSelectionOverlapsLocked(peer string, complete NodeChainDescriptor) bool {
 	if complete.Schema != 9 {
 		return false
 	}
-	for _, source := range m.cfg.NodeChains {
+	for _, source := range m.chainSourcesLocked(peer) {
 		if source.SourceSHA256 == complete.SourceSHA256 {
 			return true
 		}
@@ -87,6 +87,9 @@ func (m *Manager) graphRunnerLocked(q NodeChainRequest, original NodeChainRunner
 			return nil, ErrOwnership
 		}
 		return selectedNodeChainGraphRunner{runner, source, q.Clone(), a.completeDescriptor.Clone()}, nil
+	}
+	if source := m.peerSources[q.Peer]; source != nil {
+		return source, nil
 	}
 	return original, nil
 }

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(Libbox)
 import Libbox
 #endif
@@ -1069,6 +1070,92 @@ struct IOSDNSUpstream: Codable, Hashable {
     }
 }
 
+private struct IOSRouterOnlyFieldCapture: Decodable {
+    enum CodingKeys: String, CodingKey { case nodeKind="node_kind", external, customTransports="custom_transports", customLayers="custom_layers", startLayerPort="start_layer_port" }
+    init(from decoder: Decoder) throws {
+        let c=try decoder.container(keyedBy: CodingKeys.self)
+        let kind=(try c.decodeIfPresent(String.self,forKey:.nodeKind) ?? "router-vpn").trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+        if c.contains(.customTransports) {
+            guard ["","router-vpn"].contains(kind), !c.contains(.external), !c.contains(.customLayers) else { throw IOSOrderedCustom.issue("Ordered CUSTOM is Router-only and cannot contain legacy layers.") }
+            _=try IOSOrderedCustom.validate(c.decode([String].self,forKey:.customTransports))
+        }
+        if c.contains(.startLayerPort) {
+            guard ["","router-vpn"].contains(kind), !c.contains(.external) else { throw IOSOrderedCustom.issue("Start Layer listener port belongs to its original Router node.") }
+            let port=try c.decode(Int.self,forKey:.startLayerPort)
+            guard port==0 || (1024...65535).contains(port) else { throw IOSOrderedCustom.issue("Start Layer listener port is outside 1024–65535.") }
+        }
+    }
+}
+
+enum IOSRouterStartLayerPort {
+    static func captured(_ profile: [String: Any]) throws -> Int? {
+        guard let raw=profile["start_layer_port"] else { return nil }
+        guard (profile["node_kind"] as? String ?? "router-vpn") == "router-vpn", profile["external"] == nil,
+              let number=raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue == Double(number.intValue), number.intValue == 0 || (1024...65535).contains(number.intValue) else {
+            throw IOSOrderedCustom.issue("Start Layer listener port requires its captured Router node and an integer from 1024 through 65535.")
+        }
+        return number.intValue == 0 ? nil : number.intValue
+    }
+}
+
+/// One ordered sequence of complete, private Router transport assets.
+/// Duplicate proxy rows are retained; native compilation rejects reused packet peers.
+enum IOSOrderedCustom {
+    static let modes = ["wg", "awg2-fast", "awg2-strong", "wg-pq", "awg2-pq", "shadowsocks", "hysteria2",
+        "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3", "ss-v2ray", "split", "max",
+        "max-quic-wg", "max-quic-awg", "max-tls-wg", "max-tls-awg"]
+    static func validate(_ values: [String]) throws -> [String] {
+        guard (1...8).contains(values.count), values.allSatisfy({ modes.contains($0) }) else {
+            throw issue("CUSTOM requires 1–8 canonical complete transport units in application-to-network order.")
+        }
+        return values
+    }
+    static func requireMode(rawProfileID: String?, automatic: Bool, logicalModeID: String) throws {
+        guard rawProfileID == "custom" || rawProfileID == nil && !automatic && logicalModeID == "custom" else {
+            throw issue("The requested mode cannot use the saved ordered CUSTOM source. Select that mode while disconnected before connecting.")
+        }
+    }
+    static func requireStartup(_ mode: String, lastRaw: String?) throws {
+        guard mode == "last", lastRaw == "custom" else {
+            throw issue("The requested startup strategy cannot use a saved CUSTOM preference. Choose an ordinary mode, or an exact proven CUSTOM Last runtime.")
+        }
+    }
+    static func capture(root: [String: Any], profile original: [String: Any], nodeID: String) throws -> (files: String, profile: String, start: String, bootstrap: String) {
+        guard (original["node_kind"] as? String ?? "router-vpn") == "router-vpn", original["external"] == nil,
+              original["custom_layers"] == nil, original["multihop_enabled"] as? Bool != true,
+              let values = original["custom_transports"] as? [String],
+              let assets = root["profiles"] as? [String: [String: String]] else {
+            throw issue("Ordered CUSTOM requires one captured Router node and no legacy layer selection.")
+        }
+        let order = try validate(values)
+        let units: [[String: Any]] = try order.map { mode in
+            guard let files = assets[mode], !files.isEmpty else { throw issue("CUSTOM transport assets are missing: \(mode).") }
+            return ["mode": mode, "files": try json(files, maximum: 32 * 1024 * 1024)]
+        }
+        let envelope = try JSONSerialization.data(withJSONObject: ["schema": 1, "units": units], options: [.sortedKeys])
+        guard envelope.count <= 32 * 1024 * 1024 else { throw issue("CUSTOM assets exceed the private capture limit.") }
+        var profile = original
+        profile["node_kind"] = "router-vpn"; profile["node_proof_id"] = nodeID
+        let layer = profile["start_layer"] as? String ?? "off"
+        let start: String
+        if ["", "off"].contains(layer) { start = "" }
+        else {
+            guard let original = assets["shadowsocks"] else { throw issue("CUSTOM Start Layer lost its original Shadowsocks source.") }
+            start = try json(original, maximum: 16 * 1024 * 1024)
+        }
+        return (try json(["custom.json": envelope.base64EncodedString()], maximum: 48 * 1024 * 1024),
+                try json(profile, maximum: 256 * 1024), start,
+                try profile["dns_bootstrap"].map { try json($0, maximum: 16384) } ?? "")
+    }
+    private static func json(_ object: Any, maximum: Int) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        guard !data.isEmpty, data.count <= maximum else { throw issue("CUSTOM capture exceeds its private size limit.") }
+        return String(decoding: data, as: UTF8.self)
+    }
+    static func issue(_ text: String) -> NSError { NSError(domain: "RouterVPN.OrderedCustom", code: 1, userInfo: [NSLocalizedDescriptionKey: text]) }
+}
+
 struct RouterProfile: Identifiable, Codable, Hashable {
     static func requireAppRouting(mode: String?, apps: [String]?, installed: [String]?) throws {
         let requested = mode ?? "off"
@@ -1125,7 +1212,9 @@ struct RouterProfile: Identifiable, Codable, Hashable {
     var baseTunnel: String?
     var baseFallback: Bool?
     var startLayer: String?
+    var startLayerPort: Int?
     var customLayers: [String]?
+    var customTransports: [String]?
     var homeLANAccess: Bool?
     var homeLANCIDRs: [String]?
     var killSwitch: Bool?
@@ -1217,7 +1306,9 @@ struct RouterProfile: Identifiable, Codable, Hashable {
         case baseTunnel = "base_tunnel"
         case baseFallback = "base_fallback"
         case startLayer = "start_layer"
+        case startLayerPort = "start_layer_port"
         case customLayers = "custom_layers"
+        case customTransports = "custom_transports"
         case homeLANAccess = "home_lan_access"
         case homeLANCIDRs = "home_lan_cidrs"
         case killSwitch = "kill_switch"
@@ -1384,7 +1475,17 @@ struct ClientBundle: Codable {
         socks5Port = try values.decodeIfPresent(Int.self, forKey: .socks5Port) ?? 1080
         socks5Username = try values.decodeIfPresent(String.self, forKey: .socks5Username) ?? ""
         socks5Password = try values.decodeIfPresent(String.self, forKey: .socks5Password) ?? ""
+        _ = try values.decodeIfPresent([IOSRouterOnlyFieldCapture].self, forKey: .routerProfiles)
         routerProfiles = try values.decodeIfPresent([RouterProfile].self, forKey: .routerProfiles) ?? []
+        for profile in routerProfiles where profile.startLayerPort != nil {
+            guard profile.normalizedNodeKind == "router-vpn", profile.external == nil,
+                  profile.startLayerPort == 0 || (1024...65535).contains(profile.startLayerPort!) else { throw IOSOrderedCustom.issue("Start Layer listener port is owned by its Router node.") }
+        }
+        for profile in routerProfiles where profile.customTransports != nil {
+            guard profile.normalizedNodeKind == "router-vpn", profile.external == nil, profile.customLayers == nil,
+                  profile.multihopEnabled != true else { throw IOSOrderedCustom.issue("CUSTOM transports are Router-only and cannot be combined with legacy layers or multihop.") }
+            _ = try IOSOrderedCustom.validate(profile.customTransports!)
+        }
         selectedRouterID = try values.decodeIfPresent(String.self, forKey: .selectedRouterID) ?? ""
         logicalModes = try values.decodeIfPresent([LogicalMode].self, forKey: .logicalModes) ?? []
         modes = try values.decodeIfPresent([VPNMode].self, forKey: .modes) ?? []

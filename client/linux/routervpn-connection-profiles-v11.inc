@@ -56,11 +56,16 @@ static GtkWidget *linux_profile_find_button_v11(GtkWidget *root, const char *lab
     return found;
 }
 
-static gboolean linux_profile_stage_custom_v11(GKeyFile *key, const char *mode, JsonArray *layers, GError **error) {
+static gboolean linux_profile_stage_custom_v11(GKeyFile *key, const char *mode, JsonArray *layers, JsonArray *transports, GError **error) {
     if (!g_str_has_prefix(mode, "custom:")) return TRUE;
-    guint count = layers ? json_array_get_length(layers) : 0;
-    if (!count || count > 32) {
-        g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "The saved CUSTOM profile must contain 1–32 layers. Refresh the profile.");
+    guint layer_count = layers ? json_array_get_length(layers) : 0;
+    guint transport_count = transports ? json_array_get_length(transports) : 0;
+    gboolean ordered = transport_count > 0;
+    if (ordered && layer_count) { g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "CUSTOM profile cannot contain both layers and ordered transports."); return FALSE; }
+    if (ordered) layers = transports;
+    guint count = ordered ? transport_count : layer_count;
+    if (!count || count > (ordered ? 8u : 32u)) {
+        g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, ordered ? "The saved CUSTOM profile must contain 1–8 complete transports. Refresh the profile." : "The saved CUSTOM profile must contain 1–32 layers. Refresh the profile.");
         return FALSE;
     }
     g_autoptr(GString) joined = g_string_new("");
@@ -74,10 +79,12 @@ static gboolean linux_profile_stage_custom_v11(GKeyFile *key, const char *mode, 
         if (i) g_string_append_c(joined, ',');
         g_string_append(joined, layer);
     }
+    if (ordered && !linux_custom_transports_valid_v18(joined->str)) { g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "CUSTOM requires 1–8 canonical complete transports."); return FALSE; }
     const char *name = mode + strlen("custom:");
     if (!linux_custom_target_v18(key, NULL, name, TRUE, error)) return FALSE;
     g_autofree char *group = g_strconcat("preset:", name, NULL);
-    g_key_file_set_string(key, group, "layers", joined->str);
+    g_key_file_set_string(key, group, ordered ? "transports" : "layers", joined->str);
+    g_key_file_remove_key(key, group, ordered ? "layers" : "transports", NULL);
     return TRUE;
 }
 
@@ -88,7 +95,8 @@ static char *linux_profile_setup_body_v11(LinuxUnifiedV8 *state, const char *nam
         !linux_multihop_exit_supported_v22(exit_mode) || !linux_multihop_execution_supported_v22(execution) || !linux_multihop_entry_supported_v23(entry_mode))) return NULL;
     const char *selected_mode = gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->mode));
     if (selected_mode == NULL || selected_mode[0] == '\0' || g_strcmp0(selected_mode, "action:create-custom") == 0) return NULL;
-    char *layers = linux_unified_custom_layers_for_mode_v8(selected_mode);
+    gboolean ordered = FALSE;
+    char *layers = linux_unified_custom_values_v18(selected_mode, &ordered);
     if (g_str_has_prefix(selected_mode, "custom:") && (!layers || !layers[0])) { g_free(layers); return NULL; }
     JsonBuilder *builder = json_builder_new();
     json_builder_begin_object(builder);
@@ -98,7 +106,7 @@ static char *linux_profile_setup_body_v11(LinuxUnifiedV8 *state, const char *nam
     }
     json_builder_set_member_name(builder, "name"); json_builder_add_string_value(builder, name != NULL ? name : "");
     json_builder_set_member_name(builder, "mode"); json_builder_add_string_value(builder, selected_mode);
-    json_builder_set_member_name(builder, "custom_layers"); json_builder_begin_array(builder);
+    json_builder_set_member_name(builder, ordered ? "custom_transports" : "custom_layers"); json_builder_begin_array(builder);
     if (layers != NULL) {
         gchar **parts = g_strsplit(layers, ",", -1);
         for (guint i = 0; parts != NULL && parts[i] != NULL; i++) {
@@ -108,6 +116,7 @@ static char *linux_profile_setup_body_v11(LinuxUnifiedV8 *state, const char *nam
         g_strfreev(parts);
     }
     json_builder_end_array(builder);
+    json_builder_set_member_name(builder, ordered ? "custom_layers" : "custom_transports"); json_builder_begin_array(builder); json_builder_end_array(builder);
     json_builder_set_member_name(builder, "multihop_enabled"); json_builder_add_boolean_value(builder, multihop);
     json_builder_set_member_name(builder, "multihop_entry_id"); json_builder_add_string_value(builder, multihop && entry != NULL ? entry : "");
     json_builder_set_member_name(builder, "multihop_entry_mode"); json_builder_add_string_value(builder, multihop ? entry_mode : "");

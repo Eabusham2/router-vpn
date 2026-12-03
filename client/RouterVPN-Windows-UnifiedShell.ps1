@@ -658,7 +658,7 @@ function UnifiedConnect{
                 elseif($ID.StartsWith('custom:')){
                     $Name=$ID.Substring(7);$Preset=@(GetUnifiedPresets|Where-Object{[string]::Equals([string]$_.name, $Name)}|Select-Object -First 1)
                     if(-not$Preset){throw 'Saved CUSTOM preset is missing.'}
-                    $Path='/api/strategy/custom';$Body=@{expected_selected_node_id=[string]$P.id;layers=@($Preset.layers)};$Timeout=240;$Label='CUSTOM…'
+                    $Path='/api/strategy/custom';$Body=Get-RouterVPNCustomFields $Preset[0];$Body.expected_selected_node_id=[string]$P.id;$Timeout=240;$Label='CUSTOM…'
                 }else{
                     $Choice=@($script:UnifiedModeChoices|Where-Object{[string]$_.id-eq$ID}|Select-Object -First 1)
                     if($Choice-and-not[bool]$Choice.available){throw [string]$Choice.display}
@@ -1251,18 +1251,68 @@ function StartUnifiedSavedCustom($Saved){
        $Nodes.Count -ne 1 -or [string]$Nodes[0].node_kind -cnotin @('router-vpn','')){
         throw 'Preset saved. Select the original Router VPN node before connecting this CUSTOM preset.'
     }
-    [void](StartUnifiedApiAsync 'Connecting saved CUSTOM preset…' '/api/strategy/custom' 'POST' @{expected_selected_node_id=$ID;layers=@($Saved.layers)} 240 {param($R)Log ('Connected CUSTOM winner: '+[string]$R.runtime_mode)} {param($E)Log ('CUSTOM connection failed: '+$E)} $null)
+    $Body=Get-RouterVPNCustomFields $Saved;$Body.expected_selected_node_id=$ID
+    [void](StartUnifiedApiAsync 'Connecting saved CUSTOM preset…' '/api/strategy/custom' 'POST' $Body 240 {param($R)Log ('Connected CUSTOM winner: '+[string]$R.runtime_mode)} {param($E)Log ('CUSTOM connection failed: '+$E)} $null)
 }
 function ShowUnifiedCustomBuilder{
  param([switch]$NewPreset)
  try{
     $OpenedNode=[string]$RouterCombo.SelectedValue
     if($NewPreset){RestoreUnifiedEditorMode}
-    $Raw=@(Api '/api/logical-modes' -Timeout 12);$Layers=New-Object 'System.Collections.Generic.HashSet[string]';foreach($M in $Raw){foreach($V in @($M.variants.PSObject.Properties)){if($V.Value -and $V.Value.mode){foreach($L in @($V.Value.mode.layers)){if($L){[void]$Layers.Add([string]$L)}}}}};$LayerList=@($Layers|Sort-Object);if(-not $LayerList){throw 'No mode layers are available.'}
+    $Raw=@(Api '/api/logical-modes' -Timeout 12);$Layers=New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach($M in $Raw){foreach($V in @($M.variants.PSObject.Properties)){if($V.Value -and $V.Value.mode){foreach($L in @($V.Value.mode.layers)){if($L){[void]$Layers.Add([string]$L)}}}}}
+    $LayerList=@($Layers|Sort-Object)
+    $TransportIDs=@('wg','awg2-fast','awg2-strong','wg-pq','awg2-pq','shadowsocks','hysteria2','reality-vision','reality-pq-vision','reality-xhttp','naive-h2','naive-h3','ss-v2ray','split','max','max-quic-wg','max-quic-awg','max-tls-wg','max-tls-awg')
  [xml]$X=@"
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="CUSTOM preset builder" Width="650" Height="640" MinWidth="520" MinHeight="460" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><TextBlock Text="Build a validated CUSTOM mode" FontSize="24" FontWeight="Bold"/><TextBox Name="PresetName" Grid.Row="1" Margin="0,12,0,10" Padding="8" ToolTip="Preset name"/><ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto"><StackPanel Name="LayerStack"/></ScrollViewer><StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0"><Button Name="Delete" Content="Delete saved preset" Padding="10,6" Margin="4"/><Button Name="Cancel" Content="Cancel" Padding="10,6" Margin="4"/><Button Name="Save" Content="Save" Padding="12,6" Margin="4"/><Button Name="SaveConnect" Content="Save &amp; Connect" Padding="12,6" Margin="4"/></StackPanel></Grid></Window>
-"@;$R=New-Object System.Xml.XmlNodeReader $X;$D=[Windows.Markup.XamlReader]::Load($R);$D.Owner=$Window;$Name=$D.FindName('PresetName');$Stack=$D.FindName('LayerStack');$Checks=@{};foreach($L in $LayerList){$C=New-Object Windows.Controls.CheckBox;$C.Content=$L;$C.Margin='2';$Checks[$L]=$C;[void]$Stack.Children.Add($C)};$Current=[string]$ModeCombo.SelectedValue;$EditingName='';$PreservedUnknown=@();if(-not $NewPreset -and $Current.StartsWith('custom:')){$N=$Current.Substring(7);$Old=@(GetUnifiedPresets|Where-Object{[string]::Equals([string]$_.name, $N)}|Select-Object -First 1);if($Old){$EditingName=$N;$Name.Text=$N;foreach($L in @($Old.layers)){if($Checks.ContainsKey([string]$L)){$Checks[[string]$L].IsChecked=$true}else{$PreservedUnknown+=[string]$L}}}}
- $SaveAction={param([bool]$Connect);$N=$Name.Text.Trim();$Known=@($LayerList|Where-Object{$Checks[$_].IsChecked});$Selected=@($Known+$PreservedUnknown|Select-Object -Unique);if(-not $N -or $N.Length -gt 64 -or $Selected.Count -eq 0){[Windows.MessageBox]::Show('Enter a 1–64 character name and choose at least one exact layer.','CUSTOM')|Out-Null;return};try{Invoke-RouterVPNPreferenceBatch $PSScriptRoot {$P=@(GetUnifiedPresetsForSave @(GetUnifiedPresets) $N $EditingName);$P+=,[pscustomobject]@{name=$N;layers=$Selected};SaveUnifiedPresets $P;SaveUnifiedModeID ('custom:'+$N)}}catch{[Windows.MessageBox]::Show($_.Exception.Message,'CUSTOM')|Out-Null;return};$D.Tag=if($Connect){@{profile_id=$OpenedNode;layers=@($Selected)}}else{'saved'};$D.Close()};$D.FindName('Save').Add_Click({&$SaveAction $false});$D.FindName('SaveConnect').Add_Click({&$SaveAction $true});$D.FindName('Cancel').Add_Click({$D.Close()});$D.FindName('Delete').IsEnabled=[bool]$EditingName;$D.FindName('Delete').Add_Click({if($EditingName){Invoke-RouterVPNPreferenceBatch $PSScriptRoot {SaveUnifiedPresets @(GetUnifiedPresets|Where-Object{-not [string]::Equals([string]$_.name, $EditingName)});if([string]::Equals((GetUnifiedModeID), ('custom:'+$EditingName))){SaveUnifiedModeID 'smart-auto'}};$D.Tag='deleted';$D.Close()}});[void]$D.ShowDialog();if($D.Tag -is [hashtable]){StartUnifiedSavedCustom $D.Tag}
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="CUSTOM preset builder" Width="700" Height="680" MinWidth="540" MinHeight="460" WindowStartupLocation="CenterOwner" Background="#0B1020" Foreground="#F5F7FF"><Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+<TextBlock Text="Build a validated CUSTOM mode" FontSize="23" FontWeight="Bold" TextWrapping="Wrap"/>
+<TextBox Name="PresetName" Grid.Row="1" Margin="0,10,0,8" Padding="8" ToolTip="Preset name"/>
+<ComboBox Name="ChoiceKind" Grid.Row="2" Margin="0,0,0,8"><ComboBoxItem Content="Required layers (legacy)"/><ComboBoxItem Content="Ordered complete transports"/></ComboBox>
+<ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel>
+<TextBlock Text="Ordered transports run from the application toward the outer network. TLS, PQ and parallel lanes stay inside each complete unit. Invalid chains show the controller reason without reordering." TextWrapping="Wrap" Foreground="#A8B6D5" Margin="0,0,0,8"/>
+<StackPanel Name="LayerStack"/>
+<Grid Name="OrderedEditor" Visibility="Collapsed"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><ComboBox Name="TransportChoice"/><Button Name="Append" Grid.Column="1" Content="Append" Margin="6,0,0,0" Padding="10,5"/></Grid><ListBox Name="TransportList" Grid.Row="1" MinHeight="90" MaxHeight="260" Margin="0,8"/><WrapPanel Grid.Row="2"><Button Name="Up" Content="Move up" Margin="3" Padding="9,5"/><Button Name="Down" Content="Move down" Margin="3" Padding="9,5"/><Button Name="Remove" Content="Remove" Margin="3" Padding="9,5"/></WrapPanel></Grid>
+</StackPanel></ScrollViewer><TextBlock Name="Status" Grid.Row="4" Foreground="#A8B6D5" TextWrapping="Wrap" Margin="0,8,0,0"/>
+<WrapPanel Grid.Row="5" HorizontalAlignment="Right" Margin="0,10,0,0"><Button Name="Delete" Content="Delete saved preset" Padding="9,6" Margin="3"/><Button Name="Cancel" Content="Cancel" Padding="9,6" Margin="3"/><Button Name="Save" Content="Save" Padding="10,6" Margin="3"/><Button Name="SaveConnect" Content="Save &amp; Connect" Padding="10,6" Margin="3"/></WrapPanel></Grid></Window>
+"@
+    $R=New-Object System.Xml.XmlNodeReader $X;$D=[Windows.Markup.XamlReader]::Load($R);$D.Owner=$Window
+    $Name=$D.FindName('PresetName');$Stack=$D.FindName('LayerStack');$Kind=$D.FindName('ChoiceKind');$List=$D.FindName('TransportList');$Choice=$D.FindName('TransportChoice');$Status=$D.FindName('Status')
+    $Choice.ItemsSource=$TransportIDs;$Choice.SelectedIndex=0;$Sequence=New-Object System.Collections.ArrayList;$Checks=@{}
+    foreach($L in $LayerList){$C=New-Object Windows.Controls.CheckBox;$C.Content=$L;$C.Tag=$L;$C.Margin='2';$Checks[$L]=$C;[void]$Stack.Children.Add($C)}
+    $Current=[string]$ModeCombo.SelectedValue;$EditingName='';$Original=$null
+    if(-not $NewPreset -and $Current.StartsWith('custom:')){
+        $N=$Current.Substring(7);$Old=@(GetUnifiedPresets|Where-Object{[string]::Equals([string]$_.name,$N)})
+        if($Old.Count -ne 1){throw 'Restore the original CUSTOM preset before editing it.'}
+        $Original=$Old[0];$EditingName=$N;$Name.Text=$N;$Fields=Get-RouterVPNCustomFields $Original
+        if($Fields.ContainsKey('transports')){foreach($T in @($Fields.transports)){[void]$Sequence.Add([string]$T)};$Kind.SelectedIndex=1}
+        else{foreach($L in @($Fields.layers)){if(-not$Checks.ContainsKey([string]$L)){$C=New-Object Windows.Controls.CheckBox;$C.Content=([string]$L+' — not in this catalog');$C.Tag=[string]$L;$C.Margin='2';$Checks[[string]$L]=$C;[void]$Stack.Children.Add($C)};$Checks[[string]$L].IsChecked=$true};$Kind.SelectedIndex=0}
+    }else{$Kind.SelectedIndex=1}
+    $Render={param([int]$Index=-1);$List.ItemsSource=$null;$List.ItemsSource=@($Sequence);if($Index -ge 0 -and $Index -lt $Sequence.Count){$List.SelectedIndex=$Index};$Status.Text=([string]$Sequence.Count+' / 8 complete transports • application → outer network')}
+    $SyncKind={if($Kind.SelectedIndex -eq 1){$Stack.Visibility='Collapsed';$D.FindName('OrderedEditor').Visibility='Visible'}else{$Stack.Visibility='Visible';$D.FindName('OrderedEditor').Visibility='Collapsed'}}
+    $Kind.Add_SelectionChanged({&$SyncKind});&$SyncKind;&$Render
+    $D.FindName('Append').Add_Click({if($Sequence.Count-ge8){$Status.Text='Choose at most 8 complete transports.';return};[void]$Sequence.Add([string]$Choice.SelectedItem);&$Render ($Sequence.Count-1)})
+    $D.FindName('Remove').Add_Click({$I=$List.SelectedIndex;if($I-ge0){$Sequence.RemoveAt($I);&$Render ([Math]::Min($I,$Sequence.Count-1))}})
+    $D.FindName('Up').Add_Click({$I=$List.SelectedIndex;if($I-gt0){$V=$Sequence[$I];$Sequence[$I]=$Sequence[$I-1];$Sequence[$I-1]=$V;&$Render ($I-1)}})
+    $D.FindName('Down').Add_Click({$I=$List.SelectedIndex;if($I-ge0-and$I+1-lt$Sequence.Count){$V=$Sequence[$I];$Sequence[$I]=$Sequence[$I+1];$Sequence[$I+1]=$V;&$Render ($I+1)}})
+    $SaveAction={param([bool]$Connect)
+        try{
+            $N=$Name.Text.Trim();if(-not$N-or$N.Length-gt64-or$N-match'[\x00-\x1f\x7f-\x9f]'){throw 'Enter a 1–64 character printable name.'}
+            $Preset=@{name=$N}
+            if($Kind.SelectedIndex-eq1){$Preset.transports=@($Sequence)}else{$Preset.layers=@($Checks.Values|Where-Object{$_.IsChecked}|ForEach-Object{[string]$_.Tag})}
+            [void](Get-RouterVPNCustomFields $Preset)
+            Assert-RouterVPNMutationIdle 'saving a CUSTOM preset'
+            Invoke-RouterVPNPreferenceBatch $PSScriptRoot {
+                $CurrentPresets=@(GetUnifiedPresets)
+                if($null-ne$Original){$Matches=@($CurrentPresets|Where-Object{[string]::Equals([string]$_.name,$EditingName)});if($Matches.Count-ne1-or(ConvertTo-Json -InputObject $Matches[0] -Compress -Depth 8)-cne(ConvertTo-Json -InputObject $Original -Compress -Depth 8)){throw 'This CUSTOM preset changed. Reopen the builder before saving.'}}
+                $P=@(GetUnifiedPresetsForSave $CurrentPresets $N $EditingName);$P+=,[pscustomobject]$Preset;SaveUnifiedPresets $P;SaveUnifiedModeID ('custom:'+$N)
+            }
+            $D.Tag=if($Connect){$Saved=@{profile_id=$OpenedNode};foreach($K in $Preset.Keys){$Saved[$K]=$Preset[$K]};$Saved}else{'saved'};$D.Close()
+        }catch{$Status.Text=$_.Exception.Message}
+    }
+    $D.FindName('Save').Add_Click({&$SaveAction $false});$D.FindName('SaveConnect').Add_Click({&$SaveAction $true});$D.FindName('Cancel').Add_Click({$D.Close()})
+    $D.FindName('Delete').IsEnabled=[bool]$EditingName
+    $D.FindName('Delete').Add_Click({try{Assert-RouterVPNMutationIdle 'deleting a CUSTOM preset';if($EditingName){Invoke-RouterVPNPreferenceBatch $PSScriptRoot {SaveUnifiedPresets @(GetUnifiedPresets|Where-Object{-not[string]::Equals([string]$_.name,$EditingName)});if([string]::Equals((GetUnifiedModeID),('custom:'+$EditingName))){SaveUnifiedModeID 'smart-auto'}};$D.Tag='deleted';$D.Close()}}catch{$Status.Text=$_.Exception.Message}})
+    [void]$D.ShowDialog();if($D.Tag -is [hashtable]){StartUnifiedSavedCustom $D.Tag}
  }catch{Log ('CUSTOM builder failed: '+$_.Exception.Message)}
  finally{try{RestoreUnifiedEditorMode}catch{Log ('Could not restore selected mode: '+$_.Exception.Message)};RefreshProduct}
 }

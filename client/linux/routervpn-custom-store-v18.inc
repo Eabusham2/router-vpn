@@ -44,8 +44,8 @@ static gboolean linux_custom_target_v18(GKeyFile *key, const char *editing, cons
     return TRUE;
 }
 
-static gboolean linux_custom_publish_v18(const char *editing, const char *name,
-                                         const char *layers, LinuxCustomWriteV18 action, GError **error) {
+static gboolean linux_custom_publish_kind_v18(const char *editing, const char *name,
+                                         const char *layers, gboolean ordered, LinuxCustomWriteV18 action, GError **error) {
     g_auto(LinuxLoadFile) file = {.directory = -1};
     if (!linux_load_open(&file, FALSE, error)) return FALSE;
     GKeyFile *key = file.key;
@@ -61,6 +61,9 @@ static gboolean linux_custom_publish_v18(const char *editing, const char *name,
     if (!deleting && !linux_custom_target_v18(key, editing, name,
             action == LINUX_CUSTOM_CHECK_RESTORE, error)) goto done;
     if (action == LINUX_CUSTOM_CHECK_RESTORE) { ok = TRUE; goto done; }
+    if (!deleting && ordered && !linux_custom_transports_valid_v18(layers)) {
+        g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL, "CUSTOM requires 1–8 canonical complete transports."); goto done;
+    }
     if (editing != NULL && (deleting || g_strcmp0(editing, name) != 0)) {
         char *group = g_strconcat("preset:", editing, NULL);
         g_key_file_remove_group(key, group, NULL);
@@ -74,7 +77,8 @@ static gboolean linux_custom_publish_v18(const char *editing, const char *name,
     } else {
         char *group = g_strconcat("preset:", name, NULL);
         char *mode = g_strconcat("custom:", name, NULL);
-        g_key_file_set_string(key, group, "layers", layers);
+        g_key_file_set_string(key, group, ordered ? "transports" : "layers", layers);
+        g_key_file_remove_key(key, group, ordered ? "layers" : "transports", NULL);
         g_key_file_set_string(key, "state", "selected_mode", mode);
         g_free(group); g_free(mode);
     }
@@ -83,4 +87,8 @@ done:
     return ok;
 }
 
+static gboolean linux_custom_publish_v18(const char *editing, const char *name,
+                                        const char *layers, LinuxCustomWriteV18 action, GError **error) {
+    return linux_custom_publish_kind_v18(editing, name, layers, FALSE, action, error);
+}
 #endif

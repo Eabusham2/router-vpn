@@ -66,6 +66,17 @@ func CapturedPacketCapacity(packet map[string]any, all map[string]map[string]any
 			return requested, nil
 		}
 		switch v["type"] {
+		case "naive":
+			// Both native H2 and H3 carry version-2 UDP over reliable
+			// streams. Their protocol framing owns segmentation.
+			uot, ok := v["udp_over_tcp"].(map[string]any)
+			if !ok || len(uot) != 2 || uot["enabled"] != true || uot["version"] != float64(2) || e.ControlMax > 65535 || requested+e.DataOverhead > 65535 {
+				return 0, bad
+			}
+			if _, ok := v["quic"].(bool); !ok {
+				return 0, bad
+			}
+			return requested, nil
 		case "hysteria2":
 			return (HysteriaPacketEnvelope{dataOverhead: e.DataOverhead, controlMax: e.ControlMax, bound: true}).Capacity(requested, fixed)
 		case "wireguard", Type, "routervpn-pq", "openvpn-client":

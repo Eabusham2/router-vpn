@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -32,9 +33,10 @@ type adminServerControl struct {
 	statePath string
 	// opMu serializes Stop/Resume/Emergency and background emergency
 	// reconciliation across their entire live+durable transaction.
-	opMu  sync.Mutex
-	mu    sync.Mutex
-	state adminServerControlState
+	opMu        sync.Mutex
+	mu          sync.Mutex
+	state       adminServerControlState
+	policyError error
 }
 
 type emergencyPeerResult struct {
@@ -79,9 +81,16 @@ func startAdminServerControlPlane(c cfg) {
 	}
 	// Never serve a durable STOPPED/EMERGENCY status unless the persisted live
 	// firewall policy was actually re-established after restart.
-	if err := s.apply(); err != nil {
-		log.Printf("router server control disabled: persisted policy could not be re-applied: %v", err)
-		return
+	for attempt := 0; ; attempt++ {
+		if err := s.apply(); err == nil {
+			break
+		} else if attempt >= 59 {
+			log.Printf("router server control disabled: persisted policy could not be re-applied: %v", err)
+			return
+		}
+		// Wait briefly for the enrollment manager's public projection recovery.
+		// Policy remains unavailable until native reapplication succeeds.
+		time.Sleep(500 * time.Millisecond)
 	}
 	// Emergency is a durable stronger state than ordinary Stop. Re-prove its
 	// zero-peer invariant after every router-agent restart before serving it as
@@ -119,7 +128,7 @@ func defaultServerControlState() adminServerControlState {
 func (s *adminServerControl) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	b, err := readPrivilegedState(s.statePath, 64<<10)
+	b, err := readOwnedEnrollmentState(s.statePath, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		s.state = defaultServerControlState()
 		return s.persistLocked()
@@ -139,6 +148,9 @@ func (s *adminServerControl) load() error {
 }
 
 func (s *adminServerControl) persistLocked() error {
+	if err := validateEnrollmentParents(s.statePath); err != nil {
+		return err
+	}
 	next := s.state
 	next.Version = 1
 	next.UpdatedAt = time.Now().Unix()
@@ -229,11 +241,45 @@ func renderServerControlRules(table, inputInterface string, paused bool, service
 func (s *adminServerControl) apply() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.applyLocked()
+	enrollmentApplyMu.Lock()
+	defer enrollmentApplyMu.Unlock()
+	err := s.applyLocked()
+	s.policyError = err
+	enrollmentServerPolicy.Store(&enrollmentStopPolicy{state: s.state, verified: err == nil})
+	return err
 }
 
 func (s *adminServerControl) applyLocked() error {
-	return nftScript(renderServerControlRules(serverControlTable, s.cfg.WANInterface, s.state.Paused, serverControlServicePorts(s.cfg.ReservedPorts, s.cfg.ProxyControllerOnlyPorts)))
+	snapshot, err := readEnrollmentAccess()
+	if err != nil {
+		return err
+	}
+	admitted, err := admittedEnrollmentAccess(snapshot.access)
+	if err != nil {
+		return err
+	}
+	ports, err := withEnrollmentReservedPorts(s.cfg.ReservedPorts)
+	if err != nil {
+		return err
+	}
+	if err := nftScript(renderServerControlRules(serverControlTable, s.cfg.WANInterface, s.state.Paused, serverControlServicePorts(ports, s.cfg.ProxyControllerOnlyPorts))); err != nil {
+		return err
+	}
+	if len(snapshot.body) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := applyEnrollmentLegacyIngress(ctx, admitted, s.cfg.WANInterface, s.state.Paused, ""); err != nil {
+		return err
+	}
+	if err := applyEnrollmentGuard(ctx, s.cfg.WANInterface, admitted, s.state.Paused, ""); err != nil {
+		return err
+	}
+	if !snapshot.current() {
+		return errors.New("enrollment changed during Stop policy application")
+	}
+	return nil
 }
 
 func (s *adminServerControl) status(w http.ResponseWriter, r *http.Request) {
@@ -242,8 +288,14 @@ func (s *adminServerControl) status(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	state := s.state
-	ports := serverControlServicePorts(s.cfg.ReservedPorts, s.cfg.ProxyControllerOnlyPorts)
+	policyError := s.policyError
+	reserved, reservationError := withEnrollmentReservedPorts(s.cfg.ReservedPorts)
+	ports := serverControlServicePorts(reserved, s.cfg.ProxyControllerOnlyPorts)
 	s.mu.Unlock()
+	if policyError != nil || reservationError != nil {
+		writeAdminJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "policy_verified": false, "error": "live server policy could not be verified"})
+		return
+	}
 	writeAdminJSON(w, http.StatusOK, map[string]any{
 		"ok":                    true,
 		"paused":                state.Paused,
@@ -256,22 +308,43 @@ func (s *adminServerControl) status(w http.ResponseWriter, r *http.Request) {
 
 func (s *adminServerControl) setState(paused, emergency bool) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	enrollmentApplyMu.Lock()
+	defer enrollmentApplyMu.Unlock()
+	defer func() {
+		enrollmentServerPolicy.Store(&enrollmentStopPolicy{state: s.state, verified: s.policyError == nil})
+	}()
 	old := s.state
 	s.state.Paused = paused
 	s.state.Emergency = emergency
+	resume := old.Paused && !paused
+	// A failed durable Resume must never open live ingress first.
+	if resume {
+		if err := s.persistLocked(); err != nil {
+			s.state = old
+			return err
+		}
+	}
 	if err := s.applyLocked(); err != nil {
 		s.state = old
-		_ = s.applyLocked()
-		s.mu.Unlock()
-		return err
+		rollback := s.applyLocked()
+		s.policyError = rollback
+		var durable error
+		if resume {
+			durable = s.persistLocked()
+		}
+		s.policyError = errors.Join(rollback, durable)
+		return errors.Join(err, rollback, durable)
 	}
-	if err := s.persistLocked(); err != nil {
-		s.state = old
-		_ = s.applyLocked()
-		s.mu.Unlock()
-		return err
+	if !resume {
+		if err := s.persistLocked(); err != nil {
+			s.state = old
+			rollback := s.applyLocked()
+			s.policyError = rollback
+			return errors.Join(err, rollback)
+		}
 	}
-	s.mu.Unlock()
+	s.policyError = nil
 	return nil
 }
 

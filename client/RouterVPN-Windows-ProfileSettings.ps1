@@ -273,21 +273,39 @@ function global:Test-RouterVPNConnectionProfileBusy {
     }
 }
 
+function global:Get-RouterVPNCustomFields {
+    param($Value,[switch]$Profile)
+    $layerKey=if($Profile){'custom_layers'}else{'layers'};$transportKey=if($Profile){'custom_transports'}else{'transports'}
+    $raw=@{}
+    foreach($key in @($layerKey,$transportKey)){
+        $item=$null
+        if($Value-is[Collections.IDictionary]){if($Value.Contains($key)){$item=$Value[$key]}}else{$property=$Value.PSObject.Properties[$key];if($null-ne$property){$item=$property.Value}}
+        if($null-ne$item-and$item-isnot[Array]){throw 'Saved CUSTOM choices must be arrays. Restore the original preset.'}
+        $raw[$key]=if($null-eq$item){@()}else{@($item)}
+    }
+    $layers=@($raw[$layerKey]);$transports=@($raw[$transportKey])
+    if(($layers.Count -gt 0) -eq ($transports.Count -gt 0)){throw 'CUSTOM requires either required layers or ordered complete transports.'}
+    if($transports.Count){
+        $ids=@('wg','awg2-fast','awg2-strong','wg-pq','awg2-pq','shadowsocks','hysteria2','reality-vision','reality-pq-vision','reality-xhttp','naive-h2','naive-h3','ss-v2ray','split','max','max-quic-wg','max-quic-awg','max-tls-wg','max-tls-awg')
+        if($transports.Count -gt 8 -or @($transports|Where-Object{$_ -isnot [string] -or $_ -cnotin $ids}).Count){throw 'CUSTOM requires 1–8 canonical complete transports. Refresh the original preset.'}
+        return @{$transportKey=@($transports)}
+    }
+    return @{$layerKey=@($layers)}
+}
 function global:Get-RouterVPNCurrentModeSnapshot {
     $raw=Read-RouterVPNUIState -LegacyDirectory $PSScriptRoot -Name 'windows-selected-mode-v1.txt'
     $mode='smart-auto';if(-not[string]::IsNullOrWhiteSpace($raw)){$mode=$raw.Trim()}
-    $layers=@()
+    $layers=@();$transports=@()
     if($mode.StartsWith('custom:')){
         $name=$mode.Substring(7)
         $raw=Read-RouterVPNUIState -LegacyDirectory $PSScriptRoot -Name 'windows-custom-presets-v1.json'
-        try{
-            # Windows PowerShell 5.1 emits a JSON array as one pipeline item.
-            # Materialize it before enumerating individual saved presets.
-            $presets=ConvertFrom-Json -InputObject $raw
-            foreach($preset in @($presets)){if([string]::Equals([string]$preset.name, $name)){$layers=@($preset.layers);break}}
-        }catch{}
+        $presets=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+        $matches=@($presets|Where-Object{[string]::Equals([string]$_.name,$name)})
+        if($matches.Count-ne1){throw 'Restore the original CUSTOM preset before saving this connection profile.'}
+        $fields=Get-RouterVPNCustomFields $matches[0]
+        if($fields.ContainsKey('transports')){$transports=@($fields.transports)}else{$layers=@($fields.layers)}
     }
-    [pscustomobject]@{mode=$mode;custom_layers=@($layers)}
+    [pscustomobject]@{mode=$mode;custom_layers=@($layers);custom_transports=@($transports)}
 }
 
 function global:Get-RouterVPNLoadedPresetText {
@@ -300,9 +318,10 @@ function global:Get-RouterVPNLoadedPresetText {
         throw 'A different saved CUSTOM preset already uses this name. Rename the preset or update the connection profile before loading it.'
     }
     if(-not $ValidateOnly){
-        $layers=@($Loaded.custom_layers)
-        if(-not $name -or $null -eq $Loaded.custom_layers -or -not $layers.Count){throw 'Select the intended CUSTOM preset and update this connection profile with its exact layers before loading it.'}
-        $values=@($values|Where-Object{-not [string]::Equals([string]$_.name, $name)});$values+=,[pscustomobject]@{name=$name;layers=@($layers)}
+        if(-not $name){throw 'The saved CUSTOM profile has no preset name.'}
+        $fields=Get-RouterVPNCustomFields $Loaded -Profile
+        $preset=@{name=$name};if($fields.ContainsKey('custom_transports')){$preset.transports=@($fields.custom_transports)}else{$preset.layers=@($fields.custom_layers)}
+        $values=@($values|Where-Object{-not [string]::Equals([string]$_.name, $name)});$values+=,[pscustomobject]$preset
         return ConvertTo-Json -InputObject @($values) -Depth 8
     }
 }
@@ -1577,10 +1596,10 @@ function global:Show-RouterVPNProfileSettingsDialog {
         param([string]$Name,[string]$ID)
         $snap=Get-RouterVPNCurrentModeSnapshot
         $visible=Get-RouterVPNVisibleConnectionSnapshot -Owner $Owner -Provided $ConnectionSnapshot
-        $body=@{name=$Name;mode=[string]$snap.mode;custom_layers=@($snap.custom_layers);multihop_enabled=[bool]$visible.multihop_enabled;multihop_entry_id=[string]$visible.multihop_entry_id;multihop_exit_id=[string]$visible.multihop_exit_id;multihop_exit_mode=[string]$visible.multihop_exit_mode;multihop_execution=[string]$visible.multihop_execution;multihop_entry_mode=[string]$visible.multihop_entry_mode}
+        $body=@{name=$Name;mode=[string]$snap.mode;custom_layers=@($snap.custom_layers);custom_transports=@($snap.custom_transports);multihop_enabled=[bool]$visible.multihop_enabled;multihop_entry_id=[string]$visible.multihop_entry_id;multihop_exit_id=[string]$visible.multihop_exit_id;multihop_exit_mode=[string]$visible.multihop_exit_mode;multihop_execution=[string]$visible.multihop_execution;multihop_entry_mode=[string]$visible.multihop_entry_mode}
         if($visible.ContainsKey('multihop_nodes')){
             $body.multihop_nodes=@(Copy-RouterVPNOrderedNodes $visible.multihop_nodes ([string]$Owner.FindName('UnifiedNodeCombo').SelectedValue))
-            $body.mode=[string]$body.multihop_nodes[-1].mode;$body.custom_layers=@()
+            $body.mode=[string]$body.multihop_nodes[-1].mode;$body.custom_layers=@();$body.custom_transports=@()
             foreach($key in @('multihop_entry_id','multihop_exit_id','multihop_entry_mode','multihop_exit_mode')){[void]$body.Remove($key)}
         }
         if($ID){$body.id=$ID}

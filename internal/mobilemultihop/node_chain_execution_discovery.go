@@ -173,6 +173,15 @@ func (o *NodeChainExecutionDiscoveryOwner) Discover(ctx context.Context) (NodeCh
 	if exactJSON(data, &proof, 8192) != nil || !proof.OK || proof.NodeID != entry.NodeID || proof.Proof != "router-vpn-private-agent-v1" {
 		return NodeChainExecutionDiscovery{}, nodeChainExecutionError
 	}
+	if enrolledEntryProfile(o.prep.local.nodes[0].profile) {
+		var source NodeChainSource
+		if exactJSON([]byte(o.prep.local.sourceJSON), &source, NodeChainInputLimit) != nil || len(source.IdentitySources) == 0 {
+			return NodeChainExecutionDiscovery{}, nodeChainExecutionError
+		}
+		if err := o.io.delegateEnrolledEntry(ctx, o.prep.local.nodes[0], source.IdentitySources[0], o.prep.local.sourceJSON); err != nil {
+			return NodeChainExecutionDiscovery{}, err
+		}
+	}
 	data, err = o.io.exchange(ctx, "GET", nodeChainExecutionLeasePath, nil, multihoprelay.MaxNodeChainCapabilitiesBytes)
 	if err != nil {
 		return NodeChainExecutionDiscovery{}, err

@@ -147,7 +147,7 @@ func (m *Manager) DeletePrefixSelection(ctx context.Context, peer netip.Addr, re
 	a.retirementOnly, a.retired = true, true
 	m.prefixSelectionAttempts[prefixSelectionAttemptKey(key, q.Nonce)] = a
 	m.prefixSelectionPending[key] = a
-	catalog := m.prefixSelectionCatalog
+	catalog := m.prefixCatalogLocked(key)
 	m.mu.Unlock()
 	err = catalog.CurrentContext(a.ctx)
 	m.mu.Lock()

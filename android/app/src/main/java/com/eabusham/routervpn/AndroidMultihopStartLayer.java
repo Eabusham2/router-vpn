@@ -22,7 +22,9 @@ final class AndroidMultihopStartLayer {
             throw new IllegalArgumentException("Entry Start Layer requires the captured home node.");
         }
         JSONObject profile = entry.getJSONObject("profiles").getJSONObject("shadowsocks");
-        String captured = new JSONObject().put("mode", mode).put("profile", profile).toString();
+        JSONObject source=new JSONObject().put("mode",mode).put("profile",profile);
+        AndroidStartLayer.capturePort(source,node);
+        String captured=source.toString();
         if (captured.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) {
             throw new IllegalArgumentException("Captured entry Start Layer exceeds its bound.");
         }

@@ -378,7 +378,7 @@ func (m *Manager) validateChainRequest(peer netip.Addr, q NodeChainRequest) erro
 func (m *Manager) ChainAvailable(peer netip.Addr) (ExternalPacketChallenge, []NodeChainDescriptor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.cfg.NodeChains) == 0 && m.selectedGraphLocked(PeerKey(peer)) == nil {
+	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.chainSourcesLocked(PeerKey(peer))) == 0 && m.selectedGraphLocked(PeerKey(peer)) == nil {
 		return ExternalPacketChallenge{}, nil, ErrUnavailable
 	}
 	challenge := ExternalPacketChallenge{Epoch: m.packetEpoch, Peer: PeerKey(peer), ExpiresAt: m.now().Add(packetAcquireLifetime).Unix()}
@@ -386,7 +386,7 @@ func (m *Manager) ChainAvailable(peer netip.Addr) (ExternalPacketChallenge, []No
 		return ExternalPacketChallenge{}, nil, ErrOwnership
 	}
 	sources := make([]NodeChainDescriptor, 0, len(m.cfg.NodeChains))
-	for _, source := range m.cfg.NodeChains {
+	for _, source := range m.chainSourcesLocked(challenge.Peer) {
 		if source.Schema == 9 && !slices.Contains(source.Graph.EntryPeerAddresses, challenge.Peer) {
 			continue
 		}
@@ -409,7 +409,7 @@ func (m *Manager) ChainAvailable(peer netip.Addr) (ExternalPacketChallenge, []No
 func (m *Manager) ChainPortRange(peer netip.Addr) (int, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.cfg.NodeChains) == 0 && m.selectedGraphLocked(PeerKey(peer)) == nil {
+	if _, capable := m.runner.(NodeChainRunner); !capable || m.closed || len(m.chainSourcesLocked(PeerKey(peer))) == 0 && m.selectedGraphLocked(PeerKey(peer)) == nil {
 		return 0, 0, ErrUnavailable
 	}
 	if peer.Zone() != "" || !nodeChainPrivateAddress(PeerKey(peer)) {
@@ -425,7 +425,7 @@ func (m *Manager) chainSourceLocked(q NodeChainRequest) (NodeChainDescriptor, er
 		}
 		return a.completeDescriptor.Clone(), nil
 	}
-	for _, source := range m.cfg.NodeChains {
+	for _, source := range m.chainSourcesLocked(q.Peer) {
 		if source.SourceSHA256 == q.SourceSHA256 {
 			if q.Validate(source) != nil {
 				return NodeChainDescriptor{}, ErrOwnership
@@ -542,7 +542,7 @@ func (m *Manager) CreateChain(ctx context.Context, peer netip.Addr, request Node
 		return NodeChainLease{}, err
 	}
 	runner, capable := m.runner.(NodeChainRunner)
-	if m.closed || !capable {
+	if m.closed || m.revokedPeers[PeerKey(peer)] || !capable {
 		m.mu.Unlock()
 		return NodeChainLease{}, ErrUnavailable
 	}

@@ -8,6 +8,13 @@ import (
 
 // Each member retains its own complete private assets and paired identity.
 // This does not start a second system VPN or expose a caller-controlled dial.
+// Compile the captured ordered units into the same native single-VPN graph.
+func RouterCustomNodeConfig(files, profile, start, bootstrap string) (string, error) {
+	node, err := mobilemultihop.NewNodeProfile("custom", files, profile, start, bootstrap)
+	if err != nil { return "", err }
+	return node.Config(), nil
+}
+
 func RouterNodeChainMemberInput(mode, files, profile, start, bootstrap string) (string, error) {
 	node, err := mobilemultihop.NewNodeProfile(mode, files, profile, start, bootstrap)
 	if err != nil {

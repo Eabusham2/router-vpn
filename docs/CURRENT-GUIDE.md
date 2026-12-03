@@ -100,6 +100,12 @@ Never WAN-forward Setup Center/control/private services `8786-8793`, SOCKS5 `108
 
 Native proxy connection observation uses separate authenticated loopback APIs, normally on unused `8794`/`8795`. Setup selects other unused ports when an existing transport owns those numbers, preserves private API credentials, and reserves the actual controller ports from generic forwarding. Shared proxy credentials do not identify devices. Disconnect closes one native flow and permits reconnecting. Other proxy engines show established TCP activity with unknown authentication, and shared UDP sockets do not provide a client inventory.
 
+For individual administration, open **Server → Individually enrolled devices**, enter a device name, and choose **Enroll device**. After the server verifies its independently owned native instances, download that device's **Private bundle** and use it as that device's home-node link in the existing Router VPN app. Replace the old shared node link on that device after verifying the named-device link. The generic app does not need reinstalling. Each enrollment receives separate ordinary and PQ WG/AWG peers and separate proxy credentials/listeners across the generated home protocol families; its captured compound/MAX sources use those same issued identities.
+
+**Ban** pauses an enrollment and **Unban** restores its existing credentials. **Disconnect** closes/restarts only its owned sessions and allows reconnecting. **Revoke** permanently disables that enrollment and keeps a durable tombstone. Existing shared profiles remain working: a device that previously received shared material can still use that material. Named-device Revoke does not revoke legacy shared credentials. The UI supports at most 32 active enrollments; only active enrollments run native protocol processes.
+
+The device row lists the exact additional **public** TCP/UDP ports that need router forwarding to the server's LAN address, using the same destination ports. These are allocated from unused candidates in `30000–31999`; forward only the issued ports shown for that device. The existing ASUS helper's original forwarding rules do not automatically prove or add these extra mappings. Keep enrollment internal services in `32000–33999` and the dynamically selected management/controller ports private. Native-owner readiness is local evidence. Verify the selected path, public exit and DNS from a network outside the home LAN after adding the required narrow mappings.
+
 The Setup Center provides onboarding, Full Guide, private node linking/pairing data, platform downloads, Simple Methods, ASUS helper/status guidance, Connected Clients, forwarding controls, recovery/diagnostics and server-side AI Help.
 
 ### Client download policy
@@ -232,7 +238,8 @@ Tries eligible modes from lightest/fastest upward and keeps the first proven hea
 Connects first, remembers the last-good stack, tests safe simplifications, and restores the last-good stack if reduction fails.
 
 ### CUSTOM
-Selects the lightest validated stack satisfying requested properties without redundant layers.
+
+New CUSTOM presets order one to eight complete native transports from application to outer network. Fixed protocol pieces stay together within each unit. The saved `custom_transports` sequence is compiled from the selected node’s private assets without solver fallback, with one VPN owner, the selected DNS and normal path proof. Invalid carrier/peer/MTU combinations remain unavailable. Older required-layer presets keep their earlier catalog-selection behavior.
 
 ### MAX / ALL
 MAX retains Rosenpass, its WG/AWG base and Shadowsocks 2022 through V2Ray WebSocket/TLS in both branches. Versioned UDP-over-TCP keeps base and PQ datagrams inside that same authenticated stream. The outer branch is PQ REALITY/XHTTP/FinalMask or Hysteria2/QUIC. Existing MAX bundles from before this carrier repair must be refreshed from the same node after the server update; their keys are preserved. ALL health-tests strongest MAX TLS branches first and then MAX QUIC fallback branches. Incompatible outer transports are alternatives, not fake nested layers.

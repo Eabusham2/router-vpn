@@ -92,6 +92,7 @@ private struct IOSLastRuntime: Codable {
     let routerID: String
     let rawProfileID: String
     let logicalModeID: String
+    var customSource: String? = nil
 }
 
 @MainActor
@@ -158,6 +159,36 @@ extension RouterVPNModel {
         } catch { message = error.localizedDescription }
     }
 
+    func runIOSOrderedCustom(transports: [String], original: IOSNamedCustomSelection? = nil) async {
+        guard original?.admits(self) != false, !profileMutationBlocked,
+              await iosSpeedLabOwnership.admitConnection(), original?.admits(self) != false else { return }
+        do {
+            let order = try IOSOrderedCustom.validate(transports)
+            guard var current = bundle, let selected = IOSDNSRuntimePolicy.selectedProfile(in: current),
+                  selected.normalizedNodeKind == "router-vpn", selected.multihopEnabled != true,
+                  let index = current.routerProfiles.firstIndex(where: { $0.id == selected.id }) else { throw IOSOrderedCustom.issue("Ordered CUSTOM requires one idle Router node.") }
+            current.routerProfiles[index].customLayers = nil
+            current.routerProfiles[index].customTransports = order
+            _ = try IOSRuntimeSelector.selectCustom(bundle: current)
+            try importBundle(JSONEncoder().encode(current))
+            auto = false; selectedLogicalMode = "custom"; selectedMode = "custom"
+            var committed=original
+            if committed != nil { committed?.source=try iosStrategySource(current) }
+            guard committed?.admits(self) != false else { return }
+            await connect(rawProfileID: "custom", originalCustom: committed)
+            if connected { message = "CUSTOM connected • \(order.joined(separator: " → ")) • selected node, DNS and public exit verified." }
+        } catch { message = error.localizedDescription }
+    }
+
+    func clearIOSOrderedCustomSelection() -> Bool {
+        guard !profileMutationBlocked else { return false }
+        guard var current = bundle, let selected = IOSDNSRuntimePolicy.selectedProfile(in: current),
+              selected.customTransports != nil, let index = current.routerProfiles.firstIndex(where: { $0.id == selected.id }) else { return true }
+        current.routerProfiles[index].customTransports = nil
+        do { try importBundle(JSONEncoder().encode(current)); return true }
+        catch { message = error.localizedDescription; return false }
+    }
+
     func runIOSCustom(layers requestedRaw: [String], original: IOSNamedCustomSelection? = nil) async {
         guard original?.admits(self) != false else { return }
         guard await iosSpeedLabOwnership.admitConnection() else { return }
@@ -183,6 +214,7 @@ extension RouterVPNModel {
             var current = bundle
             let matches = current.routerProfiles.indices.filter { current.routerProfiles[$0].id == current.selectedRouterID }
             guard matches.count == 1 else { message = "CUSTOM requires one exact selected profile."; return }
+            current.routerProfiles[matches[0]].customTransports = nil
             current.routerProfiles[matches[0]].customLayers = requested
             do { try importBundle(JSONEncoder().encode(current)) }
             catch { message = "CUSTOM could not save its private layer selection: \(error.localizedDescription)"; return }
@@ -238,14 +270,23 @@ extension RouterVPNModel {
         guard IOSSpeedLabContext.owner == nil, !IOSSpeedLabContext.restoringSelection,
               !iosSpeedLabOwnership.active, connected, let profile = iosStrategyProfile, profile.normalizedNodeKind == "router-vpn",
               !activeRawProfile.isEmpty else { return }
-        let value = IOSLastRuntime(routerID: profile.id, rawProfileID: activeRawProfile, logicalModeID: selectedLogicalMode)
+        let digest = activeRawProfile == "custom" ? (try? iosCustomLastSource()) : nil
+        let value = IOSLastRuntime(routerID: profile.id, rawProfileID: activeRawProfile, logicalModeID: selectedLogicalMode, customSource: digest)
         if let data = try? JSONEncoder().encode(value) { UserDefaults.standard.set(data, forKey: "router-vpn.ios.last-runtime-v1") }
+    }
+
+    private func iosCustomLastSource() throws -> String {
+        guard var source=bundle, let index=source.routerProfiles.firstIndex(where: { $0.id == source.selectedRouterID }) else { throw IOSOrderedCustom.issue("The captured CUSTOM node is missing.") }
+        source.routerProfiles[index].startupMode=nil;source.routerProfiles[index].autoConnect=nil
+        source.routerProfiles[index].useCount=nil;source.routerProfiles[index].lastUsedAt=nil
+        return Self.iosStrategyDigest(try iosStrategySource(source))
     }
 
     func applyIOSStartupPolicyIfNeeded() async {
         guard iosStartupPolicy.claim(), !Task.isCancelled, !profileMutationBlocked,
-              !iosSpeedLabOwnership.active, let profile = iosStrategyProfile,
-              profile.autoConnect == true else { return }
+              !iosSpeedLabOwnership.active, let initialProfile = iosStrategyProfile,
+              initialProfile.autoConnect == true else { return }
+        let profile=initialProfile
         let mode: String
         let captured: IOSStartupCapture
         let generation = iosConnectGeneration
@@ -283,6 +324,17 @@ extension RouterVPNModel {
 
     private func runIOSRouterStartup(mode: String, profile: RouterProfile, intent: IOSStartupIntent) async {
         guard iosStartupMatches(intent) else { return }
+        if profile.customTransports != nil {
+            do {
+                guard mode == "last" else { throw IOSOrderedCustom.issue("Requested startup \(mode) cannot use the saved ordered CUSTOM source. Select that mode while disconnected before connecting.") }
+                guard let data=UserDefaults.standard.data(forKey:"router-vpn.ios.last-runtime-v1"),
+                      let last=try? JSONDecoder().decode(IOSLastRuntime.self,from:data),last.routerID==profile.id,
+                      last.customSource == (try? iosCustomLastSource()) else { throw IOSOrderedCustom.issue("Startup has no matching proven ordered CUSTOM Last source; choose the requested mode while disconnected.") }
+                try IOSOrderedCustom.requireStartup(mode,lastRaw:last.rawProfileID)
+                await connect(rawProfileID:"custom")
+            } catch { message="Startup stayed disconnected: \(error.localizedDescription)" }
+            return
+        }
         if profile.multihopNodes != nil {
             // The explicit ordered graph owns every transport. Startup modes
             // can request that saved path, but cannot substitute a raw member.

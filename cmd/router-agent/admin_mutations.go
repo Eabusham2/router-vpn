@@ -134,6 +134,7 @@ func startAdminMutationPlane(c cfg) {
 	mux.HandleFunc("/api/admin/clients/unban", a.unban)
 	mux.HandleFunc("/api/admin/clients/revoke", a.revoke)
 	mux.HandleFunc("/api/admin/proxy-connections/close", a.closeProxyConnection)
+	mux.HandleFunc("/api/admin/enrollment/reconcile", a.reconcileEnrollment)
 	server := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	log.Printf("router persistent admin mutation plane listening on %s", listen)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -372,6 +373,10 @@ func (a *adminMutationServer) forwarding(w http.ResponseWriter, r *http.Request)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if r.Method == http.MethodPost {
+		enrollmentApplyMu.Lock()
+		defer enrollmentApplyMu.Unlock()
+	}
+	if r.Method == http.MethodPost {
 		old := cloneAdminState(a.state)
 		var q adminForwardRule
 		if err := decodeAdminJSON(w, r, &q); err != nil {
@@ -466,7 +471,11 @@ func (a *adminMutationServer) validateAdminForward(q *adminForwardRule) error {
 	if q.TargetPort < 0 || q.TargetPort > 65535 {
 		return errors.New("invalid target port")
 	}
-	for _, p := range a.cfg.ReservedPorts {
+	reserved, err := withEnrollmentReservedPorts(a.cfg.ReservedPorts)
+	if err != nil {
+		return err
+	}
+	for _, p := range reserved {
 		if p >= q.From && p <= q.To {
 			return fmt.Errorf("range includes reserved port %d", p)
 		}

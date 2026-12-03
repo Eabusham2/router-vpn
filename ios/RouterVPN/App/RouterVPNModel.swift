@@ -410,11 +410,18 @@ final class RouterVPNModel: ObservableObject {
     // Exact raw attempts are used by CUSTOM, SMART reductions and last-good
     // rollback. Resolving them through the logical picker would silently turn
     // an AWG Fast attempt into the preferred WG variant of the same mode.
-    func connect(rawProfileID: String?) async {
-        guard await iosSpeedLabOwnership.admitConnection() else { return }
+    func connect(rawProfileID: String?, originalCustom: IOSNamedCustomSelection? = nil) async {
+        guard originalCustom?.admits(self) != false, await iosSpeedLabOwnership.admitConnection(), originalCustom?.admits(self) != false else { return }
         multihopProgressGeneration = UUID(); multihopProgressText = ""
         var rawSelection: IOSRuntimeSelection?
-        if selectedRouterProfile?.multihopEnabled != true {
+        if selectedRouterProfile?.customTransports != nil {
+            do {
+                try IOSOrderedCustom.requireMode(rawProfileID:rawProfileID,automatic:auto,logicalModeID:selectedLogicalMode)
+                guard selectedRouterProfile?.multihopEnabled != true else { throw IOSOrderedCustom.issue("Standalone CUSTOM requires multihop to be disabled.") }
+                guard !connected, !tunnelTransitioning, saveRouter(), let bundle else { return }
+                rawSelection = try IOSRuntimeSelector.selectCustom(bundle: bundle)
+            } catch { message = error.localizedDescription; return }
+        } else if selectedRouterProfile?.multihopEnabled != true {
             do {
                 if !connected && !tunnelTransitioning { guard saveRouter() else { return } }
                 let kind: IOSStrategyPlan.Kind = rawProfileID != nil ? .manual :
@@ -454,17 +461,20 @@ final class RouterVPNModel: ObservableObject {
             guard manager.connection.status == .disconnected || manager.connection.status == .invalid,
                   self.bundle?.selectedRouterID == bundle.selectedRouterID,
                   self.bundle?.routerProfiles == bundle.routerProfiles, self.bundle?.profiles == bundle.profiles else {
-                throw IOSRuntimeSelectionError.unsupportedMode("The selected node or VPN owner changed before multihop startup.")
+                throw IOSRuntimeSelectionError.unsupportedMode("The selected node or VPN owner changed before native startup.")
             }
-            let success = try await start(manager: manager, bundle: bundle, selection: selection)
+            guard originalCustom?.presetIsCurrent() != false else { throw IOSOrderedCustom.issue("The selected CUSTOM preset changed before launch.") }
+            let success = try await start(manager: manager, bundle: bundle, selection: selection, customAdmission: originalCustom?.presetIsCurrent)
             guard iosConnectGeneration == generation, !userDisconnectInProgress else { return }
             if success {
                 let usageIdentity = captureIOSNodeUsageOwner(manager)
                 await refreshTunnelStatus()
                 guard iosConnectGeneration == generation, !userDisconnectInProgress, connected else { return }
                 selectedLogicalMode = selection.logicalModeID; selectedMode = selection.rawProfileID
+                if selection.rawProfileID == "custom" { recordIOSLastRuntime() }
                 let checks = activePairedExitIP == nil ? "selected-node proof passed" : "node, DNS and public exit verified"
-                message = "Connected • \(engineName(selection)) • \(checks)"
+                let transportOrder = selection.rawProfileID == "custom" ? (IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.customTransports?.joined(separator: " → ") ?? "CUSTOM") : engineName(selection)
+                message = "Connected • \(transportOrder) • \(checks)"
                 if connected, selection.engine == .multihop, IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopNodes == nil,
                    IOSSpeedLabContext.owner == nil, !iosSpeedLabOwnership.active {
                     do {
@@ -492,7 +502,7 @@ final class RouterVPNModel: ObservableObject {
         }
     }
 
-    private func start(manager: NETunnelProviderManager, bundle: ClientBundle, selection: IOSRuntimeSelection, candidateDraft: IOSNodeCandidateDraftExecution? = nil) async throws -> Bool {
+    private func start(manager: NETunnelProviderManager, bundle: ClientBundle, selection: IOSRuntimeSelection, candidateDraft: IOSNodeCandidateDraftExecution? = nil, customAdmission: (() -> Bool)? = nil) async throws -> Bool {
         let generation = iosConnectGeneration
         guard let sourceProfile = IOSDNSRuntimePolicy.selectedProfile(in: bundle) else { throw CancellationError() }
         try IOSManagedAppRouting.requireAppLaunch(profile: sourceProfile, manager: manager)
@@ -519,8 +529,9 @@ final class RouterVPNModel: ObservableObject {
                     throw IOSRuntimeSelectionError.unsupportedMode("Xray Start Layer requires its exact AES node profile.")
                 }
                 aesInput = text
-                let metadata = ["mode": startLayer, "raw_mode": mode,
+                var metadata: [String: Any] = ["mode": startLayer, "raw_mode": mode,
                                 "node_kind": selected.nodeKind ?? "router-vpn", "router_api": selected.routerAPI]
+                if let port=selected.startLayerPort,port != 0 { metadata["start_layer_port"]=port }
                 startPolicy = String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
             }
             // Immutable captured strings may cross the asynchronous boundary;
@@ -636,12 +647,15 @@ final class RouterVPNModel: ObservableObject {
             manager.onDemandRules = []
         }
         guard iosConnectGeneration == generation, !userDisconnectInProgress else { throw CancellationError() }
+        guard customAdmission?() != false else { throw IOSOrderedCustom.issue("The selected CUSTOM preset changed during native launch.") }
         try IOSSpeedLabContext.candidateAdmission?()
         try await manager.saveToPreferences()
         guard iosConnectGeneration == generation, !userDisconnectInProgress else { throw CancellationError() }
+        guard customAdmission?() != false else { throw IOSOrderedCustom.issue("The selected CUSTOM preset changed during native launch.") }
         try IOSSpeedLabContext.candidateAdmission?()
         try await manager.loadFromPreferences()
         guard iosConnectGeneration == generation, !userDisconnectInProgress else { throw CancellationError() }
+        guard customAdmission?() != false else { throw IOSOrderedCustom.issue("The selected CUSTOM preset changed during native launch.") }
         try IOSSpeedLabContext.candidateAdmission?()
         if IOSSpeedLabContext.startupAdmission != nil {
             let available = try await NETunnelProviderManager.loadAllFromPreferences()
@@ -727,7 +741,12 @@ final class RouterVPNModel: ObservableObject {
             startupTimeout = try IOSMultihopExecution.startupTimeout(
                 execution: IOSDNSRuntimePolicy.selectedProfile(in: bundle)?.multihopExecution ?? "local",
                 entryMode: selection.multihopEntryMode ?? "wg", exitMode: selection.rawProfileID)
+        } else if selection.rawProfileID == "custom" {
+            let initialKeyModes = ["wg-pq", "awg2-pq", "max-quic-wg", "max-quic-awg", "max-tls-wg", "max-tls-awg"]
+            let units = sourceProfile.customTransports ?? []
+            startupTimeout = units.contains(where: initialKeyModes.contains) ? 60 : 30
         } else { startupTimeout = 30 }
+        guard customAdmission?() != false else { throw IOSOrderedCustom.issue("The selected CUSTOM preset changed during native launch.") }
         try IOSSpeedLabContext.candidateAdmission?()
         try deviceMTU.require((manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration)
         try manager.connection.startVPNTunnel(options: options)

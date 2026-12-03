@@ -71,7 +71,10 @@ enum MacProfileLoadTransaction {
             // Reject unfamiliar legacy shapes before copying anything into the public journal.
             if let presets {
                 guard presets.count <= 512 * 1024, let rows = try JSONSerialization.jsonObject(with: presets) as? [[String:Any]],
-                      rows.allSatisfy({ Set($0.keys) == ["name","layers"] && $0["name"] is String && $0["layers"] is [String] }) else {
+                      rows.allSatisfy({ row in
+                          let keys = Set(row.keys)
+                          return row["name"] is String && ((keys == ["name", "layers"] && row["layers"] is [String]) || (keys == ["name", "transports"] && row["transports"] is [String]))
+                      }) else {
                     throw issue("The saved CUSTOM menu could not be captured for Load.")
                 }
             }
@@ -83,9 +86,11 @@ enum MacProfileLoadTransaction {
             guard let mode = snapshot["mode"] as? String else { throw issue("The prepared profile omitted its saved mode.") }
             next.mode = mode; next.selection = selection; next.path = try MacProfileLoadTransaction.encode(selection); next.multihop = selection.multihopEnabled; next.execution = selection.execution
             if let name = macCustomPresetName(in: mode) {
-                guard let layers = snapshot["custom_layers"] as? [String], !layers.isEmpty else { throw issue("The saved CUSTOM profile has no captured layers.") }
+                let layers = snapshot["custom_layers"] as? [String] ?? []
+                let transports = snapshot["custom_transports"] as? [String] ?? []
                 var catalog = try MacConnectionCustomPreset.catalog(presets)
-                let item = MacConnectionCustomPreset(name: name, layers: layers)
+                let item = MacConnectionCustomPreset(name: name, layers: layers, transports: transports)
+                try item.validate()
                 if let index = try MacConnectionCustomPreset.target(name, in: catalog) { catalog[index] = item }
                 else { catalog.append(item); catalog.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } }
                 next.presets = try MacProfileLoadTransaction.encode(catalog)

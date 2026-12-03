@@ -347,7 +347,7 @@ func (m *Manager) validatePrefixRequest(peer netip.Addr, q NodeChainPrefixReques
 func (m *Manager) PrefixAvailable(peer netip.Addr) (ExternalPacketChallenge, []NodeChainPrefixDescriptor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, capable := m.runner.(NodeChainPrefixRunner); !capable || m.closed || len(m.cfg.NodeChainPrefixes) == 0 && !m.prefixSelectionVisibleLocked(PeerKey(peer)) {
+	if _, capable := m.runner.(NodeChainPrefixRunner); !capable || m.closed || len(m.prefixSourcesLocked(PeerKey(peer))) == 0 && !m.prefixSelectionVisibleLocked(PeerKey(peer)) {
 		return ExternalPacketChallenge{}, nil, ErrUnavailable
 	}
 	challenge := ExternalPacketChallenge{Epoch: m.packetEpoch, Peer: PeerKey(peer), ExpiresAt: m.now().Add(packetAcquireLifetime).Unix()}
@@ -355,7 +355,7 @@ func (m *Manager) PrefixAvailable(peer netip.Addr) (ExternalPacketChallenge, []N
 		return ExternalPacketChallenge{}, nil, ErrOwnership
 	}
 	sources := make([]NodeChainPrefixDescriptor, 0, len(m.cfg.NodeChainPrefixes))
-	for _, source := range m.cfg.NodeChainPrefixes {
+	for _, source := range m.prefixSourcesLocked(challenge.Peer) {
 		if !slices.Contains(source.EntryPeerAddresses, challenge.Peer) {
 			continue
 		}
@@ -375,7 +375,7 @@ func (m *Manager) PrefixAvailable(peer netip.Addr) (ExternalPacketChallenge, []N
 func (m *Manager) PrefixPortRange(peer netip.Addr) (int, int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, capable := m.runner.(NodeChainPrefixRunner); !capable || m.closed || len(m.cfg.NodeChainPrefixes) == 0 && !m.prefixSelectionVisibleLocked(PeerKey(peer)) {
+	if _, capable := m.runner.(NodeChainPrefixRunner); !capable || m.closed || len(m.prefixSourcesLocked(PeerKey(peer))) == 0 && !m.prefixSelectionVisibleLocked(PeerKey(peer)) {
 		return 0, 0, ErrUnavailable
 	}
 	if peer.Zone() != "" || !nodeChainPrivateAddress(PeerKey(peer)) {
@@ -388,7 +388,7 @@ func (m *Manager) prefixSourceLocked(q NodeChainPrefixRequest) (NodeChainPrefixD
 	if q.SelectionSHA256 != "" {
 		return m.selectedPrefixSourceLocked(q)
 	}
-	for _, source := range m.cfg.NodeChainPrefixes {
+	for _, source := range m.prefixSourcesLocked(q.Peer) {
 		if source.SourceSHA256 == q.SourceSHA256 {
 			if q.Validate(source) != nil {
 				return NodeChainPrefixDescriptor{}, ErrOwnership
@@ -460,7 +460,7 @@ func (m *Manager) CreatePrefix(ctx context.Context, peer netip.Addr, request Nod
 		return NodeChainPrefixLease{}, err
 	}
 	runner, capable := m.runner.(NodeChainPrefixRunner)
-	if m.closed || !capable {
+	if m.closed || m.revokedPeers[PeerKey(peer)] || !capable {
 		m.mu.Unlock()
 		return NodeChainPrefixLease{}, ErrUnavailable
 	}

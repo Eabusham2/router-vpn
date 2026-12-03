@@ -277,7 +277,7 @@ func ValidatePlan(plan map[string]any, mode, node, layer string) error {
 		return invalid
 	}
 	private, _ := netip.ParseAddr(host)
-	if !private.IsPrivate() || layer == "aes-256-gcm" && start["type"] != "shadowsocks" || layer == "aes-256-gcm+xor-whitening" && (start["type"] != "routervpn-aes-xor" || start["server_port"] != float64(8389)) {
+	if !private.IsPrivate() || layer == "aes-256-gcm" && start["type"] != "shadowsocks" || layer == "aes-256-gcm+xor-whitening" && (start["type"] != "routervpn-aes-xor" || !port(start["server_port"]) || start["server_port"].(float64) < 1024) {
 		return invalid
 	}
 	return nil

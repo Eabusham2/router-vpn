@@ -323,3 +323,9 @@ func capturedSSDatagramOverhead(layer map[string]any, ipv6 bool) (int, error) {
 	overhead := nonce + max(43+addressBytes+16*(len(keys)-1), 51+addressBytes)
 	return overhead, nil
 }
+
+// CapturedShadowsocksDatagramOverhead exposes the same authenticated cipher,
+// address and identity-header bounds to the complete ordered MTU graph walk.
+func CapturedShadowsocksDatagramOverhead(layer map[string]any, destinationIPv6 bool) (int, error) {
+	return capturedSSDatagramOverhead(layer, destinationIPv6)
+}

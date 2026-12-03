@@ -36,11 +36,9 @@ enum IOSMultihopStartLayer {
               base.base64EncodedString() == encoded, data.base64EncodedString() == encodedClaim,
               let original = try JSONSerialization.jsonObject(with: base) as? [String: Any],
               let claim = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(claim.keys) == Set(["schema","node_id","configured_image","uot_version","endpoint","port","method","key_sha256","source_sha256"]),
-              let schema = claim["schema"] as? NSNumber, CFGetTypeID(schema) != CFBooleanGetTypeID(), schema.doubleValue == 1,
+              let schema = claim["schema"] as? NSNumber, CFGetTypeID(schema) != CFBooleanGetTypeID(),
               let version = claim["uot_version"] as? NSNumber, CFGetTypeID(version) != CFBooleanGetTypeID(), version.doubleValue == 2,
-              claim["configured_image"] as? String == "ghcr.io/sagernet/sing-box:v1.13.12",
-              let owner = claim["node_id"] as? String, owner.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
+              let owner = claim["node_id"] as? String, owner.utf8.count == 64, owner.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil,
               node == nil || node == owner,
               let rows = original["outbounds"] as? [[String: Any]], rows.filter({$0["tag"] as? String == "proxy"}).count == 1,
               let out = rows.first(where: {$0["tag"] as? String == "proxy"}),
@@ -51,6 +49,22 @@ enum IOSMultihopStartLayer {
               let capturedPort = claim["port"] as? NSNumber, CFGetTypeID(capturedPort) != CFBooleanGetTypeID(), capturedPort == port,
               claim["method"] as? String == out["method"] as? String,
               let key = out["password"] as? String, !key.isEmpty else { throw issue(bad) }
+        let legacyFields: Set<String> = ["schema","node_id","configured_image","uot_version","endpoint","port","method","key_sha256","source_sha256"]
+        let namedFields: Set<String> = ["schema","node_id","owner_kind","owner_image_repository","engine_version","engine_source_image","enrollment_id","uot_version","endpoint","port","method","key_sha256","source_sha256"]
+        let fields = Set(claim.keys)
+        let legacy = schema.doubleValue == 1 && fields == legacyFields &&
+            claim["configured_image"] as? String == "ghcr.io/sagernet/sing-box:v1.13.12"
+        let validOwnerSource = claim["owner_source_sha"] == nil ||
+            ((claim["owner_source_sha"] as? String)?.utf8.count == 40 &&
+             (claim["owner_source_sha"] as? String)?.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil)
+        let named = schema.doubleValue == 2 && (fields == namedFields || fields == namedFields.union(["owner_source_sha"])) &&
+            claim["owner_kind"] as? String == "named-device-native" &&
+            claim["owner_image_repository"] as? String == "ghcr.io/eabusham2/router-vpn-init" &&
+            claim["engine_version"] as? String == "1.13.12" &&
+            claim["engine_source_image"] as? String == "ghcr.io/sagernet/sing-box:v1.13.12" &&
+            (claim["enrollment_id"] as? String)?.utf8.count == 32 &&
+            (claim["enrollment_id"] as? String)?.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil && validOwnerSource
+        guard legacy || named else { throw issue(bad) }
         #if canImport(CryptoKit)
         let sourceHash = CryptoKit.SHA256.hash(data: base).map { String(format: "%02x", $0) }.joined()
         let keyHash = CryptoKit.SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -77,7 +91,9 @@ enum IOSMultihopStartLayer {
             }
             try validateCapturedSSService(assets, node: node)
         }
-        let bytes = try JSONSerialization.data(withJSONObject: ["mode": mode, "profile": assets], options: [.sortedKeys])
+        var captured: [String: Any] = ["mode": mode, "profile": assets]
+        if let port=try IOSRouterStartLayerPort.captured(profile) { captured["start_layer_port"]=port }
+        let bytes = try JSONSerialization.data(withJSONObject: captured, options: [.sortedKeys])
         guard bytes.count <= maximumBytes else { throw issue("Captured entry layer exceeds its private input bound.") }
         var graph = profile
         // Only base composition sees Off. The original source and required-mode

@@ -16,8 +16,9 @@ import (
 const EntryStartLayerTag = "routervpn-entry-start-layer"
 
 type EntryStartLayer struct {
-	Mode    string            `json:"mode"`
-	Profile map[string]string `json:"profile"`
+	Mode           string            `json:"mode"`
+	Profile        map[string]string `json:"profile"`
+	StartLayerPort int               `json:"start_layer_port,omitempty"`
 }
 
 // NewWithEntryStartLayer builds the normal frozen Local/Server/Auto controller,
@@ -44,6 +45,9 @@ func NewWithEntryStartLayer(config, metadata, start string) (*Controller, error)
 	}
 	if request.Mode != "aes-256-gcm" && request.Mode != "aes-256-gcm+xor-whitening" {
 		return nil, errors.New("entry Start Layer requires authenticated AES; standalone XOR is not encryption")
+	}
+	if request.StartLayerPort != 0 && (request.StartLayerPort < 1024 || request.StartLayerPort > 65535) {
+		return nil, errors.New("invalid captured entry Start Layer port")
 	}
 	profile, err := json.Marshal(request.Profile)
 	if err != nil {
@@ -136,7 +140,11 @@ func NewWithEntryStartLayer(config, metadata, start string) (*Controller, error)
 	outer["tag"] = EntryStartLayerTag
 	if request.Mode == "aes-256-gcm+xor-whitening" {
 		outer["type"] = "routervpn-aes-xor"
-		outer["server_port"] = 8389
+		port := request.StartLayerPort
+		if port == 0 {
+			port = 8389
+		}
+		outer["server_port"] = port
 	}
 	graph["outbounds"] = append(graph["outbounds"].([]any), outer)
 	result, err := json.Marshal(graph)

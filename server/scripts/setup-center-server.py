@@ -12,8 +12,11 @@ from __future__ import annotations
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import ipaddress
 import os
 from pathlib import Path
+import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,6 +43,11 @@ ADMIN_MUTATION_EXACT = {
 MAX_ADMIN_RESPONSE = 2 * 1024 * 1024
 MAX_ADMIN_REQUEST = 16 * 1024
 
+
+class _NoAdminRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 ADMIN_PANEL = r'''
 <style id="routerVpnAdminStyle">
 button,.btn{appearance:none;-webkit-appearance:none;background-color:#15213a!important;background-image:none!important;color:var(--text)!important;opacity:1}
@@ -55,6 +63,7 @@ button:disabled,.btn:disabled{opacity:.55;cursor:not-allowed;background-color:#1
   </div>
   <div class="card"><h2>Server policy</h2><div id="adminPolicy"><div class="small">Loading…</div></div><p class="small">Forwarding master is a real forward-path gate. LAN access blocks tunnel-to-home-LAN forwarding while leaving the tunnel itself available.</p></div>
   <div class="card"><h2>Connected clients</h2><p class="small">WireGuard/AmneziaWG peer state uses real handshake age and transfer counters. <b>Ban</b> is reversible network blocking. <b>Revoke</b> also removes the live WireGuard-family peer and persists that revocation; it is intentionally harder to undo.</p><div id="adminClients" class="scroll"><div class="small">Loading…</div></div></div>
+  <div class="card"><h2>Individually enrolled devices</h2><p class="small">Enroll a device, download its private bundle, and import that bundle on that device. Each enrollment has independent WG/AWG peers and native protocol instances. Ban pauses it, Unban restores it, Disconnect restarts only its sessions, and Revoke permanently disables this enrollment. Existing shared profiles remain working; previously held shared credentials retain access and cannot be revoked by naming a device.</p><div class="row"><label class="grow">Device name<input id="enrollmentName" maxlength="96" placeholder="Living room laptop"></label><button class="btn primary" id="enrollmentCreate">Enroll device</button><button class="btn" onclick="refreshEnrolledDevices()">Refresh devices</button></div><p id="enrollmentFeedback" class="small" role="status"></p><p class="small">At most 32 active devices. Only active enrollments run native processes. Dedicated public ports shown below must be forwarded to this server when it is behind another router. A bundle becomes available after all required native owners confirm its source and listeners.</p><div id="enrolledDevices" class="scroll"><p class="small">Loading…</p></div></div>
   <div class="card"><h2>Proxy connections</h2><p class="small">Native Shadowsocks 2022, Hysteria2 and private SOCKS5 flows report source endpoints and payload counters. One device can open many flows. Shared credentials and source addresses do not identify a device. <b>Disconnect</b> closes only the selected flow, and the client can reconnect.</p><div id="adminProxyCoverage" class="small" aria-live="polite">Loading observation coverage…</div><p id="adminProxyAction" class="small" role="status"></p><div id="adminProxyFlows" class="scroll"></div><h3>Other proxy TCP activity</h3><p class="small">These are established TCP transport observations on the configured Xray, Naive, V2Ray, OverTLS and SSR listener ports. Authentication is unknown. Socket bytes include transport framing. UDP clients and device identities are unavailable through this observation.</p><div id="adminProxyTransports" class="scroll"></div></div>
   <div class="card"><h2>Persistent port forwarding</h2><p class="small">Rules here are server-owned and survive router-agent restarts. Reserved Router VPN/management ports cannot be selected, and target IP must be a tunnel peer.</p>
     <div class="admin-form">
@@ -121,6 +130,18 @@ ADMIN_SCRIPT = r'''
   if(location.hash==='#server-admin'){gotoTab('server-admin');refreshServerAdmin()}
 })();
 </script>
+<script id="routerVpnEnrollmentScript">
+(()=>{
+ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ let epoch=0;
+ async function request(path,method='GET',body){const response=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});let value={};try{value=await response.json()}catch{}if(!response.ok||value.ok!==true)throw Error(value.error||`HTTP ${response.status}`);return value}
+ const feedback=()=>document.getElementById('enrollmentFeedback');
+ window.refreshEnrolledDevices=async()=>{const current=++epoch,element=document.getElementById('enrolledDevices');if(!element)return;try{const value=await request('/api/admin/enrollments');if(current!==epoch)return;const rows=Array.isArray(value.devices)?value.devices:[],target=value.forwarding_target_lan_ip||'this server’s LAN IP';if(!rows.length){element.innerHTML='<p class="small">No individually enrolled devices. Legacy shared profiles appear in the observations above.</p>';return}element.innerHTML='<table><thead><tr><th>Device</th><th>Policy / native owners</th><th>Activity</th><th>Dedicated public ports</th><th>Actions</th></tr></thead><tbody>'+rows.map(row=>{const ports=[...new Set((row.ports||[]).filter(p=>p.port>=30000&&p.port<=31999).map(p=>`${p.port}/${p.network}`))];const owners=(row.runtime||[]).map(r=>`${r.family}: ${r.state}`).join(' · ');const flows=row.native_flows||[];return `<tr><td><b>${esc(row.name)}</b><div class="small">${esc(row.id.slice(0,8))} · generation ${esc(row.revision)}</div></td><td>${esc(row.state)}<div class="small">${esc(owners)}</div>${row.error?`<div class="warn">${esc(row.error)}</div>`:''}</td><td>${Number(row.native_sources_available)>0?(flows.length?`${esc(row.native_flow_count??flows.length)} accepted native flow(s)`:'No accepted flows returned by available native controllers'):'Native flow observation unavailable'}<div class="small">${esc(row.native_sources_available||0)}/${esc(row.native_sources_total||2)} native controllers available${row.activity_truncated?' · showing at most 16 details per kind':''}</div><div class="small">${esc(row.activity_detail||'Other protocol transports do not prove authentication.')}</div><div class="small">${row.tcp_observation_available?esc(row.tcp_activity_count??(row.tcp_activity||[]).length)+' TCP transport observation(s)':'TCP observation unavailable'} · ${row.udp_observation_available?esc(row.udp_activity_count??(row.udp_activity||[]).length)+' recent UDP tuple(s)':'UDP observation unavailable'}, authentication unknown</div>${(row.tcp_activity||[]).slice(0,12).map(t=>`<div class="small">TCP ${esc(t.source_endpoint)} → ${esc(t.local_endpoint)}</div>`).join('')}${(row.udp_activity||[]).slice(0,12).map(t=>`<div class="small">UDP ${esc(t.source_endpoint)} → ${esc(t.local_endpoint)} · expires in ${esc(t.timeout_seconds)}s</div>`).join('')}${flows.map(f=>`<div class="small">${esc(f.protocol)} ${esc(f.network)} · ${esc(f.source_endpoint)} · ↑${esc(f.upload_bytes)} B ↓${esc(f.download_bytes)} B</div>`).join('')}</td><td class="small">${esc(ports.join(', '))}<div class="small">Forward these exact WAN ports to ${esc(target)} at the same ports. Add these extra mappings on the upstream router; the original ASUS helper does not add them automatically.</div></td><td><div class="admin-actions">${row.bundle_available?`<a class="btn" download="router-vpn-device-${esc(row.id.slice(0,8))}.json" href="/api/admin/enrollments/${esc(row.id)}/bundle">Private bundle</a>`:''}${row.state!=='revoked'?`<button class="btn" data-device="${esc(row.id)}" data-action="${row.state==='banned'||row.state==='failed'||row.state==='pending'?'unban':'ban'}">${row.state==='banned'||row.state==='failed'||row.state==='pending'?'Unban':'Ban'}</button><button class="btn" data-device="${esc(row.id)}" data-action="disconnect">Disconnect</button><button class="btn danger" data-device="${esc(row.id)}" data-action="revoke">Revoke</button>`:'<span class="bad">Revoked permanently</span>'}</div></td></tr>`}).join('')+'</tbody></table>';element.querySelectorAll('[data-device]').forEach(button=>button.onclick=async()=>{const action=button.dataset.action;if(action==='revoke'&&!confirm('Permanently revoke this enrollment and stop its native sessions? Previously held legacy shared credentials retain their existing access.'))return;button.disabled=true;feedback().textContent='Applying device policy and verifying native owners…';try{await request(`/api/admin/enrollments/${button.dataset.device}/${action}`,'POST',{});feedback().textContent=action==='disconnect'?'This enrollment’s sessions restarted. Its credentials can reconnect.':'Device policy verified.'}catch(error){feedback().textContent='Policy could not be fully confirmed: '+error.message}await window.refreshEnrolledDevices()})}catch(error){if(current===epoch)element.innerHTML=`<p class="warn">Device enrollment unavailable: ${esc(error.message)}</p>`}};
+ const create=document.getElementById('enrollmentCreate');create.onclick=async()=>{const name=document.getElementById('enrollmentName').value.trim();if(!name){feedback().textContent='Enter a device name.';return}create.disabled=true;feedback().textContent='Creating independent credentials and verifying native owners…';try{await request('/api/admin/enrollments','POST',{name});document.getElementById('enrollmentName').value='';feedback().textContent='Device enrolled. Import its private bundle on that device.'}catch(error){feedback().textContent='Enrollment was not published: '+error.message}finally{create.disabled=false;await window.refreshEnrolledDevices()}};
+ const refreshAdmin=window.refreshServerAdmin;if(typeof refreshAdmin==='function')window.refreshServerAdmin=async(...args)=>{const results=await Promise.all([refreshAdmin(...args),window.refreshEnrolledDevices()]);return results[0]};
+ if(location.hash==='#server-admin')window.refreshEnrolledDevices();
+})();
+</script>
 '''
 
 
@@ -147,7 +168,41 @@ def _mutation_route(path: str, method: str) -> bool:
 class Handler(_broker.Handler):
     server_version = "RouterVPNSetupCenter/6"
 
-    def _proxy_admin(self, base: str, path: str, method: str = "GET") -> None:
+    def _proxy_enrollment(self, path: str, method: str) -> bool:
+        valid = path == "/api/admin/enrollments" and method in ("GET", "POST")
+        valid = valid or bool(re.fullmatch(r"/api/admin/enrollments/[0-9a-f]{32}/bundle", path)) and method == "GET"
+        valid = valid or bool(re.fullmatch(r"/api/admin/enrollments/[0-9a-f]{32}/(?:ban|unban|revoke|disconnect)", path)) and method == "POST"
+        if not valid:
+            return False
+        if not self._require_auth():
+            return True
+        try:
+            source = Path(os.environ.get("ROUTER_VPN_ENROLLMENT_DISCOVERY", "/run/router-vpn-enrollment-discovery/manager.json")).absolute()
+            before = source.lstat()
+            if before.st_uid != os.geteuid() or before.st_nlink != 1:
+                raise ValueError("unowned enrollment discovery")
+            for parent in source.parents:
+                info = parent.lstat()
+                sticky_root = info.st_uid == 0 and bool(info.st_mode & stat.S_ISVTX)
+                if info.st_uid not in (0, os.geteuid()) or stat.S_IMODE(info.st_mode) & 0o022 and not sticky_root:
+                    raise ValueError("unsafe enrollment discovery directory")
+            raw = _broker.read_verified_regular(source, limit=8192, private=True)
+            after = source.lstat()
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_uid, before.st_nlink) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_uid, after.st_nlink):
+                raise ValueError("enrollment discovery changed during read")
+            descriptor = json.loads(raw)
+            if set(descriptor) != {"version", "address"} or type(descriptor["version"]) is not int or not isinstance(descriptor["address"], str):
+                raise ValueError("invalid enrollment discovery")
+            address = descriptor["address"]
+            host, port = address.rsplit(":", 1)
+            if descriptor.get("version") != 1 or not ipaddress.ip_address(host.strip("[]")).is_loopback or not port.isdecimal() or not 1024 <= int(port) <= 65535:
+                raise ValueError("invalid enrollment manager address")
+            self._proxy_admin("http://" + address, path, method, timeout=100, limit=32 << 20 if path.endswith("/bundle") else MAX_ADMIN_RESPONSE)
+        except Exception:
+            self._json(503, {"ok": False, "error": "The private device enrollment manager is unavailable."})
+        return True
+
+    def _proxy_admin(self, base: str, path: str, method: str = "GET", *, timeout: int = 5, limit: int = MAX_ADMIN_RESPONSE) -> None:
         body = None
         headers = {"Authorization": f"Bearer {self.server.setup_token}", "Accept": "application/json"}
         if method in ("POST", "PUT", "PATCH"):
@@ -172,11 +227,12 @@ class Handler(_broker.Handler):
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(base + path, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=5) as response:
-                response_body = response.read(MAX_ADMIN_RESPONSE + 1)
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoAdminRedirect())
+            with opener.open(req, timeout=timeout) as response:
+                response_body = response.read(limit + 1)
                 status = int(response.status)
                 content_type = response.headers.get("Content-Type", "application/json")
-            if len(response_body) > MAX_ADMIN_RESPONSE:
+            if len(response_body) > limit:
                 raise RuntimeError("router-agent admin response exceeds safety limit")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -212,6 +268,8 @@ class Handler(_broker.Handler):
 
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if self._proxy_enrollment(path, "GET"):
+            return
         if path in ADMIN_READ_ROUTES:
             if not self._require_auth():
                 return
@@ -233,6 +291,8 @@ class Handler(_broker.Handler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if self._proxy_enrollment(path, "POST"):
+            return
         if _mutation_route(path, "POST"):
             if not self._require_auth():
                 return

@@ -231,7 +231,7 @@ func newLegacyNodeChain(sourceJSON string) (*NodeChain, error) {
 			continue
 		}
 		node, err := ParseNodeLaunchInput(input)
-		if err != nil || node == nil {
+		if err != nil || node == nil || node.mode == "custom" {
 			return nil, nodeChainError
 		}
 		if len(source.IdentitySources) != 0 {

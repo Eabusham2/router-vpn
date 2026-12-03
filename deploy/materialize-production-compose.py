@@ -10,14 +10,14 @@ import tempfile
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 CUSTOM_IMAGES = {
-    "init": 4,
+    "init": 7,
     "agent": 1,
     "wireguard": 1,
     "awg2": 1,
-    "rosenpass": 1,
-    "naive": 1,
-    "ss-v2ray": 1,
-    "aux": 1,
+    "rosenpass": 2,
+    "naive": 2,
+    "ss-v2ray": 2,
+    "aux": 2,
     "updater": 1,
 }
 IMAGE_RE = re.compile(

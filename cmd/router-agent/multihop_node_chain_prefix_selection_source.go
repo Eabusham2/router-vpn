@@ -18,17 +18,19 @@ import (
 const serverNodeChainPrefixCatalogsDirectory = "/etc/router-vpn/node-chain-prefix-catalogs"
 
 type relayPrefixCatalogOwner struct {
-	self       *relayPrefixCatalogOwner
-	runner     *relayNodeChainExecRunner
-	path       string
-	file       os.FileInfo
-	fileSHA    string
-	reference  multihoprelay.NodeChainPrefixCatalogReference
-	generation string
-	peers      []string
-	policy     *mobilemultihop.NodeChainServerPrefixCatalog
-	gate       chan struct{}
-	closed     atomic.Bool
+	self              *relayPrefixCatalogOwner
+	runner            *relayNodeChainExecRunner
+	path              string
+	file              os.FileInfo
+	fileSHA           string
+	reference         multihoprelay.NodeChainPrefixCatalogReference
+	generation        string
+	peers             []string
+	policy            *mobilemultihop.NodeChainServerPrefixCatalog
+	gate              chan struct{}
+	closed            atomic.Bool
+	parent            *relayPrefixCatalogOwner
+	enrollmentCurrent func(context.Context) error
 }
 
 type relaySelectedPrefixSource struct {
@@ -123,6 +125,12 @@ func (c *relayPrefixCatalogOwner) acquire(ctx context.Context) error {
 func (c *relayPrefixCatalogOwner) currentLocked(ctx context.Context) error {
 	if ctx.Err() != nil || c.closed.Load() || c.policy == nil {
 		return errors.Join(ctx.Err(), multihoprelay.ErrOwnership)
+	}
+	if c.parent != nil {
+		if c.enrollmentCurrent == nil || c.enrollmentCurrent(ctx) != nil || c.parent.CurrentContext(ctx) != nil || c.policy.Reference() != c.reference {
+			return multihoprelay.ErrOwnership
+		}
+		return ctx.Err()
 	}
 	raw, _, err := readNodeChainRegistration(c.path, c.file)
 	if err != nil {
@@ -301,7 +309,7 @@ func (r *relayNodeChainExecRunner) StartSelectedPrefix(ctx context.Context, capt
 	}
 	source, ok := selected.(*relaySelectedPrefixSource)
 	if !ok || source == nil || source.self != source || source.catalog == nil ||
-		source.catalog.runner != r || source.catalog != r.prefixCatalog ||
+		source.catalog.runner != r || source.catalog != r.prefixCatalog && source.catalog.parent != r.prefixCatalog ||
 		!source.request.MatchesLease(capture.Request, capture.Source) {
 		return nil, multihoprelay.ErrOwnership
 	}
@@ -321,7 +329,7 @@ func (r *relayNodeChainExecRunner) StartSelectedPrefix(ctx context.Context, capt
 func (r *relayNodeChainExecRunner) StartSelectedGraph(ctx context.Context, capture multihoprelay.NodeChainCapture, selected multihoprelay.NodeChainGraphSelectionSource) (multihoprelay.NodeChainProcess, error) {
 	source, ok := selected.(*relaySelectedPrefixSource)
 	if r == nil || ctx == nil || ctx.Err() != nil || capture.Validate() != nil || !ok || source == nil || source.self != source ||
-		source.catalog == nil || source.catalog.runner != r || source.catalog != r.prefixCatalog ||
+		source.catalog == nil || source.catalog.runner != r || source.catalog != r.prefixCatalog && source.catalog.parent != r.prefixCatalog ||
 		source.request.Peer != capture.Request.Peer || source.request.EntryNodeID != capture.Request.EntryNodeID {
 		return nil, multihoprelay.ErrOwnership
 	}

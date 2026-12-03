@@ -1,4 +1,17 @@
 name: router-vpn
+x-enrollment-supervisor: &enrollment-supervisor
+  network_mode: host
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  entrypoint: ["/usr/local/bin/router-vpn-enrollment-supervisor"]
+  tmpfs:
+    - /run/router-vpn-enrollment:rw,nosuid,nodev,noexec,mode=0700,size=256m
+    - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m
+  depends_on:
+    finalize-current: {condition: service_completed_successfully}
+    enrollment-manager: {condition: service_started}
 services:
   init:
     image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
@@ -78,9 +91,11 @@ services:
     volumes:
       - /opt/router-vpn/config:/etc/router-vpn:ro
       - /opt/router-vpn/admin-state:/var/lib/router-vpn
+      - /opt/router-vpn/enrollments/access:/var/lib/router-vpn-enrollment-access:ro
     environment:
       ROUTER_VPN_CONFIG: /etc/router-vpn/router-agent.json
       ROUTER_VPN_ADMIN_STATE: /var/lib/router-vpn/admin-state.json
+      ROUTER_VPN_ENROLLMENT_ACCESS: /var/lib/router-vpn-enrollment-access/access.json
       ROUTER_VPN_LAN_CIDR: ${LAN_CIDR:-192.168.50.0/24}
       ROUTER_VPN_LAN_CIDR6: ${LAN_CIDR6:-fd00::/8}
 
@@ -238,7 +253,13 @@ services:
     command: ["--base", "/opt/router-vpn", "--bind", "0.0.0.0", "--port", "8786"]
     volumes:
       - /opt/router-vpn:/opt/router-vpn:ro
+      - /opt/router-vpn/enrollment-discovery:/run/router-vpn-enrollment-discovery:ro
+    # Enrollment bundles and private keys are served only by the authenticated
+    # manager API, never by the broadly mounted legacy package broker.
+    tmpfs:
+      - /opt/router-vpn/enrollments:ro,nosuid,nodev,noexec,mode=000,size=1m
     environment:
+      ROUTER_VPN_ENROLLMENT_DISCOVERY: /run/router-vpn-enrollment-discovery/manager.json
       ROUTER_VPN_GITHUB_REPO: Eabusham2/router-vpn
       ROUTER_VPN_GITHUB_BRANCH: main
       ROUTER_VPN_GITHUB_SHA: e2a616278142ff4579a11728f05b081bd7e4d665
@@ -264,3 +285,81 @@ services:
     volumes:
       - /opt/router-vpn/config/socks5.json:/etc/sing-box/config.json:ro
     command: ["run", "-c", "/etc/sing-box/config.json"]
+
+  enrollment-manager:
+    image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-manager
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: ["/usr/local/bin/router-vpn-enrollment-manager"]
+    command: ["enrollment-manager"]
+    depends_on:
+      finalize-current: {condition: service_completed_successfully}
+      router-agent: {condition: service_started}
+    volumes:
+      - /opt/router-vpn:/opt/router-vpn:ro
+      - /opt/router-vpn/enrollments:/var/lib/router-vpn-enrollments
+      - /opt/router-vpn/enrollment-discovery:/run/router-vpn-enrollment-discovery
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=32m
+    environment:
+      ROUTER_VPN_ENROLLMENT_BASE: /opt/router-vpn
+      ROUTER_VPN_ENROLLMENT_STATE: /var/lib/router-vpn-enrollments
+      ROUTER_VPN_ENROLLMENT_DISCOVERY: /run/router-vpn-enrollment-discovery/manager.json
+
+  enrollment-sing-box:
+    <<: *enrollment-supervisor
+    image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-sing-box
+    command: ["--family", "sing-box"]
+    volumes:
+      - /opt/router-vpn/enrollments/runtime/sing-box:/var/lib/router-vpn/enrollment/runtime/sing-box:ro
+
+  enrollment-xray:
+    <<: *enrollment-supervisor
+    image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-xray
+    command: ["--family", "xray"]
+    volumes:
+      - /opt/router-vpn/enrollments/runtime/xray:/var/lib/router-vpn/enrollment/runtime/xray:ro
+
+  enrollment-naive:
+    <<: *enrollment-supervisor
+    image: ghcr.io/eabusham2/router-vpn-naive:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-naive
+    command: ["--family", "naive"]
+    volumes:
+      - /opt/router-vpn/enrollments/runtime/naive:/var/lib/router-vpn/enrollment/runtime/naive:ro
+
+  enrollment-ss-v2ray:
+    <<: *enrollment-supervisor
+    image: ghcr.io/eabusham2/router-vpn-ss-v2ray:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-ss-v2ray
+    command: ["--family", "ss-v2ray"]
+    volumes:
+      - /opt/router-vpn/enrollments/runtime/ss-v2ray:/var/lib/router-vpn/enrollment/runtime/ss-v2ray:ro
+
+  enrollment-aux:
+    <<: *enrollment-supervisor
+    image: ghcr.io/eabusham2/router-vpn-aux:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-aux
+    command: ["--family", "aux"]
+    volumes:
+      - /opt/router-vpn/enrollments/runtime/aux:/var/lib/router-vpn/enrollment/runtime/aux:ro
+
+  enrollment-rosenpass:
+    <<: *enrollment-supervisor
+    image: ghcr.io/eabusham2/router-vpn-rosenpass:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-enrollment-rosenpass
+    cap_add: [NET_ADMIN]
+    command: ["--family", "rosenpass"]
+    depends_on:
+      finalize-current: {condition: service_completed_successfully}
+      enrollment-manager: {condition: service_started}
+      wireguard: {condition: service_started}
+      awg2: {condition: service_started}
+    volumes:
+      - /opt/router-vpn/enrollments/runtime/rosenpass:/var/lib/router-vpn/enrollment/runtime/rosenpass:ro

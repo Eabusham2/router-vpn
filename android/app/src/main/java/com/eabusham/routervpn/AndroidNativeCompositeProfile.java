@@ -25,6 +25,7 @@ final class AndroidNativeCompositeProfile {
                     || !Arrays.asList(AndroidStartLayer.OFF, AndroidStartLayer.AES, AndroidStartLayer.AES_XOR).contains(layer)) throw invalid();
             JSONObject metadata = new JSONObject().put("node_id", node).put("node_kind", "router-vpn")
                     .put("router_api", selected.getString("router_api")).put("start_layer", layer);
+            AndroidStartLayer.capturePort(metadata,selected);
             String captured = assets.toString();
             String start = AndroidStartLayer.OFF.equals(layer) ? ""
                     : bundle.getJSONObject("profiles").getJSONObject("shadowsocks").toString();

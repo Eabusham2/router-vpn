@@ -418,7 +418,7 @@ func (m *Manager) CreateTor(ctx context.Context, peer netip.Addr, q TorRequest) 
 		return TorLease{}, err
 	}
 	runner, capable := m.runner.(TorRunner)
-	if m.closed || !capable {
+	if m.closed || m.revokedPeers[PeerKey(peer)] || !capable {
 		m.mu.Unlock()
 		return TorLease{}, ErrUnavailable
 	}

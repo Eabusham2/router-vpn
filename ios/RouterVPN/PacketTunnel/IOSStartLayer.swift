@@ -116,8 +116,9 @@ enum IOSStartLayer {
                   let routerAPI = selectedProfile["router_api"] as? String else {
                 throw error("Native WG/AWG Start Layer requires its exact bounded AES profile and private node address.")
             }
-            let captured: [String: String] = ["mode": start, "raw_mode": rawMode,
+            var captured: [String: Any] = ["mode": start, "raw_mode": rawMode,
                                               "node_kind": kind, "router_api": routerAPI]
+            if let port=try IOSRouterStartLayerPort.captured(selectedProfile) { captured["start_layer_port"]=port }
             let policy = String(decoding: try JSONSerialization.data(withJSONObject: captured), as: UTF8.self)
             let composed: String
             if ["reality-vision", "reality-pq-vision", "reality-xhttp", "split", "max"].contains(rawMode) {
@@ -194,7 +195,7 @@ enum IOSStartLayer {
             let index = try exactlyOneIndex(type: "shadowsocks", in: outbounds, label: "selected Shadowsocks mode")
             try requireAESOutbound(outbounds[index])
             guard whitening else { return files }
-            outbounds[index] = try nativeWhitening(outbounds[index])
+            outbounds[index] = try nativeWhitening(outbounds[index], port: try IOSRouterStartLayerPort.captured(selectedProfile) ?? whiteningPort)
             target["outbounds"] = outbounds
             return try replacingConfig(target, in: files)
         }
@@ -216,7 +217,7 @@ enum IOSStartLayer {
         let aesIndex = try exactlyOneIndex(type: "shadowsocks", in: sourceOutbounds, label: "generated Shadowsocks profile")
         var aesOutbound = sourceOutbounds[aesIndex]
         try requireAESOutbound(aesOutbound)
-        if whitening { aesOutbound = try nativeWhitening(aesOutbound) }
+        if whitening { aesOutbound = try nativeWhitening(aesOutbound, port: try IOSRouterStartLayerPort.captured(selectedProfile) ?? whiteningPort) }
         aesOutbound["tag"] = aesTag
 
         let proxyIndexes = outbounds.indices.filter { (outbounds[$0]["tag"] as? String ?? "") == "proxy" }
@@ -258,7 +259,7 @@ enum IOSStartLayer {
         }
     }
 
-    private static func nativeWhitening(_ outbound: [String: Any]) throws -> [String: Any] {
+    private static func nativeWhitening(_ outbound: [String: Any], port: Int) throws -> [String: Any] {
         try requireAESOutbound(outbound)
         let allowed: Set<String> = ["type", "tag", "method", "password", "server", "server_port"]
         guard Set(outbound.keys).isSubset(of: allowed), outbound["type"] as? String == "shadowsocks",
@@ -270,7 +271,7 @@ enum IOSStartLayer {
         }
         var native = outbound
         native["type"] = nativeWhiteningType
-        native["server_port"] = whiteningPort
+        native["server_port"] = port
         return native
     }
 

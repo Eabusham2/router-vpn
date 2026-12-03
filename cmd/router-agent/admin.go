@@ -575,21 +575,49 @@ func (a *adminServer) status(w http.ResponseWriter, r *http.Request) {
 	}
 	listeners, listenerErr := collectListeners()
 	forwardCount, forwardErr := countForwardRules(a.cfg.NftTable)
+	forwardContext, stopForwardRead := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+	forwarded, forwardPortErr := collectEnrollmentForwardedPorts(forwardContext, a.cfg.NftTable)
+	stopForwardRead()
+	reserved, reservedErr := withEnrollmentReservedPorts(a.cfg.ReservedPorts)
+	reservationSource := "current-projection"
+	if reservedErr != nil {
+		// Recovery preserves every durably claimed port while the manager
+		// reconstructs its missing public projection from private state.
+		if ledger, err := readEnrollmentPeerLedger(); err == nil {
+			known := map[int]bool{}
+			for _, port := range a.cfg.ReservedPorts {
+				known[port] = true
+			}
+			for _, port := range ledger.ControlPorts {
+				known[port.Port] = true
+			}
+			for _, device := range ledger.Devices {
+				for _, port := range device.Ports {
+					known[port.Port] = true
+				}
+			}
+			reserved = sortedIntKeys(known)
+			reservationSource = "durable-owner-recovery"
+		}
+	}
 	activeProtected := map[int]bool{}
 	for _, item := range listeners {
-		for _, port := range a.cfg.ReservedPorts {
+		for _, port := range reserved {
 			if item.Port == port {
 				activeProtected[port] = true
 			}
 		}
 	}
-	reserved := append([]int(nil), a.cfg.ReservedPorts...)
 	sort.Ints(reserved)
 	writeAdminJSON(w, http.StatusOK, map[string]any{
-		"ok":                    true,
-		"listeners":             listeners,
-		"reserved_ports":        reserved,
-		"active_reserved_ports": sortedIntKeys(activeProtected),
+		"ok":                       true,
+		"listeners":                listeners,
+		"reserved_ports":           reserved,
+		"reserved_ports_verified":  reservedErr == nil || reservationSource == "durable-owner-recovery",
+		"reservation_source":       reservationSource,
+		"active_reserved_ports":    sortedIntKeys(activeProtected),
+		"forwarded_ports":          forwarded,
+		"forwarded_ports_verified": forwardPortErr == nil,
 		"forwarding": map[string]any{
 			"nft_table":  a.cfg.NftTable,
 			"rule_count": forwardCount,
@@ -604,7 +632,7 @@ func (a *adminServer) status(w http.ResponseWriter, r *http.Request) {
 			"settings_write":          false,
 			"server_update":           false,
 		},
-		"errors": compactErrors(listenerErr, forwardErr),
+		"errors": compactErrors(listenerErr, forwardErr, forwardPortErr, reservedErr),
 	})
 }
 
@@ -669,6 +697,25 @@ func collectPeersFrom(command string) ([]adminPeer, error) {
 	return out, nil
 }
 
+func parseNativeAllowedIPs(fields []string) ([]string, error) {
+	if len(fields) == 1 && fields[0] == "(none)" {
+		return nil, nil
+	}
+	values := strings.FieldsFunc(strings.Join(fields, " "), func(c rune) bool { return c == ',' || c == ' ' || c == '\t' })
+	if len(values) == 0 {
+		return nil, fmt.Errorf("native peer has no allowed-IP field")
+	}
+	addresses := make([]string, 0, len(values))
+	for _, value := range values {
+		_, network, err := net.ParseCIDR(value)
+		if err != nil {
+			return nil, fmt.Errorf("invalid native allowed-IP route")
+		}
+		addresses = append(addresses, network.String())
+	}
+	return addresses, nil
+}
+
 func applyWGOutput(peers map[string]*adminPeer, source, kind, output string) error {
 	for _, raw := range strings.Split(strings.TrimSpace(output), "\n") {
 		raw = strings.TrimSpace(raw)
@@ -707,9 +754,11 @@ func applyWGOutput(peers map[string]*adminPeer, source, kind, output string) err
 				peer.Endpoint = fields[2]
 			}
 		case "allowed-ips":
-			if fields[2] != "(none)" {
-				peer.AllowedIPs = strings.Split(fields[2], ",")
+			addresses, err := parseNativeAllowedIPs(fields[2:])
+			if err != nil {
+				return err
 			}
+			peer.AllowedIPs = addresses
 		}
 	}
 	return nil

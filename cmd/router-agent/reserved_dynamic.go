@@ -137,7 +137,11 @@ func withReservedPorts(c cfg, path string) cfg {
 		ports = append(ports, p)
 	}
 	sort.Ints(ports)
+	c.LegacyReservedPorts = append([]int(nil), ports...)
 	c.ReservedPorts = ports
+	if all, err := withEnrollmentReservedPorts(ports); err == nil {
+		c.ReservedPorts = all
+	}
 	// A loopback TCP controller can share a numeric port with a public UDP
 	// service or a TCP listener on another local address. Preserve Stop's service
 	// role in that case. WAN input rules never block the loopback controller.

@@ -125,6 +125,7 @@ type live struct {
 }
 type Manager struct {
 	mu                      sync.Mutex
+	revokedPeers            map[string]bool
 	cfg                     Config
 	node                    string
 	runner                  Runner
@@ -137,6 +138,7 @@ type Manager struct {
 	chainAttempts           map[string]nodeChainAttempt
 	prefixAttempts          map[string]nodeChainPrefixAttempt
 	prefixSelectionCatalog  NodeChainPrefixSelectionCatalog
+	peerSources             map[string]NodeChainPeerSources
 	prefixSelectionRunner   NodeChainPrefixSelectionRunner
 	prefixSelections        map[string]*nodeChainPrefixSelectionAttempt
 	prefixSelectionPending  map[string]*nodeChainPrefixSelectionAttempt
@@ -368,7 +370,7 @@ func (m *Manager) Create(ctx context.Context, peer netip.Addr, q Request) (Lease
 	if err := ctx.Err(); err != nil {
 		return Lease{}, err
 	}
-	if m.closed {
+	if m.closed || m.revokedPeers[PeerKey(peer)] {
 		return Lease{}, ErrUnavailable
 	}
 	if err := m.validate(peer, q); err != nil {
@@ -594,10 +596,7 @@ func (m *Manager) Close(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 	selectionErr := m.closePrefixSelections(ctx)
-	if selectionErr == nil {
-		return last
-	}
-	return errors.Join(last, selectionErr)
+	return errors.Join(last, selectionErr, m.closePeerSources(ctx))
 }
 
 const maxTransportBytes = 256 * 1024

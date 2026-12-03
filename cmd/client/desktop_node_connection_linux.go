@@ -22,7 +22,7 @@ func (a *app) desktopLinuxNodeConnectionSelected(profile common.RouterProfile, m
 	if a.desktopNodeConnectionHost() != nil {
 		return false
 	}
-	if mode == "shadowsocks" || mode == "wg" || mode == "awg2-fast" || mode == "awg2-strong" || mode == "hysteria2" || mode == "ss-v2ray" || mode == "naive-h2" || mode == "reality-vision" || mode == "reality-pq-vision" || mode == "reality-xhttp" {
+	if mode == "custom" || mode == "shadowsocks" || mode == "wg" || mode == "awg2-fast" || mode == "awg2-strong" || mode == "hysteria2" || mode == "ss-v2ray" || mode == "naive-h2" || mode == "reality-vision" || mode == "reality-pq-vision" || mode == "reality-xhttp" {
 		return true
 	}
 	if mobilemultihop.DesktopLinuxRetainedNodeGraphSupported(mode, profile.StartLayer, desktopOwnedNodeProtectionPolicy(profile)) {

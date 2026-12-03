@@ -388,7 +388,7 @@ extension ProductWindowController {
                   (telemetryFind("unified-multihop-toggle") as? NSButton)?.state != .on else {
                 sender.isEnabled = true; errorLabel.stringValue = "Finish loading the profile and turn off Multihop before choosing a single fastest Router."; return
             }
-            let mode: (mode: String, layers: [String])
+            let mode: (mode: String, layers: [String], transports: [String])
             do { mode = try macCurrentConnectionModeSnapshot() }
             catch { sender.isEnabled = true; errorLabel.stringValue = error.localizedDescription; return }
             telemetryFastestController?.close()
@@ -1118,8 +1118,8 @@ private final class RouterVPNMacFastestController: NSWindowController, NSWindowD
     private var closeWanted = false
     private(set) var isRunning = false
 
-    private let mode: (mode: String, layers: [String])
-    init(mode: (mode: String, layers: [String]), completed: @escaping (String) -> Void) {
+    private let mode: (mode: String, layers: [String], transports: [String])
+    init(mode: (mode: String, layers: [String], transports: [String]), completed: @escaping (String) -> Void) {
         self.mode = mode
         self.completed = completed
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 190), styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -1153,7 +1153,10 @@ private final class RouterVPNMacFastestController: NSWindowController, NSWindowD
             guard let url = URL(string: "/api/profile/fastest", relativeTo: routerVPNProductBaseURL)?.absoluteURL else {
                 throw NSError(domain: "RouterVPNMac", code: 1, userInfo: [NSLocalizedDescriptionKey: "The local controller endpoint is unavailable."])
             }
-            let owned = try RouterVPNMacSpeedLabTransport(url: url, body: ["samples": 50, "select": true, "connect_fastest": true, "mode": mode.layers.isEmpty ? mode.mode : "custom", "layers": mode.layers], timeout: 435) { [weak self] result in
+            var body: [String: Any] = ["samples": 50, "select": true, "connect_fastest": true, "mode": mode.mode.hasPrefix("custom:") ? "custom" : mode.mode]
+            if !mode.transports.isEmpty { body["transports"] = mode.transports }
+            else if !mode.layers.isEmpty { body["layers"] = mode.layers }
+            let owned = try RouterVPNMacSpeedLabTransport(url: url, body: body, timeout: 435) { [weak self] result in
                 DispatchQueue.main.async { [weak self] in self?.finish(result) }
             }
             request = owned; owned.start()

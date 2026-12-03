@@ -107,6 +107,42 @@ func readDesktopNodeAssets(root, id, mode string) (map[string][]byte, error) {
 	return files, nil
 }
 
+// Ordered sources are captured from the same selected node's private raw
+// profiles. No custom runnable graph is read from a path or a caller.
+func readDesktopSelectedNodeAssets(root string, profile common.RouterProfile, mode string) (map[string][]byte, error) {
+	if mode != "custom" {
+		return readDesktopNodeAssets(root, profile.ID, mode)
+	}
+	if err := common.ValidateCustomTransports(profile.CustomTransports); err != nil {
+		return nil, err
+	}
+	if len(profile.CustomTransports) == 0 {
+		return nil, errors.New("ordered CUSTOM has no saved transport units")
+	}
+	units := make([]map[string]string, 0, len(profile.CustomTransports))
+	total := 0
+	for position, unit := range profile.CustomTransports {
+		files, err := readDesktopNodeAssets(root, profile.ID, unit)
+		if err != nil {
+			return nil, fmt.Errorf("CUSTOM transport %d (%s) is unavailable: %w", position+1, unit, err)
+		}
+		encoded := encodeDesktopNodeAssets(files)
+		for _, body := range files {
+			total += len(body)
+			clear(body)
+		}
+		if total > 12<<20 {
+			return nil, errors.New("ordered CUSTOM sources exceed their aggregate byte limit")
+		}
+		units = append(units, map[string]string{"mode": unit, "files": encoded})
+	}
+	raw, err := json.Marshal(map[string]any{"schema": 1, "units": units})
+	if err != nil || len(raw) > 4<<20 {
+		return nil, errors.New("ordered CUSTOM source envelope exceeds its byte limit")
+	}
+	return map[string][]byte{"custom.json": raw}, nil
+}
+
 func encodeDesktopNodeAssets(files map[string][]byte) string {
 	encoded := map[string]string{}
 	for name, body := range files {
@@ -265,7 +301,7 @@ func prepareDesktopNodeLaunch(a *app, p common.RouterProfile, mode string) (*des
 	if err != nil {
 		return nil, err
 	}
-	files, err := readDesktopNodeAssets(root, p.ID, mode)
+	files, err := readDesktopSelectedNodeAssets(root, p, mode)
 	if err != nil {
 		return nil, err
 	}

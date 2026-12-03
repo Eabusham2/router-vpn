@@ -73,8 +73,10 @@ final class AndroidXrayLibboxPolicy {
         } else {
             JSONObject node = AndroidProfileSelection.selectedRouterProfile(bundle);
             String aes = AndroidStartLayer.exactNativeAsset(bundle.getJSONObject("profiles").getJSONObject("shadowsocks"), "sing-box.json");
-            String policy = new JSONObject().put("mode", start).put("raw_mode", mode)
-                    .put("node_kind", "router-vpn").put("router_api", node.getString("router_api")).toString();
+            JSONObject metadata = new JSONObject().put("mode", start).put("raw_mode", mode)
+                    .put("node_kind", "router-vpn").put("router_api", node.getString("router_api"));
+            AndroidStartLayer.capturePort(metadata,node);
+            String policy=metadata.toString();
             response = Libbox.routerResolveXrayStartLayerProfile(mode, wrapper, raw, aes, policy);
         }
         if (response == null || response.isEmpty() || response.length() > 20 * 1024 * 1024) {

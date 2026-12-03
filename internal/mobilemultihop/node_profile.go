@@ -9,6 +9,7 @@ import (
 
 	"router-vpn/internal/applexray"
 	"router-vpn/internal/common"
+	"router-vpn/internal/mobilemtu"
 	"router-vpn/internal/mobileperf"
 	"router-vpn/internal/multihoprelay"
 	"router-vpn/internal/nativecomposite"
@@ -49,7 +50,7 @@ func (p *NodeProfile) PhysicalEgress() ([]PhysicalEgress, error) {
 }
 
 func NodeProfileMode(mode string) bool {
-	return mode == "wg" || mode == "awg2-fast" || mode == "awg2-strong" ||
+	return mode == "custom" || mode == "wg" || mode == "awg2-fast" || mode == "awg2-strong" ||
 		IsPQMode(mode) || MAXMode(mode) || CompositeMode(mode) || ProxyEntryMode(mode)
 }
 
@@ -63,6 +64,18 @@ func requireCapturedQuantum(profile map[string]any, mode string) error {
 	required, ok := value.(bool)
 	if !ok {
 		return errors.New("quantum-resistance policy must be boolean")
+	}
+	if required && mode == "custom" {
+		order, err := customTransportOrder(profile)
+		if err != nil {
+			return err
+		}
+		for _, unit := range order {
+			if common.ModeHasQuantumResistance(unit) {
+				return nil
+			}
+		}
+		return errors.New("ordered CUSTOM has no quantum-resistant unit covering TCP and UDP")
 	}
 	if required && !common.ModeHasQuantumResistance(mode) {
 		return errors.New("captured mode does not provide quantum resistance on every traffic lane")
@@ -127,7 +140,15 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 			return nil, err
 		}
 	}
-	policy, _ := json.Marshal(map[string]any{"mode": layer, "raw_mode": mode, "node_kind": "router-vpn", "router_api": api})
+	layerPort, err := CapturedStartLayerPort(profile)
+	if err != nil {
+		return nil, err
+	}
+	layerPolicy := map[string]any{"mode": layer, "raw_mode": mode, "node_kind": "router-vpn", "router_api": api}
+	if raw, exists := profile["start_layer_port"]; exists && raw != float64(0) {
+		layerPolicy["start_layer_port"] = raw
+	}
+	policy, _ := json.Marshal(layerPolicy)
 	var aes []byte
 	if start != "" {
 		captured, err := nodeProfileAssets(start)
@@ -150,11 +171,21 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 	}
 	var source string
 	switch {
+	case mode == "custom":
+		source, err = compileCustomTransportSource(assets, profile, start, dnsBootstrap)
 	case MAXMode(mode):
-		metadata, _ := json.Marshal(map[string]any{"node_id": node, "node_kind": "router-vpn", "router_api": api, "endpoint": profile["endpoint"], "start_layer": layer})
+		metadataValue := map[string]any{"node_id": node, "node_kind": "router-vpn", "router_api": api, "endpoint": profile["endpoint"], "start_layer": layer}
+		if value, present := layerPolicy["start_layer_port"]; present {
+			metadataValue["start_layer_port"] = value
+		}
+		metadata, _ := json.Marshal(metadataValue)
 		source, err = CompileMAXProfile(mode, files, string(metadata))
 	case CompositeMode(mode):
-		metadata, _ := json.Marshal(map[string]any{"node_id": node, "node_kind": "router-vpn", "router_api": api, "start_layer": layer})
+		metadataValue := map[string]any{"node_id": node, "node_kind": "router-vpn", "router_api": api, "start_layer": layer}
+		if value, present := layerPolicy["start_layer_port"]; present {
+			metadataValue["start_layer_port"] = value
+		}
+		metadata, _ := json.Marshal(metadataValue)
 		source, err = CompileCompositeProfile(mode, files, string(metadata), start)
 	case IsPQMode(mode):
 		source, err = CompilePQProfile(mode, files, node)
@@ -175,14 +206,14 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 			source, err = ComposeNativeBaseStartLayer(source, string(aes), string(policy))
 		}
 	case XrayEntryMode(mode):
-		source, err = compileNodeProxy(mode, files, "", "")
+		source, err = compileNodeProxy(mode, files, "", "", layerPort)
 		if err == nil && layer != "" {
 			var compiled []byte
 			compiled, err = applexray.ComposeStartLayer(mode, []byte(source), assets["xray.json"], aes, policy)
 			source = string(compiled)
 		}
 	default:
-		source, err = compileNodeProxy(mode, files, start, layer)
+		source, err = compileNodeProxy(mode, files, start, layer, layerPort)
 	}
 	if err != nil {
 		return nil, err
@@ -234,6 +265,7 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 	if err != nil {
 		return nil, err
 	}
+
 	if mtu != 0 {
 		tun["mtu"] = float64(mtu)
 		if final["type"] == "wireguard" || final["type"] == AmneziaType || final["type"] == PQType {
@@ -300,6 +332,11 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 	if err != nil {
 		return nil, err
 	}
+	if mode == "custom" {
+		if _, err := mobilemtu.NewPlan(string(encoded), int(checked.tun["mtu"].(float64))); err != nil {
+			return nil, fmt.Errorf("ordered CUSTOM captured carrier MTU: %w", err)
+		}
+	}
 	capture, _ := json.Marshal([]string{"routervpn-node-profile-v1", mode, files, profileJSON, start, dnsBootstrap})
 	sourceSHA := externalDigest(capture)
 	clear(capture)
@@ -339,7 +376,7 @@ func nodeProfileAssets(raw string) (map[string][]byte, error) {
 	return result, nil
 }
 
-func compileNodeProxy(mode, files, start, layer string) (string, error) {
+func compileNodeProxy(mode, files, start, layer string, layerPort float64) (string, error) {
 	raw, err := CompileProxyEntry(files, mode)
 	if err != nil {
 		return "", err
@@ -377,7 +414,7 @@ func compileNodeProxy(mode, files, start, layer string) (string, error) {
 			clear(bytes)
 		}
 		if layer == "aes-256-gcm+xor-whitening" {
-			outer["type"], outer["server_port"] = "routervpn-aes-xor", float64(8389)
+			outer["type"], outer["server_port"] = "routervpn-aes-xor", layerPort
 		}
 		if mode != "shadowsocks" {
 			if mode == "hysteria2" {

@@ -85,7 +85,9 @@ On Linux, SMART can try WireGuard from WG-PQ, or Hysteria2 and Naive H2 from Nai
 
 The Linux release qualification exercises those transitions with independent peers, the packaged controller, stock PolicyKit, real TUN interfaces and kernel firewall observations. A release run must pass on both Linux architectures to qualify the full matrix.
 
-**CUSTOM** selects the lightest already-validated compatible stack containing every requested layer/property without unnecessary layers.
+**CUSTOM** saves one to eight complete native transport units in application → outer-network order. The native compiler retains each unit’s fixed protocol pieces and both traffic lanes, joins only its physical lower roots to the next unit, and proves the resulting single-VPN path and selected DNS before reporting Connected. WireGuard/AWG, PQ, proxy/REALITY/Naive, split and MAX units use their captured node credentials. Reusing a packet client/server key pair or a Rosenpass client identity, a broken carrier, or an unsafe captured MTU fails with a reason; there is no reordered or simplified fallback.
+
+Saved presets and connection profiles retain the exact `custom_transports` sequence; source hashes include all captured unit assets and policy. Existing `custom_layers` presets retain their earlier required-property catalog selection behavior. REALITY, Vision, TLS, PQ and other protocol-internal properties remain inside their native units.
 
 ## MAX / ALL
 

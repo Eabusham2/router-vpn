@@ -122,8 +122,8 @@ func (m *Manager) validatePrefixSelectionIdentityLocked(peer netip.Addr, q NodeC
 	if !acquiring {
 		return nil
 	}
-	catalog := m.prefixSelectionCatalog
-	if m.closed || catalog == nil || m.prefixSelectionRunner == nil {
+	catalog := m.prefixCatalogLocked(key)
+	if m.closed || m.revokedPeers[key] || catalog == nil || m.prefixSelectionRunner == nil {
 		return ErrUnavailable
 	}
 	reference := catalog.Reference()
@@ -148,13 +148,13 @@ func (m *Manager) PrefixSelectionAvailable(ctx context.Context, peer netip.Addr)
 	result := NodeChainPrefixSelectionDiscovery{Schema: 1, Purpose: NodeChainPrefixSelectionPurpose, NodeID: m.node,
 		StaticPrefixes: make([]NodeChainPrefixDescriptor, 0)}
 	if _, capable := m.runner.(NodeChainPrefixRunner); capable {
-		for _, source := range m.cfg.NodeChainPrefixes {
+		for _, source := range m.prefixSourcesLocked(key) {
 			if slices.Contains(source.EntryPeerAddresses, key) {
 				result.StaticPrefixes = append(result.StaticPrefixes, source.Clone())
 			}
 		}
 	}
-	catalog := m.prefixSelectionCatalog
+	catalog := m.prefixCatalogLocked(key)
 	m.mu.Unlock()
 	// Currentness can read the captured private file; never wait for that work
 	// while holding the Manager gate used by unrelated leases.
@@ -184,7 +184,7 @@ func (m *Manager) PrefixSelectionAvailable(ctx context.Context, peer netip.Addr)
 // Any common eligible candidate could make a later legitimate subset request
 // ambiguous. Static subset/superset intersections cannot be shadowed.
 func (m *Manager) prefixSelectionOverlapsLocked(peer string, q NodeChainPrefixSelectionRequest, replaced *nodeChainPrefixSelectionAttempt) bool {
-	for _, source := range m.cfg.NodeChainPrefixes {
+	for _, source := range m.prefixSourcesLocked(peer) {
 		if slices.Contains(source.EntryPeerAddresses, peer) && q.OverlapsDescriptor(source) {
 			return true
 		}
@@ -245,7 +245,7 @@ func (m *Manager) SelectPrefix(ctx context.Context, peer netip.Addr, request Nod
 	a.admitted, a.previous = true, previous
 	m.prefixSelectionAttempts[prefixSelectionAttemptKey(key, q.Nonce)] = a
 	m.prefixSelectionPending[key] = a
-	catalog := m.prefixSelectionCatalog
+	catalog := m.prefixCatalogLocked(key)
 	m.mu.Unlock()
 	// A DELETE waits for this exact original invocation, not an inferred result.
 	defer close(a.done)
@@ -303,7 +303,7 @@ func (m *Manager) SelectPrefix(ctx context.Context, peer netip.Addr, request Nod
 	m.mu.Lock()
 	valid := err == nil && a.ctx.Err() == nil && !m.closed && !a.retired &&
 		m.prefixSelectionPending[key] == a && m.leases[key] == nil && m.prefixSelections[key] == nil &&
-		m.prefixSelectionSlotsLocked() <= MaxPairedExits && !m.prefixSelectionOverlapsLocked(key, q, nil) && !m.graphSelectionOverlapsLocked(complete)
+		m.prefixSelectionSlotsLocked() <= MaxPairedExits && !m.prefixSelectionOverlapsLocked(key, q, nil) && !m.graphSelectionOverlapsLocked(key, complete)
 	if valid {
 		a.descriptor, a.sourceSHA, a.descriptorSHA = descriptor.Clone(), descriptor.SourceSHA256, descriptorSHA
 		a.completeDescriptor = complete.Clone()
@@ -349,6 +349,9 @@ func (r selectedNodeChainPrefixRunner) StartPrefix(ctx context.Context, capture 
 
 func (m *Manager) prefixRunnerLocked(q NodeChainPrefixRequest, original NodeChainPrefixRunner) (NodeChainPrefixRunner, error) {
 	if q.SelectionSHA256 == "" {
+		if source := m.peerSources[q.Peer]; source != nil {
+			return source, nil
+		}
 		return original, nil
 	}
 	a := m.prefixSelections[q.Peer]

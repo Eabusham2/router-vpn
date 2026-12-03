@@ -53,6 +53,9 @@ func (q *speedLabRequest) UnmarshalJSON(data []byte) error {
 	if err := decoder.Decode(&decoded); err != nil {
 		return err
 	}
+	if err := validateOrderedRequestField(data, "custom_transports", "custom_layers", decoded.CustomTransports); err != nil {
+		return err
+	}
 	*q = speedLabRequest(decoded)
 	return nil
 }

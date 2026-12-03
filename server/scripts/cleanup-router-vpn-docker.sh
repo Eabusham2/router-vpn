@@ -6,7 +6,7 @@ command -v docker >/dev/null 2>&1 || { echo 'Docker is required.' >&2; exit 1; }
 
 # This cleanup is intentionally scoped to Router VPN. It does NOT run docker
 # system prune, volume prune, builder prune, or touch unrelated containers.
-KEEP_CONTAINERS=' router-vpn-init router-vpn-finalize router-vpn-agent router-vpn-wireguard router-vpn-awg2 router-vpn-rosenpass router-vpn-transports router-vpn-xray router-vpn-naive router-vpn-ss-v2ray router-vpn-aux router-vpn-bundle-web router-vpn-socks5 '
+KEEP_CONTAINERS=' router-vpn-init router-vpn-finalize router-vpn-agent router-vpn-wireguard router-vpn-awg2 router-vpn-rosenpass router-vpn-transports router-vpn-xray router-vpn-naive router-vpn-ss-v2ray router-vpn-aux router-vpn-bundle-web router-vpn-socks5 router-vpn-updater router-vpn-enrollment-manager router-vpn-enrollment-sing-box router-vpn-enrollment-xray router-vpn-enrollment-naive router-vpn-enrollment-ss-v2ray router-vpn-enrollment-aux router-vpn-enrollment-rosenpass '
 
 before=$(docker system df 2>/dev/null || true)
 echo '=== Router VPN Docker cleanup ==='

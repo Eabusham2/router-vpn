@@ -558,6 +558,9 @@ func (a *app) speedLabCaptureRestorePlanContext(ctx context.Context, snapshot sp
 	plan := speedLabRestorePlan{profile: cloneRouterProfile(profile)}
 	st := snapshot.State
 	plan.request = speedLabRequest{Topology: "router", NodeID: st.RouterID, Mode: st.RuntimeMode, Base: st.Base}
+	if st.RuntimeMode == "custom" {
+		plan.request.CustomTransports = cloneStrings(profile.CustomTransports)
+	}
 	if plan.request.Mode == "" {
 		plan.request.Mode = st.Mode
 	}

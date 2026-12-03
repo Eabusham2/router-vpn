@@ -1372,7 +1372,7 @@ Connection progress remains truthful and visible: preparing, engine, interface/T
 - `AUTO` is a mode, not a separate magic action button. It chooses the first eligible path that actually passes required connection/path proof.
 - Normal logical presets are shown together with readiness and exact unavailable reason.
 - `CUSTOM` is a preset system, not a comma-separated text prompt. The picker shows saved custom presets and `New custom preset…`.
-- The custom builder is a dedicated page/sheet with selectable layers/features, compatibility/readiness feedback, name/save/connect actions and delete for user presets. The runtime still chooses only a validated compatible stack containing every requested layer and fails closed if no such stack exists.
+- The custom builder is a dedicated page/sheet with complete transport units, application → outer-network order controls, compatibility/readiness feedback, name/save/connect actions and delete. Ordered presets preserve their `transports` array and profile `custom_transports` sequence through Save/Load, Fastest and Speed Lab. The native compiler joins each unit’s captured lower graph in that exact order under one VPN owner and fails closed for invalid carriers, repeated packet client/server pairs or Rosenpass identities, or unsupported MTU/protection. Legacy `layers` presets keep their required-property catalog solver; they are not converted into ordered graphs.
 - Saved presets contain product choices only; private node credentials remain in the private node store.
 
 ## Settings

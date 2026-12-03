@@ -28,11 +28,40 @@ func (a *app) modeMeetsAutoRequirements(mode common.Mode, profile common.RouterP
 	// candidate selection must agree with Connect rather than search Data for
 	// an unrelated package marker. Actual preparation still verifies package,
 	// supported graph, credentials and policy before stopping a proved path.
-	return modeMeetsAutoRequirementsWithStartLayer(mode, profile,
-		desktopStartLayerSupportsRawMode(mode.ID) || a.desktopNodeConnectionSelected(mode.ID))
+	encrypted, obfuscated := modeHasEncryptedTransport(mode), modeHasObfuscation(mode)
+	if mode.ID == "custom" {
+		if err := common.ValidateCustomTransports(profile.CustomTransports); err != nil || len(profile.CustomTransports) == 0 {
+			return false, "ordered CUSTOM requires a valid captured transport sequence"
+		}
+		encrypted = false
+		for position, id := range profile.CustomTransports {
+			found := false
+			for _, unit := range a.modes {
+				if unit.ID != id {
+					continue
+				}
+				found = true
+				encrypted = encrypted || modeHasEncryptedTransport(unit)
+				if position == len(profile.CustomTransports)-1 {
+					// Inner camouflage is carried inside the outermost protocol.
+					obfuscated = modeHasObfuscation(unit)
+				}
+				break
+			}
+			if !found {
+				return false, fmt.Sprintf("CUSTOM transport %q is absent from this node's catalog", id)
+			}
+		}
+	}
+	return modeMeetsAutoRequirementsWithProperties(mode, profile,
+		desktopStartLayerSupportsRawMode(mode.ID) || a.desktopNodeConnectionSelected(mode.ID), encrypted, obfuscated)
 }
 
 func modeMeetsAutoRequirementsWithStartLayer(mode common.Mode, profile common.RouterProfile, startLayerSupported bool) (bool, string) {
+	return modeMeetsAutoRequirementsWithProperties(mode, profile, startLayerSupported, modeHasEncryptedTransport(mode), modeHasObfuscation(mode))
+}
+
+func modeMeetsAutoRequirementsWithProperties(mode common.Mode, profile common.RouterProfile, startLayerSupported, encrypted, obfuscated bool) (bool, string) {
 	if err := desktopRequiredTransport(profile, mode.ID); err != nil {
 		return false, fmt.Sprintf("%s filtered: %v", mode.ID, err)
 	}
@@ -43,28 +72,43 @@ func modeMeetsAutoRequirementsWithStartLayer(mode common.Mode, profile common.Ro
 	if startLayer != common.StartLayerOff && !startLayerSupported {
 		return false, fmt.Sprintf("%s filtered: Start Layer %s is enabled and this runtime has no proved AES pre-tunnel composition path", mode.ID, startLayer)
 	}
-	if profile.AutoRequireEncrypted && !modeHasEncryptedTransport(mode) {
+	if profile.AutoRequireEncrypted && !encrypted {
 		return false, fmt.Sprintf("%s filtered: Require encrypted is enabled and this runtime has no recognized encrypted tunnel/transport layer", mode.ID)
 	}
-	if profile.AutoRequireObfuscation && !modeHasObfuscation(mode) && !common.StartLayerHasXORWhitening(startLayer) {
+	if profile.AutoRequireObfuscation && !obfuscated && !common.StartLayerHasXORWhitening(startLayer) {
 		return false, fmt.Sprintf("%s filtered: Require obfuscation is enabled and this runtime has no recognized camouflage/obfuscation layer", mode.ID)
 	}
 	return true, ""
 }
 
 func desktopRequiredTransport(profile common.RouterProfile, mode string) error {
+	ordered := mode == "custom" && len(profile.CustomTransports) != 0
+	if mode == "custom" {
+		if !ordered {
+			return fmt.Errorf("ordered CUSTOM requires complete transport units")
+		}
+		if err := common.ValidateCustomTransports(profile.CustomTransports); err != nil {
+			return err
+		}
+	}
 	if desktopHasAppRouting(profile) {
 		if !desktopAppPolicySupported(profile) {
 			return fmt.Errorf("profile %q requires a supported native desktop application routing policy", profile.ID)
 		}
-		if mode != "external" && profile.External == nil && !mobilemultihop.NodeProfileMode(mode) {
+		if mode != "external" && profile.External == nil && !mobilemultihop.NodeProfileMode(mode) && !ordered {
 			return fmt.Errorf("mode %q has no captured application routing owner", mode)
 		}
 		if err := mobilemultihop.ValidateDesktopAppChoices(runtime.GOOS, profile.SplitTunnelMode, profile.SplitTunnelApps); err != nil {
 			return err
 		}
 	}
-	if profile.AutoRequirePQ && !common.ModeHasQuantumResistance(mode) {
+	pq := common.ModeHasQuantumResistance(mode)
+	if ordered {
+		for _, unit := range profile.CustomTransports {
+			pq = pq || common.ModeHasQuantumResistance(unit)
+		}
+	}
+	if profile.AutoRequirePQ && !pq {
 		return fmt.Errorf("profile %q requires quantum resistance on every traffic lane of mode %q", profile.ID, mode)
 	}
 	return nil

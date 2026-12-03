@@ -22,12 +22,45 @@ type liveLatencyRequest struct {
 	ConnectFastest  bool     `json:"connect_fastest,omitempty"`
 	Mode            string   `json:"mode,omitempty"`
 	Layers          []string `json:"layers,omitempty"`
+	Transports      []string `json:"transports,omitempty"`
 	ID              string   `json:"id"`
 	EntryID         string   `json:"entry_id"`
 	ExitID          string   `json:"exit_id"`
 	Samples         int      `json:"samples"`
 	Select          *bool    `json:"select,omitempty"`
 	IncludeExternal bool     `json:"include_external,omitempty"`
+}
+
+func validateOrderedRequestField(data []byte, orderedKey, layersKey string, units []string) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for field := range fields {
+		if field != orderedKey && strings.EqualFold(field, orderedKey) || field != layersKey && strings.EqualFold(field, layersKey) {
+			return errors.New("CUSTOM selection fields must use their canonical JSON names")
+		}
+	}
+	if _, present := fields[orderedKey]; !present {
+		return nil
+	}
+	if _, mixed := fields[layersKey]; mixed || len(units) == 0 {
+		return errors.New("ordered CUSTOM requires a nonempty transport array without a required-layers field")
+	}
+	return common.ValidateCustomTransports(units)
+}
+
+func (q *liveLatencyRequest) UnmarshalJSON(data []byte) error {
+	type wire liveLatencyRequest
+	var value wire
+	if err := decodeExactJSONObjectBounded(data, &value, 16<<10); err != nil {
+		return err
+	}
+	if err := validateOrderedRequestField(data, "transports", "layers", value.Transports); err != nil {
+		return err
+	}
+	*q = liveLatencyRequest(value)
+	return nil
 }
 
 type connectionSpeedRequest struct {
@@ -311,12 +344,22 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "Fastest Connect must select its measured winner", http.StatusBadRequest)
 		return
 	}
+	if len(q.Transports) != 0 {
+		if !q.ConnectFastest || q.Mode != "custom" || len(q.Layers) != 0 {
+			http.Error(w, "ordered transports require Fastest CUSTOM Connect without required layers", http.StatusBadRequest)
+			return
+		}
+		if err := common.ValidateCustomTransports(q.Transports); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	if q.ConnectFastest {
 		switch q.Mode {
 		case "", "smart-auto", "auto":
 		case "custom":
-			if len(q.Layers) == 0 {
-				http.Error(w, "Fastest CUSTOM needs the selected preset's layers", http.StatusBadRequest)
+			if len(q.Layers) == 0 && len(q.Transports) == 0 {
+				http.Error(w, "Fastest CUSTOM needs required layers or an ordered transport preset", http.StatusBadRequest)
 				return
 			}
 		default:
@@ -566,7 +609,11 @@ func (a *app) fastestProfileWithSources(w http.ResponseWriter, r *http.Request, 
 		case "auto":
 			_, err = a.runAutoStrategy("auto")
 		case "custom":
-			_, err = a.runCustomStrategy(q.Layers)
+			if len(q.Transports) != 0 {
+				_, err = a.runOrderedCustomStrategy(q.Transports)
+			} else {
+				_, err = a.runCustomStrategy(q.Layers)
+			}
 		default:
 			// Keep the measured node's configured base and normal logical fallbacks.
 			tracker.declareRequest(q.Mode, "auto")

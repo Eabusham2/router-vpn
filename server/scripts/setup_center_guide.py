@@ -59,6 +59,7 @@ GUIDE_PANEL = r'''
         <li>Protected internal control ports stay private.</li>
       </ul>
       <p>After a production update, revalidate the live ASUS rules once instead of blindly reinstalling them.</p>
+      <p>Named-device enrollments add independent public listeners. In <b>Server → Individually enrolled devices</b>, forward only each device row's listed public TCP/UDP ports to this server's LAN address at the same ports. The original ASUS helper rules do not automatically cover these additional mappings. Keep the enrollment internal ports and dynamic management/controller ports private. Verify a connection from outside the home LAN; local native readiness does not prove external forwarding.</p>
     </section>
     <section class="rg-step" data-step="3">
       <h3>4. Pick the right setup method</h3>
@@ -114,7 +115,9 @@ GUIDE_PANEL = r'''
     <section class="rg-step" data-step="7">
       <h3>8. Prove, diagnose, recover</h3>
       <ul>
-        <li>Use Connected Clients for real client/revoke/ban state.</li>
+        <li>For individual access control, use <b>Server → Individually enrolled devices</b>, enroll a name, and import that device's issued <b>Private bundle</b> as its home-node link. Replace its old shared node link after verifying the new link; the generic app stays installed.</li>
+        <li>Ban pauses the enrollment, Unban restores its credentials, Disconnect restarts its owned sessions and permits reconnection, and Revoke permanently disables the enrollment. Previously held shared credentials retain access; naming a device cannot revoke shared material.</li>
+        <li>WireGuard-family handshakes and accepted native proxy flows are reported separately from TCP/expiring UDP transport observations. Transport activity with unknown authentication is not an authenticated device count.</li>
         <li>Use path proof and public-exit proof separately: Internet reachability alone is not a selected-node VPN proof.</li>
         <li>Retest DNS through the selected VPN path when DNS behavior is in question.</li>
         <li>Use Emergency Stop/rollback when a manual connection or policy transition fails.</li>

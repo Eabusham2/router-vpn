@@ -38,6 +38,8 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
         final AndroidHomeStateStore.Snapshot idleHome;
         final long homeGeneration;
         final String homeSession;
+        AndroidNodeStore.Node customNode;
+        String customSource;
         volatile boolean approved;
         Object attachment;
         PermissionOwner(String selection,String request,int requestCode,Object attachment,AndroidNodeUsage.Attempt usage,AndroidNodeStore.ChainCapture ordered,AndroidHomeStateStore.Snapshot home,String orderedDigest,AndroidNodeCandidatePreparation preparation){if(preparation!=null&&(usage!=null||ordered==null))throw new IllegalStateException("A candidate permission owner cannot record connection usage.");this.preparation=preparation;this.orderedDigest=orderedDigest;this.selection=selection;this.request=request;this.requestCode=requestCode;this.attachment=attachment;this.usage=usage;this.ordered=ordered;this.idleHome=home;this.homeGeneration=home.pathGeneration;this.homeSession=home.sessionId;}
@@ -518,10 +520,34 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
 
     private void prepareSingleNode(String mode,List<String>layers,Callback callback,String selection){
         if(pendingCallback!=null){callback.finished(false,"Finish or cancel the current Android permission request first.");return;}
-        pendingMode = mode == null || mode.trim().isEmpty() ? "smart-auto" : mode.trim().toLowerCase();
+        pendingMode = mode == null || mode.trim().isEmpty() ? "smart-auto" : mode.trim();
+        if (!pendingMode.startsWith("custom:")) pendingMode=pendingMode.toLowerCase(java.util.Locale.ROOT);
         pendingLayers = layers == null ? Collections.emptyList() : new ArrayList<>(layers);
         pendingEntry = null; pendingExit = null; pendingStandardExit=null; pendingOrdinaryEntry=null; pendingExternalDirect=false; pendingExitMode = ""; pendingCallback = callback;
-        requestPermission("Router VPN " + displayMode(pendingMode),selection);
+        try {
+            AndroidConnectionSelection.requireCurrent(activity,nodeStore,selection);
+            File target=pendingNode == null ? activeBundle() : pendingNode.file;
+            byte[] before=AndroidPrivateFileStore.read(target,AndroidNodeStore.MAX_BUNDLE);
+            JSONObject root=new JSONObject(new String(before,StandardCharsets.UTF_8));
+            JSONObject profile=AndroidProfileSelection.selectedRouterProfile(root);
+            boolean temporaryOrder="custom-transports:speed-lab".equals(pendingMode);
+            List<String> units=temporaryOrder?AndroidCustomPresetCommit.transports(new JSONArray(pendingLayers)):AndroidCustomPresetCommit.selectedTransports(activity.getSharedPreferences("router-vpn-unified",android.content.Context.MODE_PRIVATE),pendingMode);
+            boolean changed=false;
+            if (!units.isEmpty()) {
+                if(!units.equals(pendingLayers))throw new IllegalStateException("The selected CUSTOM transport order changed; choose the preset again.");
+                changed=profile.has("custom_layers") || !new JSONArray(units).toString().equals(String.valueOf(profile.optJSONArray("custom_transports")));
+                profile.remove("custom_layers"); profile.put("custom_transports",new JSONArray(units));
+                AndroidCustomPresetCommit.compile(root);
+                pendingLayers=new ArrayList<>(units); if(!temporaryOrder)pendingMode="custom-transports:"+pendingMode.substring(7);
+            } else if(profile.has("custom_transports")) {
+                profile.remove("custom_transports");changed=true;
+            }
+            byte[] after=root.toString().getBytes(StandardCharsets.UTF_8);
+            if(changed&&temporaryOrder)throw new IllegalStateException("The captured temporary CUSTOM order changed.");
+            if(changed)nodeStore.applyProfileBundle(pendingNode == null ? nodeStore.activeId() : pendingNode.id,before,after);
+            selection=AndroidConnectionSelection.digest(activity,nodeStore);
+            requestPermission("Router VPN " + displayMode(pendingMode),selection);
+        } catch(Exception invalid) { clearPending(); callback.finished(false,safe(invalid)); }
     }
 
     void connectOrdered(AndroidNodeStore.ChainCapture captured,Callback callback) {
@@ -771,7 +797,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
             return;
         }
         ArrayList<String>layers=in.getStringArrayList(STATE_LAYERS);pendingLayers=layers==null?Collections.emptyList():new ArrayList<>(layers);
-        pendingNode=findNode(in.getString(STATE_NODE,""));pendingEntry=findNode(in.getString(STATE_ENTRY,""));pendingExit=findNode(in.getString(STATE_EXIT,""));
+        pendingNode=pendingPermission.customNode!=null?pendingPermission.customNode:findNode(in.getString(STATE_NODE,""));pendingEntry=findNode(in.getString(STATE_ENTRY,""));pendingExit=findNode(in.getString(STATE_EXIT,""));
         pendingOrdinaryEntry=findStandardExit(in.getString(STATE_ORDINARY_ENTRY,""));pendingEntryMode=in.getString("multihop_entry_mode_pending","wg");
         if(in.containsKey(STATE_ORDINARY_ENTRY)&&(!java.util.Arrays.asList("external","multihop").contains(pendingMode)||pendingOrdinaryEntry==null||pendingEntry!=null)
                 ||pendingOrdinaryEntry==null&&!NativeSingBoxController.nativeMultihopEntry(pendingEntryMode)){clearPending();callback.finished(false,"Pending entry mode or kind is invalid.");return;}
@@ -878,6 +904,8 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
             // restoration preflight while private source validation runs.
             if(permission!=null&&callback instanceof CapturedRestoreCallback){clearPending();callback.finished(false,"Android VPN permission changed before restoration dispatch; use Connect to grant it again.");return;}
             pendingPermission=createPermission(selection,pendingIdentity(),permission!=null,permissionAttachment,"node-chain".equals(pendingMode)?pendingOrderedUsage:captureUsageIntent(callback),pendingOrdered,home,pendingOrderedDigest,pendingCandidate);
+            if(isTemporaryNode(pendingNode))pendingPermission.customNode=pendingNode;
+            if(pendingMode.startsWith("custom-transports:"))pendingPermission.customSource=new JSONObject(AndroidTorProfile.strictText(AndroidPrivateFileStore.read(pendingNode==null?activeBundle():pendingNode.file,AndroidNodeStore.MAX_BUNDLE))).toString();
             if(permission==null){startPending();return;}
             callback.progress("Waiting for Android VPN permission for "+label+"…");
             if(pendingCallback==callback&&ownsPermission(pendingPermission,permissionAttachment))activity.startActivityForResult(permission,pendingPermission.requestCode);
@@ -911,8 +939,8 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
             if(ordinaryEntry!=null)runtime.standardExit.connectOrdinary(ordinaryEntry,standardExit,execution,bridge);else if(externalDirect)runtime.standardExit.connectDirect(standardExit,bridge);else if(startup!=null&&!startup.lastExecution.isEmpty())runtime.standardExit.restoreCaptured(entry.file,standardExit,entryMode,execution,startup.lastExecution,bridge);else runtime.standardExit.connect(entry.file,standardExit,entryMode,execution,bridge);return;
         }
         final File bundle;try{bundle=node!=null?node.file:activeBundle();if(bundle==null||!bundle.isFile()||bundle.length()<=0)throw new IllegalStateException("Requested Router VPN node bundle is missing.");}catch(Exception error){callback.finished(false,safe(error));return;}
-        AndroidModeOrchestrator.Callback bridge=new AndroidModeOrchestrator.Callback(){@Override public void owned(String session){if(permission.usage!=null)permission.usage.owned(activity,session);activity.runOnUiThread(()->callback.owned(session));}@Override public void proved(String session,String raw,String source){if(node==null||startup!=null)AndroidStartupPolicy.recordProven(activity,nodeStore,bundle,session,raw,source);}@Override public void progress(String message){activity.runOnUiThread(()->callback.progress(message));}@Override public void finished(boolean ok,String modeId,String message){String result=usageResult(permission,ok,message);activity.runOnUiThread(()->callback.finished(ok,result));}};
-        if(startup!=null)orchestrator.startup(bundle,startup.mode,startup.lastRaw,startup.source,bridge);else if("smart-auto".equals(mode))orchestrator.auto(bundle,true,bridge);else if("auto".equals(mode))orchestrator.auto(bundle,false,bridge);else if("all".equals(mode))orchestrator.all(bundle,bridge);else if(mode.startsWith("custom:")){if(layers.isEmpty())callback.finished(false,"CUSTOM requires at least one saved layer.");else orchestrator.custom(bundle,layers,bridge);}else orchestrator.logical(bundle,mode,bridge);
+        AndroidModeOrchestrator.Callback bridge=new AndroidModeOrchestrator.Callback(){@Override public void owned(String session){if(permission.usage!=null)permission.usage.owned(activity,session);activity.runOnUiThread(()->callback.owned(session));}@Override public void proved(String session,String raw,String source){if(node==null||startup!=null||callback.recordsNodeUsage()&&mode.startsWith("custom-transports:")&&!isTemporaryNode(node))AndroidStartupPolicy.recordProven(activity,nodeStore,bundle,session,raw,source);}@Override public void progress(String message){activity.runOnUiThread(()->callback.progress(message));}@Override public void finished(boolean ok,String modeId,String message){String result=usageResult(permission,ok,message);activity.runOnUiThread(()->callback.finished(ok,result));}};
+        if(mode.startsWith("custom-transports:"))orchestrator.orderedCustom(bundle,layers,permission.customSource,bridge);else if(startup!=null)orchestrator.startup(bundle,startup.mode,startup.lastRaw,startup.source,bridge);else if("smart-auto".equals(mode))orchestrator.auto(bundle,true,bridge);else if("auto".equals(mode))orchestrator.auto(bundle,false,bridge);else if("all".equals(mode))orchestrator.all(bundle,bridge);else if(mode.startsWith("custom:")||"custom-legacy-speed-lab".equals(mode)){if(layers.isEmpty())callback.finished(false,"CUSTOM requires at least one saved layer.");else orchestrator.custom(bundle,layers,bridge);}else orchestrator.logical(bundle,mode,bridge);
     }
 
     /** Permission/rotation may inspect identity cheaply; only this worker can
@@ -981,6 +1009,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
     private AndroidNodeStore.Node findNode(String id){if(id==null||id.isEmpty())return null;try{for(AndroidNodeStore.Node node:nodeStore.list())if(id.equals(node.id))return node;}catch(Exception ignored){}return null;}
     private AndroidStandardExitStore.Entry findStandardExit(String id){if(id==null||id.isEmpty())return null;try{return exitStore.get(id);}catch(Exception ignored){return null;}}
     private File activeBundle() throws Exception {String id=nodeStore.activeId();if(id==null||id.trim().isEmpty())throw new IllegalStateException("Pair/import and select a Router VPN node first.");File file=nodeStore.file(id);if(file==null||!file.isFile()||file.length()<=0)throw new IllegalStateException("Selected Router VPN node bundle is missing.");return file;}
+    private boolean isTemporaryNode(AndroidNodeStore.Node node){return node!=null&&node.file!=null&&node.file.getParentFile().getParentFile().equals(new File(activity.getFilesDir(),"speed-lab-sources"));}
     private String pendingIdentity()throws Exception{
         JSONObject captured=new JSONObject().put("mode",pendingMode).put("layers",new JSONArray(pendingLayers))
                 .put("node",pendingNode==null?"":pendingNode.id).put("entry",pendingEntry==null?"":pendingEntry.id).put("exit",pendingExit==null?"":pendingExit.id)
@@ -989,6 +1018,7 @@ final class AndroidUnifiedConnectionController implements AutoCloseable {
                 .put("external_request",pendingExternalRequestDigest).put("startup",pendingStartup==null?"":pendingStartup.nonce)
                 .put("candidate_test",pendingCandidate==null?"":pendingCandidate.nonce)
                 .put("ordered",pendingOrdered==null?"":pendingOrderedDigest);
+        if((pendingMode.startsWith("custom-transports:")||isTemporaryNode(pendingNode))&&pendingNode!=null)captured.put("custom_source",entryDigest(pendingNode));
         return AndroidTorProfile.digest(captured.toString().getBytes(StandardCharsets.UTF_8));
     }
     private void requirePendingIdentity()throws Exception{

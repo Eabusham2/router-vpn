@@ -20,6 +20,7 @@ struct IOSSpeedLabRunRequest: Hashable {
     var nodeID: String = ""
     var mode: String = "smart-auto"
     var customLayers: [String] = []
+    var customTransports: [String] = []
     var requireEncrypted = false
     var requireObfuscation = false
     var duration: IOSSpeedLabDuration = .automatic
@@ -66,6 +67,10 @@ final class IOSSpeedLabRunner: ObservableObject {
 
     func run(_ request: IOSSpeedLabRunRequest, model: RouterVPNModel) async {
         guard !running else { lastError = "Another Speed Lab test is already running."; return }
+        if !request.customTransports.isEmpty {
+            guard request.scope == .temporary, request.topology == .router, request.mode == "custom", request.customLayers.isEmpty else { lastError="Ordered CUSTOM is a separate temporary Router graph."; return }
+            do { _=try IOSOrderedCustom.validate(request.customTransports) } catch { lastError=error.localizedDescription;return }
+        }
         running = true
         lastError = ""
         lastResult = nil
@@ -338,7 +343,8 @@ final class IOSSpeedLabRunner: ObservableObject {
                 try model.iosSpeedLabOwnership.require(owner)
                 try IOSSpeedLabPersistenceJournal.reassertOriginalPersistentState()
                 let filters = "encrypted=\(request.requireEncrypted ? "required" : "off") • obfuscation=\(request.requireObfuscation ? "required" : "off")"
-                path = "Temporary Router VPN • \(selected.name) • \(request.mode) • \(filters) • \(model.activeEngine) / \(model.activeRawProfile)"
+                let chosen = request.mode == "custom" ? request.customTransports.joined(separator: " → ") : request.mode
+                path = "Temporary Router VPN • \(selected.name) • \(chosen) • \(filters) • \(model.activeEngine) / \(model.activeRawProfile)"
             case .external:
                 guard !request.nodeID.isEmpty else { throw error("Choose an external node for the temporary test.") }
                 model.selectNode(request.nodeID)
@@ -403,6 +409,8 @@ final class IOSSpeedLabRunner: ObservableObject {
         guard current.routerProfiles[index].normalizedNodeKind == "router-vpn" else {
             throw error("AUTO requirement overrides apply only to Router VPN nodes.")
         }
+        current.routerProfiles[index].customTransports = nil
+        current.routerProfiles[index].customLayers = nil
         current.routerProfiles[index].autoRequireEncrypted = request.requireEncrypted
         current.routerProfiles[index].autoRequireObfuscation = request.requireObfuscation
         try model.importBundle(JSONEncoder().encode(current))
@@ -417,7 +425,11 @@ final class IOSSpeedLabRunner: ObservableObject {
             model.auto = true
             await model.connect()
         case "custom":
-            guard !request.customLayers.isEmpty else { throw error("CUSTOM Speed Lab requires at least one layer.") }
+            guard request.customLayers.isEmpty else { throw error("Ordered CUSTOM cannot use legacy layers.") }
+            let units=try IOSOrderedCustom.validate(request.customTransports)
+            await model.runIOSOrderedCustom(transports: units)
+        case "custom-legacy":
+            guard request.customTransports.isEmpty, !request.customLayers.isEmpty else { throw error("Legacy CUSTOM Speed Lab requires saved layers only.") }
             await model.runIOSCustom(layers: request.customLayers)
         default:
             model.auto = false

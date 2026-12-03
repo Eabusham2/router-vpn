@@ -999,6 +999,13 @@ final class AndroidNodeStore {
         for (int i = 0; i < routerProfiles.length(); i++) {
             JSONObject profile = routerProfiles.optJSONObject(i);
             if (profile == null) throw new IllegalArgumentException("Router VPN node bundle contains an invalid router profile.");
+            try {
+                if(profile.has("custom_transports")){
+                    if(!"router-vpn".equals(profile.optString("node_kind","router-vpn"))||profile.has("external")||profile.has("custom_layers")||profile.optBoolean("multihop_enabled",false))throw new IllegalArgumentException("Ordered CUSTOM requires a single Router node and no legacy layer field.");
+                    AndroidCustomPresetCommit.transports(profile.getJSONArray("custom_transports"));
+                }
+                if(profile.has("start_layer_port"))AndroidStartLayer.capturedPort(profile);
+            }catch(Exception invalid){throw new IllegalArgumentException("Router-only transport policy is invalid.",invalid);}
             int nestedSchema = profile.optInt("schema_version", profileSchema);
             if (nestedSchema < 1 || nestedSchema > MAX_PROFILE_SCHEMA) throw new IllegalArgumentException("Router profile schema is newer than this Android app supports.");
             if (profile.has("multihop_nodes")) {

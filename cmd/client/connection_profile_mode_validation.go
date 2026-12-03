@@ -50,13 +50,13 @@ func normalizePersistedConnectionProfileMode(mode string, prefs *connectionProfi
 	case "external":
 		return mode, nil
 	case "custom":
-		if len(prefs.CustomLayers) == 0 {
+		if len(prefs.CustomLayers) == 0 && len(prefs.CustomTransports) == 0 {
 			return "", errors.New("CUSTOM connection profile requires at least one validated layer")
 		}
 		return mode, nil
 	}
 	if strings.HasPrefix(mode, "custom:") {
-		if len(prefs.CustomLayers) == 0 {
+		if len(prefs.CustomLayers) == 0 && len(prefs.CustomTransports) == 0 {
 			return "", errors.New("saved CUSTOM preset requires its validated layer set")
 		}
 		return mode, nil

@@ -147,7 +147,9 @@ enum IOSNativeMAXProfile {
               ["off", "aes-256-gcm", "aes-256-gcm+xor-whitening"].contains(startLayer) else {
             throw issue("Complete MAX requires the exact selected node and Start Layer policy.")
         }
-        let metadata = try JSONSerialization.data(withJSONObject: ["node_id": nodeID, "node_kind": "router-vpn", "router_api": api, "endpoint": endpoint, "start_layer": startLayer], options: [.sortedKeys])
+        var policy: [String: Any] = ["node_id": nodeID, "node_kind": "router-vpn", "router_api": api, "endpoint": endpoint, "start_layer": startLayer]
+        if let port=try IOSRouterStartLayerPort.captured(profile) { policy["start_layer_port"]=port }
+        let metadata = try JSONSerialization.data(withJSONObject: policy, options: [.sortedKeys])
         let input = try JSONSerialization.data(withJSONObject: encoded, options: [.sortedKeys])
         guard input.count <= 16 * 1024 * 1024 else { throw issue("Complete MAX input exceeds its bound.") }
         return Input(mode: mode, filesJSON: String(decoding: input, as: UTF8.self),
@@ -350,7 +352,9 @@ enum IOSNativeCompositeMultihop {
                 guard let aes = profiles["shadowsocks"] else { throw issue() }
                 start = try text(aes)
             }
-            let policy = try text(["node_id": nodeID, "node_kind": "router-vpn", "router_api": api, "start_layer": layer])
+            var capturedPolicy: [String: Any] = ["node_id": nodeID, "node_kind": "router-vpn", "router_api": api, "start_layer": layer]
+            if let port=try IOSRouterStartLayerPort.captured(profile) { capturedPolicy["start_layer_port"]=port }
+            let policy = try text(capturedPolicy)
             guard policy.utf8.count <= 16384 else { throw issue() }
             let source = try compiler(mode, input, policy, start)
             var expected = try object(Data(source.utf8))

@@ -147,7 +147,7 @@ func externalEntryBridgeConfig(entry standardExit, listenPort int) (map[string]a
 		if len(endpoints) != 0 || len(outbounds) != 1 {
 			return nil, errors.New("external Start Layer requires its captured native proxy entry")
 		}
-		inner, outer, err := multihoprelay.WrapStartLayer(outbounds[0].(map[string]any), entry.Protocol, (*multihoprelay.StartLayer)(entry.StartLayer), "routervpn-external-entry-start-layer", "")
+		inner, outer, err := multihoprelay.WrapStartLayer(outbounds[0].(map[string]any), entry.Protocol, &multihoprelay.StartLayer{Mode: entry.StartLayer.Mode, API: entry.StartLayer.API, Transport: entry.StartLayer.Transport}, "routervpn-external-entry-start-layer", "")
 		if err != nil {
 			return nil, err
 		}

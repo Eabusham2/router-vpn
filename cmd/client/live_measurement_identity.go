@@ -27,7 +27,7 @@ func liveMeasurementProfileToken(p common.RouterProfile) string {
 		AdGuardIPv4: p.AdGuardIPv4, AdGuardIPv6: p.AdGuardIPv6,
 		DNSMode: p.DNSMode, DNSProtocol: p.DNSProtocol, DNSHost: p.DNSHost,
 		DNSPort: p.DNSPort, DNSServerName: p.DNSServerName, DNSPath: p.DNSPath,
-		BaseTunnel: p.BaseTunnel, BaseFallback: p.BaseFallback, CustomLayers: p.CustomLayers, StartLayer: p.StartLayer,
+		BaseTunnel: p.BaseTunnel, BaseFallback: p.BaseFallback, CustomLayers: p.CustomLayers, CustomTransports: cloneStrings(p.CustomTransports), StartLayer: p.StartLayer, StartLayerPort: p.StartLayerPort,
 		HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: p.HomeLANCIDRs,
 		KillSwitch: p.KillSwitch, KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode,
 		StartupMode: p.StartupMode, AutoRequireEncrypted: p.AutoRequireEncrypted, AutoRequireObfuscation: p.AutoRequireObfuscation,

@@ -25,6 +25,12 @@ func newRegisteredPrefixCatalog(root map[string]any) (*NodeChainServerPrefixCata
 	c.self = c
 	entryJSON, _ := json.Marshal(entryRaw)
 	c.record = nodeChainPrefixSelectionCatalogRecord{Schema: 3, Kind: nodeChainPrefixSelectionCatalogKind, Entry: entryJSON, Pairs: make([]json.RawMessage, 0, len(rows))}
+	if raw, exists := root["enrolled_entry_peers"]; exists {
+		encoded, _ := json.Marshal(raw)
+		if json.Unmarshal(encoded, &c.record.EnrolledEntryPeers) != nil || len(c.record.EnrolledEntryPeers) == 0 || c.bindEnrolledPeers(entry) != nil {
+			return nil, errNodeChainAppendExecution
+		}
+	}
 	for _, row := range rows {
 		value, ok := row.(map[string]any)
 		if !ok {
@@ -111,6 +117,10 @@ func (c *NodeChainServerPrefixCatalog) selectRegistered(q multihoprelay.NodeChai
 		return nil, err
 	}
 	policy, err := NewNodeChainServerPrefixPlan(string(raw))
+	if err != nil {
+		return nil, errNodeChainAppendExecution
+	}
+	policy, err = c.bindEnrolledPolicy(policy)
 	if err != nil || !q.MatchesSelectedDescriptor(policy.descriptor) {
 		return nil, errNodeChainAppendExecution
 	}

@@ -4,14 +4,27 @@ import SwiftUI
 
 private let iosConnectionProfilesKey = "routervpn.connection-profiles.v1"
 private let iosConnectionProfilesFile = "connection-profiles.json"
-private let iosConnectionProfilesSchemaVersion = 8
+private let iosConnectionProfilesSchemaVersion = 9
 private let iosConnectionProfilesMaximumBytes = 512 * 1024
 private let iosConnectionModeKey = "routervpn.unified.mode.v1"
 private let iosConnectionCustomPresetsKey = "routervpn.unified.custom-presets.v1"
 
 private struct IOSConnectionCustomPresetMirror: Codable {
     var name: String
-    var layers: [String]
+    var layers: [String] = []
+    var transports: [String]? = nil
+    enum CodingKeys: String, CodingKey { case name, layers, transports }
+    init(name: String, layers: [String], transports: [String]? = nil) { self.name=name;self.layers=layers;self.transports=transports }
+    init(from decoder: Decoder) throws {
+        let c=try decoder.container(keyedBy: CodingKeys.self)
+        name=try c.decode(String.self,forKey: .name);layers=try c.decodeIfPresent([String].self,forKey: .layers) ?? []
+        transports=try c.decodeIfPresent([String].self,forKey: .transports)
+        if let transports { guard !c.contains(.layers) else { throw IOSOrderedCustom.issue("CUSTOM transports and legacy layers cannot be combined.") };_=try IOSOrderedCustom.validate(transports) }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c=encoder.container(keyedBy: CodingKeys.self);try c.encode(name,forKey: .name)
+        if let transports { try c.encode(transports,forKey: .transports) } else { try c.encode(layers,forKey: .layers) }
+    }
 }
 
 private struct IOSConnectionSafePreferences: Codable, Hashable {
@@ -142,6 +155,7 @@ private struct IOSConnectionProfileRecord: Identifiable, Codable, Hashable {
     var customLayers: [String]
     var preferences: IOSConnectionSafePreferences?
     var updatedAt: Date
+    var customTransports: [String]? = nil
     // These public identifiers bind new external snapshots to the imported
     // exit. Tor explicitly retains an empty fixed IP and uses fresh dynamic
     // exit proof when connecting. Bridge lines, keys, private files and tokens
@@ -247,6 +261,10 @@ private enum IOSConnectionProfileStore {
                                           customLayers: selection.layers, preferences: prefs, updatedAt: Date(),
                                           externalProtocol: completeExternal ? selected.external?.protocolName : nil,
                                           externalPublicIP: completeExternal ? selected.external?.expectedPublicIP : nil)
+        if selected.normalizedNodeKind == "router-vpn" {
+            record.customTransports = try customTransports(for: selection.mode)
+            if record.customTransports != nil, selected.multihopEnabled == true { throw issue("Ordered CUSTOM requires one Router node.") }
+        }
         if selected.multihopNodes != nil, let source = model.bundle {
             let members = try model.iosNodeChainBundles(for: source)
             guard let nodes = selected.multihopNodes, nodes.count == members.count else { throw issue("The complete ordered selection changed.") }
@@ -415,9 +433,12 @@ private enum IOSConnectionProfileStore {
 
         guard let prefs = saved.preferences else { throw issue("Router connection profile is missing its non-secret preference snapshot.") }
         let effectiveMode = try normalizeMode(saved.mode)
-        let preparedPreset = try preparedCustomPresetData(mode: effectiveMode, layers: saved.customLayers)
-        let profile = applying(prefs, to: bundle.routerProfiles[index])
+        let preparedPreset = try preparedCustomPresetData(mode: effectiveMode, layers: saved.customLayers, transports: saved.customTransports)
+        var profile = applying(prefs, to: bundle.routerProfiles[index])
+        profile.customTransports = saved.customTransports
+        profile.customLayers = saved.customTransports == nil && !saved.customLayers.isEmpty ? saved.customLayers : nil
         bundle.routerProfiles[index] = profile
+        if saved.customTransports != nil { _ = try IOSRuntimeSelector.selectCustom(bundle: bundle) }
         bundle.selectedRouterID = saved.nodeID
         bundle.profileSchemaVersion = max(bundle.profileSchemaVersion, 4)
         // Cross-node Load must switch the complete runtime bundle, not only its
@@ -617,6 +638,11 @@ private enum IOSConnectionProfileStore {
             record.nodeID = nodeID
             record.mode = try normalizeMode(value.mode)
             record.customLayers = try normalizeLayers(value.customLayers)
+            if let transports = value.customTransports {
+                guard record.customLayers.isEmpty, IOSCustomPresetName.suffix(in: record.mode) != nil,
+                      value.preferences?.multihopEnabled != true else { throw issue("Saved ordered CUSTOM contains unrelated or legacy policy.") }
+                record.customTransports = try IOSOrderedCustom.validate(transports)
+            }
             if value.nodeKind == "router-vpn" {
                 guard record.externalProtocol == nil, record.externalPublicIP == nil else { throw issue("Router connection profile contains external identity fields.") }
                 guard let preferences = value.preferences else {
@@ -632,7 +658,7 @@ private enum IOSConnectionProfileStore {
                 }
                 if record.mode == "external" { throw issue("Router connection profile cannot use external mode.") }
             } else {
-                guard record.customLayers.isEmpty, record.mode == "external" else {
+                guard record.customLayers.isEmpty, record.customTransports == nil, record.mode == "external" else {
                     throw issue("External connection profile contains Router-only saved policy.")
                 }
                 if let preferences = value.preferences {
@@ -885,10 +911,20 @@ private enum IOSConnectionProfileStore {
               let values = try? JSONDecoder().decode([IOSConnectionCustomPresetMirror].self, from: data) else {
             throw issue("The selected CUSTOM preset could not be read.")
         }
-        guard let index = try IOSCustomPresetName.index(of: name, in: values.map(\.name)), !values[index].layers.isEmpty else {
+        guard let index = try IOSCustomPresetName.index(of: name, in: values.map(\.name)) else {
             throw issue("The selected CUSTOM preset needs one saved set of layers.")
         }
+        if let transports = values[index].transports { _ = try IOSOrderedCustom.validate(transports); return [] }
+        guard !values[index].layers.isEmpty else { throw issue("The selected legacy CUSTOM preset has no layers.") }
         return try normalizeLayers(values[index].layers)
+    }
+
+    private static func customTransports(for mode: String) throws -> [String]? {
+        guard let name = IOSCustomPresetName.suffix(in: mode) else { return nil }
+        guard let data = UserDefaults.standard.data(forKey: iosConnectionCustomPresetsKey) else { throw issue("The selected CUSTOM preset is unavailable.") }
+        let values = try JSONDecoder().decode([IOSConnectionCustomPresetMirror].self, from: data)
+        guard let index = try IOSCustomPresetName.index(of: name, in: values.map(\.name)) else { throw issue("The selected CUSTOM preset is unavailable.") }
+        return try values[index].transports.map(IOSOrderedCustom.validate)
     }
 
     private static func normalizeLayers(_ values: [String]) throws -> [String] {
@@ -903,9 +939,9 @@ private enum IOSConnectionProfileStore {
         return unique.sorted()
     }
 
-    private static func preparedCustomPresetData(mode: String, layers: [String]) throws -> Data? {
+    private static func preparedCustomPresetData(mode: String, layers: [String], transports: [String]?) throws -> Data? {
         guard let name = IOSCustomPresetName.suffix(in: mode) else { return nil }
-        guard !layers.isEmpty else { throw issue("This connection profile has no saved CUSTOM layers.") }
+        guard !layers.isEmpty || transports != nil else { throw issue("This connection profile has no saved CUSTOM transports or legacy layers.") }
         guard !name.isEmpty else { throw issue("CUSTOM connection profile name is invalid.") }
         let normalized = try normalizeLayers(layers)
         var values: [IOSConnectionCustomPresetMirror] = []
@@ -913,7 +949,7 @@ private enum IOSConnectionProfileStore {
             values = try JSONDecoder().decode([IOSConnectionCustomPresetMirror].self, from: data)
         }
         let names = values.map(\.name)
-        let preset = IOSConnectionCustomPresetMirror(name: name, layers: normalized)
+        let preset = IOSConnectionCustomPresetMirror(name: name, layers: normalized, transports: try transports.map(IOSOrderedCustom.validate))
         if let index = try IOSCustomPresetName.index(of: name, in: names) { values[index] = preset }
         else {
             try IOSCustomPresetName.requireFreeName(name, in: names)
@@ -947,7 +983,7 @@ struct IOSConnectionProfilesView: View {
         NavigationStack {
             Form {
                 Section("Connection profile") {
-                    Text("A connection profile stores the selected node ID plus non-secret Mode/CUSTOM layers, home-LAN policy, DNS, kill switch, IPv6, WG/AWG base/fallback, Start Layer, AUTO encryption/obfuscation requirements, MTU, and startup/autoconnect choices. Router keys, API tokens, SOCKS credentials and external protocol secrets stay only in the linked node bundle/store.")
+                    Text("A connection profile stores the selected node ID plus non-secret Mode/CUSTOM transport order, home-LAN policy, DNS, kill switch, IPv6, WG/AWG base/fallback, Start Layer, AUTO encryption/obfuscation requirements, MTU, and startup/autoconnect choices. Router keys, API tokens, SOCKS credentials and external protocol secrets stay only in the linked node bundle/store.")
                         .font(.caption).foregroundStyle(.secondary)
                     TextField("Profile name", text: $name)
                     Picker("Saved profile", selection: $selectedID) {

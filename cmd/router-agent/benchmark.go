@@ -30,7 +30,9 @@ func benchmarkRequestedBytes(r *http.Request) (int64, error) {
 	value := benchmarkDefaultBytes
 	if raw := r.URL.Query().Get("bytes"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil { return 0, errors.New("bytes must be an integer") }
+		if err != nil {
+			return 0, errors.New("bytes must be an integer")
+		}
 		value = n
 	}
 	if value < 64<<10 || value > benchmarkMaxBytes {
@@ -45,9 +47,15 @@ func (s *server) benchmarkDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peer, err := s.authorized(r)
-	if err != nil { http.Error(w, err.Error(), http.StatusForbidden); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	size, err := benchmarkRequestedBytes(r)
-	if err != nil { http.Error(w, err.Error(), http.StatusBadRequest); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	w.Header().Set("content-type", "application/octet-stream")
 	w.Header().Set("cache-control", "no-store, no-transform")
@@ -60,9 +68,16 @@ func (s *server) benchmarkDownload(w http.ResponseWriter, r *http.Request) {
 	buf := make([]byte, benchmarkChunkBytes)
 	remaining := size
 	for remaining > 0 {
-		n := int64(len(buf)); if n > remaining { n = remaining }
-		if _, err := rand.Read(buf[:n]); err != nil { return }
-		if _, err := w.Write(buf[:n]); err != nil { return }
+		n := int64(len(buf))
+		if n > remaining {
+			n = remaining
+		}
+		if _, err := rand.Read(buf[:n]); err != nil {
+			return
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
+			return
+		}
 		remaining -= n
 	}
 }
@@ -73,7 +88,10 @@ func (s *server) benchmarkUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	peer, err := s.authorized(r)
-	if err != nil { http.Error(w, err.Error(), http.StatusForbidden); return }
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	if r.ContentLength > benchmarkMaxBytes {
 		http.Error(w, "benchmark upload exceeds 16777216 bytes", http.StatusRequestEntityTooLarge)
 		return
@@ -84,22 +102,28 @@ func (s *server) benchmarkUpload(w http.ResponseWriter, r *http.Request) {
 	n, err := io.Copy(io.Discard, limited)
 	if err != nil {
 		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) { http.Error(w, "benchmark upload exceeds 16777216 bytes", http.StatusRequestEntityTooLarge); return }
+		if errors.As(err, &maxErr) {
+			http.Error(w, "benchmark upload exceeds 16777216 bytes", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "benchmark upload read failed", http.StatusBadRequest)
 		return
 	}
-	if n < 64<<10 { http.Error(w, "benchmark upload must contain at least 65536 bytes", http.StatusBadRequest); return }
+	if n < 64<<10 {
+		http.Error(w, "benchmark upload must contain at least 65536 bytes", http.StatusBadRequest)
+		return
+	}
 	elapsed := time.Since(started)
 
 	w.Header().Set("content-type", "application/json")
 	w.Header().Set("cache-control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok": true,
-		"direction": "upload",
-		"bytes": n,
+		"ok":                true,
+		"direction":         "upload",
+		"bytes":             n,
 		"server_receive_ms": float64(elapsed.Microseconds()) / 1000.0,
-		"peer": peer.String(),
-		"proof": "authenticated tunnel-peer private throughput sink",
+		"peer":              peer.String(),
+		"proof":             "authenticated tunnel-peer private throughput sink",
 	})
 }
 
@@ -114,12 +138,21 @@ func (s *server) candidateResponse(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid challenge", http.StatusBadRequest)
 		return
 	}
-	expected := "Bearer " + hopmeasure.CandidateChallengeMAC(s.cfg.Token, s.cfg.NodeID, nonce, false)
-	if _, err := s.tunnelPeer(r); err != nil || s.cfg.Token == "" || !validNodeID(s.cfg.NodeID) || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(expected)) {
+	peer, peerErr := s.clientPhysicalPeer(r)
+	matchedToken := ""
+	if peerErr == nil && validNodeID(s.cfg.NodeID) {
+		for _, token := range s.clientTokensForIP(peer) {
+			expected := "Bearer " + hopmeasure.CandidateChallengeMAC(token, s.cfg.NodeID, nonce, false)
+			if token != "" && hmac.Equal([]byte(r.Header.Get("Authorization")), []byte(expected)) {
+				matchedToken = token
+			}
+		}
+	}
+	if matchedToken == "" {
 		http.Error(w, "unauthorized candidate challenge", http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"node_id": s.cfg.NodeID, "nonce": nonce, "response": hopmeasure.CandidateChallengeMAC(s.cfg.Token, s.cfg.NodeID, nonce, true)})
+	_ = json.NewEncoder(w).Encode(map[string]string{"node_id": s.cfg.NodeID, "nonce": nonce, "response": hopmeasure.CandidateChallengeMAC(matchedToken, s.cfg.NodeID, nonce, true)})
 }

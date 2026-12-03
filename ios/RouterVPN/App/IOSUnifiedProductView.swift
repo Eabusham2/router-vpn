@@ -7,7 +7,24 @@ private let iosUnifiedPresetsKey = "routervpn.unified.custom-presets.v1"
 private struct IOSUnifiedCustomPreset: Codable, Identifiable, Hashable {
     var id: Data { Data(name.utf8) }
     var name: String
-    var layers: [String]
+    var layers: [String] = []
+    var transports: [String]? = nil
+    var summary: String { (transports ?? layers).joined(separator: transports == nil ? " • " : " → ") }
+    enum CodingKeys: String, CodingKey { case name, layers, transports }
+    init(name: String, layers: [String] = [], transports: [String]? = nil) { self.name=name; self.layers=layers; self.transports=transports }
+    init(from decoder: Decoder) throws {
+        let c=try decoder.container(keyedBy: CodingKeys.self)
+        name=try c.decode(String.self,forKey: .name)
+        layers=try c.decodeIfPresent([String].self,forKey: .layers) ?? []
+        transports=try c.decodeIfPresent([String].self,forKey: .transports)
+        if let transports { guard !c.contains(.layers) else { throw IOSOrderedCustom.issue("CUSTOM transports and legacy layers cannot be combined.") }; _=try IOSOrderedCustom.validate(transports) }
+        else if layers.isEmpty { throw IOSOrderedCustom.issue("Legacy CUSTOM has no saved layers.") }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c=encoder.container(keyedBy: CodingKeys.self);try c.encode(name,forKey: .name)
+        if let transports { _=try IOSOrderedCustom.validate(transports);try c.encode(transports,forKey: .transports) }
+        else { try c.encode(layers,forKey: .layers) }
+    }
 }
 
 private enum IOSUnifiedModeSelection {
@@ -33,9 +50,19 @@ extension RouterVPNModel {
         let original = IOSNamedCustomSelection(source: source, generation: iosConnectGeneration) {
             guard UserDefaults.standard.string(forKey: iosUnifiedModeKey)?.utf8.elementsEqual(mode.utf8) == true,
                   let saved = try? IOSUnifiedPresetStore.selected(preset.name) else { return false }
-            return saved.layers == preset.layers
+            return saved == preset
         }
-        Task { await runIOSCustom(layers: preset.layers, original: original) }
+        Task {
+            if let transports = preset.transports { await runIOSOrderedCustom(transports: transports, original: original) }
+            else { await runIOSCustom(layers: preset.layers, original: original) }
+        }
+    }
+
+    func iosSavedOrderedCustomPresets() throws -> [(name: String, transports: [String])] {
+        try IOSUnifiedPresetStore.read().compactMap { preset in
+            guard let transports=preset.transports else { return nil }
+            return (preset.name,try IOSOrderedCustom.validate(transports))
+        }
     }
 
     var unifiedQuickKillSwitch: Bool {
@@ -510,7 +537,7 @@ struct IOSUnifiedProductView: View {
             Text(connectionStateTitle).font(.subheadline.bold())
             Text(IOSUnifiedSecureTransport.handshakeLabel(connected: model.connected && !model.iosCandidateTesting))
                 .font(.caption2).foregroundStyle(model.connected && !model.iosCandidateTesting ? .green : .secondary)
-            Text(model.activeRawProfile.isEmpty ? selectedModeTitle : model.activeRawProfile)
+            Text(model.activeRawProfile == "custom" ? (model.unifiedSelectedProfile?.customTransports?.joined(separator: " → ") ?? "CUSTOM") : model.activeRawProfile.isEmpty ? selectedModeTitle : model.activeRawProfile)
                 .font(.caption2).foregroundStyle(.secondary)
             if let ms = livePathMilliseconds, model.connected && !model.iosCandidateTesting {
                 Text(String(format: "%.1f ms %@", ms, livePathLabel)).font(.caption2).monospacedDigit()
@@ -786,6 +813,7 @@ struct IOSUnifiedProductView: View {
               let profile = selectedProfile, profile.id == nodeID else { return }
         if profile.multihopEnabled == true { await model.connect(); return }
         if profile.normalizedNodeKind == "external" { await model.connectSelectedExternal(nodeID: profile.id); return }
+        if IOSCustomPresetName.suffix(in: selectedMode) == nil { guard model.clearIOSOrderedCustomSelection() else { return } }
         if selectedMode == IOSUnifiedModeSelection.smart { await model.runUnifiedIOSSmartAuto(); return }
         if selectedMode == IOSUnifiedModeSelection.auto { await model.runUnifiedIOSAuto(); return }
         if let name = IOSCustomPresetName.suffix(in: selectedMode) {
@@ -823,7 +851,7 @@ private struct IOSUnifiedModePicker: View {
                 Section("CUSTOM presets") {
                     ForEach(presets) { preset in
                         Button { guard !model.profileMutationBlocked else { return }; selectedMode = IOSUnifiedModeSelection.customPrefix + preset.name; dismiss() } label: {
-                            VStack(alignment: .leading, spacing: 4) { HStack { Text(preset.name).font(.headline); if selectedMode.utf8.elementsEqual((IOSUnifiedModeSelection.customPrefix + preset.name).utf8) { Image(systemName: "checkmark.circle.fill") } }; Text(preset.layers.joined(separator: " • ")).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                            VStack(alignment: .leading, spacing: 4) { HStack { Text(preset.name).font(.headline); if selectedMode.utf8.elementsEqual((IOSUnifiedModeSelection.customPrefix + preset.name).utf8) { Image(systemName: "checkmark.circle.fill") } }; Text(preset.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
                         }
                         .disabled(model.profileMutationBlocked)
                         .swipeActions { Button(role: .destructive) { deletePreset(preset) } label: { Label("Delete", systemImage: "trash") }.disabled(model.profileMutationBlocked) }
@@ -877,7 +905,7 @@ private enum IOSUnifiedPresetStore {
         var values = try read()
         let names = values.map(\.name)
         if let original {
-            guard let i = try IOSCustomPresetName.index(of: original.name, in: names), values[i].layers == original.layers
+            guard let i = try IOSCustomPresetName.index(of: original.name, in: names), values[i] == original
             else { throw IOSCustomPresetName.issue("This CUSTOM preset changed. Reopen it before saving.") }
             if !preset.name.utf8.elementsEqual(original.name.utf8) { try IOSCustomPresetName.requireFreeName(preset.name, in: names, excluding: i) }
             values[i] = preset
@@ -889,7 +917,7 @@ private enum IOSUnifiedPresetStore {
     }
     static func delete(_ original: IOSUnifiedCustomPreset) throws {
         var values = try read()
-        guard let i = try IOSCustomPresetName.index(of: original.name, in: values.map(\.name)), values[i].layers == original.layers
+        guard let i = try IOSCustomPresetName.index(of: original.name, in: values.map(\.name)), values[i] == original
         else { throw IOSCustomPresetName.issue("This CUSTOM preset changed. Reopen it before deleting.") }
         values.remove(at: i)
         UserDefaults.standard.set(try JSONEncoder().encode(values), forKey: iosUnifiedPresetsKey)
@@ -900,24 +928,46 @@ private struct IOSUnifiedCustomBuilder: View {
     @EnvironmentObject var model: RouterVPNModel
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
-    @State private var selected: Set<String>
+    @State private var selected: [String]
+    @State private var legacyLayers: Set<String>
     @State private var saveError = ""
     private let original: IOSUnifiedCustomPreset?
 
     init(editing: IOSUnifiedCustomPreset? = nil) {
         _name = State(initialValue: editing?.name ?? "")
-        _selected = State(initialValue: Set(editing?.layers ?? []))
+        _selected = State(initialValue: editing?.transports ?? [])
+        _legacyLayers = State(initialValue: Set(editing?.layers ?? []))
         original = editing
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Preset") { TextField("Preset name", text: $name); Text("Select exact required layers. Router VPN tries only iOS-runnable stacks containing every selected layer and fails closed when none pass proof.").font(.caption).foregroundStyle(.secondary) }
-                Section("Required layers") {
-                    let layers = model.iosAvailableCustomLayers()
-                    if layers.isEmpty { Text("No iOS-runnable raw profile exposes CUSTOM layers for this node.").foregroundStyle(.secondary) }
-                    ForEach(layers, id: \.self) { layer in Toggle(layer, isOn: Binding(get: { selected.contains(layer) }, set: { on in if on { selected.insert(layer) } else { selected.remove(layer) } })) }
+                Section("Preset") {
+                    TextField("Preset name", text: $name)
+                    Text(isLegacy ? "Legacy required-layer preset. The saved layer policy keeps its existing behavior." : "Application → outer network. Each row keeps the protocol's TLS, PQ and internal settings. Append 1–8 complete units; incompatible packet peers fail closed.").font(.caption).foregroundStyle(.secondary)
+                }
+                if isLegacy {
+                    Section("Legacy required layers") {
+                        ForEach(model.iosAvailableCustomLayers(), id: \.self) { layer in
+                            Toggle(layer, isOn: Binding(get: { legacyLayers.contains(layer) }, set: { on in if on { legacyLayers.insert(layer) } else { legacyLayers.remove(layer) } }))
+                        }
+                    }
+                } else {
+                    Section("Ordered complete transports") {
+                        ForEach(Array(selected.enumerated()), id: \.offset) { index, mode in
+                            HStack {
+                                Text("\(index + 1). \(mode)")
+                                Spacer()
+                                Button { selected.swapAt(index, index - 1) } label: { Image(systemName: "arrow.up") }.disabled(index == 0)
+                                Button { selected.swapAt(index, index + 1) } label: { Image(systemName: "arrow.down") }.disabled(index + 1 == selected.count)
+                                Button(role: .destructive) { selected.remove(at: index) } label: { Image(systemName: "minus.circle") }
+                            }.buttonStyle(.borderless)
+                        }
+                        Menu("Append complete transport…") {
+                            ForEach(IOSOrderedCustom.modes.filter { model.bundle?.profiles[$0] != nil }, id: \.self) { mode in Button(mode) { selected.append(mode) } }
+                        }.disabled(selected.count >= 8)
+                    }
                 }
                 Section { Button("Save preset") { save(connect: false) }.disabled(!valid || model.profileMutationBlocked); Button("Save & Connect") { save(connect: true) }.disabled(!valid || model.profileMutationBlocked)
                     if !saveError.isEmpty { Text(saveError).font(.caption).foregroundStyle(.orange) }
@@ -928,11 +978,12 @@ private struct IOSUnifiedCustomBuilder: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
     }
-    private var valid: Bool { !selected.isEmpty && IOSCustomPresetName.normalized(name) != nil }
+    private var isLegacy: Bool { original != nil && original?.transports == nil }
+    private var valid: Bool { (isLegacy ? !legacyLayers.isEmpty : (1...8).contains(selected.count)) && IOSCustomPresetName.normalized(name) != nil }
     private func save(connect: Bool) {
         guard !model.profileMutationBlocked else { model.message = "Disconnect or let the active VPN transition finish before saving a CUSTOM preset."; return }
-        guard !selected.isEmpty, let displayName = IOSCustomPresetName.normalized(name) else { return }
-        let preset = IOSUnifiedCustomPreset(name: displayName, layers: Array(selected).sorted())
+        guard valid, let displayName = IOSCustomPresetName.normalized(name) else { return }
+        let preset = isLegacy ? IOSUnifiedCustomPreset(name: displayName, layers: legacyLayers.sorted()) : IOSUnifiedCustomPreset(name: displayName, transports: selected)
         do { try IOSUnifiedPresetStore.save(preset, replacing: original) }
         catch { saveError = error.localizedDescription; return }
         UserDefaults.standard.set(IOSUnifiedModeSelection.customPrefix + preset.name, forKey: iosUnifiedModeKey)

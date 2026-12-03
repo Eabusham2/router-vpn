@@ -57,9 +57,9 @@ final class AndroidStartLayerRelay implements AutoCloseable {
     private static final long CLOSE_TIMEOUT_MS = 1500;
 
     private static final class Metadata {
-        final InetAddress targetAddress;
+        final InetAddress targetAddress; final int targetPort;
         final byte[] key;
-        Metadata(InetAddress targetAddress, byte[] key) { this.targetAddress = targetAddress; this.key = key; }
+        Metadata(InetAddress targetAddress,int targetPort, byte[] key) { this.targetAddress = targetAddress; this.targetPort=targetPort; this.key = key; }
     }
 
     private static final class UdpSession {
@@ -71,6 +71,7 @@ final class AndroidStartLayerRelay implements AutoCloseable {
     private final VpnService service;
     private final FatalHandler fatalHandler;
     private final InetAddress targetAddress;
+    private final int targetPort;
     private final byte[] key;
     private final Object admission = new Object();
     private final Set<Socket> tcpSockets = new HashSet<>();
@@ -94,6 +95,7 @@ final class AndroidStartLayerRelay implements AutoCloseable {
         this.service = service;
         this.fatalHandler = fatalHandler;
         this.targetAddress = metadata.targetAddress;
+        this.targetPort = metadata.targetPort;
         this.key = Arrays.copyOf(metadata.key, metadata.key.length);
     }
 
@@ -131,7 +133,7 @@ final class AndroidStartLayerRelay implements AutoCloseable {
             if (service instanceof SocketProtector) ((SocketProtector) service).protectRelaySocket(upstream);
             else if (!service.protect(upstream)) throw new IllegalStateException("Android refused to protect the Start Layer TCP upstream socket from the VPN loop.");
             if(closed.get())return;
-            upstream.connect(new InetSocketAddress(targetAddress, SERVER_PORT), 10_000);
+            upstream.connect(new InetSocketAddress(targetAddress, targetPort), 10_000);
             final CountDownLatch done = new CountDownLatch(2);
             if(!executeOwned(() -> { try { pump(local, upstream); } finally { done.countDown(); } })
                     ||!executeOwned(() -> { try { pump(upstream, local); } finally { done.countDown(); } }))return;
@@ -191,7 +193,7 @@ final class AndroidStartLayerRelay implements AutoCloseable {
             if (service instanceof SocketProtector) ((SocketProtector) service).protectRelaySocket(upstream);
             else if (!service.protect(upstream)) throw new IllegalStateException("Android refused to protect the Start Layer UDP upstream socket from the VPN loop.");
             if(closed.get())throw new IllegalStateException("Start Layer owner stopped during UDP protection.");
-            upstream.connect(new InetSocketAddress(targetAddress, SERVER_PORT));
+            upstream.connect(new InetSocketAddress(targetAddress, targetPort));
             upstream.setSoTimeout(UDP_IDLE_MS);
             UdpSession session = new UdpSession(upstream, peer);
             synchronized(admission){
@@ -299,7 +301,7 @@ final class AndroidStartLayerRelay implements AutoCloseable {
         if (!file.isFile() || file.length() <= 0 || file.length() > MAX_METADATA) throw new IllegalStateException("Android Start Layer relay metadata is missing or oversized.");
         byte[] bytes = readLimited(file, MAX_METADATA);
         JSONObject root = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
-        if (root.optInt("version", 0) != 1 || root.optInt("listen_port", 0) != LISTEN_PORT || root.optInt("target_port", 0) != SERVER_PORT) throw new IllegalStateException("Android Start Layer relay metadata version/ports are invalid.");
+        if (root.optInt("version", 0) != 1 || root.optInt("listen_port", 0) != LISTEN_PORT || !(root.opt("target_port") instanceof Number) || ((Number)root.get("target_port")).doubleValue()!=root.getInt("target_port") || root.getInt("target_port")<1024 || root.getInt("target_port")>65535) throw new IllegalStateException("Android Start Layer relay metadata version/ports are invalid.");
         String host = root.optString("target_host", "").trim();
         if (host.isEmpty() || host.length() > 253 || host.contains("\n") || host.contains("\r") || host.contains("\u0000") || host.contains("/") || host.contains("@")) throw new IllegalStateException("Android Start Layer relay target host is unsafe.");
         InetAddress address=AndroidNumericAddress.parse(host);
@@ -308,7 +310,7 @@ final class AndroidStartLayerRelay implements AutoCloseable {
         try { key = Base64.decode(root.optString("key_b64", ""), Base64.DEFAULT); }
         catch (IllegalArgumentException invalid) { throw new IllegalStateException("Android Start Layer relay key is not valid base64.", invalid); }
         if (key.length != 32) throw new IllegalStateException("Android Start Layer relay key must be exactly 32 bytes.");
-        return new Metadata(address, key);
+        return new Metadata(address,root.getInt("target_port"), key);
     }
 
     private static byte[] readLimited(File file, int max) throws Exception {

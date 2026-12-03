@@ -1072,15 +1072,40 @@ private struct MacConnectionProfileSummary: Decodable {
     }
 }
 
-struct MacConnectionCustomPreset: Codable {
+struct MacConnectionCustomPreset: Codable, Equatable {
     var name: String
-    var layers: [String]
-
+    var layers: [String] = []
+    var transports: [String] = []
+    static let transportIDs = ["wg", "awg2-fast", "awg2-strong", "wg-pq", "awg2-pq", "shadowsocks", "hysteria2", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3", "ss-v2ray", "split", "max", "max-quic-wg", "max-quic-awg", "max-tls-wg", "max-tls-awg"]
+    enum CodingKeys: String, CodingKey { case name, layers, transports }
+    init(name: String, layers: [String] = [], transports: [String] = []) {
+        self.name = name; self.layers = layers; self.transports = transports
+    }
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        name = try data.decode(String.self, forKey: .name)
+        layers = try data.decodeIfPresent([String].self, forKey: .layers) ?? []
+        transports = try data.decodeIfPresent([String].self, forKey: .transports) ?? []
+        try validate()
+    }
+    func encode(to encoder: Encoder) throws {
+        try validate()
+        var data = encoder.container(keyedBy: CodingKeys.self)
+        try data.encode(name, forKey: .name)
+        if transports.isEmpty { try data.encode(layers, forKey: .layers) }
+        else { try data.encode(transports, forKey: .transports) }
+    }
+    func validate() throws {
+        guard layers.isEmpty != transports.isEmpty else { throw RouterVPNOrderedNodes.issue("CUSTOM requires either required layers or ordered complete transports.") }
+        if !transports.isEmpty {
+            guard transports.count <= 8, transports.allSatisfy({ Self.transportIDs.contains($0) }) else { throw RouterVPNOrderedNodes.issue("CUSTOM requires 1–8 canonical complete transports. Refresh the original preset.") }
+        }
+    }
+    var requestFields: [String: Any] { transports.isEmpty ? ["layers": layers] : ["transports": transports] }
     static func catalog(_ data: Data?) throws -> [Self] {
         guard let data else { return [] }
         return try JSONDecoder().decode([Self].self, from: data)
     }
-
     static func target(_ name: String, in presets: [Self]) throws -> Int? {
         let exact = presets.indices.filter { presets[$0].name.utf8.elementsEqual(name.utf8) }
         if exact.count == 1 { return exact[0] }
@@ -1636,14 +1661,14 @@ extension ProductWindowController {
         try requireResolvedConnectionProfileSelection()
         let selectedPath = captureConnectionProfileSelection()
         if selectedPath.multihopEnabled && !selectedPath.orderedNodes.isEmpty {
-            var body: [String: Any] = ["name": name, "mode": selectedPath.orderedNodes.last!["mode"]!, "custom_layers": [String](),
+            var body: [String: Any] = ["name": name, "mode": selectedPath.orderedNodes.last!["mode"]!, "custom_layers": [String](), "custom_transports": [String](),
                 "multihop_enabled": true, "multihop_nodes": selectedPath.orderedNodes, "multihop_execution": selectedPath.execution]
             if let id { body["id"] = id }
             body.merge(try connectionProfileSetupExpectations(body, selection: selectedPath, loading: false)) { _, original in original }
             return body
         }
         let external = profiles.first(where: { $0["id"] as? String == selectedPath.selectedNodeID })?["node_kind"] as? String == "external"
-        let (mode, layers) = try external ? ("external", [String]()) : macCurrentConnectionModeSnapshot()
+        let (mode, layers, transports) = try external ? ("external", [String](), [String]()) : macCurrentConnectionModeSnapshot()
         let multihop = !external && UserDefaults.standard.bool(forKey: macConnectionMultihopEnabledKey)
         let entryIndex = multihopEntryPopup.indexOfSelectedItem
         let exitIndex = multihopExitPopup.indexOfSelectedItem
@@ -1652,7 +1677,7 @@ extension ProductWindowController {
         let entryMode = try (multihop ? RouterVPNNodeEntryModes.require(index: multihopEntryModePopup.indexOfSelectedItem) : "")
         let exitMode = try (multihop ? RouterVPNNodeExitModes.require(index: multihopExitModePopup.indexOfSelectedItem) : "")
         var body: [String: Any] = [
-            "name": name, "mode": mode, "custom_layers": layers,
+            "name": name, "mode": mode, "custom_layers": layers, "custom_transports": transports,
             "multihop_enabled": multihop, "multihop_entry_id": entry, "multihop_entry_mode": entryMode,
             "multihop_exit_id": exit, "multihop_exit_mode": exitMode,
             "multihop_execution": multihop ? multihopExecutionChoice() : "",

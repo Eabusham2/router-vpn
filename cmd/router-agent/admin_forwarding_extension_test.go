@@ -1,18 +1,176 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"router-vpn/internal/enrollment"
+	"router-vpn/internal/hopmeasure"
+	"router-vpn/internal/mtuprobe"
 )
+
+func TestEnrolledCredentialsAreSourceBoundAndRevocable(t *testing.T) {
+	peerOutput := map[string]*adminPeer{}
+	if err := applyWGOutput(peerOutput, "wg", "allowed-ips", "wg0 test-peer\t10.77.0.16/32 fd77:77::10/128\n"); err != nil || len(peerOutput["wg0\x00test-peer"].AllowedIPs) != 2 {
+		t.Fatal("real dual-stack WireGuard CLI output lost a peer route")
+	}
+	path := filepath.Join(t.TempDir(), "access.json")
+	t.Setenv("ROUTER_VPN_ENROLLMENT_ACCESS", path)
+	t.Setenv("ROUTER_VPN_ENROLLMENT_PEERS_STATE", filepath.Join(filepath.Dir(path), "peer-ownership.json"))
+	device := enrollment.AccessDevice{ID: strings.Repeat("a", 32), Revision: 1, Enabled: true, Published: true, Token: strings.Repeat("b", 64), Ports: []enrollment.Port{{Network: "tcp", Bind: "::", Port: 30000}}}
+	for index := 0; index < 4; index++ {
+		family, iface, prefix6, prefix4 := "wg", "wg0", "fd77:77::", "10.77.0."
+		if index > 1 {
+			family, iface, prefix6, prefix4 = "awg", "awg0", "fd78:78::", "10.78.0."
+		}
+		device.Peers = append(device.Peers, enrollment.Peer{Source: family, Interface: iface, PublicKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{byte(index + 1)}, 32)), AllowedIPs: []string{fmt.Sprintf("%s%d/32", prefix4, 16+index%2), fmt.Sprintf("%s%x/128", prefix6, 16+index%2)}, PresharedKeySHA256: strings.Repeat("c", 64), PQ: index%2 == 1})
+	}
+	publish := func() {
+		t.Helper()
+		device.SourceSHA256 = enrollment.DigestAccessDevice(device)
+		access := enrollment.Access{Version: 1, Devices: []enrollment.AccessDevice{device}}
+		if err := enrollment.ValidateAccess(access); err != nil {
+			t.Fatal(err)
+		}
+		if err := enrollmentWrite(path, access); err != nil {
+			t.Fatal(err)
+		}
+	}
+	publish()
+	reserved, err := withEnrollmentReservedPorts([]int{443})
+	if err != nil || len(reserved) != 1 || reserved[0] != 443 {
+		t.Fatal("an unadmitted proposal took ownership of a listener port")
+	}
+	ledger := enrollmentPeerLedger{Version: 1, Devices: map[string]enrollmentPeerOwnership{device.ID: {Revision: device.Revision, Peers: device.Peers, Ports: device.Ports}}}
+	if err := enrollmentWrite(enrollmentPeerStatePath(), ledger); err != nil {
+		t.Fatal(err)
+	}
+	reserved, err = withEnrollmentReservedPorts([]int{443})
+	if err != nil || len(reserved) != 2 || reserved[1] != 30000 {
+		t.Fatal("a durable device lost its listener reservation")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := withEnrollmentReservedPorts(nil); err == nil {
+		t.Fatal("missing projection discarded durable enrollment ownership")
+	}
+	publish()
+	link := path + ".link"
+	if err := os.Link(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readEnrollmentAccess(); err == nil {
+		t.Fatal("hard-linked private enrollment source was accepted")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	_, network, _ := net.ParseCIDR("10.77.0.0/24")
+	s := server{cfg: cfg{Token: strings.Repeat("d", 64), NodeID: strings.Repeat("e", 64)}, nets: []*net.IPNet{network}}
+	owned := []net.Addr{&net.IPNet{IP: net.ParseIP("10.77.0.1"), Mask: net.CIDRMask(24, 32)}, &net.IPNet{IP: net.ParseIP("192.168.50.133"), Mask: net.CIDRMask(24, 32)}, &net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)}}
+	if !enrollmentOwnedProxyOrigin(net.ParseIP("10.77.0.1"), owned) || !enrollmentOwnedProxyOrigin(net.ParseIP("192.168.50.133"), owned) || !enrollmentOwnedProxyOrigin(net.ParseIP("127.0.0.1"), owned) || enrollmentOwnedProxyOrigin(net.ParseIP("192.168.50.134"), owned) || enrollmentOwnedProxyOrigin(net.ParseIP("10.77.0.16"), owned) {
+		t.Fatal("proxy source authorization did not require a real server-owned private or loopback address")
+	}
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "10.77.0.16:12345"
+	request.Header.Set("Authorization", "Bearer "+device.Token)
+	if _, err := s.authorized(request); err != nil {
+		t.Fatalf("own enrolled credential rejected: %v", err)
+	}
+	request.RemoteAddr = "10.77.0.25:12345"
+	if _, err := s.authorized(request); err == nil {
+		t.Fatal("enrolled credential authorized a different peer")
+	}
+	nonce := strings.Repeat("f", 32)
+	challenge := httptest.NewRequest(http.MethodGet, hopmeasure.CandidateChallengePath+"?nonce="+nonce, nil)
+	challenge.RemoteAddr = "10.77.0.16:12345"
+	challenge.Header.Set("Authorization", "Bearer "+hopmeasure.CandidateChallengeMAC(device.Token, s.cfg.NodeID, nonce, false))
+	response := httptest.NewRecorder()
+	s.candidateResponse(response, challenge)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), hopmeasure.CandidateChallengeMAC(device.Token, s.cfg.NodeID, nonce, true)) {
+		t.Fatal("enrolled candidate proof did not use its own credential")
+	}
+	now := time.Now()
+	packet, err := mtuprobe.Request(1400, device.Token, s.cfg.NodeID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := &net.UDPAddr{IP: net.ParseIP("10.77.0.16"), Port: 12345}
+	reply, handled := s.mtuDatagram(packet, peer, &mtuprobe.Limiter{})
+	if !handled || mtuprobe.ValidateReply(packet, reply, device.Token, s.cfg.NodeID, now) != nil {
+		t.Fatal("enrolled UDP proof used a shared credential")
+	}
+	device.Enabled, device.Published, device.Revoked = false, false, true
+	device.Revision++
+	publish()
+	request.RemoteAddr = "10.77.0.16:12345"
+	if _, err := s.authorized(request); err == nil {
+		t.Fatal("revoked enrolled credential still authorized")
+	}
+	response = httptest.NewRecorder()
+	s.candidateResponse(response, challenge)
+	if response.Code != http.StatusForbidden {
+		t.Fatal("revoked candidate credential still proved possession")
+	}
+	if reply, _ := s.mtuDatagram(packet, peer, &mtuprobe.Limiter{}); reply != nil {
+		t.Fatal("revoked UDP credential still replied")
+	}
+	request.Header.Set("Authorization", "Bearer "+s.cfg.Token)
+	if _, err := s.authorized(request); err != nil {
+		t.Fatal("legacy shared access silently changed")
+	}
+	listeners := map[int]proxyTCPListener{30000: {Protocol: "enrolled SSR", Addresses: []net.IP{net.ParseIP("0.0.0.0")}}}
+	body := "ipv4 2 udp 17 29 src=203.0.113.4 dst=192.0.2.1 sport=54321 dport=30000 packets=2 bytes=80 src=192.0.2.1 dst=203.0.113.4 sport=30000 dport=54321 packets=1 bytes=40 [ASSURED]\n" +
+		"ipv4 2 udp 17 29 src=203.0.113.5 dst=192.0.2.1 sport=54322 dport=30000 src=10.0.0.2 dst=203.0.113.5 sport=30000 dport=54322\n"
+	rows := parseEnrollmentUDP(body, listeners, map[string]bool{"192.0.2.1": true})
+	if len(rows) != 1 || rows[0].UploadBytes == nil || *rows[0].UploadBytes != 80 || rows[0].SourceEndpoint != "203.0.113.4:54321" {
+		t.Fatal("UDP observation invented a NAT-forwarded client or lost native counters")
+	}
+}
+
+func TestFailedDurableResumeDoesNotOpenIngress(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(root, "native-called")
+	if err := os.WriteFile(filepath.Join(bin, "nft"), []byte("#!/bin/sh\n: > '"+logPath+"'\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Symlink(root, filepath.Join(root, "unowned")); err != nil {
+		t.Fatal(err)
+	}
+	previous := enrollmentServerPolicy.Load()
+	t.Cleanup(func() { enrollmentServerPolicy.Store(previous) })
+	control := adminServerControl{cfg: cfg{WANInterface: "eth0"}, state: adminServerControlState{Version: 1, Paused: true}, statePath: filepath.Join(root, "unowned", "server-control.json")}
+	if err := control.setState(false, false); err == nil {
+		t.Fatal("unsafe durable Resume was accepted")
+	}
+	if !control.state.Paused {
+		t.Fatal("failed durable Resume changed its stopped intent")
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatal("Resume opened native ingress before durable publication")
+	}
+}
 
 func TestProtectedForwardingRetainsPrivateTargetsAndReservedPorts(t *testing.T) {
 	root := t.TempDir()
@@ -197,4 +355,248 @@ func rangesContainPort(ranges []string, wanted int) bool {
 		}
 	}
 	return false
+}
+
+// This branch runs only in an explicitly required, fresh Linux network
+// namespace. It exercises the actual kernel/tool JSON and both original
+// firewall backends; no native command below can touch the host namespace.
+func TestEnrollmentNativeKernelIngress(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("native firewall proof requires Linux")
+	}
+	const marker = "--enrollment-ingress-parent-netns="
+	parent := ""
+	for _, arg := range os.Args {
+		if strings.HasPrefix(arg, marker) {
+			parent = strings.TrimPrefix(arg, marker)
+		}
+	}
+	current, err := os.Readlink("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent == "" {
+		if os.Getenv("ROUTER_VPN_NATIVE_KERNEL_TESTS") != "1" {
+			t.Skip("set ROUTER_VPN_NATIVE_KERNEL_TESTS=1 for isolated native firewall proof")
+		}
+		for _, tool := range []string{"sudo", "unshare", "ip", "nft", "iptables-legacy", "ip6tables-legacy", "iptables-legacy-restore", "ip6tables-legacy-restore"} {
+			if _, err := exec.LookPath(tool); err != nil {
+				t.Fatalf("required native firewall tool %s unavailable: %v", tool, err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, "sudo", "-n", "unshare", "--net", "--", os.Args[0], "-test.run=^TestEnrollmentNativeKernelIngress$", "-test.v", "--", marker+current)
+		if body, err := command.CombinedOutput(); err != nil || !bytes.Contains(body, []byte("--- PASS: TestEnrollmentNativeKernelIngress")) {
+			t.Fatalf("isolated native firewall proof failed or did not execute: %v\n%s", err, body)
+		}
+		return
+	}
+	if parent == current || os.Geteuid() != 0 {
+		t.Fatal("refusing native firewall test outside a new root-owned network namespace")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
+	defer cancel()
+	run := func(command string, input string, args ...string) []byte {
+		t.Helper()
+		c := exec.CommandContext(ctx, command, args...)
+		c.Stdin = strings.NewReader(input)
+		body, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("native %s %v: %v\n%s", command, args, err, body)
+		}
+		return body
+	}
+	run("ip", "", "link", "set", "lo", "up")
+	script, err := filepath.Abs(filepath.Join("..", "..", "server", "scripts", "apply-runtime.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reapply := func(backend string) {
+		t.Helper()
+		command := exec.CommandContext(ctx, "bash", script, "lo", "192.168.50.0/24")
+		command.Env = append(os.Environ(), "ROUTER_VPN_FIREWALL_BACKEND="+backend)
+		if body, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("original %s guard reapply: %v\n%s", backend, err, body)
+		}
+	}
+	device := enrollment.AccessDevice{ID: strings.Repeat("a", 32), Revision: 1, Enabled: true, Published: true, Token: strings.Repeat("b", 64), Ports: []enrollment.Port{{Network: "tcp", Bind: "::", Port: 30001}, {Network: "udp", Bind: "0.0.0.0", Port: 30002}, {Network: "tcp", Bind: "192.168.50.133", Port: 32001}, {Network: "tcp", Bind: "127.0.0.1", Port: 34002}}}
+	for index := 0; index < 4; index++ {
+		family, iface, prefix4, prefix6 := "wg", "wg0", "10.77.0.", "fd77:77::"
+		if index > 1 {
+			family, iface, prefix4, prefix6 = "awg", "awg0", "10.78.0.", "fd78:78::"
+		}
+		device.Peers = append(device.Peers, enrollment.Peer{Source: family, Interface: iface, PublicKey: base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{byte(index + 1)}, 32)), AllowedIPs: []string{fmt.Sprintf("%s%d/32", prefix4, 16+index%2), fmt.Sprintf("%s%x/128", prefix6, 16+index%2)}, PresharedKeySHA256: strings.Repeat("c", 64), PQ: index%2 == 1})
+	}
+	device.SourceSHA256 = enrollment.DigestAccessDevice(device)
+	access := enrollment.Access{Version: 1, ControlPorts: []enrollment.Port{{Network: "tcp", Bind: "127.0.0.1", Port: 34001}}, Devices: []enrollment.AccessDevice{device}}
+	if err := enrollment.ValidateAccess(access); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:30001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	dial := func(want bool) {
+		t.Helper()
+		c, err := net.DialTimeout("tcp4", "127.0.0.1:30001", 250*time.Millisecond)
+		if c != nil {
+			_ = c.Close()
+		}
+		if (err == nil) != want {
+			t.Fatalf("native public ingress connected=%t want=%t: %v", err == nil, want, err)
+		}
+	}
+	apply := func(paused bool, pending string) {
+		t.Helper()
+		for index := range access.Devices {
+			access.Devices[index].SourceSHA256 = enrollment.DigestAccessDevice(access.Devices[index])
+		}
+		if err := enrollment.ValidateAccess(access); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyEnrollmentGuard(ctx, "lo", access, paused, pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyEnrollmentGuard(ctx, "lo", enrollmentGuardRules(access, paused, pending)); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyEnrollmentLegacyIngress(ctx, access, "lo", paused, pending); err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyEnrollmentLegacyIngress(ctx, access, "lo", paused, pending); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reapply("auto")
+	before, err := readEnrollmentNFTIngress(ctx, "lo")
+	if err != nil || before == nil {
+		t.Fatalf("source nft guard unavailable: %v", err)
+	}
+	// Also exercise upgrade from the original pre-enrollment guard: remove
+	// only the empty source hook, then let the owner insert before WAN drop.
+	var hooks struct {
+		Entries []struct {
+			Rule *struct {
+				Comment string
+				Handle  uint64
+			} `json:"rule"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(run("nft", "", "-j", "-a", "list", "chain", "inet", "router_vpn_guard", "input"), &hooks); err != nil {
+		t.Fatal(err)
+	}
+	handle := uint64(0)
+	for _, entry := range hooks.Entries {
+		if entry.Rule != nil && entry.Rule.Comment == enrollmentIngressJump {
+			handle = entry.Rule.Handle
+		}
+	}
+	if handle == 0 {
+		t.Fatal("original source did not install the narrow enrollment hook")
+	}
+	run("nft", fmt.Sprintf("delete rule inet router_vpn_guard input handle %d\ndelete chain inet router_vpn_guard router_vpn_enrollment_ingress\n", handle), "-f", "-")
+	if err := applyEnrollmentGuard(ctx, "lo", access, false, device.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyEnrollmentLegacyIngress(ctx, access, "lo", false, ""); err != nil {
+		t.Fatal(err)
+	}
+	dial(false) // A staged accept cannot bypass the still-pending early deny.
+	apply(false, "")
+	dial(true)
+	actual, err := readEnrollmentNFTIngress(ctx, "lo")
+	if err != nil || !reflect.DeepEqual(actual.ports, []enrollmentIngressPort{{"tcp", 30001}, {"udp", 30002}}) {
+		t.Fatalf("native accepts include private/controller ports: %+v %v", actual, err)
+	}
+	apply(false, device.ID)
+	dial(false)
+	apply(true, "")
+	dial(false)
+	access.Devices[0].Enabled, access.Devices[0].Published = false, false
+	apply(false, "")
+	dial(false)
+	after, err := readEnrollmentNFTIngress(ctx, "lo")
+	if err != nil || !bytes.Equal(before.legacy, after.legacy) {
+		t.Fatal("native legacy established/LAN/service/drop ownership changed")
+	}
+	access.Devices[0] = device
+	apply(false, "")
+	dial(true)
+	// Reapplying the real installer restores an empty narrow hook. It cannot
+	// certify Ready until this exact enrollment source is populated again.
+	reapply("auto")
+	if verifyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil {
+		t.Fatal("empty reapplied hook falsely proved active enrollment ingress")
+	}
+	apply(false, "")
+	dial(true)
+	for _, wrong := range []string{"tcp dport 30009", "udp dport 30001"} {
+		run("nft", fmt.Sprintf("flush chain inet router_vpn_guard router_vpn_enrollment_ingress\nadd rule inet router_vpn_guard router_vpn_enrollment_ingress %s accept comment \"router-vpn enrollment ingress tcp 30001 v1\"\nadd rule inet router_vpn_guard router_vpn_enrollment_ingress udp dport 30002 accept comment \"router-vpn enrollment ingress udp 30002 v1\"\n", wrong), "-f", "-")
+		if verifyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil || applyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil {
+			t.Fatal("native accept comment hid a changed protocol or port")
+		}
+		reapply("auto")
+		apply(false, "")
+	}
+	bad := strings.Replace(renderEnrollmentGuard("lo", enrollmentGuardRules(access, false, "")), "hook input priority -30", "hook input priority -31", 1)
+	run("nft", bad, "-f", "-")
+	if verifyEnrollmentGuard(ctx, "lo", enrollmentGuardRules(access, false, "")) == nil {
+		t.Fatal("native deny guard accepted a changed base hook")
+	}
+	if err := applyEnrollmentGuard(ctx, "lo", access, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	run("nft", "flush chain inet router_vpn_guard input\ndelete chain inet router_vpn_guard input\nadd chain inet router_vpn_guard input { type filter hook input priority -99; policy accept; }\n", "-f", "-")
+	if verifyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil || applyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil {
+		t.Fatal("changed native legacy hook was accepted or rewritten")
+	}
+	run("nft", "", "delete", "table", "inet", "router_vpn_guard")
+	reapply("iptables")
+	for _, tool := range []string{"iptables-legacy", "ip6tables-legacy"} {
+		hook := ingressIPTHook("lo")
+		run(tool, "", append([]string{"-t", "filter", "-D", "ROUTER_VPN_GUARD"}, hook[2:]...)...)
+		run(tool, "", "-t", "filter", "-F", "RV_ENROLL_INGRESS")
+		run(tool, "", "-t", "filter", "-X", "RV_ENROLL_INGRESS")
+	}
+	apply(false, "")
+	dial(true)
+	apply(false, device.ID)
+	dial(false)
+	reapply("iptables")
+	if verifyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil {
+		t.Fatal("empty iptables source hook falsely proved active enrollment ingress")
+	}
+	apply(false, "")
+	dial(true)
+	access.Devices[0].Enabled, access.Devices[0].Published = false, false
+	apply(false, "")
+	dial(false)
+	ipt, err := readEnrollmentIPTIngress(ctx, "iptables-legacy", "lo")
+	if err != nil || ipt == nil {
+		t.Fatalf("native iptables owner absent: %v", err)
+	}
+	hook := ingressIPTHook("lo")
+	run("iptables-legacy", "", append([]string{"-t", "filter", "-D", "ROUTER_VPN_GUARD"}, hook[2:]...)...)
+	run("iptables-legacy", "", append([]string{"-t", "filter", "-I", "ROUTER_VPN_GUARD", "1"}, hook[2:]...)...)
+	if verifyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil || applyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil {
+		t.Fatal("native iptables accepted a misplaced tagged jump")
+	}
+	// Read actual anonymous range/set encodings and distinguish explicit
+	// client forwarding from only the owned Protected DMZ catchall.
+	run("nft", "add table inet router_vpn_forwarding_test\nadd chain inet router_vpn_forwarding_test prerouting { type nat hook prerouting priority -100; policy accept; }\nadd rule inet router_vpn_forwarding_test prerouting tcp dport { 30050-30052, 30055 } dnat ip to 10.77.0.9 comment \"router-vpn admin rule native-range\"\nadd rule inet router_vpn_forwarding_test prerouting udp dport 30060 dnat ip to 10.77.0.9 comment \"router-vpn admin rule native-udp\"\nadd rule inet router_vpn_forwarding_test prerouting tcp dport 1-65535 dnat ip to 10.77.0.9 comment \"router-vpn admin protected dmz\"\n", "-f", "-")
+	forwarded, err := collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test")
+	if err != nil || !reflect.DeepEqual(forwarded, []int{30050, 30051, 30052, 30055, 30060}) {
+		t.Fatalf("native explicit forwarding range/set ownership lost or DMZ consumed all ports: %v %v", forwarded, err)
+	}
 }

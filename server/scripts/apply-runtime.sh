@@ -67,10 +67,50 @@ clear_guard(){
   "$ipt" -X ROUTER_VPN_GUARD >/dev/null 2>&1 || true
 }
 
+# Keep a narrow, empty enrollment hook after a full legacy guard reapply.
+# The authenticated agent must repopulate and read it back before Ready.
+validate_enrollment_hook(){
+  local ipt=$1 rules
+  if rules=$("$ipt" -t filter -S RV_ENROLL_INGRESS 2>/dev/null); then
+    ENROLLMENT_RULES="$rules" python3 - <<'PY'
+import os,shlex
+rows=[shlex.split(line) for line in os.environ['ENROLLMENT_RULES'].splitlines()]
+chain='RV_ENROLL_INGRESS'; owner='router-vpn enrollment ingress owner v1'
+def require(ok):
+    if not ok: raise SystemExit('Enrollment hook ownership changed; keeping the active legacy guard.')
+require(len(rows)>=2 and rows[0]==['-N',chain])
+require(rows[-1]==['-A',chain,'-m','comment','--comment',owner,'-j','RETURN'])
+seen=[]
+for row in rows[1:-1]:
+    require(len(row)==14 and row[3] in ('tcp','udp'))
+    protocol=row[3]; port=int(row[7]); require(1024<=port<=65535)
+    comment=f'router-vpn enrollment ingress {protocol} {port} v1'
+    require(row==['-A',chain,'-p',protocol,'-m',protocol,'--dport',str(port),'-m','comment','--comment',comment,'-j','ACCEPT'])
+    seen.append((protocol,port))
+require(seen==sorted(set(seen)))
+PY
+  fi
+}
+
+reset_enrollment_hook(){
+  local ipt=$1
+  if "$ipt" -t filter -S RV_ENROLL_INGRESS >/dev/null 2>&1; then
+    "$ipt" -t filter -F RV_ENROLL_INGRESS
+  else
+    "$ipt" -t filter -N RV_ENROLL_INGRESS
+  fi
+  "$ipt" -t filter -A RV_ENROLL_INGRESS -m comment --comment 'router-vpn enrollment ingress owner v1' -j RETURN
+  "$ipt" -A ROUTER_VPN_GUARD -i "$WAN" -m comment --comment 'router-vpn enrollment ingress jump v1' -j RV_ENROLL_INGRESS
+}
+
 install_iptables_guard(){
   local ipt4 ipt6 port
   ipt4=$(pick_filter 4) || { echo 'ERROR: nftables failed and no usable IPv4 iptables filter backend exists.' >&2; return 1; }
   ipt6=$(pick_filter 6 || true)
+
+  # Refuse a foreign child chain before touching the active legacy guard.
+  validate_enrollment_hook "$ipt4"
+  [[ -z $ipt6 ]] || validate_enrollment_hook "$ipt6"
 
   clear_guard "$ipt4"
   "$ipt4" -N ROUTER_VPN_GUARD
@@ -83,6 +123,7 @@ install_iptables_guard(){
   for port in "$ACME_HTTP_PORT" "$REALITY_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$XRAY_PQ_PORT" "$XHTTP_PORT" "$SS_V2RAY_PORT" "$NAIVE_PORT" "$OVERTLS_PORT" "$SSR_PORT"; do
     "$ipt4" -A ROUTER_VPN_GUARD -p tcp --dport "$port" -j ACCEPT
   done
+  reset_enrollment_hook "$ipt4"
   "$ipt4" -A ROUTER_VPN_GUARD -j DROP
   "$ipt4" -I INPUT 1 -i "$WAN" -j ROUTER_VPN_GUARD
 
@@ -100,6 +141,7 @@ install_iptables_guard(){
     for port in "$ACME_HTTP_PORT" "$REALITY_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$XRAY_PQ_PORT" "$XHTTP_PORT" "$SS_V2RAY_PORT" "$NAIVE_PORT" "$OVERTLS_PORT" "$SSR_PORT"; do
       "$ipt6" -A ROUTER_VPN_GUARD -p tcp --dport "$port" -j ACCEPT
     done
+    reset_enrollment_hook "$ipt6"
     "$ipt6" -A ROUTER_VPN_GUARD -j DROP
     "$ipt6" -I INPUT 1 -i "$WAN" -j ROUTER_VPN_GUARD
   else
@@ -114,6 +156,7 @@ if [[ $FIREWALL_BACKEND != iptables ]]; then
   if nft -f - <<NFT
 add table inet router_vpn_guard
 add chain inet router_vpn_guard input { type filter hook input priority -100; policy accept; }
+add chain inet router_vpn_guard router_vpn_enrollment_ingress { comment "router-vpn enrollment ingress owner v1"; }
 add rule inet router_vpn_guard input iifname "$WAN" ct state established,related accept
 add rule inet router_vpn_guard input iifname "$WAN" ip saddr $LAN accept
 add rule inet router_vpn_guard input iifname "$WAN" ip6 saddr fe80::/10 accept
@@ -121,6 +164,7 @@ add rule inet router_vpn_guard input iifname "$WAN" ip6 saddr $LAN6 accept
 add rule inet router_vpn_guard input iifname "$WAN" meta l4proto 58 accept
 add rule inet router_vpn_guard input iifname "$WAN" udp dport { $WG_PORT, $AWG_PORT, $ROSENPASS_PORT, $HY2_PORT, $SS_PORT, $START_LAYER_XOR_PORT, $NAIVE_PORT, $SSR_PORT } accept
 add rule inet router_vpn_guard input iifname "$WAN" tcp dport { $ACME_HTTP_PORT, $REALITY_PORT, $SS_PORT, $START_LAYER_XOR_PORT, $XRAY_PQ_PORT, $XHTTP_PORT, $SS_V2RAY_PORT, $NAIVE_PORT, $OVERTLS_PORT, $SSR_PORT } accept
+add rule inet router_vpn_guard input iifname "$WAN" jump router_vpn_enrollment_ingress comment "router-vpn enrollment ingress jump v1"
 add rule inet router_vpn_guard input iifname "$WAN" drop
 NFT
   then

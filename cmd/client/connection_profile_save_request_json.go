@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"router-vpn/internal/common"
 	"strings"
 )
 
@@ -15,10 +16,23 @@ var connectionProfileSaveLogicalModeIDs = map[string]struct{}{
 }
 
 var connectionProfileSaveRequestKeys = map[string]struct{}{
-	"id": {}, "name": {}, "mode": {}, "custom_layers": {},
+	"id": {}, "name": {}, "mode": {}, "custom_layers": {}, "custom_transports": {},
 }
 
-func normalizeConnectionProfileSaveMode(mode string, layers []string) (string, error) {
+func normalizeConnectionProfileSaveMode(mode string, layers []string, customTransports ...[]string) (string, error) {
+	var transports []string
+	if len(customTransports) > 1 {
+		return "", errors.New("multiple ordered CUSTOM selections")
+	}
+	if len(customTransports) == 1 {
+		transports = customTransports[0]
+	}
+	if err := common.ValidateCustomTransports(transports); err != nil {
+		return "", err
+	}
+	if len(layers) != 0 && len(transports) != 0 {
+		return "", errors.New("CUSTOM layers and ordered transports are mutually exclusive")
+	}
 	mode, err := normalizeConnectionProfileMode(mode)
 	if err != nil {
 		return "", err
@@ -27,7 +41,7 @@ func normalizeConnectionProfileSaveMode(mode string, layers []string) (string, e
 	case "smart-auto", "auto":
 		return mode, nil
 	case "custom":
-		if len(layers) == 0 {
+		if len(layers) == 0 && len(transports) == 0 {
 			return "", errors.New("CUSTOM connection profile requires at least one validated layer")
 		}
 		return mode, nil
@@ -35,13 +49,13 @@ func normalizeConnectionProfileSaveMode(mode string, layers []string) (string, e
 		// Kept only for backward-compatible direct callers. The selected-node
 		// write path remains authoritative and forces external mode only for an
 		// actually linked external node.
-		if len(layers) != 0 {
+		if len(layers) != 0 || len(transports) != 0 {
 			return "", errors.New("external connection profile cannot contain CUSTOM layers")
 		}
 		return mode, nil
 	}
 	if strings.HasPrefix(mode, "custom:") {
-		if len(layers) == 0 {
+		if len(layers) == 0 && len(transports) == 0 {
 			return "", errors.New("saved CUSTOM preset requires its validated layer set")
 		}
 		return mode, nil
@@ -78,7 +92,7 @@ func (q *connectionProfileSaveRequest) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	mode, err := normalizeConnectionProfileSaveMode(decoded.Mode, layers)
+	mode, err := normalizeConnectionProfileSaveMode(decoded.Mode, layers, decoded.CustomTransports)
 	if err != nil {
 		return err
 	}

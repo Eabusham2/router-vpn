@@ -199,6 +199,10 @@ final class AndroidStartupPolicy {
         if(!Boolean.TRUE.equals(auto))return null;
         String mode=startupMode(profile);
         if("manual".equals(mode))return null;
+        // Startup selects its explicit strategy or exact proved Last runtime;
+        // a saved named CUSTOM preset cannot replace another requested mode.
+        List<String> customOrder=profile.has("custom_transports")?AndroidCustomPresetCommit.transports(profile.getJSONArray("custom_transports")):Collections.emptyList();
+        if(!customOrder.isEmpty()&&!"last".equals(mode))AndroidCustomPresetCommit.orderedForMode(profile,mode,"");
         requireNoVPN(context);
         AndroidHomeStateStore.Snapshot idle=connection.captureIdle();
         if(!selected.equals(nodes.activeId()))throw new IllegalStateException("The selected Router and active private node disagree; select the node before connecting.");
@@ -233,6 +237,7 @@ final class AndroidStartupPolicy {
         }
         String source=bundle.toString();
         String last="last".equals(mode)&&entry==null&&ordinaryEntry==null?lastRaw(context,node.id,bundle):"";
+        AndroidCustomPresetCommit.orderedForMode(profile,mode,last);
         AndroidMultihopRuntime.StartupCapture lastMultihop="last".equals(mode)&&entry!=null&&"auto".equals(execution)
                 ?lastMultihop(context,node.id,bytes,entry,files.get(entry.id),exit,files.get(exit.id),entryMode,exitMode,execution):null;
         Attempt capture=new Attempt(mode,node,entry,exit,null,ordinaryEntry,entryMode,exitMode,execution,source,last,selected,nodes.activeId(),idle,preferences,files,"",lastMultihop);

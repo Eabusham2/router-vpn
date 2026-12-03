@@ -1003,6 +1003,23 @@ func localHealth(endpoint string) bool {
 
 func (c *controller) waitCoreHealthy(stack stackInfo, timeout time.Duration) error {
 	longRunning := []string{"router-vpn-agent", "router-vpn-wireguard", "router-vpn-awg2", "router-vpn-rosenpass", "router-vpn-transports", "router-vpn-xray", "router-vpn-naive", "router-vpn-ss-v2ray", "router-vpn-aux", "router-vpn-bundle-web", "router-vpn-socks5", "router-vpn-updater"}
+	// A rollback can restore an approved compose from before enrollment existed.
+	// Require every new owner for stacks which declare enrollment services.
+	compose, err := c.stackFile(stack)
+	if err != nil {
+		return fmt.Errorf("read active compose for health verification: %w", err)
+	}
+	enrollmentOwners := []string{"router-vpn-enrollment-manager", "router-vpn-enrollment-sing-box", "router-vpn-enrollment-xray", "router-vpn-enrollment-naive", "router-vpn-enrollment-ss-v2ray", "router-vpn-enrollment-aux", "router-vpn-enrollment-rosenpass"}
+	declared := 0
+	for _, name := range enrollmentOwners {
+		if regexp.MustCompile(`(?m)^\s*container_name:\s*["']?` + regexp.QuoteMeta(name) + `["']?\s*$`).MatchString(compose) {
+			longRunning = append(longRunning, name)
+			declared++
+		}
+	}
+	if declared != 0 && declared != len(enrollmentOwners) {
+		return errors.New("active compose declares an incomplete enrollment service family")
+	}
 	oneShot := []string{"router-vpn-init", "router-vpn-finalize"}
 	deadline := time.Now().Add(timeout)
 	var problems []string

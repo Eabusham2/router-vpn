@@ -264,7 +264,7 @@ final class AndroidNativeProfilePolicy {
 
     static boolean requiresLibbox(JSONObject bundle) throws Exception {
         JSONObject profile = selectedProfile(bundle);
-        if(booleanPolicy(profile,"dns_parallel",false)||booleanPolicy(profile,"auto_require_pq",false)||!splitPackages(profile).isEmpty())return true;
+        if(profile.has("custom_transports")||booleanPolicy(profile,"dns_parallel",false)||booleanPolicy(profile,"auto_require_pq",false)||!splitPackages(profile).isEmpty())return true;
         if (!AndroidStartLayer.OFF.equals(AndroidStartLayer.selectedMode(bundle))) return true;
         String mtu=stringPolicy(profile,"mtu_policy","auto");
         if ((mtu.isEmpty()||"auto".equals(mtu))&&!booleanPolicy(profile,"jumbo_tun",false)) return true;

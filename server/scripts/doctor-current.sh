@@ -61,7 +61,7 @@ for f in "$BASE/config/aux/overtls-server.json" "$BASE/config/aux/ssr-server.jso
   verified_private "$f" && ok "$(basename "$f") verified private" || warn "aux compatibility profile unavailable/unsafe: $f"
 done
 
-containers=(router-vpn-agent router-vpn-wireguard router-vpn-awg2 router-vpn-rosenpass router-vpn-transports router-vpn-xray router-vpn-naive router-vpn-ss-v2ray router-vpn-bundle-web router-vpn-socks5 router-vpn-aux)
+containers=(router-vpn-agent router-vpn-wireguard router-vpn-awg2 router-vpn-rosenpass router-vpn-transports router-vpn-xray router-vpn-naive router-vpn-ss-v2ray router-vpn-bundle-web router-vpn-socks5 router-vpn-aux router-vpn-enrollment-manager router-vpn-enrollment-sing-box router-vpn-enrollment-xray router-vpn-enrollment-naive router-vpn-enrollment-ss-v2ray router-vpn-enrollment-aux router-vpn-enrollment-rosenpass)
 if command -v docker >/dev/null 2>&1; then
   for c in "${containers[@]}"; do
     if docker inspect "$c" >/dev/null 2>&1; then

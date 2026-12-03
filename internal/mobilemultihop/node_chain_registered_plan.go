@@ -40,6 +40,9 @@ func registeredPlanEntry(entry *nodeChainPlanNode) (multihoprelay.NodeChainPrefi
 	if NodeChainPrefixMode(entry.mode) {
 		peers, err = externalFinalPacketPeerAddresses(entry.node)
 	}
+	if enrolledEntryProfile(entry.profile) {
+		peers, err = enrolledRuntimePeers(entry)
+	}
 	home := ""
 	addresses, homeErr := registeredEntryHomeAddresses(entry.profile)
 	if homeErr != nil {

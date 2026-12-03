@@ -30,11 +30,12 @@ func MAXMode(mode string) bool {
 }
 
 type maxPolicy struct {
-	NodeID     string `json:"node_id"`
-	NodeKind   string `json:"node_kind"`
-	RouterAPI  string `json:"router_api"`
-	Endpoint   string `json:"endpoint"`
-	StartLayer string `json:"start_layer,omitempty"`
+	NodeID         string `json:"node_id"`
+	NodeKind       string `json:"node_kind"`
+	RouterAPI      string `json:"router_api"`
+	Endpoint       string `json:"endpoint"`
+	StartLayer     string `json:"start_layer,omitempty"`
+	StartLayerPort int    `json:"start_layer_port,omitempty"`
 }
 
 func capturedMAXPolicyForSelection(raw string, allowHostname bool) (maxPolicy, string, error) {
@@ -72,6 +73,9 @@ func capturedMAXPolicyForSelection(raw string, allowHostname bool) (maxPolicy, s
 	}
 	if policy.StartLayer != "" && policy.StartLayer != "off" && !multihoprelay.ValidLayerMode(policy.StartLayer) {
 		return policy, "", errors.New("MAX Start Layer must use authenticated AES; no unknown or XOR-only downgrade")
+	}
+	if policy.StartLayerPort != 0 && (policy.StartLayerPort < 1024 || policy.StartLayerPort > 65535) {
+		return policy, "", bad
 	}
 	return policy, ip.String(), nil
 }
@@ -300,7 +304,7 @@ func compileMAXProfile(mode, encodedFiles, metadata string, allowHostname bool) 
 			wrap = multihoprelay.WrapStartLayerForSelection
 		}
 		inner, added, wrapErr := wrap(outer, outerMode,
-			&multihoprelay.StartLayer{Mode: policy.StartLayer, API: api.String(), Transport: aes}, MAXStartLayerTag, "")
+			&multihoprelay.StartLayer{Mode: policy.StartLayer, API: api.String(), Transport: aes, StartLayerPort: policy.StartLayerPort}, MAXStartLayerTag, "")
 		if wrapErr != nil {
 			return "", wrapErr
 		}

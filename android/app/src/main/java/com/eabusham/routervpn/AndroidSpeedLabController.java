@@ -49,6 +49,7 @@ final class AndroidSpeedLabController {
         AndroidStandardExitStore.Entry standardExit;
         AndroidStandardExitStore.Entry ordinaryEntry;
         List<String> customLayers=Collections.emptyList();
+        List<String> customTransports=Collections.emptyList();
         double minSeconds=4,maxSeconds=12;
         boolean externalDirect=true;
     }
@@ -69,6 +70,8 @@ final class AndroidSpeedLabController {
     private AndroidHomeStateStore.Snapshot idle;
     private AndroidUnifiedConnectionController.Callback connectingCallback;
     private Request activeRequest;
+    private File temporarySourceFile;
+    private boolean temporarySourceRetired=true;
     private Map<File,String> capturedFiles=Collections.emptyMap();
     private final AndroidExternalNodeBenchmark externalMeter;
     private ExternalWork externalWork;
@@ -85,6 +88,11 @@ final class AndroidSpeedLabController {
         if("temporary".equals(q.scope)&&("multihop".equals(q.topology)||"external".equals(q.topology))&&!java.util.Arrays.asList("local","server","auto").contains(q.execution))throw new IllegalArgumentException("Choose Local, Server, or Compare both for the exact test path.");
         q.node=input.node;q.entry=input.entry;q.exit=input.exit;q.standardExit=input.standardExit==null?null:AndroidStandardExitStore.copy(input.standardExit);q.ordinaryEntry=input.ordinaryEntry==null?null:AndroidStandardExitStore.copy(input.ordinaryEntry);
         q.customLayers=input.customLayers==null?Collections.emptyList():Collections.unmodifiableList(new ArrayList<>(input.customLayers));
+        q.customTransports=input.customTransports==null?Collections.emptyList():Collections.unmodifiableList(new ArrayList<>(input.customTransports));
+        if(!q.customTransports.isEmpty()){
+            if(!"temporary".equals(q.scope)||!"router".equals(q.topology)||!"custom-ordered".equals(q.mode)||!q.customLayers.isEmpty())throw new IllegalArgumentException("Ordered CUSTOM is a separate temporary Router graph.");
+            AndroidCustomPresetCommit.transports(new org.json.JSONArray(q.customTransports));
+        }else if("temporary".equals(q.scope)&&"custom-ordered".equals(q.mode))throw new IllegalArgumentException("Temporary CUSTOM requires 1–8 complete transports.");
         AndroidSpeedLab.DurationPolicy time=AndroidSpeedLab.DurationPolicy.normalize(input.durationMode,input.minSeconds,input.maxSeconds);q.durationMode=time.mode;q.minSeconds=time.minSeconds;q.maxSeconds=time.maxSeconds;
         if(q.ordinaryEntry!=null){
             if(!"temporary".equals(q.scope)||q.entry!=null||!"local".equals(q.execution)
@@ -161,12 +169,17 @@ final class AndroidSpeedLabController {
         final long owner;final Request captured;final Map<File,String> sources=new LinkedHashMap<>();final Object lease;
         synchronized(this){
             if(!running.compareAndSet(false,true)){callback.finished(null,new IllegalStateException("Another Speed Lab test is already running."));return;}
-            owner=++generation;temporaryHome="";temporaryExecution="";externalTemporary=false;completionStarted=false;originalSuspended=false;cancelled=false;pathDecisionChanged=false;original=null;idle=null;connectingCallback=null;phase="quiescing";
+            owner=++generation;temporaryHome="";temporaryExecution="";externalTemporary=false;completionStarted=false;originalSuspended=false;cancelled=false;pathDecisionChanged=false;original=null;idle=null;connectingCallback=null;phase="quiescing";temporarySourceFile=null;temporarySourceRetired=true;
             try{
                 captured=capture(request);
                 if(work!=null){if(!"temporary".equals(captured.scope)||!"external".equals(captured.topology))throw new IllegalArgumentException("External comparison requires a captured temporary external graph.");work.callback.validate();}
                 if("temporary".equals(captured.scope)){
-                    if("router".equals(captured.topology))captureNode(sources,captured.node);
+                    if("router".equals(captured.topology)){
+                        captureNode(sources,captured.node);
+                        captured.node=AndroidCustomPresetCommit.temporaryNode(activity,captured.node,captured.customTransports);
+                        temporarySourceFile=captured.node.file;
+                        captureNode(sources,captured.node);
+                    }
                     if("multihop".equals(captured.topology)){
                         captureNode(sources,captured.exit);
                         if(captured.ordinaryEntry!=null){
@@ -187,7 +200,7 @@ final class AndroidSpeedLabController {
                 lease=borrowedLease==null?AndroidMTUMeasurementGate.acquire():borrowedLease;
                 if(!AndroidMTUMeasurementGate.owns(lease))throw new IllegalStateException("The original MTU lease changed.");
                 mtuLease=lease;borrowedMTULease=borrowedLease!=null;externalWork=work;
-            }catch(Throwable error){running.set(false);callback.finished(null,error);return;}
+            }catch(Throwable error){try{removeTemporarySource();}catch(Exception cleanup){error.addSuppressed(cleanup);}running.set(false);callback.finished(null,error);return;}
         }
         Callback ownedCallback=new Callback(){
             public void progress(String message){if(current(owner))callback.progress(message);}
@@ -255,7 +268,7 @@ final class AndroidSpeedLabController {
                 public void owned(String homeSession){
                     if(!current(owner)||completionStarted)return;
                     if(homeSession==null||homeSession.isEmpty()||(!temporaryHome.isEmpty()&&!temporaryHome.equals(homeSession))){complete(callback,null,new IllegalStateException("Temporary path ownership changed."));return;}
-                    temporaryHome=homeSession;
+                    temporaryHome=homeSession;temporarySourceRetired=false;
                     if(externalWork!=null)externalWork.callback.owned(homeSession);
                     if(cancelled)complete(callback,null,cancelled());
                 }
@@ -286,7 +299,7 @@ final class AndroidSpeedLabController {
             connectingCallback=bridge;
             if(externalWork!=null&&externalWork.target!=null){connection.restoreCaptured(externalWork.target,idle,bridge);return;}
             switch(request.topology){
-                case "router":String mode=request.mode;if("custom".equals(mode))mode="custom:speed-lab";connection.connectNode(request.node,mode,request.customLayers,bridge);break;
+                case "router":String mode=request.mode;if("custom-ordered".equals(mode)){connection.connectNode(request.node,"custom-transports:speed-lab",request.customTransports,bridge);}else{if("custom".equals(mode))mode="custom-legacy-speed-lab";connection.connectNode(request.node,mode,request.customLayers,bridge);}break;
                 case "multihop":if(request.ordinaryEntry!=null)connection.connectImportedMultihop(request.ordinaryEntry,request.exit,request.exitMode,request.execution,bridge);else connection.connectMultihop(request.entry,request.exit,request.exitMode,request.execution,request.entryMode,bridge);break;
                 case "external":if(request.ordinaryEntry!=null)connection.connectOrdinaryTor(request.ordinaryEntry,request.standardExit,request.execution,bridge);else connection.connectExternal(request.entry,request.standardExit,request.externalDirect,request.entryMode,request.execution,bridge);break;
                 default:throw new IllegalArgumentException("Unsupported Android Speed Lab topology: "+request.topology);
@@ -378,6 +391,7 @@ final class AndroidSpeedLabController {
             public void finished(boolean ok,String message){
                 if(!current(owner))return;
                 if(!ok){finish(callback,null,withCause("A newer path decision cancelled restoration, or cleanup could not retire the captured owner: "+message,error));return;}
+                temporarySourceRetired=true;
                 try{idle=connection.captureIdle();}catch(Throwable changed){finish(callback,null,withCause("The idle restoration owner changed.",changed));return;}
                 restoreOriginal(callback,owner,result,error);
             }
@@ -479,9 +493,15 @@ final class AndroidSpeedLabController {
         final Object lease;final boolean borrowed;
         synchronized(this){if(callback!=activeCallback||!running.get())return;lease=mtuLease;borrowed=borrowedMTULease;mtuLease=null;activeCallback=null;running.set(false);}
         phase="idle";
+        if(temporarySourceRetired)try{removeTemporarySource();}catch(Exception cleanup){if(error==null)error=cleanup;else error.addSuppressed(cleanup);}
         if(!borrowed){AndroidMTUMeasurementGate.release(lease);
             try{LayeredVpnService.startAutomaticMTU();}catch(RuntimeException unavailable){if(error==null)error=unavailable;else error.addSuppressed(unavailable);}}
         callback.finished(cancelled?null:result,cancelled&&error==null?cancelled():error);
+    }
+    private void removeTemporarySource() throws Exception {
+        File staged=temporarySourceFile;if(staged==null)return;
+        if(!staged.getParentFile().getParentFile().equals(new File(activity.getFilesDir(),"speed-lab-sources")))throw new IllegalStateException("The temporary source escaped its private owner.");
+        AndroidPrivateFileStore.remove(staged,AndroidNodeStore.MAX_BUNDLE);staged.getParentFile().delete();temporarySourceFile=null;
     }
     private static String normalize(String value,String fallback){String out=value==null?"":value.trim().toLowerCase(Locale.US);return out.isEmpty()?fallback:out;}
 }

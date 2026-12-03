@@ -304,6 +304,14 @@ func nodeChainPlanKeys(value map[string]any, required, optional []string) bool {
 
 func nodeChainPlanCapture(selection map[string]any) (*nodeChainPlanNode, error) {
 	bad := nodeChainServerPlanError
+	if nodeChainPlanKeys(selection, []string{"input", "identity_source"}, nil) {
+		input, inputOK := selection["input"].(string)
+		identity, identityOK := selection["identity_source"].(string)
+		if !inputOK || !identityOK {
+			return nil, bad
+		}
+		return nodeChainCapturedPlanNode(input, identity)
+	}
 	if !nodeChainPlanKeys(selection, []string{"bundle", "profile_id", "mode"}, []string{"dns_bootstrap"}) {
 		return nil, bad
 	}

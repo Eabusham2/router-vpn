@@ -19,16 +19,17 @@ Run a VPN and proxy server on an ARM64 Docker host and connect to it from Window
 | macOS Intel or Apple Silicon | `darwin-amd64` for Intel or `darwin-arm64` for Apple Silicon. |
 | Linux x64 or ARM64 | GTK package for your CPU architecture. |
 | Android | APK. Check the release manifest for its signing identity before upgrading. |
-| iPhone or iPad | Re-signable IPA. The app and VPN extension require compatible Apple provisioning. |
+| iPhone or iPad | Re-signable IPA with compatible Apple provisioning. Personal installs are device-wide; per-app routing requires managed app assignments. |
 
 The project is a development preview. Each release includes package checksums. Device permissions, system integration and the transport you choose affect which features work. [Native app installation](docs/NATIVE-APPS.md) · [Windows Portable](docs/WINDOWS-PORTABLE.md)
 
 ## Connections
 
-- **Modes.** Choose WireGuard or AmneziaWG, use automatic selection, or build a custom path. The mode catalog includes Rosenpass, Shadowsocks, Hysteria2, REALITY, XHTTP, Naive and Tor options. [Mode reference](docs/MODES.md)
+- **Modes.** Choose WireGuard or AmneziaWG, use automatic selection, match required CUSTOM layers or order complete native transports. Protocol internals keep their defined order, and each stack must pass carrier and path checks. The catalog includes Rosenpass, Shadowsocks, Hysteria2, REALITY, XHTTP, Naive and Tor options. [Mode reference](docs/MODES.md)
 - **Nodes and routes.** Save connection profiles, import compatible external nodes and compare local and server-side multihop. The route guide lists supported combinations. [Multihop](docs/MULTIHOP-EXECUTION.md)
 - **DNS and performance.** Home AdGuard is the default. Choose a resolver, inspect node latency, retest MTU or measure upload, download and loaded latency. [Networking reference](docs/NETWORKING-REFERENCE.md) · [Speed Lab](docs/SPEED-LAB.md)
 - **Forwarding.** Eligible tunnel peers can use explicit forwarding rules. Administrators manage the forwarding policy and Protected DMZ through Setup Center. ASUSWRT-Merlin users can install the optional narrow forwarding helper. [Forwarding setup](docs/INSTALL-PORTAINER.md#5-asus-forwarding)
+- **Device administration.** Issue a private bundle with separate credentials for a named device, inspect available protocol activity and disconnect, ban or revoke that enrollment. Individual controls apply to that enrollment; previously held shared credentials retain their access. [Server guide](docs/CURRENT-GUIDE.md)
 
 ## Operation and support
 

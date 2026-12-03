@@ -45,7 +45,10 @@ func decodeProfile(source string) (map[string][]byte, error) {
 // embedded from this profile before node files can be combined or staged.
 func Compile(mode, profile, metadata, start string) (string, error) {
 	policy, err := object([]byte(metadata))
-	if err != nil || !Mode(mode) || len(policy) != 4 || !fields(policy, "node_id", "node_kind", "router_api", "start_layer") || !nodeID.MatchString(text(policy["node_id"])) || policy["node_kind"] != "router-vpn" {
+	if err != nil || !Mode(mode) || (len(policy) != 4 && len(policy) != 5) || !fields(policy, "node_id", "node_kind", "router_api", "start_layer", "start_layer_port") || !nodeID.MatchString(text(policy["node_id"])) || policy["node_kind"] != "router-vpn" {
+		return "", invalid
+	}
+	if value, exists := policy["start_layer_port"]; exists && (!port(value) || value.(float64) < 1024) {
 		return "", invalid
 	}
 	layer, ok := policy["start_layer"].(string)
@@ -143,7 +146,11 @@ func Compile(mode, profile, metadata, start string) (string, error) {
 				return "", err
 			}
 		}
-		parameters, _ := json.Marshal(map[string]any{"mode": layer, "raw_mode": mode, "node_kind": "router-vpn", "router_api": policy["router_api"]})
+		parametersPolicy := map[string]any{"mode": layer, "raw_mode": mode, "node_kind": "router-vpn", "router_api": policy["router_api"]}
+		if value, exists := policy["start_layer_port"]; exists {
+			parametersPolicy["start_layer_port"] = value
+		}
+		parameters, _ := json.Marshal(parametersPolicy)
 		if mode == "ss-v2ray" {
 			compiled, err = nativesip003.ComposeStartLayer(compiled, files[helper], assets["sing-box.json"], parameters)
 		} else {

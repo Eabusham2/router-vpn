@@ -645,9 +645,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             try RouterProfile.requireAppRouting(mode: selectedProfile["split_tunnel_mode"] as? String,
                 apps: selectedProfile["split_tunnel_apps"] as? [String], installed: rules?.map(\.matchSigningIdentifier))
+            if selectedProfile["custom_transports"] != nil || provider["rawProfileID"] as? String == "custom" {
+                guard provider["rawProfileID"] as? String == "custom", provider["engine"] as? String == "libbox",
+                      provider["strategy"] == nil, provider["strategy_catalog"] == nil,
+                      selectedProfile["custom_layers"] == nil, selectedProfile["multihop_enabled"] as? Bool != true,
+                      selectedProfile["node_kind"] as? String != "external", let order = selectedProfile["custom_transports"] as? [String] else {
+                    throw IOSOrderedCustom.issue("CUSTOM transport order cannot enter a legacy strategy or another graph.")
+                }
+                _ = try IOSOrderedCustom.validate(order)
+            }
             if selectedProfile["auto_require_pq"] as? Bool == true {
                 let raw = provider["rawProfileID"] as? String ?? ""
-                guard RouterProfile.hasPQ(raw), selectedProfile["node_kind"] as? String != "external" else {
+                guard (RouterProfile.hasPQ(raw) || raw == "custom" && (selectedProfile["custom_transports"] as? [String] ?? []).contains(where: RouterProfile.hasPQ)), selectedProfile["node_kind"] as? String != "external" else {
                     throw tunnelError(58, "The selected runtime cannot satisfy the required post-quantum key exchange.")
                 }
             }
@@ -1605,7 +1614,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         var expectedNodeID = try suppliedNodeProof(root: root, selectedProfile: selectedProfile)
         try validateCapturedSSSource(root, nodeID: expectedNodeID)
         var rawFiles: [String: Data]
-        if IOSNativeMAXProfile.modeIDs.contains(rawProfileID) {
+        if rawProfileID == "custom" {
+            let capture = try IOSOrderedCustom.capture(root: root, profile: selectedProfile, nodeID: expectedNodeID)
+            var failure: NSError?
+            let compiled: String? = LibboxRouterCustomNodeConfig(capture.files, capture.profile, capture.start, capture.bootstrap, &failure)
+            if let failure { throw failure }
+            guard let compiled, !compiled.isEmpty, compiled.utf8.count <= Self.maxProfileBytes else { throw IOSOrderedCustom.issue("CUSTOM compiler returned no bounded tunnel graph.") }
+            rawFiles = ["sing-box.json": Data(compiled.utf8)]
+        } else if IOSNativeMAXProfile.modeIDs.contains(rawProfileID) {
             guard let profiles = root["profiles"] as? [String: Any],
                   let encoded = profiles[rawProfileID] as? [String: String] else { throw tunnelError(58, "Complete MAX captured assets are missing.") }
             let start = try IOSStartLayer.selectedMode(profile: selectedProfile)
@@ -1723,15 +1739,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             shadowsocks["sing-box.json"] = source.base64EncodedString()
             profiles["shadowsocks"] = shadowsocks; compositionRoot["profiles"] = profiles
         }
-        let completeChain = IOSNativeMAXProfile.modeIDs.contains(rawProfileID) || IOSNativeCompositeMultihop.modeIDs.contains(rawProfileID)
+        let completeChain = rawProfileID == "custom" || IOSNativeMAXProfile.modeIDs.contains(rawProfileID) || IOSNativeCompositeMultihop.modeIDs.contains(rawProfileID)
         let composedFiles = try completeChain ? rawFiles
             : IOSStartLayer.apply(root: compositionRoot, selectedProfile: selectedProfile, files: rawFiles, rawProfileID: rawProfileID)
-        var files = try RouterVPNMTUPolicy.libbox(composedFiles, profile: selectedProfile)
+        var files = try rawProfileID == "custom" ? composedFiles : RouterVPNMTUPolicy.libbox(composedFiles, profile: selectedProfile)
         if rawFiles["xray.json"] != nil {
             files = try IOSXrayDevicePolicy.apply(files: files, profile: selectedProfile)
         }
         let proxyEntry = ["shadowsocks", "hysteria2", "naive-h2", "naive-h3"].contains(rawProfileID)
-        if completeChain || proxyEntry || ["wg", "awg2-fast", "awg2-strong", "wg-pq", "awg2-pq"].contains(rawProfileID) {
+        if rawProfileID != "custom" && (completeChain || proxyEntry || ["wg", "awg2-fast", "awg2-strong", "wg-pq", "awg2-pq"].contains(rawProfileID)) {
             guard let data = files["sing-box.json"], let text = String(data: data, encoding: .utf8) else { throw tunnelError(58, "Native WG lost its compiled graph.") }
             let policies = try JSONSerialization.data(withJSONObject: ["entry": selectedProfile, "exit": selectedProfile])
             var failure: NSError?
@@ -1765,7 +1781,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard expectedNodeID.range(of: "^[0-9a-f]{64}$", options: .regularExpression) != nil else { throw tunnelError(14, "Layered iOS modes require the imported node's exact node proof id.") }
         var performanceProfile = selectedProfile
         performanceProfile["node_proof_id"] = expectedNodeID
-        files = try performanceFiles(files, entryProfile: performanceProfile, exitProfile: performanceProfile)
+        if rawProfileID != "custom" { files = try performanceFiles(files, entryProfile: performanceProfile, exitProfile: performanceProfile) }
         return LibboxCompilation(files: files, nodeID: expectedNodeID,
                                  proofURL: try selectedProofURL(selectedProfile),
                                  profile: try JSONSerialization.data(withJSONObject: selectedProfile))

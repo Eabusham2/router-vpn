@@ -141,6 +141,12 @@ func (r *NodeChainCandidateAppendExecutionRuntime) initialDiscovery(ctx context.
 	if control == nil {
 		return fail(nil)
 	}
+	original := r.preparation.original
+	if original.appendSource != nil && len(original.appendSource.record.IdentitySources) != 0 {
+		if err := control.delegateEnrolledEntry(ctx, original.prefixNode(0), original.appendSource.record.IdentitySources[0], ""); err != nil {
+			return fail(err)
+		}
+	}
 	raw, err := control.exchangePrefixSelection(ctx, "GET", nil)
 	if err != nil {
 		if nodeChainPrefixSelectionMissing(err) {

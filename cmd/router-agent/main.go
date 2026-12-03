@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,7 @@ type cfg struct {
 	TunnelCIDRs              []string `json:"tunnel_cidrs"`
 	WANInterface             string   `json:"wan_interface"`
 	ReservedPorts            []int    `json:"reserved_ports"`
+	LegacyReservedPorts      []int    `json:"-"`
 	ProxyControllerOnlyPorts []int    `json:"-"`
 	NftTable                 string   `json:"nft_table"`
 	DAITAListen              string   `json:"daita_listen"`
@@ -42,6 +42,12 @@ type server struct {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "enrollment-manager" {
+		if err := runEnrollmentManager(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "compile-server-node-chain-prefix-catalog" {
 		if len(os.Args) != 2 {
 			log.Fatal("catalog compiler accepts only bounded private stdin")
@@ -317,10 +323,8 @@ func (s *server) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) authorized(r *http.Request) (net.IP, error) {
-	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.cfg.Token)) != 1 {
-		return nil, errors.New("bad token")
-	}
-	return s.tunnelPeer(r)
+	_, peer, err := s.clientRequestToken(r)
+	return peer, err
 }
 
 func (s *server) tunnelPeer(r *http.Request) (net.IP, error) {
@@ -378,6 +382,14 @@ func (s *server) forward(w http.ResponseWriter, r *http.Request) {
 	var q common.ForwardRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&q); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	enrollmentApplyMu.Lock()
+	defer enrollmentApplyMu.Unlock()
+	// Enrollment revocation may have completed while this request waited.
+	ip, err = s.forwardingPeer(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	if err := validateForward(q, s.cfg.ReservedPorts); err != nil {
@@ -449,6 +461,11 @@ func mathRound3(v float64) float64 {
 }
 
 func validateForward(q common.ForwardRequest, reserved []int) error {
+	var err error
+	reserved, err = withEnrollmentReservedPorts(reserved)
+	if err != nil {
+		return err
+	}
 	if q.Protocol != "tcp" && q.Protocol != "udp" && q.Protocol != "both" {
 		return errors.New("protocol must be tcp, udp, or both")
 	}

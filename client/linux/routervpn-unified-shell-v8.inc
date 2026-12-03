@@ -81,6 +81,22 @@ static const char *const linux_custom_layers_v8[] = {
     "wireguard","amneziawg2","rosenpass-pq","light-obfuscation","strong-obfuscation","shadowsocks2022","vless","vless-pq","reality","xtls-vision","utls-chrome","hysteria2","quic","salamander","v2ray-plugin","websocket","tls","https","http2","http3","naive","xhttp","finalmask","protocol-split",NULL
 };
 
+static const char *const linux_custom_transports_v18[] = {
+    "wg","awg2-fast","awg2-strong","wg-pq","awg2-pq","shadowsocks","hysteria2","reality-vision","reality-pq-vision","reality-xhttp","naive-h2","naive-h3","ss-v2ray","split","max","max-quic-wg","max-quic-awg","max-tls-wg","max-tls-awg",NULL
+};
+static gboolean linux_custom_transports_valid_v18(const char *raw) {
+    if (!raw || !*raw) return FALSE;
+    g_auto(GStrv) parts = g_strsplit(raw, ",", -1);
+    guint count = g_strv_length(parts);
+    if (!count || count > 8) return FALSE;
+    for (guint i = 0; i < count; i++) {
+        gboolean known = FALSE;
+        for (guint j = 0; linux_custom_transports_v18[j]; j++) if (!strcmp(parts[i], linux_custom_transports_v18[j])) { known = TRUE; break; }
+        if (!known) return FALSE;
+    }
+    return TRUE;
+}
+
 static char *linux_unified_preset_path_v8(void) {
     char *dir = g_build_filename(g_get_user_config_dir(), "router-vpn", NULL);
     g_mkdir_with_parents(dir, 0700);
@@ -133,13 +149,17 @@ static void linux_unified_multihop_v8(GtkButton *button, gpointer data) { on_lin
 static void linux_unified_external_path_v8(GtkButton *button, gpointer data) { (void)button;linux_external_path_dialog_v4(((LinuxUnifiedV8 *)data)->app,FALSE); }
 static void linux_unified_mtu_v8(GtkButton *button, gpointer data) { (void)button; linux_mtu_dialog_v20(((LinuxUnifiedV8 *)data)->app); }
 
-static char *linux_unified_custom_layers_for_mode_v8(const char *mode) {
-    if (mode == NULL || !g_str_has_prefix(mode, "custom:")) return NULL;
-    const char *name = mode + strlen("custom:");
-    GKeyFile *key = linux_unified_load_keyfile_v8();
-    char *group = g_strdup_printf("preset:%s", name);
-    char *layers = g_key_file_get_string(key, group, "layers", NULL);
-    g_free(group); g_key_file_unref(key); return layers;
+static char *linux_unified_custom_values_v18(const char *mode, gboolean *ordered) {
+    if (ordered) *ordered = FALSE;
+    if (!mode || !g_str_has_prefix(mode, "custom:")) return NULL;
+    g_autoptr(GKeyFile) key = linux_unified_load_keyfile_v8();
+    g_autofree char *group = g_strconcat("preset:", mode + 7, NULL);
+    g_autofree char *layers = g_key_file_get_string(key, group, "layers", NULL);
+    g_autofree char *transports = g_key_file_get_string(key, group, "transports", NULL);
+    gboolean has_layers = layers && *layers, has_transports = transports && *transports;
+    if (has_layers == has_transports || (has_transports && !linux_custom_transports_valid_v18(transports))) return NULL;
+    if (ordered) *ordered = has_transports;
+    return g_strdup(has_transports ? transports : layers);
 }
 static void linux_unified_refresh_mode_combo_v8(LinuxUnifiedV8 *state) {
     if (state == NULL) return;
@@ -286,7 +306,7 @@ static void linux_unified_connect_v8(GtkButton *button, gpointer data) {
     if(!routervpn_require_mutation_idle(state->app,"starting the selected mode"))return;
     if(strcmp(mode,"smart-auto")==0)post_and_log(state->app,"/api/strategy/smart-auto","{}",240000,"SMART AUTO");
     else if(strcmp(mode,"auto")==0)post_and_log(state->app,"/api/strategy/auto","{}",200000,"AUTO");
-    else if(g_str_has_prefix(mode,"custom:")){char *layers=linux_unified_custom_layers_for_mode_v8(mode);char *body=strategy_custom_body_v7(layers,gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->node)));if(body==NULL)append_diag(state->app,"Restore this CUSTOM preset or choose a preset with saved layers.");else{post_and_log(state->app,"/api/strategy/custom",body,240000,"CUSTOM preset");g_free(body);}g_free(layers);}
+    else if(g_str_has_prefix(mode,"custom:")){gboolean ordered=FALSE;char *values=linux_unified_custom_values_v18(mode,&ordered);char *body=strategy_custom_body_kind_v18(values,gtk_combo_box_get_active_id(GTK_COMBO_BOX(state->node)),ordered);if(body==NULL)append_diag(state->app,"Restore the original CUSTOM preset with required layers or 1–8 complete transports.");else{post_and_log(state->app,"/api/strategy/custom",body,240000,"CUSTOM preset");g_free(body);}g_free(values);}
     else{JsonBuilder *builder=json_builder_new();json_builder_begin_object(builder);json_builder_set_member_name(builder,"mode");json_builder_add_string_value(builder,mode);json_builder_set_member_name(builder,"base");json_builder_add_string_value(builder,"auto");json_builder_end_object(builder);JsonNode *payload=json_builder_get_root(builder);JsonGenerator *gen=json_generator_new();json_generator_set_root(gen,payload);char *body=json_generator_to_data(gen,NULL);post_and_log(state->app,"/api/connect-logical",body,180000,"Logical mode");g_free(body);json_node_free(payload);g_object_unref(gen);g_object_unref(builder);}
 }
 static void linux_unified_kill_changed_v8(GtkToggleButton *toggle, gpointer data) {

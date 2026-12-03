@@ -63,6 +63,7 @@ func newExternalPredecessor(selection externalPolicyCapture) (*externalPredecess
 			return nil, bad
 		}
 	}
+	custom := selection.Profile["multihop_entry_mode"] == "custom"
 	p := &externalPredecessor{nodes: map[string]map[string]any{}, resolvers: map[string]map[string]any{}}
 	if exactJSON([]byte(selection.PredecessorConfig), &p.graph, 4<<20) != nil ||
 		!maxFields(p.graph, "log", "inbounds", "outbounds", "endpoints", "route", "dns", "services") {
@@ -101,8 +102,10 @@ func newExternalPredecessor(selection externalPolicyCapture) (*externalPredecess
 				return nil, bad
 			}
 			p.nodes[tag] = node
-			if err := p.validateNode(node, family, selection.Entry); err != nil {
-				return nil, err
+			if !custom {
+				if err := p.validateNode(node, family, selection.Entry); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -110,11 +113,17 @@ func newExternalPredecessor(selection externalPolicyCapture) (*externalPredecess
 	if p.final == nil || p.final["type"] == "direct" || p.final["type"] == "block" {
 		return nil, bad
 	}
-	if err := p.validateFamily(selection.Entry); err != nil {
-		return nil, err
-	}
-	if err := p.validateSelectedMode(selection.Profile); err != nil {
-		return nil, err
+	if custom {
+		if err := p.validateCustomFamily(selection.Entry); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := p.validateFamily(selection.Entry); err != nil {
+			return nil, err
+		}
+		if err := p.validateSelectedMode(selection.Profile); err != nil {
+			return nil, err
+		}
 	}
 	if err := p.captureRules(route); err != nil {
 		return nil, err

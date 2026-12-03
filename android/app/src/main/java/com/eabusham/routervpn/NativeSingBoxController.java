@@ -125,7 +125,9 @@ final class NativeSingBoxController {
         if (!safeToken(modeId)) throw new IllegalArgumentException("Invalid mode id.");
         JSONObject root = loadBundle(privateBundle);
         JSONObject profiles = root.optJSONObject("profiles");
-        JSONObject profile = profiles == null ? null : profiles.optJSONObject(modeId);
+        boolean orderedCustom = "custom".equals(modeId);
+        if(!orderedCustom&&AndroidProfileSelection.selectedRouterProfile(root).has("custom_transports"))throw new IllegalStateException("The saved ordered CUSTOM graph requires its exact native owner.");
+        JSONObject profile = orderedCustom ? new JSONObject().put("sing-box.json", "compiled-custom") : profiles == null ? null : profiles.optJSONObject(modeId);
         if (profile == null) throw new IllegalStateException("The selected mode has no generated profile.");
         String capturedBundle = root.toString();
         AndroidMAXProfilePreparation.Source maxSource = AndroidNativeMAXProfile.isMode(modeId)
@@ -133,7 +135,7 @@ final class NativeSingBoxController {
         AndroidMAXProfilePreparation maxPreparation = maxSource == null ? null : AndroidMAXProfilePreparation.begin(context, maxSource);
         boolean maxStaged = false;
         try {
-        String rawConfigText = AndroidStartLayer.nativeXray(modeId)
+        String rawConfigText = orderedCustom ? AndroidCustomPresetCommit.compile(root) : AndroidStartLayer.nativeXray(modeId)
                 ? AndroidXrayLibboxPolicy.resolve(root, profile, modeId)
                 : maxPreparation != null ? maxPreparation.compile(maxSource) : compileStandaloneProfile(root, profile, modeId);
         if (nativeSinglePacketMode(modeId) || AndroidNativeMAXProfile.isMode(modeId) || nativeNaiveFamily(modeId)) {
@@ -142,26 +144,26 @@ final class NativeSingBoxController {
             profile = new JSONObject().put("sing-box.json", "native-wireguard-graph");
         }
         if (!isDirectFullDeviceConfig(rawConfigText)) throw new IllegalStateException("This mode still depends on another local engine and is not a direct embedded libbox mode.");
-        AndroidNativeProfilePolicy.requireQuantum(AndroidProfileSelection.selectedRouterProfile(root),modeId);
+        if (!orderedCustom) AndroidNativeProfilePolicy.requireQuantum(AndroidProfileSelection.selectedRouterProfile(root),modeId);
         JSONObject patchedConfig = new JSONObject(rawConfigText);
-        applySelectedDns(root, patchedConfig);
+        if (!orderedCustom) applySelectedDns(root, patchedConfig);
         if (AndroidStartLayer.nativeXray(modeId)) AndroidXrayLibboxPolicy.normalizeDnsRoutes(patchedConfig);
         if (nativeSinglePacketMode(modeId)) patchedConfig = AndroidWireGuardLibboxPolicy.apply(root, patchedConfig);
         else if (AndroidNativeMAXProfile.isMode(modeId)) patchedConfig = AndroidWireGuardLibboxPolicy.applyCompleteMAX(root, patchedConfig, modeId);
         // Recompile after DNS selection: UDP/DoH3 must use the real Hysteria2
         // leg, not the SS2022 WebSocket/TLS transport restricted to TCP.
         if ("ss-v2ray".equals(modeId)) patchedConfig = new JSONObject(compileNativeSIP003(profile, modeId, patchedConfig.toString()));
-        AndroidStartLayer.RelayPlan relayPlan = AndroidNativeMAXProfile.isMode(modeId) ? null
+        AndroidStartLayer.RelayPlan relayPlan = orderedCustom || AndroidNativeMAXProfile.isMode(modeId) ? null
                 : AndroidStartLayer.apply(root, patchedConfig, modeId);
         try {
             if (AndroidStartLayer.nativeXray(modeId)) patchedConfig = AndroidXrayLibboxPolicy.applyDevice(root, patchedConfig);
-            patchedConfig = applyPerformance(root, patchedConfig);
-            if (nativePQFamily(modeId) || AndroidNativeMAXProfile.isMode(modeId)) RouterPQNative.install();
+            if (!orderedCustom) patchedConfig = applyPerformance(root, patchedConfig);
+            if (orderedCustom || nativePQFamily(modeId) || AndroidNativeMAXProfile.isMode(modeId)) RouterPQNative.install();
             Libbox.checkConfig(patchedConfig.toString());
             byte[] config = (patchedConfig.toString(2) + "\n").getBytes(StandardCharsets.UTF_8);
             if (config.length > MAX_CONFIG) throw new IllegalStateException("Patched sing-box config exceeds safety limit.");
 
-            if ((AndroidStartLayer.nativeXray(modeId) || nativePQFamily(modeId) || AndroidNativeMAXProfile.isMode(modeId) || nativeNaiveFamily(modeId)) && (Thread.currentThread().isInterrupted()
+            if ((orderedCustom || AndroidStartLayer.nativeXray(modeId) || nativePQFamily(modeId) || AndroidNativeMAXProfile.isMode(modeId) || nativeNaiveFamily(modeId)) && (Thread.currentThread().isInterrupted()
                     || !capturedBundle.equals(loadBundle(privateBundle).toString()))) {
                 throw new IllegalStateException("Selected node changed or preparation was cancelled; no native session was staged.");
             }

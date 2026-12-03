@@ -11,10 +11,11 @@ import (
 const nodeChainPrefixSelectionCatalogKind = "routervpn-node-chain-prefix-selection-catalog"
 
 type nodeChainPrefixSelectionCatalogRecord struct {
-	Schema int               `json:"schema"`
-	Kind   string            `json:"kind"`
-	Entry  json.RawMessage   `json:"entry"`
-	Pairs  []json.RawMessage `json:"pairs"`
+	Schema             int               `json:"schema"`
+	Kind               string            `json:"kind"`
+	Entry              json.RawMessage   `json:"entry"`
+	Pairs              []json.RawMessage `json:"pairs"`
+	EnrolledEntryPeers []string          `json:"enrolled_entry_peers,omitempty"`
 }
 type nodeChainPrefixSelectionCatalogPair struct {
 	raw        json.RawMessage
@@ -40,7 +41,7 @@ type NodeChainServerPrefixCatalog struct {
 func NewNodeChainServerPrefixCatalog(input string) (*NodeChainServerPrefixCatalog, error) {
 	var root map[string]any
 	if exactJSON([]byte(input), &root, NodeChainInputLimit) != nil ||
-		!nodeChainPlanKeys(root, []string{"schema", "kind", "entry", "pairs"}, nil) ||
+		!nodeChainPlanKeys(root, []string{"schema", "kind", "entry", "pairs"}, []string{"enrolled_entry_peers"}) ||
 		(root["schema"] != float64(1) && root["schema"] != float64(2) && root["schema"] != float64(3)) || root["kind"] != nodeChainPrefixSelectionCatalogKind {
 		return nil, errNodeChainAppendExecution
 	}
@@ -69,6 +70,12 @@ func NewNodeChainServerPrefixCatalog(input string) (*NodeChainServerPrefixCatalo
 	catalog := &NodeChainServerPrefixCatalog{entry: entry.node, entryMember: member, peers: slices.Clone(peers)}
 	catalog.self = catalog
 	catalog.record = nodeChainPrefixSelectionCatalogRecord{Schema: int(root["schema"].(float64)), Kind: nodeChainPrefixSelectionCatalogKind, Entry: entryJSON, Pairs: make([]json.RawMessage, 0, len(pairsRaw))}
+	if raw, exists := root["enrolled_entry_peers"]; exists {
+		encoded, _ := json.Marshal(raw)
+		if json.Unmarshal(encoded, &catalog.record.EnrolledEntryPeers) != nil || len(catalog.record.EnrolledEntryPeers) == 0 || catalog.bindEnrolledPeers(entry) != nil {
+			return nil, errNodeChainAppendExecution
+		}
+	}
 	for _, value := range pairsRaw {
 		row, ok := value.(map[string]any)
 		if !ok || !nodeChainPlanKeys(row, []string{"paired", "server_peer"}, nil) {
@@ -170,6 +177,9 @@ func (c *NodeChainServerPrefixCatalog) valid() bool {
 	}
 	if c.record.Schema == 2 {
 		peers, err := nodeChainPrefixProxyEntryPeers(c.entry)
+		if len(c.record.EnrolledEntryPeers) != 0 {
+			peers = c.record.EnrolledEntryPeers
+		}
 		if err != nil || len(c.peers) != 1 || c.peers[0] != peers[0] || c.entryMember.Mode != c.entry.mode {
 			return false
 		}
@@ -271,6 +281,10 @@ func (c *NodeChainServerPrefixCatalog) Select(q multihoprelay.NodeChainPrefixSel
 		return nil, errNodeChainAppendExecution
 	}
 	policy, err := NewNodeChainServerPrefixPlan(string(raw))
+	if err != nil {
+		return nil, err
+	}
+	policy, err = c.bindEnrolledPolicy(policy)
 	if err != nil {
 		return nil, err
 	}

@@ -22,7 +22,7 @@ import java.util.Set;
 final class AndroidConnectionProfileStore {
     // Keep the established file location, but old readers must reject ordinary
     // entry references instead of interpreting their IDs as private Router nodes.
-    static final int SCHEMA_VERSION=7, MAX_PROFILES=64, MAX_STORE=512*1024;
+    static final int SCHEMA_VERSION=8, MAX_PROFILES=64, MAX_STORE=512*1024;
     private static final String FILE_NAME="connection-profiles-v4.json", LEGACY_FILE_NAME="connection-profiles-v1.json";
     private static final String PREFS="router-vpn-unified", MODE_KEY="mode", CUSTOM_KEY="custom_presets", SELECTED_KIND="selected_kind", SELECTED_ID="selected_id";
     private static final String MULTI_NODES="multihop_nodes";
@@ -90,7 +90,7 @@ final class AndroidConnectionProfileStore {
 
     private Record loadRow(JSONObject row,PublicationValidation validation) throws Exception {
         boolean ordered=row.has(MULTI_NODES);String kind=row.getString("node_kind"),nodeId=row.getString("node_id");
-        String mode=normalizeMode(row.optString("mode","smart-auto"));List<String>layers=jsonStrings(row.optJSONArray("custom_layers"),32);
+        String mode=normalizeMode(row.optString("mode","smart-auto"));List<String>layers=jsonStrings(row.optJSONArray("custom_layers"),32);List<String>transports=row.has("custom_transports")?AndroidCustomPresetCommit.transports(row.getJSONArray("custom_transports")):new ArrayList<>();
         boolean external="external".equals(kind),multi=row.optBoolean("multihop_enabled",false);String entry=row.optString("multihop_entry_id",""),exit=row.optString("multihop_exit_id","");String multiMode=ordered?"":external?row.optString("multihop_exit_mode",""):multi?normalizeMultiMode(row.optString("multihop_exit_mode","shadowsocks")):"shadowsocks";String execution=normalizeExecution(row.optString("multihop_execution","local"));
         String entryKind=normalizeEntryKind(row.optString(MULTI_ENTRY_KIND,"router-vpn"));boolean ordinary="external".equals(entryKind);
         String entryMode=ordered?"":ordinary?normalizeOrdinaryMode(row.optString("multihop_entry_mode","")):normalizeEntryMode(row.optString("multihop_entry_mode","wg"));
@@ -132,6 +132,16 @@ final class AndroidConnectionProfileStore {
             stageOrderedNodes(updates,row,orderedImports);
         }
         else if(!external)stageNode(updates,nodeId,row.optJSONObject("policy"),row.optString("node_profile_id",""));
+        if(!ordered&&!external){
+            NodeUpdate original=updates.get(nodeId);
+            if(original!=null){
+                JSONObject captured=new JSONObject(AndroidTorProfile.strictText(original.updated));JSONObject selected=selectedProfile(captured);
+                selected.remove("custom_transports");selected.remove("custom_layers");
+                if(!transports.isEmpty()){selected.put("custom_transports",new JSONArray(transports));AndroidCustomPresetCommit.compile(captured);}
+                else if(!layers.isEmpty())selected.put("custom_layers",new JSONArray(layers));
+                updates.put(nodeId,new NodeUpdate(nodeId,original.original,captured.toString().getBytes(StandardCharsets.UTF_8)));
+            }
+        }
         if(ordered)validateOrderedProposal(updates,row,orderedImports);
         if(multi&&!ordered){if(!ordinary)stageNode(updates,entry,row.optJSONObject("entry_policy"),row.optString("entry_profile_id",""));if(!external)stageNode(updates,exit,row.optJSONObject("exit_policy"),row.optString("exit_profile_id",""));}
         if(external)validateExternalGraph(updatedExternal!=null?updatedExternal:originalExternal,multi&&!ordinary?findNode(entry):null,updatedOrdinary,entryMode,execution);
@@ -143,7 +153,7 @@ final class AndroidConnectionProfileStore {
         }
         AndroidNodeStore.SelectionSnapshot originalSelection;Map<String,Object> originalPreferences;
         synchronized(prefs()){originalSelection=nodes.snapshotSelection();originalPreferences=snapshotPreferences();}
-        String preparedCustom=external?null:prepareCustomPresetJSON(mode,layers,(String)originalPreferences.getOrDefault(CUSTOM_KEY,"[]"));
+        String preparedCustom=external?null:prepareCustomPresetJSON(mode,layers,transports,(String)originalPreferences.getOrDefault(CUSTOM_KEY,"[]"));
         Map<String,Object> nextPreferences=new LinkedHashMap<>(originalPreferences);
         nextPreferences.put(SELECTED_KIND,kind);nextPreferences.put(SELECTED_ID,nodeId);nextPreferences.put(MODE_KEY,external?"external":mode);
         nextPreferences.put(MULTI_NODES,ordered?orderedReferences(row.getJSONArray(MULTI_NODES)).toString():"");
@@ -268,6 +278,11 @@ final class AndroidConnectionProfileStore {
         else{entry="";exit="";multiMode=external?custom.protocol:"shadowsocks";}
         JSONObject row=new JSONObject().put("id",id).put("name",name).put("node_kind",kind).put("node_id",nodeId).put("mode",mode).put("custom_layers",new JSONArray(layers))
                 .put("multihop_enabled",multi).put("multihop_entry_id",entry).put("multihop_exit_id",exit).put("multihop_exit_mode",multiMode).put(MULTI_ENTRY_KIND,entryKind).put("multihop_execution",execution).put("multihop_entry_mode",entryMode);
+        List<String> transports=external?new ArrayList<>():AndroidCustomPresetCommit.selectedTransports(p,mode);
+        if(!transports.isEmpty()){
+            if(multi)throw new IllegalStateException("Ordered CUSTOM transports require a single Router node.");
+            row.remove("custom_layers");row.put("custom_transports",new JSONArray(transports));
+        }
         if(policy!=null)row.put("policy",policy.choices).put("node_profile_id",policy.profileId);
         if(multi){
             if(ordinary)row.put("ordinary_entry_protocol",ordinaryEntry.protocol).put("ordinary_entry_public_ip",ordinaryEntry.expectedPublicIp)
@@ -786,6 +801,10 @@ final class AndroidConnectionProfileStore {
             }
             normalizeMode(row.optString("mode", "smart-auto"));
             jsonStrings(row.optJSONArray("custom_layers"), 32);
+            if(row.has("custom_transports")){
+                if(!"router-vpn".equals(kind)||row.has("custom_layers")||row.optBoolean("multihop_enabled",false)||!row.getString("mode").startsWith("custom:"))throw new IllegalStateException("Saved ordered CUSTOM contains unrelated or legacy policy.");
+                AndroidCustomPresetCommit.transports(row.getJSONArray("custom_transports"));
+            }
             if(row.has("multihop_enabled")&&!(row.get("multihop_enabled") instanceof Boolean))throw new IllegalStateException("Saved multihop enabled must be boolean.");
             if(row.has("custom_layers")&&!(row.get("custom_layers") instanceof JSONArray))throw new IllegalStateException("Saved CUSTOM layers must be a list.");
             boolean ordered=row.has(MULTI_NODES);
@@ -862,6 +881,7 @@ final class AndroidConnectionProfileStore {
 
     private List<String> customLayers(String mode)throws Exception{
         if(!mode.startsWith("custom:"))return new ArrayList<>();
+        if(!AndroidCustomPresetCommit.selectedTransports(prefs(),mode).isEmpty())return new ArrayList<>();
         String name=mode.substring(7);
         JSONArray all=new JSONArray(prefs().getString(CUSTOM_KEY,"[]"));
         List<String> selected=null;
@@ -875,9 +895,10 @@ final class AndroidConnectionProfileStore {
         if(selected!=null&&!selected.isEmpty())return selected;
         throw new IllegalStateException("Select a saved CUSTOM preset with exact layers before saving the connection profile.");
     }
-    private static String prepareCustomPresetJSON(String mode,List<String> layers,String savedPresets)throws Exception{
+    private static String prepareCustomPresetJSON(String mode,List<String> layers,List<String> transports,String savedPresets)throws Exception{
         if(!mode.startsWith("custom:"))return null;
-        if(layers.isEmpty())throw new IllegalArgumentException("This profile has no saved CUSTOM layers. Select the intended preset and update the profile.");
+        if(layers.isEmpty()&&transports.isEmpty())throw new IllegalArgumentException("This profile has no saved CUSTOM transports or legacy layers.");
+        if(!transports.isEmpty()&&!layers.isEmpty())throw new IllegalArgumentException("CUSTOM transports and legacy layers cannot be combined.");
         String name=mode.substring(7);
         if(savedPresets.length()>AndroidCustomPresetCommit.MAX_BYTES||savedPresets.getBytes(StandardCharsets.UTF_8).length>AndroidCustomPresetCommit.MAX_BYTES)throw new IllegalStateException("Saved CUSTOM choices exceed the size limit.");
         JSONArray all=new JSONArray(savedPresets),next=new JSONArray();
@@ -895,7 +916,7 @@ final class AndroidConnectionProfileStore {
         }
         if(!found&&collision)throw new IllegalStateException("A different CUSTOM preset uses that name. Rename it before loading this profile.");
         if(next.length()>=AndroidCustomPresetCommit.MAX_PRESETS)throw new IllegalStateException("Remove another CUSTOM preset before restoring this one. The preset limit is "+AndroidCustomPresetCommit.MAX_PRESETS+".");
-        next.put(new JSONObject().put("name",name).put("layers",new JSONArray(layers)));
+        next.put(new JSONObject().put("name",name).put(transports.isEmpty()?"layers":"transports",new JSONArray(transports.isEmpty()?layers:transports)));
         String restored=next.toString();
         if(restored.getBytes(StandardCharsets.UTF_8).length>AndroidCustomPresetCommit.MAX_BYTES)throw new IllegalStateException("Restoring this CUSTOM preset would exceed the size limit.");
         return restored;

@@ -47,10 +47,7 @@ private let unifiedCustomPresetsKey = "routervpn.unified.custom-presets.v1"
 private let unifiedMultihopEnabledKey = "routervpn.unified.multihop-enabled.v1"
 private var unifiedRetainedControllersKey: UInt8 = 0
 
-fileprivate struct MacCustomPreset: Codable, Equatable {
-    var name: String
-    var layers: [String]
-}
+fileprivate typealias MacCustomPreset = MacConnectionCustomPreset
 
 private enum UnifiedHopRole {
     case selected
@@ -68,6 +65,11 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
     private let nameField = NSTextField(string: "")
     private let presetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let layersStack = NSStackView()
+    private let choiceKind = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let transportChoice = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let transportRows = NSStackView()
+    private let orderedEditor = NSStackView()
+    private var orderedTransports: [String] = []
     private let status = NSTextField(wrappingLabelWithString: "")
     private var layerButtons: [NSButton] = []
     private var presets: [MacCustomPreset] = []
@@ -104,7 +106,7 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         let title = NSTextField(labelWithString: "Build a validated CUSTOM mode")
         title.font = .systemFont(ofSize: 24, weight: .bold)
         root.addArrangedSubview(title)
-        let note = NSTextField(wrappingLabelWithString: "Choose exact required layers. Router VPN only tries runnable stacks containing every selected layer, prefers fewer extra layers/less overhead, and fails closed when no compatible stack passes selected-node proof.")
+        let note = NSTextField(wrappingLabelWithString: "Choose required layers or complete transports ordered from the application toward the outer network. TLS, PQ and parallel lanes remain part of each complete unit. Invalid chains report the controller reason without reordering.")
         note.textColor = .secondaryLabelColor
         root.addArrangedSubview(note)
         note.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -36).isActive = true
@@ -119,7 +121,19 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
 
         nameField.placeholderString = "Preset name"
         root.addArrangedSubview(nameField)
-        let layerTitle = NSTextField(labelWithString: "Required layers")
+        choiceKind.addItems(withTitles: ["Required layers (legacy)", "Ordered complete transports"])
+        choiceKind.target = self; choiceKind.action = #selector(kindChanged)
+        root.addArrangedSubview(choiceKind)
+        orderedEditor.orientation = .vertical; orderedEditor.spacing = 6
+        let appendRow = NSStackView(); appendRow.orientation = .horizontal; appendRow.spacing = 6
+        for id in MacCustomPreset.transportIDs { transportChoice.addItem(withTitle: id) }
+        transportChoice.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        appendRow.addArrangedSubview(transportChoice)
+        let append = NSButton(title: "Append", target: self, action: #selector(appendTransport)); append.bezelStyle = .rounded
+        appendRow.addArrangedSubview(append); orderedEditor.addArrangedSubview(appendRow)
+        transportRows.orientation = .vertical; transportRows.spacing = 4
+        orderedEditor.addArrangedSubview(transportRows)
+        let layerTitle = NSTextField(labelWithString: "CUSTOM choices")
         layerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
         root.addArrangedSubview(layerTitle)
 
@@ -128,17 +142,18 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         layersStack.translatesAutoresizingMaskIntoConstraints = false
         let document = NSView()
         document.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(layersStack)
+        let choices = NSStackView(views: [orderedEditor, layersStack]); choices.orientation = .vertical; choices.spacing = 8; choices.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(choices)
         NSLayoutConstraint.activate([
-            layersStack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
-            layersStack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
-            layersStack.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
-            layersStack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8)
+            choices.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
+            choices.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
+            choices.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
+            choices.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8)
         ])
         let layerScroll = NSScrollView(); layerScroll.hasVerticalScroller = true; layerScroll.autohidesScrollers = true; layerScroll.drawsBackground = false
         layerScroll.documentView = document
         document.widthAnchor.constraint(equalTo: layerScroll.contentView.widthAnchor).isActive = true
-        layerScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        layerScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 70).isActive = true
         root.addArrangedSubview(layerScroll)
 
         status.textColor = .secondaryLabelColor
@@ -170,7 +185,10 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
                 values = ["wireguard", "amneziawg2", "rosenpass-pq", "light-obfuscation", "strong-obfuscation", "shadowsocks2022", "vless", "vless-pq", "reality", "xtls-vision", "utls-chrome", "hysteria2", "quic", "salamander", "v2ray-plugin", "websocket", "tls", "https", "http2", "http3", "naive", "xhttp", "finalmask", "protocol-split"]
             }
             let sorted = values.sorted()
-            DispatchQueue.main.async { self.renderLayers(sorted); self.applyCurrentPreset() }
+            DispatchQueue.main.async {
+                let selected = self.layerButtons.isEmpty ? Set(self.editingPreset()?.layers ?? []) : Set(self.selectedLayers())
+                self.renderLayers(sorted); self.layerButtons.forEach { $0.state = selected.contains($0.title) ? .on : .off }
+            }
         }
     }
 
@@ -195,6 +213,33 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         applyCurrentPreset()
     }
 
+    @objc private func kindChanged() {
+        let ordered = choiceKind.indexOfSelectedItem == 1
+        orderedEditor.isHidden = !ordered; layersStack.isHidden = ordered
+    }
+    private func renderTransports() {
+        for view in transportRows.arrangedSubviews { transportRows.removeArrangedSubview(view); view.removeFromSuperview() }
+        for (index, value) in orderedTransports.enumerated() {
+            let row = NSStackView(); row.orientation = .horizontal; row.spacing = 4
+            let label = NSTextField(labelWithString: "\(index + 1). \(value)"); label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(label); row.addArrangedSubview(NSView())
+            for (title, action) in [("↑", #selector(moveTransportUp(_:))), ("↓", #selector(moveTransportDown(_:))), ("Remove", #selector(removeTransport(_:)))] {
+                let button = NSButton(title: title, target: self, action: action); button.tag = index; button.bezelStyle = .rounded
+                button.isEnabled = title == "↑" ? index > 0 : title == "↓" ? index + 1 < orderedTransports.count : true
+                row.addArrangedSubview(button)
+            }
+            transportRows.addArrangedSubview(row)
+        }
+    }
+    @objc private func appendTransport() {
+        guard orderedTransports.count < 8 else { status.stringValue = "Choose at most 8 complete transports."; return }
+        guard let value = transportChoice.titleOfSelectedItem else { return }
+        orderedTransports.append(value); renderTransports()
+    }
+    @objc private func removeTransport(_ sender: NSButton) { guard orderedTransports.indices.contains(sender.tag) else { return }; orderedTransports.remove(at: sender.tag); renderTransports() }
+    @objc private func moveTransportUp(_ sender: NSButton) { let i = sender.tag; guard i > 0, orderedTransports.indices.contains(i) else { return }; orderedTransports.swapAt(i, i - 1); renderTransports() }
+    @objc private func moveTransportDown(_ sender: NSButton) { let i = sender.tag; guard i >= 0, i + 1 < orderedTransports.count else { return }; orderedTransports.swapAt(i, i + 1); renderTransports() }
+
     private func selectedLayers() -> [String] { layerButtons.filter { $0.state == .on }.map(\.title).sorted() }
 
     private func editingPreset() -> MacCustomPreset? {
@@ -212,16 +257,18 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         guard presetPopup.indexOfSelectedItem > 0, presetPopup.indexOfSelectedItem - 1 < presets.count else {
             nameField.stringValue = ""
             layerButtons.forEach { $0.state = .off }
+            orderedTransports = []; renderTransports(); choiceKind.selectItem(at: 0); kindChanged()
             status.stringValue = "Create a reusable preset or connect the current layer selection."
             return
         }
         let preset = presets[presetPopup.indexOfSelectedItem - 1]
         nameField.stringValue = preset.name
+        orderedTransports = preset.transports; renderTransports(); choiceKind.selectItem(at: preset.transports.isEmpty ? 0 : 1); kindChanged()
         let selected = Set(preset.layers)
         layerButtons.forEach { $0.state = selected.contains($0.title) ? .on : .off }
         let known = Set(layerButtons.map(\.title))
         let hidden = preset.layers.filter { !known.contains($0) }
-        status.stringValue = "\(preset.layers.count) exact layer requirement\(preset.layers.count == 1 ? "" : "s") saved." + (hidden.isEmpty ? "" : " \(hidden.count) unavailable compatibility layer\(hidden.count == 1 ? "" : "s") will be preserved on edit.")
+        status.stringValue = preset.transports.isEmpty ? "\(preset.layers.count) exact layer requirement\(preset.layers.count == 1 ? "" : "s") saved." + (hidden.isEmpty ? "" : " \(hidden.count) unavailable compatibility layer\(hidden.count == 1 ? "" : "s") will be preserved on edit.") : "Application → outer network: \(preset.transports.joined(separator: " → "))"
     }
 
     @objc private func presetChanged() { applyCurrentPreset() }
@@ -236,7 +283,7 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         do {
             var current = try ProductWindowController.readUnifiedCustomPresets()
             let matches = current.indices.filter { current[$0].name.utf8.elementsEqual(target.name.utf8) }
-            guard matches.count == 1, current[matches[0]].layers == target.layers else {
+            guard matches.count == 1, current[matches[0]] == target else {
                 status.stringValue = "This CUSTOM preset changed. Reopen the builder before deleting."; return
             }
             current.remove(at: matches[0])
@@ -254,18 +301,19 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         let editing = editingPreset()
         let layers = Array(Set(selectedLayers() + preservedUnknownLayers())).sorted()
         guard !name.isEmpty else { status.stringValue = "Give this preset a name."; return nil }
-        guard !layers.isEmpty else { status.stringValue = "Choose at least one required layer."; return nil }
+        let ordered = choiceKind.indexOfSelectedItem == 1
+        guard ordered ? !orderedTransports.isEmpty && orderedTransports.count <= 8 : !layers.isEmpty else { status.stringValue = "Choose required layers or append 1–8 complete transports."; return nil }
         guard name.unicodeScalars.count <= 64,
               !name.unicodeScalars.contains(where: { $0.value < 0x20 || (0x7f...0x9f).contains($0.value) }) else {
             status.stringValue = "Use up to 64 printable characters for the preset name."; return nil
         }
-        let preset = MacCustomPreset(name: name, layers: layers)
+        let preset = MacCustomPreset(name: name, layers: ordered ? [] : layers, transports: ordered ? orderedTransports : [])
         var rows: [MacCustomPreset]
         do { rows = try ProductWindowController.readUnifiedCustomPresets() }
         catch { status.stringValue = error.localizedDescription; return nil }
         if let editing {
             let matches = rows.indices.filter { rows[$0].name.utf8.elementsEqual(editing.name.utf8) }
-            guard matches.count == 1, rows[matches[0]].layers == editing.layers else {
+            guard matches.count == 1, rows[matches[0]] == editing else {
                 status.stringValue = "This CUSTOM preset changed. Reopen the builder before saving."; return nil
             }
             rows.remove(at: matches[0])
@@ -280,14 +328,14 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         UserDefaults.standard.set("custom:\(name)", forKey: unifiedSelectedModeKey)
         productOwner?.refreshUnifiedModeMenu()
         reloadPresets(select: name)
-        status.stringValue = "Saved \(name) • \(layers.joined(separator: " • "))"
+        status.stringValue = "Saved \(name) • \((ordered ? orderedTransports : layers).joined(separator: ordered ? " → " : " • "))"
         return preset
     }
 
     @objc private func savePreset() { _ = persist() }
     @objc private func saveAndConnect() {
         guard let preset = persist() else { return }
-        productOwner?.connectUnifiedCustomPreset(preset.name, layers: preset.layers, expectedRouterID: openedRouterID)
+        productOwner?.connectUnifiedCustomPreset(preset.name, layers: preset.layers, transports: preset.transports, expectedRouterID: openedRouterID)
         close()
     }
     @objc private func closeBuilder() { close() }
@@ -583,7 +631,7 @@ extension ProductWindowController {
                 let exact = Self.loadUnifiedCustomPresets().filter { $0.name.utf8.elementsEqual(name.utf8) }
                 guard exact.count == 1 else { errorLabel.stringValue = "Choose one saved CUSTOM preset with the exact name \(name)."; refreshUnifiedModeMenu(); return }
                 let preset = exact[0]
-                connectUnifiedCustomPreset(preset.name, layers: preset.layers, expectedRouterID: displayedCustomRouterID)
+                connectUnifiedCustomPreset(preset.name, layers: preset.layers, transports: preset.transports, expectedRouterID: displayedCustomRouterID)
             } else {
                 guard popup.itemArray.contains(where: { ($0.representedObject as? String) == id && $0.isEnabled }) else {
                     errorLabel.stringValue = "The selected mode is unavailable. Choose an available mode."
@@ -603,7 +651,7 @@ extension ProductWindowController {
         return id
     }
 
-    func connectUnifiedCustomPreset(_ name: String, layers: [String], expectedRouterID: String?) {
+    func connectUnifiedCustomPreset(_ name: String, layers: [String], transports: [String] = [], expectedRouterID: String?) {
         guard let id = expectedRouterID, displayedCustomRouterID == id else {
             errorLabel.stringValue = "Select the original Router VPN node before connecting this CUSTOM preset."
             return
@@ -612,9 +660,11 @@ extension ProductWindowController {
             errorLabel.stringValue = "Turn Multihop off before connecting this single-node CUSTOM preset."
             return
         }
-        guard !layers.isEmpty else { errorLabel.stringValue = "CUSTOM preset \(name) has no required layers."; return }
+        let preset = MacCustomPreset(name: name, layers: layers, transports: transports)
+        do { try preset.validate() } catch { errorLabel.stringValue = error.localizedDescription; return }
+        var body = preset.requestFields; body["expected_selected_node_id"] = id
         UserDefaults.standard.set("custom:\(name)", forKey: unifiedSelectedModeKey)
-        asyncAction { String(data: try self.api.request("/api/strategy/custom", method: "POST", body: ["expected_selected_node_id": id, "layers": layers], timeout: 240), encoding: .utf8) ?? "CUSTOM \(name) connected" }
+        asyncAction { String(data: try self.api.request("/api/strategy/custom", method: "POST", body: body, timeout: 240), encoding: .utf8) ?? "CUSTOM \(name) connected" }
     }
 
     @objc func openUnifiedCustomBuilder() {

@@ -97,7 +97,7 @@ func prepareDesktopOwnedNodeLaunchWith(a *app, profile common.RouterProfile, mod
 	if err := current(); err != nil {
 		return nil, err
 	}
-	files, err := readDesktopNodeAssets(capture.dataRoot, profile.ID, mode)
+	files, err := readDesktopSelectedNodeAssets(capture.dataRoot, profile, mode)
 	if err != nil {
 		return nil, err
 	}

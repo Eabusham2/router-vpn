@@ -74,7 +74,7 @@ static gboolean linux_load_step(const char *action, JsonObject *owner, const cha
 }
 
 static const char *const linux_load_keys[] = {
-    "selected_mode", "multihop_execution", "enabled", "entry", "exit", "entry_mode", "exit_mode", "ordered_selection", "layers"
+    "selected_mode", "multihop_execution", "enabled", "entry", "exit", "entry_mode", "exit_mode", "ordered_selection", "layers", "transports"
 };
 
 static const char *linux_load_group(guint i, const char *preset) {
@@ -228,7 +228,7 @@ static gboolean linux_load_stage(LinuxLoadFile *file, JsonObject *owner, JsonObj
         return linux_load_error(error, "The prepared profile did not confirm the saved node, mode and source.");
     g_autofree char *preset = g_str_has_prefix(mode, "custom:") ? g_strconcat("preset:", mode + 7, NULL) : NULL;
     g_autofree char *before = linux_load_projection(file->key, preset);
-    if (!linux_profile_stage_custom_v11(file->key, mode, linux_ordered_array_v1(snapshot, "custom_layers"), error)) return FALSE;
+    if (!linux_profile_stage_custom_v11(file->key, mode, linux_ordered_array_v1(snapshot, "custom_layers"), linux_ordered_array_v1(snapshot, "custom_transports"), error)) return FALSE;
     g_key_file_set_string(file->key, "state", "selected_mode", mode);
     const char *execution = linux_ordered_string_v1(snapshot, "multihop_execution");
     if (!linux_multihop_execution_supported_v22(execution)) return linux_load_error(error, "The prepared profile has an invalid execution choice.");

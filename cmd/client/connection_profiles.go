@@ -91,6 +91,7 @@ type connectionProfilePreferences struct {
 	MultihopExecution      string                         `json:"multihop_execution,omitempty"`
 	MultihopNodes          []common.MultihopNodeSelection `json:"multihop_nodes,omitempty"`
 	CustomLayers           []string                       `json:"custom_layers,omitempty"`
+	CustomTransports       []string                       `json:"custom_transports,omitempty"`
 }
 
 type connectionProfileRecord struct {
@@ -113,10 +114,11 @@ type connectionProfileStore struct {
 }
 
 type connectionProfileSaveRequest struct {
-	ID           string   `json:"id,omitempty"`
-	Name         string   `json:"name"`
-	Mode         string   `json:"mode,omitempty"`
-	CustomLayers []string `json:"custom_layers,omitempty"`
+	ID               string   `json:"id,omitempty"`
+	Name             string   `json:"name"`
+	Mode             string   `json:"mode,omitempty"`
+	CustomLayers     []string `json:"custom_layers,omitempty"`
+	CustomTransports []string `json:"custom_transports,omitempty"`
 }
 
 type connectionProfileRefRequest struct {
@@ -300,9 +302,22 @@ func normalizeConnectionProfileLayers(values []string) ([]string, error) {
 	return out, nil
 }
 
-func snapshotConnectionPreferences(p common.RouterProfile, customLayers []string) (*connectionProfilePreferences, error) {
+func snapshotConnectionPreferences(p common.RouterProfile, customLayers []string, customTransports ...[]string) (*connectionProfilePreferences, error) {
 	if strings.EqualFold(strings.TrimSpace(p.NodeKind), "external") || p.External != nil {
 		return nil, nil
+	}
+	transports := p.CustomTransports
+	if len(customTransports) > 1 {
+		return nil, errors.New("CUSTOM snapshot has multiple ordered selections")
+	}
+	if len(customTransports) == 1 {
+		transports = customTransports[0]
+	}
+	if err := common.ValidateCustomTransports(transports); err != nil {
+		return nil, err
+	}
+	if len(customLayers) != 0 && len(transports) != 0 {
+		return nil, errors.New("CUSTOM layers and ordered transports are mutually exclusive")
 	}
 	layers, err := normalizeConnectionProfileLayers(customLayers)
 	if err != nil {
@@ -357,7 +372,7 @@ func snapshotConnectionPreferences(p common.RouterProfile, customLayers []string
 		MultihopEnabled: p.MultihopEnabled, MultihopEntryID: p.MultihopEntryID, MultihopExitID: p.MultihopExitID,
 		MultihopEntryMode: entryMode,
 		MultihopNodes:     nodes, MultihopExecution: execution,
-		CustomLayers: layers,
+		CustomLayers: layers, CustomTransports: cloneStrings(transports),
 	}
 	// Bind the policy that its actual saved decoder will restore. In particular,
 	// legacy Home/Fastest presets become UDP/53 before an ordered member token
@@ -402,6 +417,9 @@ func decodeConnectionProfileSave(w http.ResponseWriter, r *http.Request) (connec
 	}
 	q.Mode = mode
 	q.CustomLayers, err = normalizeConnectionProfileLayers(q.CustomLayers)
+	if err == nil {
+		err = common.ValidateCustomTransports(q.CustomTransports)
+	}
 	return q, err
 }
 
@@ -467,8 +485,9 @@ func (a *app) writeConnectionProfile(w http.ResponseWriter, q connectionProfileS
 	if strings.EqualFold(strings.TrimSpace(node.NodeKind), "external") || node.External != nil {
 		q.Mode = "external"
 		q.CustomLayers = nil
+		q.CustomTransports = nil
 	}
-	prefs, err := snapshotConnectionPreferences(node, q.CustomLayers)
+	prefs, err := snapshotConnectionPreferences(node, q.CustomLayers, q.CustomTransports)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -691,6 +710,12 @@ func (a *app) loadConnectionProfile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("cache-control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ok": true, "profile": saved, "selected_node_id": updated.ID, "mode": saved.Mode, "profile_tokens": profileTokens,
+		"custom_transports": func() []string {
+			if saved.Prefs == nil {
+				return nil
+			}
+			return cloneStrings(saved.Prefs.CustomTransports)
+		}(),
 		"custom_layers": func() []string {
 			if saved.Prefs == nil {
 				return nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"router-vpn/internal/common"
 	"router-vpn/internal/desktopnetwork"
 	"runtime"
 	"strings"
@@ -91,7 +92,7 @@ func (a *app) speedLabOptions(w http.ResponseWriter, r *http.Request) {
 	logicalModes = append(logicalModes,
 		map[string]any{"id": "smart-auto", "name": "SMART AUTO", "available": true, "description": "first proven path, then safe simplification with last-good restore"},
 		map[string]any{"id": "auto", "name": "AUTO", "available": true, "description": "first proven candidate that passes active AUTO filters"},
-		map[string]any{"id": "custom", "name": "CUSTOM", "available": true, "description": "explicit requested layer composition"},
+		map[string]any{"id": "custom", "name": "CUSTOM", "available": true, "description": "required catalog layers or an exact ordered native transport stack"},
 	)
 	for _, mode := range logical {
 		logicalModes = append(logicalModes, map[string]any{
@@ -431,6 +432,17 @@ func (a *app) speedLabRun(w http.ResponseWriter, r *http.Request) {
 	scope := strings.ToLower(strings.TrimSpace(q.Scope))
 	if scope == "" {
 		scope = "current"
+	}
+	if len(q.CustomTransports) != 0 {
+		topology := strings.ToLower(strings.TrimSpace(q.Topology))
+		if scope != "temporary" || topology != "" && topology != "router" && topology != "direct" || !strings.EqualFold(strings.TrimSpace(q.Mode), "custom") || len(q.CustomLayers) != 0 {
+			http.Error(w, "ordered CUSTOM transports require a temporary Router CUSTOM test without required layers", http.StatusBadRequest)
+			return
+		}
+		if err := common.ValidateCustomTransports(q.CustomTransports); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	finishMeasurement, err := beginSpeedLabRun(a)
 	if err != nil {

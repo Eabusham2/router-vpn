@@ -10,7 +10,7 @@ package mobilemultihop
 // REALITY keeps its complete VLESS/Vision, PQ or XHTTP source and TCP lower.
 // Other compositions have separate gates.
 func DesktopLinuxNodePhysicalGraphSupported(mode, startLayer string) bool {
-	if mode != "shadowsocks" && mode != "hysteria2" && mode != "wg" && mode != "awg2-fast" && mode != "awg2-strong" && mode != "ss-v2ray" && mode != "naive-h2" && mode != "reality-vision" && mode != "reality-pq-vision" && mode != "reality-xhttp" {
+	if mode != "custom" && mode != "shadowsocks" && mode != "hysteria2" && mode != "wg" && mode != "awg2-fast" && mode != "awg2-strong" && mode != "ss-v2ray" && mode != "naive-h2" && mode != "reality-vision" && mode != "reality-pq-vision" && mode != "reality-xhttp" {
 		return false
 	}
 	return startLayer == "" || startLayer == "off" || startLayer == "aes-256-gcm" || startLayer == "aes-256-gcm+xor-whitening"
@@ -42,7 +42,7 @@ func DesktopNodePhysicalGraphSupported(mode, startLayer string) bool {
 		return true
 	case "wg-pq", "awg2-pq":
 		return true
-	case "wg", "awg2-fast", "awg2-strong", "shadowsocks", "hysteria2", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3", "split", "max", "ss-v2ray":
+	case "custom", "wg", "awg2-fast", "awg2-strong", "shadowsocks", "hysteria2", "reality-vision", "reality-pq-vision", "reality-xhttp", "naive-h2", "naive-h3", "split", "max", "ss-v2ray":
 		return true
 	default:
 		return false

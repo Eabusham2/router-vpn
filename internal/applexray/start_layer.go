@@ -20,8 +20,16 @@ const StartLayerTag = "start-layer-aes"
 func ComposeStartLayer(mode string, wrapper, xray, aes, metadata []byte) ([]byte, error) {
 	bad := errors.New("invalid native Xray Start Layer composition")
 	policy, e := Object(metadata)
-	if e != nil || keys(policy, "mode", "raw_mode", "node_kind", "router_api") != nil || len(policy) != 4 || policy["raw_mode"] != mode || policy["node_kind"] != "router-vpn" {
+	if e != nil || keys(policy, "mode", "raw_mode", "node_kind", "router_api", "start_layer_port") != nil || (len(policy) != 4 && len(policy) != 5) || policy["raw_mode"] != mode || policy["node_kind"] != "router-vpn" {
 		return nil, bad
+	}
+	xorPort := 8389
+	if value, exists := policy["start_layer_port"]; exists {
+		var err error
+		xorPort, err = port(value)
+		if err != nil || xorPort < 1024 {
+			return nil, bad
+		}
 	}
 	layer := text(policy["mode"])
 	if layer != "aes-256-gcm" && layer != "aes-256-gcm+xor-whitening" {
@@ -142,7 +150,7 @@ func ComposeStartLayer(mode string, wrapper, xray, aes, metadata []byte) ([]byte
 	outer["tag"] = StartLayerTag
 	if layer == "aes-256-gcm+xor-whitening" {
 		outer["type"] = "routervpn-aes-xor"
-		outer["server_port"] = 8389
+		outer["server_port"] = xorPort
 	}
 	graph["outbounds"] = append(outbounds, outer)
 	result, e := json.Marshal(graph)

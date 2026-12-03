@@ -19,9 +19,10 @@ const ExitStartLayerTag = "routervpn-exit-start-layer"
 // StartLayer is operator-private paired configuration. Requests only name its
 // mode; they never supply this transport, authentication or a remote script.
 type StartLayer struct {
-	Mode      string         `json:"mode"`
-	API       string         `json:"api"`
-	Transport map[string]any `json:"transport"`
+	Mode           string         `json:"mode"`
+	API            string         `json:"api"`
+	Transport      map[string]any `json:"transport"`
+	StartLayerPort int            `json:"start_layer_port,omitempty"`
 }
 
 // UnmarshalJSON preserves the complete private layer contract. Unknown or
@@ -33,8 +34,13 @@ func (layer *StartLayer) UnmarshalJSON(raw []byte) error {
 		return bad
 	}
 	object, err := applexray.Object(raw)
-	if err != nil || len(object) != 3 {
+	if err != nil || (len(object) != 3 && len(object) != 4) {
 		return bad
+	}
+	for name := range object {
+		if name != "mode" && name != "api" && name != "transport" && name != "start_layer_port" {
+			return bad
+		}
 	}
 	if _, ok := object["mode"].(string); !ok {
 		return bad
@@ -48,6 +54,9 @@ func (layer *StartLayer) UnmarshalJSON(raw []byte) error {
 	type startLayerJSON StartLayer
 	var decoded startLayerJSON
 	if json.Unmarshal(raw, &decoded) != nil {
+		return bad
+	}
+	if decoded.StartLayerPort != 0 && (decoded.StartLayerPort < 1024 || decoded.StartLayerPort > 65535) {
 		return bad
 	}
 	*layer = StartLayer(decoded)
@@ -237,7 +246,14 @@ func wrapStartLayer(transport map[string]any, mode string, layer *StartLayer, ta
 	}
 	if layer.Mode == "aes-256-gcm+xor-whitening" {
 		outer["type"] = "routervpn-aes-xor"
-		outer["server_port"] = 8389
+		port := layer.StartLayerPort
+		if port == 0 {
+			port = 8389
+		}
+		if port < 1024 || port > 65535 {
+			return nil, nil, bad
+		}
+		outer["server_port"] = port
 	}
 	return inner, outer, nil
 }

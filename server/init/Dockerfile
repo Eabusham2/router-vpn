@@ -21,7 +21,8 @@ RUN mkdir -p dist \
  && for target in linux/amd64 linux/arm64; do \
       GOOS=${target%/*}; GOARCH=${target#*/}; \
       CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags='-s -w' -o "dist/router-vpn-agent-${GOOS}-${GOARCH}" ./cmd/router-agent; \
-    done
+    done \
+ && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollment-supervisor ./cmd/enrollment-supervisor
 
 # The HTTP/3 DNS helper has a separately pinned module/toolchain. This remains
 # an image-build step in CI; the production host pulls the finished image.
@@ -81,6 +82,8 @@ COPY --from=rosenpass /usr/local/bin/rosenpass /usr/local/bin/rosenpass
 WORKDIR /src
 COPY . /src
 COPY --from=binaries /src/dist /src/dist
+COPY --from=binaries /out/router-vpn-enrollment-supervisor /usr/local/bin/router-vpn-enrollment-supervisor
+COPY --from=binaries /src/dist/router-vpn-agent-linux-${TARGETARCH} /usr/local/bin/router-vpn-enrollment-manager
 COPY --from=dnsproxy /dns-dist /src/dist
 COPY --from=xray /xray /src/dist/xray
 COPY --from=amnezia /amnezia /src/dist/amnezia

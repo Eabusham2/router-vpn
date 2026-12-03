@@ -607,7 +607,12 @@ public final class ProductActivity extends Activity {
         }
         @Override public String toString() { return title; }
     }
-    private static final class CustomPreset { String name; List<String> layers; CustomPreset(String name,List<String>layers){this.name=name;this.layers=layers;} }
+    private static final class CustomPreset {
+        final String name; final List<String> layers; final boolean ordered;
+        CustomPreset(String name,List<String> values){this(name,values,false);}
+        CustomPreset(String name,List<String> values,boolean ordered){this.name=name;this.layers=new ArrayList<>(values);this.ordered=ordered;}
+        String key(){return ordered ? "transports" : "layers";}
+    }
 
     @Override protected void onCreate(Bundle state){super.onCreate(state);nodeStore=new AndroidNodeStore(this);exitStore=new AndroidStandardExitStore(this);catalog=new AndroidUnifiedNodeCatalog(nodeStore,exitStore);connection=new AndroidUnifiedConnectionController(this,nodeStore);telemetry=new AndroidTelemetry(this,nodeStore);externalTelemetry=new AndroidExternalLiveTelemetry(this,AndroidRuntimeRegistry.get(this).standardExit);forwardingMaster=new AndroidForwardingMaster(this,nodeStore);viaEntryProbe=new AndroidViaEntryLatencyProbe(this,AndroidRuntimeRegistry.get(this),telemetry);if(state!=null){importDecision=state.getString(STATE_IMPORT_DECISION,"");pendingProbeEntryId=state.getString(STATE_PROBE_ENTRY,"");ArrayList<String> ids=state.getStringArrayList(STATE_PROBE_CANDIDATES);if(ids!=null)pendingProbeCandidateIds=ids;}setContentView(buildUi());refreshAll();if(state!=null&&!AndroidExternalNodeComparison.hasActiveOperation())connection.restorePending(state,callback());applyStartupPolicy(state!=null);AndroidProductOnboarding.showIfNeeded(this);try{connectionQualification=ConnectionQualification.arm(this);}catch(Exception unavailable){android.util.Log.e("RouterVPN-Connect","Actual connection qualification prerequisites failed.");}}
     @Override protected void onResume(){super.onResume();getSharedPreferences("router_vpn_updates",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(updateListener);resumed=true;if(connection!=null)connection.resumePending();resumeCandidatePreparation();telemetryHandler.removeCallbacks(telemetryTick);telemetryHandler.post(telemetryTick);refreshAll();if(viaEntryProbe!=null&&viaEntryProbe.isBusy()&&!pendingProbeEntryId.isEmpty())statusView.setText("Measuring live via-entry multihop candidate RTT…");}
@@ -1052,7 +1057,7 @@ public final class ProductActivity extends Activity {
             values.add(new ModeChoice(wanted, "Unavailable • " + wanted, Collections.emptyList(), false));
             modeHint.setText("The saved mode is unavailable on this node. Select an available mode or restore its preset.");
         } else {
-            modeHint.setText(wanted.startsWith("custom:") ? "Saved visual CUSTOM preset • exact required layers" : "The selected mode must pass its runtime and path checks.");
+            modeHint.setText(wanted.startsWith("custom:") ? "Saved CUSTOM preset • exact transport order or legacy layers" : "The selected mode must pass its runtime and path checks.");
         }
         values.add(new ModeChoice(CREATE_CUSTOM_ACTION,"New CUSTOM preset…"));
         modeChoices = values;
@@ -1079,7 +1084,7 @@ public final class ProductActivity extends Activity {
                 }
                 AndroidConnectionProfileStore.applySelection(prefs(),prefs().edit().putString(MODE_KEY,selected.id));
                 displayedIndex=pos;
-                modeHint.setText(selected.id.startsWith("custom:")?"Saved visual CUSTOM preset • exact required layers":"Unavailable presets remain visible; the engine fails closed with the exact readiness/proof reason.");
+                modeHint.setText(selected.id.startsWith("custom:")?"Saved CUSTOM preset • exact transport order or legacy layers":"Unavailable presets remain visible; the engine fails closed with the exact readiness/proof reason.");
             }
         });
     }
@@ -1107,6 +1112,50 @@ public final class ProductActivity extends Activity {
     }
 
     private void showCustomBuilder(CustomPreset editing) {
+        if (editing != null && !editing.ordered) { showLegacyCustomBuilder(editing); return; }
+        if (mutationBusy()) { toast("Disconnect/finish before editing CUSTOM transports."); return; }
+        try {
+            JSONObject assets=activeBundle().getJSONObject("profiles");
+            List<String> available=new ArrayList<>();
+            for(String mode:AndroidCustomPresetCommit.TRANSPORT_MODES)if(assets.optJSONObject(mode)!=null)available.add(mode);
+            if(available.isEmpty()){toast("This node has no captured complete transport assets.");return;}
+            List<String> units=new ArrayList<>(editing==null?Collections.emptyList():editing.layers);
+            LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(18),dp(8),dp(18),0);
+            EditText name=new EditText(this);name.setHint("Preset name");if(editing!=null)name.setText(editing.name);body.addView(name);
+            body.addView(text("Application → outer network. Each row is a complete protocol including its TLS, PQ and internal settings. Add 1–8 rows; incompatible packet peers fail closed.",12,false));
+            LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);body.addView(rows);
+            Runnable[] redraw=new Runnable[1];
+            redraw[0]=()->{rows.removeAllViews();for(int i=0;i<units.size();i++){
+                final int index=i;LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(text((i+1)+". "+units.get(i),12,true),new LinearLayout.LayoutParams(0,-2,1));
+                Button up=smallButton("↑"),down=smallButton("↓"),remove=smallButton("Remove");
+                up.setEnabled(i>0);down.setEnabled(i+1<units.size());
+                up.setOnClickListener(v->{Collections.swap(units,index,index-1);redraw[0].run();});
+                down.setOnClickListener(v->{Collections.swap(units,index,index+1);redraw[0].run();});
+                remove.setOnClickListener(v->{units.remove(index);redraw[0].run();});
+                row.addView(up);row.addView(down);row.addView(remove);rows.addView(row);
+            }};
+            redraw[0].run();
+            Button append=smallButton("Append transport…");body.addView(append);
+            append.setOnClickListener(v->{if(units.size()>=8){toast("CUSTOM supports at most eight complete transports.");return;}new AlertDialog.Builder(this).setTitle("Append complete transport").setItems(available.toArray(new CharSequence[0]),(d,w)->{units.add(available.get(w));redraw[0].run();}).show();});
+            Button delete=smallButton("Delete preset");if(editing!=null)body.addView(delete);
+            ScrollView scroll=new ScrollView(this);scroll.addView(body);
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle(editing==null?"New ordered CUSTOM":"Edit CUSTOM • "+editing.name).setView(scroll)
+                .setPositiveButton("Save & Connect",null).setNeutralButton("Save",null).setNegativeButton("Cancel",null).create();
+            java.util.function.Consumer<Boolean> save=connect->{
+                if(mutationBusy()){toast("Disconnect/finish before saving CUSTOM.");return;}
+                try{String clean=name.getText().toString().trim();if(!AndroidCustomPresetCommit.validName(clean))throw new IllegalArgumentException("Use a safe 1–64 character preset name.");
+                    List<String> checked=AndroidCustomPresetCommit.transports(new JSONArray(units));
+                    CustomPreset preset=new CustomPreset(clean,checked,true);saveCustomPreset(preset,editing);dialog.dismiss();refreshModeChoices();if(connect)connectSavedCustomPreset(preset);
+                }catch(Exception error){toast(safe(error));}
+            };
+            dialog.setOnShowListener(v->{dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(x->save.accept(false));dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(x->save.accept(true));});
+            delete.setOnClickListener(v->{try{if(mutationBusy())throw new IllegalStateException("Disconnect/finish before deleting CUSTOM.");deleteCustomPreset(editing);dialog.dismiss();refreshModeChoices();}catch(Exception error){toast(safe(error));}});
+            dialog.show();
+        }catch(Exception error){toast("CUSTOM builder unavailable: "+safe(error));}
+    }
+
+    private void showLegacyCustomBuilder(CustomPreset editing) {
         if (mutationBusy()) { toast("Disconnect/finish the current VPN operation before creating, editing or deleting CUSTOM presets."); return; }
         try {
             List<String> catalog = allCatalogLayers();
@@ -2111,13 +2160,19 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
     private JSONObject activeRouterProfile(){try{return selectedProfile(activeBundle());}catch(Exception ignored){return null;}}
     private static JSONObject selectedProfile(JSONObject bundle){return AndroidProfileSelection.selectedRouterProfile(bundle);}
     private List<String> allCatalogLayers()throws Exception{JSONObject root=activeBundle();JSONArray modes=root.optJSONArray("modes");Set<String>set=new LinkedHashSet<>();if(modes!=null)for(int i=0;i<modes.length();i++){JSONObject m=modes.optJSONObject(i);JSONArray l=m==null?null:m.optJSONArray("layers");if(l!=null)for(int j=0;j<l.length();j++){String v=l.optString(j,"").trim().toLowerCase(Locale.US);if(!v.isEmpty())set.add(v);}}return new ArrayList<>(set);}
-    private List<CustomPreset> loadCustomPresets(){List<CustomPreset>out=new ArrayList<>();try{JSONArray a=new JSONArray(prefs().getString(CUSTOM_KEY,"[]"));for(int i=0;i<a.length();i++){JSONObject p=a.optJSONObject(i);if(p==null)continue;String name=p.optString("name","").trim();JSONArray l=p.optJSONArray("layers");List<String>layers=new ArrayList<>();if(l!=null)for(int j=0;j<l.length();j++){String v=l.optString(j,"").trim();if(!v.isEmpty())layers.add(v);}if(!name.isEmpty()&&!layers.isEmpty())out.add(new CustomPreset(name,layers));}}catch(Exception ignored){}return out;}
+    private List<CustomPreset> loadCustomPresets(){
+        List<CustomPreset> out=new ArrayList<>();
+        try{JSONArray values=checkedCustomRows(prefs().getString(CUSTOM_KEY,"[]"));for(int i=0;i<values.length();i++){
+            JSONObject row=values.getJSONObject(i);boolean ordered=row.has("transports");JSONArray raw=row.getJSONArray(ordered?"transports":"layers");List<String> list=new ArrayList<>();for(int n=0;n<raw.length();n++)list.add(raw.getString(n));out.add(new CustomPreset(row.getString("name"),list,ordered));
+        }}catch(Exception ignored){}return out;
+    }
     private JSONArray checkedCustomRows(String raw) throws Exception {
         JSONArray rows = new JSONArray(raw);
         // Historical over-capacity lists can still delete a chosen row. Save checks the resulting count.
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
             if (row.getString("name").trim().isEmpty()) throw new IllegalStateException("Existing CUSTOM preset name is invalid.");
+            if(row.has("transports")){if(row.has("layers"))throw new IllegalStateException("CUSTOM transports and legacy layers cannot be combined.");AndroidCustomPresetCommit.transports(row.getJSONArray("transports"));continue;}
             JSONArray layers = row.getJSONArray("layers");
             if (layers.length() == 0 || layers.length() > 128) throw new IllegalStateException("Existing CUSTOM layers are invalid.");
             for (int n = 0; n < layers.length(); n++) if (layers.getString(n).trim().isEmpty()) throw new IllegalStateException("Existing CUSTOM layer is invalid.");
@@ -2133,7 +2188,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
             JSONObject row = rows.getJSONObject(i);
             String name = row.getString("name");
             if (editing != null && name.equals(editing.name)) {
-                if (found || !row.getJSONArray("layers").toString().equals(new JSONArray(editing.layers).toString()))
+                if (found || !row.has(editing.key()) || !row.getJSONArray(editing.key()).toString().equals(new JSONArray(editing.layers).toString()))
                     throw new IllegalStateException("The selected CUSTOM preset changed. Reopen it before saving.");
                 found = true;
             } else {
@@ -2144,7 +2199,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         }
         if (editing != null && !found) throw new IllegalStateException("The selected CUSTOM preset was removed. Reopen the list.");
         if (next.length() >= AndroidCustomPresetCommit.MAX_PRESETS) throw new IllegalStateException("CUSTOM preset limit reached.");
-        JSONObject row = new JSONObject(); row.put("name", preset.name); row.put("layers", new JSONArray(preset.layers)); next.put(row);
+        JSONObject row = new JSONObject(); row.put("name", preset.name); row.put(preset.key(), new JSONArray(preset.layers)); next.put(row);
         AndroidCustomPresetCommit.publish(before, next.toString(), "custom:" + preset.name, () -> !mutationBusy());
     }
 
@@ -2154,7 +2209,7 @@ if(isExternalSelected()){boolean on=prefs().getBoolean(MULTI_ON,false);multihopT
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
             if (row.getString("name").equals(editing.name)) {
-                if (found || !row.getJSONArray("layers").toString().equals(new JSONArray(editing.layers).toString()))
+                if (found || !row.has(editing.key()) || !row.getJSONArray(editing.key()).toString().equals(new JSONArray(editing.layers).toString()))
                     throw new IllegalStateException("The selected CUSTOM preset changed. Reopen it before deleting.");
                 found = true;
             } else next.put(row);

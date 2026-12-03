@@ -71,6 +71,13 @@ func (p *NodeProfile) PacketClientPublicKey() (string, error) {
 			return "", bad
 		}
 	}
+	return packetEndpointClientPublicKey(endpoint)
+}
+
+// Preserve the canonical X25519 identity rather than the spelling of its
+// clamped private scalar. Callers validate the complete endpoint first.
+func packetEndpointClientPublicKey(endpoint map[string]any) (string, error) {
+	bad := errors.New("native WG/AWG exit has no exact captured client identity")
 	encoded, ok := endpoint["private_key"].(string)
 	if !ok {
 		return "", bad

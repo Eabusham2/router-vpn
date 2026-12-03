@@ -2167,8 +2167,8 @@ function ShowUnifiedPerformance{
    $request=@{samples=50;select=$true;connect_fastest=$true;mode=$mode}
    if($mode.StartsWith('custom:')){
     $preset=@(GetUnifiedPresets | Where-Object {$_.name -ceq $mode.Substring(7)} | Select-Object -First 1)
-    if(-not $preset -or -not $preset.layers){throw 'Restore the selected CUSTOM preset before connecting.'}
-    $request.mode='custom';$request.layers=@($preset.layers)
+    if(-not $preset){throw 'Restore the selected CUSTOM preset before connecting.'}
+    $request.mode='custom';$fields=Get-RouterVPNCustomFields $preset[0];foreach($key in $fields.Keys){$request[$key]=$fields[$key]}
    }
    [void](StartUnifiedApiAsync 'Connecting fastest Router…' '/api/profile/fastest' 'POST' $request 435 {param($R)
     if((ExternalComparisonValue $R 'connected') -eq $true -and $R.selected -eq $true -and $R.selected_id -ceq $R.winner.id){Log ('Connected to '+$R.winner.name+' after 50 samples per candidate.')}

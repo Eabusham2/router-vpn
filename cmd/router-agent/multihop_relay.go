@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"router-vpn/internal/mobilemultihop"
 	"router-vpn/internal/multihoprelay"
 	"time"
 )
@@ -54,6 +55,9 @@ func (s *server) initializeMultihopRelay() error {
 		return err
 	}
 	s.relay = manager
+	enrollmentRelayOwner.Lock()
+	enrollmentRelayOwner.manager = manager
+	enrollmentRelayOwner.Unlock()
 	// The dedicated range is reserved both here and in the persisted startup
 	// augmentation, including for the independent Protected-DMZ administrator.
 	for port := 26240; port <= 26271; port++ {
@@ -169,6 +173,7 @@ func decodeRelayRequest(body io.Reader) (multihoprelay.Request, error) {
 	return q, nil
 }
 func registerMultihopRelayRoute(h *http.ServeMux, s *server) {
+	h.HandleFunc(mobilemultihop.NodeChainEnrollmentPath, s.multihopEnrollment)
 	h.HandleFunc(multihopRelayPath, s.multihopRelay)
 	h.HandleFunc(multihopTorLeasePath, s.multihopTorLease)
 	h.HandleFunc(multihopNodeChainLeasePath, s.multihopNodeChainLease)

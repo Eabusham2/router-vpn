@@ -27,6 +27,7 @@ type connectionProfileSetupRequest struct {
 	Name              string                         `json:"name"`
 	Mode              string                         `json:"mode,omitempty"`
 	CustomLayers      []string                       `json:"custom_layers,omitempty"`
+	CustomTransports  []string                       `json:"custom_transports,omitempty"`
 	MultihopEnabled   bool                           `json:"multihop_enabled"`
 	MultihopEntryID   string                         `json:"multihop_entry_id,omitempty"`
 	MultihopExitID    string                         `json:"multihop_exit_id,omitempty"`
@@ -174,6 +175,12 @@ func decodeConnectionProfileSetup(w http.ResponseWriter, r *http.Request, updati
 		return q, err
 	}
 	q.Mode = mode
+	if err := common.ValidateCustomTransports(q.CustomTransports); err != nil {
+		return q, err
+	}
+	if len(q.CustomLayers) != 0 && len(q.CustomTransports) != 0 {
+		return q, errors.New("CUSTOM layers and ordered transports are mutually exclusive")
+	}
 	q.CustomLayers, err = normalizeConnectionProfileLayers(q.CustomLayers)
 	if err != nil {
 		return q, err
@@ -309,7 +316,7 @@ func (a *app) writeConnectionProfileSetup(w http.ResponseWriter, r *http.Request
 	// captured path. Saving an external connection must not copy an unrelated
 	// Router selector or erase the path that its primary Connect button uses.
 	if externalSelected {
-		q.Mode, q.CustomLayers = "external", nil
+		q.Mode, q.CustomLayers, q.CustomTransports = "external", nil, nil
 		q.MultihopEnabled, q.MultihopEntryID, q.MultihopExitID = selected.MultihopEnabled, selected.MultihopEntryID, selected.MultihopExitID
 		q.MultihopEntryMode = selected.MultihopEntryMode
 		q.MultihopExitMode, q.MultihopExecution = "", selected.MultihopExecution
@@ -356,7 +363,7 @@ func (a *app) writeConnectionProfileSetup(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	innerBody := map[string]any{"name": q.Name, "mode": q.Mode, "custom_layers": q.CustomLayers}
+	innerBody := map[string]any{"name": q.Name, "mode": q.Mode, "custom_layers": q.CustomLayers, "custom_transports": q.CustomTransports}
 	if updating {
 		innerBody["id"] = q.ID
 	}

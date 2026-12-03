@@ -59,7 +59,8 @@ func (s *server) multihopNodeChainCandidate(w http.ResponseWriter, r *http.Reque
 		}
 		var absence *multihoprelay.CandidateRegistryAbsence
 		if errors.As(err, &absence) {
-			if negative, verifyErr := absence.Receipt(request, s.cfg.Token, time.Now()); verifyErr == nil && ctx.Err() == nil {
+			token, _, tokenErr := s.clientRequestToken(r)
+			if negative, verifyErr := absence.Receipt(request, token, time.Now()); tokenErr == nil && verifyErr == nil && ctx.Err() == nil {
 				_ = json.NewEncoder(w).Encode(negative)
 				return
 			}

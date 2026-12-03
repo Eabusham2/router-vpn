@@ -118,7 +118,7 @@ func prepareDesktopMacOSPairedNodeHostWith(operation context.Context, a *app, pr
 	if err != nil || image != macosprocess.EnginePath {
 		return nil, errors.Join(err, errors.New("macOS Node verified another installed image"))
 	}
-	files, err := readDesktopNodeAssets(macOSOwnedControllerRoot, profile.ID, mode)
+	files, err := readDesktopSelectedNodeAssets(macOSOwnedControllerRoot, profile, mode)
 	if err != nil {
 		return nil, err
 	}

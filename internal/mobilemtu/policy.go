@@ -373,6 +373,10 @@ func planForParsedGraphWithHostnameFamilies(object map[string]any, config string
 			ceiling = min(ceiling, bound)
 		}
 	}
+	ceiling, err = orderedCustomPacketCeiling(all, ceiling)
+	if err != nil {
+		return nil, err
+	}
 	if ceiling < MinMTU || actual > ceiling {
 		return nil, errors.New("current TUN MTU exceeds its captured safe envelope")
 	}
@@ -423,4 +427,116 @@ func (p *Plan) Config(mtu int) (string, error) {
 func (p *Plan) PathKey(profile Profile, path string) string {
 	digest := sha256.Sum256([]byte("router-vpn-os-mtu-v3\x00" + p.source + "\x00" + profile.ID + "\x00" + profile.Proof + "\x00" + path))
 	return hex.EncodeToString(digest[:])
+}
+
+// A custom proxy can sit inside a packet unit, so inspecting only the route's
+// first owner is insufficient. Follow both lanes and each actual carrier; no
+// protocol labels or guessed WireGuard interfaces become capacity evidence.
+func orderedCustomPacketCeiling(nodes map[string]map[string]any, ceiling int) (int, error) {
+	custom := false
+	for tag := range nodes {
+		custom = custom || strings.HasPrefix(tag, "routervpn-custom-")
+	}
+	if !custom {
+		return ceiling, nil
+	}
+	raw, err := json.Marshal(nodes)
+	if err != nil {
+		return 0, err
+	}
+	var packets map[string]map[string]any
+	if json.Unmarshal(raw, &packets) != nil {
+		return 0, errors.New("CUSTOM MTU packet capture is invalid")
+	}
+	for _, row := range packets {
+		if row["type"] == "routervpn-pq" {
+			if row["mode"] == "wg-pq" {
+				row["type"] = "wireguard"
+			} else if row["mode"] == "awg2-pq" {
+				row["type"] = awgpolicy.Type
+			} else {
+				return 0, errors.New("CUSTOM MTU has an unknown PQ owner")
+			}
+		}
+		if row["detour"] == "routervpn-node-physical-egress" {
+			delete(row, "detour")
+		}
+	}
+	active := map[string]bool{}
+	var walk func(string, int, bool, bool) error
+	walk = func(tag string, overhead int, segmented, destinationIPv6 bool) error {
+		row := nodes[tag]
+		if row == nil || active[tag] || len(active) >= 96 {
+			return errors.New("CUSTOM MTU carrier is missing or recursive")
+		}
+		if tag == "routervpn-node-physical-egress" {
+			return nil
+		}
+		active[tag] = true
+		defer delete(active, tag)
+		switch row["type"] {
+		case "routervpn-composite":
+			for _, field := range []string{"tcp", "udp"} {
+				child, _ := row[field].(string)
+				if err := walk(child, overhead, segmented, destinationIPv6); err != nil {
+					return err
+				}
+			}
+			return nil
+		case "wireguard", awgpolicy.Type, "routervpn-pq":
+			mtu, err := intField(row, "mtu", 0)
+			if err != nil || mtu < MinMTU || mtu > MaxMTU {
+				return errors.New("CUSTOM MTU packet interface is invalid")
+			}
+			// The route root receives only packets up to the owned system
+			// TUN's selected MTU. Its derived capacity bounds that TUN; every
+			// intermediate packet keeps its full original endpoint contract.
+			capacity, err := awgpolicy.CapturedPacketCapacity(packets[tag], packets, 1500, mtu, tag != "proxy")
+			if err != nil {
+				return err
+			}
+			if !segmented {
+				ceiling = min(ceiling, (capacity-overhead)/16*16)
+			}
+			segmented, overhead = true, 0
+		case "shadowsocks", "routervpn-aes-xor":
+			uot, _ := row["udp_over_tcp"].(map[string]any)
+			if row["plugin"] != nil || uot["enabled"] == true && uot["version"] == float64(2) {
+				segmented, overhead = true, 0
+			} else if !segmented {
+				n, err := awgpolicy.CapturedShadowsocksDatagramOverhead(row, destinationIPv6)
+				if err != nil {
+					return err
+				}
+				overhead += n
+				server, ok := row["server"].(string)
+				if !ok {
+					return errors.New("CUSTOM MTU proxy destination is invalid")
+				}
+				ip, err := netip.ParseAddr(server)
+				if err != nil {
+					return err
+				}
+				destinationIPv6 = ip.Is6()
+			}
+		case "routervpn-xray", "naive", "hysteria2":
+			// Reliable transport streams and the native HY2 message owner
+			// segment their carrier; packet handshakes remain checked below.
+			segmented, overhead = true, 0
+		default:
+			return errors.New("CUSTOM MTU contains an unsupported carrier")
+		}
+		next, _ := row["detour"].(string)
+		if next == "" {
+			return nil
+		}
+		return walk(next, overhead, segmented, destinationIPv6)
+	}
+	if err := walk("proxy", 0, false, true); err != nil {
+		return 0, err
+	}
+	if ceiling < MinMTU {
+		return 0, errors.New("CUSTOM datagram nesting cannot carry the IPv6 minimum through its captured packet MTU")
+	}
+	return ceiling, nil
 }

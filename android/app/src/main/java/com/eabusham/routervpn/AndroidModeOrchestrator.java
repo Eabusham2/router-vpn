@@ -65,16 +65,58 @@ final class AndroidModeOrchestrator {
     boolean isActive(){return selectionProof!=null||pendingLibboxStart!=null||current!=null||wg.getState()==Tunnel.State.UP||awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP||runtimeBusy(sing.getState())||runtimeBusy(xray.getState());}
     void close(){AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();executor.shutdownNow();}
 
-    void auto(File bundle,boolean smart,Callback cb){run(bundle,smart,null,cb);}
+    void auto(File bundle,boolean smart,Callback cb){if(rejectSavedCustom(bundle,smart?"SMART AUTO":"AUTO",cb))return;run(bundle,smart,null,cb);}
     void startup(File bundle,String mode,String lastRaw,String capturedSource,Callback cb){
         if(!java.util.Arrays.asList("smart-auto","auto","last").contains(mode)||capturedSource==null||capturedSource.isEmpty()){
             cb.finished(false,"","The captured startup strategy is invalid.");return;
         }
+        try {
+            JSONObject captured=load(bundle);if(!capturedSource.equals(captured.toString()))throw new IllegalStateException("The captured startup source changed before ordered CUSTOM dispatch.");
+            JSONObject policy=selectedProfile(captured);
+            if (AndroidCustomPresetCommit.orderedForMode(policy,mode,lastRaw)) { orderedCustom(bundle,AndroidCustomPresetCommit.transports(policy.getJSONArray("custom_transports")),capturedSource,cb); return; }
+        } catch(Exception invalid) { cb.finished(false,"",safe(invalid)); return; }
         run(bundle,"smart-auto".equals(mode),null,cb,capturedSource,"last".equals(mode)?(lastRaw==null?"":lastRaw):null);
     }
-    void custom(File bundle,List<String>requested,Callback cb){run(bundle,false,new ArrayList<>(requested),cb);}
-    void all(File bundle,Callback cb){runAll(bundle,cb);}
-    void logical(File bundle,String logicalId,Callback cb){runLogical(bundle,logicalId,cb);}
+    void custom(File bundle,List<String>requested,Callback cb){if(rejectSavedCustom(bundle,"legacy CUSTOM layers",cb))return;run(bundle,false,new ArrayList<>(requested),cb);}
+    private boolean rejectSavedCustom(File bundle,String requested,Callback callback){
+        try{AndroidCustomPresetCommit.orderedForMode(selectedProfile(load(bundle)),requested,"");return false;}
+        catch(Exception invalid){callback.finished(false,"",safe(invalid));return true;}
+    }
+    void orderedCustom(File bundle,List<String> expected,Callback cb){orderedCustom(bundle,expected,null,cb);}
+    synchronized void orderedCustom(File bundle, List<String> expected, String capturedSource, Callback cb) {
+        if (running || stopping || selectionProof != null || pendingLibboxStart != null) { cb.finished(false,"","Another native path still owns cleanup."); return; }
+        final String original;
+        try { JSONObject captured=load(bundle);original=captured.toString();if(capturedSource!=null&&!capturedSource.equals(original))throw new IllegalStateException("The exact captured CUSTOM source changed before launch.");AndroidCustomPresetCommit.orderedForMode(selectedProfile(captured),"custom",""); }
+        catch(Exception invalid){cb.finished(false,"",safe(invalid));return;}
+        running=true; selectionNodeId=nodeId(bundle); selectionSource=original;
+        beginSelection("CUSTOM ordered transports",selectionNodeId);
+        executor.execute(() -> {
+            selectionWorker=Thread.currentThread();
+            try {
+                cb.owned(selectionSessionId);
+                JSONObject root=checkedBundle(bundle);
+                List<String> units=AndroidCustomPresetCommit.transports(selectedProfile(root).getJSONArray("custom_transports"));
+                if (expected != null && !expected.equals(units)) throw new IllegalStateException("The captured CUSTOM transport order changed.");
+                // Validate the exact native graph before starting its only owner.
+                AndroidCustomPresetCommit.compile(root);
+                Candidate candidate=new Candidate(Kind.LIBBOX,"custom",String.join(" → ",units),units,Collections.emptyList(),0);
+                cb.progress("CUSTOM starting " + candidate.name + "…");
+                if (!startAndProve(bundle,candidate,cb)) throw new IllegalStateException("The exact CUSTOM graph failed its node, DNS or public exit proof.");
+                synchronized(AndroidModeOrchestrator.this) {
+                    synchronized(AndroidHomeStateStore.class) {
+                        checkedBundle(bundle); current=candidate; activeSource=selectionSource;
+                        AndroidHomeStateStore.connectedPaired(context,selectionOwner,"custom","libbox","",candidate.exitProof);
+                        reportProved(candidate,cb);
+                    }
+                    LayeredVpnService.startAutomaticMTU();
+                    cb.finished(true,"custom","CUSTOM connected • " + candidate.name + " • selected node, DNS and public exit verified.");
+                }
+            } catch(Throwable error) { cb.finished(false,"",failClosedAfterError(error)); }
+            finally { selectionSource=null; selectionWorker=null; running=false; }
+        });
+    }
+    void all(File bundle,Callback cb){if(rejectSavedCustom(bundle,"ALL",cb))return;runAll(bundle,cb);}
+    void logical(File bundle,String logicalId,Callback cb){if(rejectSavedCustom(bundle,"logical mode "+logicalId,cb))return;runLogical(bundle,logicalId,cb);}
     synchronized void disconnect(Callback cb){
         if(stopping){
             if(!revalidationStopping&&(selectionProof!=null||pendingLibboxStart!=null)&&selectionWorker==null){disconnectCaptured(selectionSessionId,cb);return;}
@@ -183,7 +225,11 @@ final class AndroidModeOrchestrator {
             try{
                 cb.owned(selectionSessionId);
                 Candidate captured=null;
-                for(Candidate candidate:collect(bundle,false,false))if(raw.equals(candidate.id)){
+                if("custom".equals(raw)){
+                    List<String> units=AndroidCustomPresetCommit.transports(selectedProfile(checkedBundle(bundle)).getJSONArray("custom_transports"));
+                    captured=new Candidate(Kind.LIBBOX,"custom",String.join(" → ",units),units,Collections.emptyList(),0);
+                }
+                else for(Candidate candidate:collect(bundle,false,false))if(raw.equals(candidate.id)){
                     if(captured!=null)throw new IllegalStateException("Original runtime selection is ambiguous.");captured=candidate;
                 }
                 if(captured==null||!startAndProve(bundle,captured,cb))throw new IllegalStateException("The original exact runtime failed its fresh node proof.");
@@ -396,7 +442,7 @@ final class AndroidModeOrchestrator {
 
     private boolean startAndProve(File bundle,Candidate c,Callback cb)throws Exception{
         JSONObject currentBundle=checkedBundle(bundle);
-        String startReason=AndroidStartLayer.nativeCapabilityReason(currentBundle,c.id);
+        String startReason="custom".equals(c.id) ? "" : AndroidStartLayer.nativeCapabilityReason(currentBundle,c.id);
         if(!startReason.isEmpty()){cb.progress(c.name+" rejected before launch: "+startReason);return false;}
         // A teardown failure is an operation failure. It must never be caught
         // as an ordinary bad candidate and followed by another live engine.
@@ -443,7 +489,7 @@ final class AndroidModeOrchestrator {
     static long libboxStartupTimeoutMillis(String id) {
         // One captured single-node PQ/MAX owner can use its native 30-second
         // initial-key phase. Raw Xray MAX and PQ REALITY have no Rosenpass phase.
-        boolean initialKey = java.util.Arrays.asList("wg-pq", "awg2-pq", "max-tls-wg", "max-tls-awg", "max-quic-wg", "max-quic-awg").contains(id);
+        boolean initialKey = "custom".equals(id) || java.util.Arrays.asList("wg-pq", "awg2-pq", "max-tls-wg", "max-tls-awg", "max-quic-wg", "max-quic-awg").contains(id);
         return 20_000L + (initialKey ? 30_000L : 0L);
     }
     private AndroidTelemetryNetwork startLibbox(File bundle,String id)throws Exception{

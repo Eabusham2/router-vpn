@@ -86,7 +86,8 @@ import Libbox
                 throw IOSStrategyWire.failure("Xray Start Layer requires its captured authenticated AES profile.")
             }
             aesInput = text
-            let metadata = ["mode": startLayer, "raw_mode": mode, "node_kind": profile.nodeKind ?? "router-vpn", "router_api": profile.routerAPI]
+            var metadata: [String: Any] = ["mode": startLayer, "raw_mode": mode, "node_kind": profile.nodeKind ?? "router-vpn", "router_api": profile.routerAPI]
+            if let port=profile.startLayerPort,port != 0 { metadata["start_layer_port"]=port }
             policyInput = String(decoding: try JSONSerialization.data(withJSONObject: metadata), as: UTF8.self)
         }
         let capturedAES = aesInput, capturedPolicy = policyInput

@@ -264,8 +264,12 @@ func Apply(config, profiles string) (string, error) {
 						via = entryTag
 					}
 				}
-				if owner != final && owner != udpTag && owner != entryTag {
+				orderedComposite := byTag[owner] != nil && byTag[owner]["type"] == nativecomposite.Type && strings.HasPrefix(text(byTag[owner], "tcp"), "routervpn-custom-")
+				if owner != final && owner != udpTag && owner != entryTag && !orderedComposite {
 					return "", false
+				}
+				if tcp := text(byTag[owner], "tcp"); strings.HasPrefix(tcp, "routervpn-custom-") {
+					via = text(byTag[tcp], "detour")
 				}
 				return via, encryptedComposite(root, byTag, owner, text(profile, "node_proof_id"), entryTag)
 			})
@@ -352,6 +356,14 @@ func encryptedComposite(root map[string]any, tags map[string]map[string]any, tag
 		} else {
 			prefix, via = "routervpn-exit-composite-", entry
 		}
+	}
+	if tcp := text(tags[tag], "tcp"); strings.HasPrefix(tcp, "routervpn-custom-") {
+		prefix = strings.TrimSuffix(tcp, "tcp")
+		left, right := tags[tcp], tags[text(tags[tag], "udp")]
+		if left == nil || right == nil || text(left, "detour") != text(right, "detour") {
+			return false
+		}
+		via = text(left, "detour")
 	}
 	layer := ""
 	if start := tags[prefix+"start"]; start != nil {

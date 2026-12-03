@@ -91,6 +91,14 @@ func (p *NodeChainCandidateAppendExecutionPolicy) proxyEntryPeerMatches(peers []
 	if p == nil || p.original == nil || p.original.appendSource == nil || len(p.original.appendSource.nodes) == 0 {
 		return false
 	}
+	if enrolledEntryProfile(p.original.appendSource.nodes[0].profile) && len(peers) == 1 && len(p.original.appendSource.record.IdentitySources) != 0 {
+		input, err := p.original.appendSource.nodes[0].LaunchInput()
+		if err != nil {
+			return false
+		}
+		_, entry, err := enrolledEntrySelection(EnrolledNodeChainCapture{Entry: input, IdentitySource: p.original.appendSource.record.IdentitySources[0]})
+		return err == nil && enrolledEntryPeer(entry, peers[0])
+	}
 	expected, err := nodeChainPrefixProxyEntryPeers(p.original.appendSource.nodes[0])
 	return err == nil && len(peers) == 1 && peers[0] == expected[0]
 }

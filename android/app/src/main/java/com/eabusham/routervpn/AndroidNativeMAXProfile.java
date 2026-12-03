@@ -77,6 +77,7 @@ final class AndroidNativeMAXProfile {
         JSONObject metadata = new JSONObject().put("node_id", node).put("node_kind", "router-vpn")
                 .put("endpoint", text(profile, "endpoint")).put("router_api", text(profile, "router_api"))
                 .put("start_layer", layer);
+        AndroidStartLayer.capturePort(metadata,profile);
         String input = assets.toString();
         if (input.getBytes(StandardCharsets.UTF_8).length > 16 * 1024 * 1024
                 || metadata.toString().getBytes(StandardCharsets.UTF_8).length > 16384) {

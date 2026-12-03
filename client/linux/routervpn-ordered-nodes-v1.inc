@@ -851,6 +851,8 @@ static char *linux_ordered_setup_body_v1(LinuxUnifiedV8 *unified, const char *na
     if (id != NULL && id[0]) json_object_set_string_member(body, "id", id);
     json_object_set_string_member(body, "name", name);
     json_object_set_string_member(body, "mode", linux_ordered_string_v1(json_array_get_object_element(selection->nodes, json_array_get_length(selection->nodes) - 1), "mode"));
+    json_object_set_array_member(body, "custom_layers", json_array_new());
+    json_object_set_array_member(body, "custom_transports", json_array_new());
     json_object_set_boolean_member(body, "multihop_enabled", TRUE);
     json_object_set_array_member(body, "multihop_nodes", json_array_ref(selection->nodes));
     json_object_set_string_member(body, "multihop_execution", selection->execution);

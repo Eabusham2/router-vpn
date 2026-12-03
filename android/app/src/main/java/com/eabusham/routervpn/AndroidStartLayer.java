@@ -28,15 +28,15 @@ final class AndroidStartLayer {
     private static final String WHITENING_LABEL = "router-vpn-xor-whitening-v1\u0000";
 
     static final class RelayPlan {
-        final String targetHost;
+        final String targetHost; final int targetPort;
         private final byte[] key;
-        RelayPlan(String targetHost, byte[] key) { this.targetHost = targetHost; this.key = Arrays.copyOf(key, key.length); }
+        RelayPlan(String targetHost, int targetPort, byte[] key) { this.targetHost = targetHost; this.targetPort=targetPort; this.key = Arrays.copyOf(key, key.length); }
         JSONObject metadata() throws Exception {
             return new JSONObject()
                     .put("version", 1)
                     .put("listen_port", AndroidStartLayerRelay.LISTEN_PORT)
                     .put("target_host", targetHost)
-                    .put("target_port", AndroidStartLayerRelay.SERVER_PORT)
+                    .put("target_port", targetPort)
                     .put("key_b64", Base64.encodeToString(key, Base64.NO_WRAP));
         }
         void clear() { Arrays.fill(key, (byte) 0); }
@@ -50,6 +50,20 @@ final class AndroidStartLayer {
         Object raw = profile.opt("start_layer");
         if (raw != null && !(raw instanceof String)) throw new IllegalStateException("Start Layer policy must be a string.");
         return normalize(raw == null ? OFF : (String) raw);
+    }
+
+    static int capturedPort(JSONObject profile) throws Exception {
+        Object value=profile.opt("start_layer_port");
+        if(value==null)return AndroidStartLayerRelay.SERVER_PORT;
+        if(!"router-vpn".equals(profile.optString("node_kind","router-vpn"))||profile.has("external")||!(value instanceof Number))throw new IllegalArgumentException("Start Layer listener port requires its captured Router node.");
+        Number port=(Number)value;
+        if(port.doubleValue()!=port.intValue()||port.intValue()!=0&&(port.intValue()<1024||port.intValue()>65535))throw new IllegalArgumentException("Start Layer listener port must be 1024–65535.");
+        return port.intValue()==0?AndroidStartLayerRelay.SERVER_PORT:port.intValue();
+    }
+
+    static void capturePort(JSONObject policy,JSONObject profile) throws Exception {
+        int port=capturedPort(profile);
+        if(profile.has("start_layer_port")&&profile.getInt("start_layer_port")!=0)policy.put("start_layer_port",port);
     }
 
     static boolean supportsRawMode(String modeId) {
@@ -120,6 +134,7 @@ final class AndroidStartLayer {
             }
             JSONObject policy = new JSONObject().put("mode", start).put("raw_mode", mode)
                     .put("node_kind", "router-vpn").put("router_api", profile.getString("router_api"));
+            capturePort(policy,profile);
             String composed;
             if (nativeXray(mode)) {
                 String original = exactNativeAsset(profiles.getJSONObject(mode), "xray.json");
@@ -149,7 +164,7 @@ final class AndroidStartLayer {
             JSONObject ss = exactlyOneType(outbounds, "shadowsocks", "selected Shadowsocks mode");
             requireAESOutbound(ss);
             if (!xor) return null;
-            RelayPlan plan = relayPlan(ss);
+            RelayPlan plan = relayPlan(ss,capturedPort(selectedRouterProfile(bundle)));
             ss.put("server", "127.0.0.1");
             ss.put("server_port", AndroidStartLayerRelay.LISTEN_PORT);
             return plan;
@@ -169,7 +184,7 @@ final class AndroidStartLayer {
         if (ssOutbounds == null) throw new IllegalStateException("Generated Shadowsocks 2022 config has no outbounds.");
         JSONObject aes = new JSONObject(exactlyOneType(ssOutbounds, "shadowsocks", "generated Shadowsocks profile").toString());
         requireAESOutbound(aes);
-        RelayPlan relay = xor ? relayPlan(aes) : null;
+        RelayPlan relay = xor ? relayPlan(aes,capturedPort(selectedRouterProfile(bundle))) : null;
         aes.put("tag", AES_TAG);
         if (xor) {
             aes.put("server", "127.0.0.1");
@@ -200,7 +215,7 @@ final class AndroidStartLayer {
                 .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(java.nio.ByteBuffer.wrap(raw)).toString();
     }
 
-    private static RelayPlan relayPlan(JSONObject outbound) throws Exception {
+    private static RelayPlan relayPlan(JSONObject outbound,int port) throws Exception {
         String host = outbound.optString("server", "").trim();
         if (host.isEmpty() || host.length() > 253 || host.contains("\n") || host.contains("\r") || host.indexOf('\u0000') >= 0 || host.contains("/") || host.contains("@")) {
             throw new IllegalStateException("Android Start Layer relay target host is unsafe.");
@@ -212,7 +227,7 @@ final class AndroidStartLayer {
         if (password.length() < 16 || password.indexOf('\u0000') >= 0) throw new IllegalStateException("Android Start Layer AES password is missing or too short.");
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         byte[] key = sha.digest((WHITENING_LABEL + password).getBytes(StandardCharsets.UTF_8));
-        try { return new RelayPlan(host, key); }
+        try { return new RelayPlan(host, port, key); }
         finally { Arrays.fill(key, (byte) 0); }
     }
 

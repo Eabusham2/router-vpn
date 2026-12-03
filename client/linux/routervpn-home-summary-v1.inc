@@ -90,13 +90,13 @@ static void on_strategy_smart_v7(GtkButton *button, gpointer data) {
     post_and_log((App *)data, "/api/strategy/smart-auto", "{}", 240000, "SMART AUTO");
 }
 
-static char *strategy_custom_body_v7(const char *raw, const char *displayed_id) {
+static char *strategy_custom_body_kind_v18(const char *raw, const char *displayed_id, gboolean ordered) {
     if (raw == NULL || displayed_id == NULL || !displayed_id[0]) return NULL;
     JsonBuilder *builder = json_builder_new();
     json_builder_begin_object(builder);
     json_builder_set_member_name(builder, "expected_selected_node_id");
     json_builder_add_string_value(builder, displayed_id);
-    json_builder_set_member_name(builder, "layers");
+    json_builder_set_member_name(builder, ordered ? "transports" : "layers");
     json_builder_begin_array(builder);
     gchar **parts = g_strsplit(raw, ",", -1);
     guint added = 0;
@@ -104,7 +104,7 @@ static char *strategy_custom_body_v7(const char *raw, const char *displayed_id) 
         gchar *value = g_strdup(parts[i]);
         g_strstrip(value);
         if (value[0] != '\0') {
-            gchar *lower = g_ascii_strdown(value, -1);
+            gchar *lower = ordered ? g_strdup(value) : g_ascii_strdown(value, -1);
             json_builder_add_string_value(builder, lower);
             g_free(lower);
             added++;
@@ -114,7 +114,7 @@ static char *strategy_custom_body_v7(const char *raw, const char *displayed_id) 
     g_strfreev(parts);
     json_builder_end_array(builder);
     json_builder_end_object(builder);
-    if (added == 0) {
+    if (added == 0 || (ordered && added > 8)) {
         g_object_unref(builder);
         return NULL;
     }
@@ -126,6 +126,10 @@ static char *strategy_custom_body_v7(const char *raw, const char *displayed_id) 
     g_object_unref(generator);
     g_object_unref(builder);
     return body;
+}
+
+static char *strategy_custom_body_v7(const char *raw, const char *displayed_id) {
+    return strategy_custom_body_kind_v18(raw, displayed_id, FALSE);
 }
 
 static void on_strategy_custom_v7(GtkButton *button, gpointer data) {

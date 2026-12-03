@@ -3,7 +3,10 @@ WORKDIR /src
 COPY go.mod ./
 COPY cmd/start-layer-relay ./cmd/start-layer-relay
 COPY internal/startwhitening ./internal/startwhitening
-RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-start-layer-relay ./cmd/start-layer-relay
+COPY cmd/enrollment-supervisor ./cmd/enrollment-supervisor
+COPY internal/enrollment ./internal/enrollment
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-start-layer-relay ./cmd/start-layer-relay \
+ && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollment-supervisor ./cmd/enrollment-supervisor
 
 FROM rust:1.88.0-bookworm AS overtls-upstream-build
 ARG OVERTLS_VERSION=0.3.12
@@ -51,6 +54,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=start-layer-build /out/router-vpn-start-layer-relay /usr/local/bin/router-vpn-start-layer-relay
+COPY --from=start-layer-build /out/router-vpn-enrollment-supervisor /usr/local/bin/router-vpn-enrollment-supervisor
 COPY --from=overtls-build /out/bin/overtls-bin /usr/local/bin/overtls-bin
 COPY --from=ssr-build /src/ssr/build/src/ssr-server /usr/local/bin/ssr-server
 COPY --chmod=0755 server/aux-proxies/entrypoint.sh /usr/local/bin/router-vpn-aux-proxies

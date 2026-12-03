@@ -90,7 +90,7 @@ func NewWithStartLayers(config, metadata, entrySource, exitSource string) (*Cont
 			original[key] = value
 		}
 	}
-	layer := &multihoprelay.StartLayer{Mode: source.Mode, API: controller.meta.ExitAPI, Transport: outer}
+	layer := &multihoprelay.StartLayer{Mode: source.Mode, API: controller.meta.ExitAPI, Transport: outer, StartLayerPort: source.StartLayerPort}
 	inside, encrypted, e := multihoprelay.WrapStartLayer(original, controller.meta.ExitMode, layer, multihoprelay.ExitStartLayerTag, controller.meta.EntryTag)
 	if e != nil {
 		return nil, e

@@ -13,6 +13,7 @@ struct IOSSpeedLabView: View {
     @State private var nodeID = ""
     @State private var mode = "smart-auto"
     @State private var customLayers: Set<String> = []
+    @State private var customTransports: [String] = []
     @State private var requireEncrypted = false
     @State private var requireObfuscation = false
     @State private var durationMode = IOSSpeedLabDuration.Mode.auto
@@ -101,7 +102,8 @@ struct IOSSpeedLabView: View {
                     Picker("Mode", selection: $mode) {
                         Text("SMART AUTO").tag("smart-auto")
                         Text("AUTO").tag("auto")
-                        Text("CUSTOM").tag("custom")
+                        Text("CUSTOM ordered transports").tag("custom")
+                        Text("Legacy CUSTOM layers").tag("custom-legacy")
                         ForEach(model.iosRunnableLogicalModes) { logical in
                             Text(logical.name).tag(logical.id)
                         }
@@ -112,7 +114,8 @@ struct IOSSpeedLabView: View {
                         Text("These are temporary Speed Lab filters only. They do not change the saved node profile.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if mode == "custom" { customLayerPicker }
+                    if mode == "custom" { customTransportPicker }
+                    if mode == "custom-legacy" { customLayerPicker }
                 } else if topology == .external {
                     nodePicker(nodes: externalNodes, title: "External exit")
                     if let selected = externalNodes.first(where: { $0.id == nodeID }) {
@@ -141,9 +144,36 @@ struct IOSSpeedLabView: View {
         }
     }
 
+    private var customTransportPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Complete units • application → outer network").font(.subheadline.bold())
+            ForEach(Array(customTransports.enumerated()), id: \.offset) { index, value in
+                HStack {
+                    Text("\(index+1). \(value)");Spacer()
+                    Button { customTransports.swapAt(index,index-1) } label: { Image(systemName:"arrow.up") }.disabled(index==0)
+                    Button { customTransports.swapAt(index,index+1) } label: { Image(systemName:"arrow.down") }.disabled(index+1==customTransports.count)
+                    Button(role:.destructive) { customTransports.remove(at:index) } label: { Image(systemName:"minus.circle") }
+                }.buttonStyle(.borderless)
+            }
+            Menu("Append complete transport…") {
+                ForEach(availableCustomTransports,id: \.self) { value in Button(value) { customTransports.append(value) } }
+            }.disabled(customTransports.count>=8)
+            Menu("Load saved ordered preset…") {
+                let saved=(try? model.iosSavedOrderedCustomPresets()) ?? []
+                ForEach(saved.indices,id: \.self) { index in Button(saved[index].name) { customTransports=saved[index].transports } }
+            }
+            Text("TLS, PQ and internal settings stay part of each complete protocol. The exact order is captured for this temporary test.").font(.caption).foregroundStyle(.secondary)
+        }.padding(.top,4)
+    }
+
+    private var availableCustomTransports: [String] {
+        guard let data=IOSNodeBundleStore.shared.bundleData(containing:nodeID,current:model.bundle), let source=try? JSONDecoder().decode(ClientBundle.self,from:data) else { return [] }
+        return IOSOrderedCustom.modes.filter { source.profiles[$0] != nil }
+    }
+
     private var customLayerPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("CUSTOM required layers").font(.subheadline.bold())
+            Text("Legacy CUSTOM required layers").font(.subheadline.bold())
             let layers = model.iosAvailableCustomLayers()
             if layers.isEmpty { Text("No iOS-runnable CUSTOM layers are available on this node.").font(.caption).foregroundStyle(.secondary) }
             ForEach(layers, id: \.self) { layer in
@@ -276,7 +306,7 @@ struct IOSSpeedLabView: View {
         if scope == .temporary {
             if model.tunnelTransitioning { return true }
             if topology == .multihop && !multihopNodes.contains(where: { $0.id == nodeID }) { return true }
-            if topology == .router && (nodeID.isEmpty || (mode == "custom" && customLayers.isEmpty)) { return true }
+            if topology == .router && (nodeID.isEmpty || (mode == "custom" && !(1...8).contains(customTransports.count)) || (mode == "custom-legacy" && customLayers.isEmpty)) { return true }
             if topology == .external && nodeID.isEmpty { return true }
         }
         return false
@@ -289,7 +319,8 @@ struct IOSSpeedLabView: View {
             topology: topology,
             nodeID: nodeID,
             mode: mode,
-            customLayers: Array(customLayers).sorted(),
+            customLayers: scope == .temporary && topology == .router && mode == "custom-legacy" ? Array(customLayers).sorted() : [],
+            customTransports: scope == .temporary && topology == .router && mode == "custom" ? customTransports : [],
             requireEncrypted: requireEncrypted,
             requireObfuscation: requireObfuscation,
             duration: duration

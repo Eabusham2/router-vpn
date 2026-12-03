@@ -49,6 +49,7 @@ type publicProfile struct {
 	BaseTunnel               string                         `json:"base_tunnel,omitempty"`
 	BaseFallback             bool                           `json:"base_fallback,omitempty"`
 	CustomLayers             []string                       `json:"custom_layers,omitempty"`
+	CustomTransports         []string                       `json:"custom_transports,omitempty"`
 	HomeLANAccess            bool                           `json:"home_lan_access"`
 	HomeLANCIDRs             []string                       `json:"home_lan_cidrs,omitempty"`
 	KillSwitchPolicy         string                         `json:"kill_switch_policy,omitempty"`
@@ -148,7 +149,7 @@ func publicProfileForCapabilities(p common.RouterProfile, caps []standardExitCap
 		SchemaVersion: p.SchemaVersion, ID: p.ID, ProfileToken: publicProfileToken(p), Name: p.Name, DisplayName: baseName, NodeKind: kind,
 		Endpoint: p.Endpoint, RouterAPI: p.RouterAPI, AdGuardIPv4: p.AdGuardIPv4, AdGuardIPv6: p.AdGuardIPv6,
 		SocksHost: p.SocksHost, SocksPort: p.SocksPort, BaseTunnel: p.BaseTunnel, BaseFallback: p.BaseFallback,
-		CustomLayers: append([]string(nil), p.CustomLayers...), HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: append([]string(nil), p.HomeLANCIDRs...),
+		CustomLayers: append([]string(nil), p.CustomLayers...), CustomTransports: cloneStrings(p.CustomTransports), HomeLANAccess: p.HomeLANAccess, HomeLANCIDRs: append([]string(nil), p.HomeLANCIDRs...),
 		KillSwitchPolicy: p.KillSwitchPolicy, IPv6Mode: p.IPv6Mode, StartupMode: p.StartupMode, AutoConnect: p.AutoConnect,
 		AutoRequirePQ: p.AutoRequirePQ, DNSParallel: p.DNSParallel, DNSUpstreams: append([]common.DNSUpstream(nil), p.DNSUpstreams...),
 		SplitTunnelMode: p.SplitTunnelMode, SplitTunnelApps: cloneStrings(p.SplitTunnelApps),
@@ -181,6 +182,7 @@ func publicProfileForCapabilities(p common.RouterProfile, caps []standardExitCap
 		out.BaseTunnel = ""
 		out.BaseFallback = false
 		out.CustomLayers = nil
+		out.CustomTransports = nil
 		cap, ok := publicCapabilityForProfile(p, caps)
 		if !ok {
 			out.RuntimeImplemented = false

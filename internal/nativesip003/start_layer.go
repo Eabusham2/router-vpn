@@ -18,8 +18,16 @@ const StartLayerTag = "start-layer-aes"
 // policy is rejected rather than removed to make a graph appear supported.
 func ComposeStartLayer(wrapper, helper, aes, metadata []byte) ([]byte, error) {
 	policy, err := Object(metadata)
-	if err != nil || !keys(policy, "mode", "raw_mode", "node_kind", "router_api") || len(policy) != 4 || policy["raw_mode"] != Mode || policy["node_kind"] != "router-vpn" {
+	if err != nil || !keys(policy, "mode", "raw_mode", "node_kind", "router_api", "start_layer_port") || (len(policy) != 4 && len(policy) != 5) || policy["raw_mode"] != Mode || policy["node_kind"] != "router-vpn" {
 		return nil, invalid
+	}
+	xorPort := 8389
+	if value, exists := policy["start_layer_port"]; exists {
+		var err error
+		xorPort, err = port(value)
+		if err != nil || xorPort < 1024 {
+			return nil, invalid
+		}
 	}
 	mode := text(policy["mode"])
 	if mode != "aes-256-gcm" && mode != "aes-256-gcm+xor-whitening" {
@@ -114,7 +122,7 @@ func ComposeStartLayer(wrapper, helper, aes, metadata []byte) ([]byte, error) {
 	outer["tag"] = StartLayerTag
 	if mode == "aes-256-gcm+xor-whitening" {
 		outer["type"] = "routervpn-aes-xor"
-		outer["server_port"] = 8389
+		outer["server_port"] = xorPort
 	}
 	graph["outbounds"] = append(outbounds, outer)
 	result, err := json.Marshal(graph)

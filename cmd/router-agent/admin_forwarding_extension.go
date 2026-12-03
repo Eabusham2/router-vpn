@@ -87,6 +87,7 @@ func startAdminForwardingExtensionPlane(c cfg) {
 		log.Printf("router forwarding extension disabled: %v", err)
 		return
 	}
+	enrollmentForwardingOwner.Store(s)
 
 	go func() {
 		// main() and the persistent admin plane recreate/restore the NAT table at
@@ -303,7 +304,7 @@ func (s *adminForwardingExtensionServer) status(w http.ResponseWriter, r *http.R
 		"ok": true, "forwarding_master": adminState.ForwardingMaster, "rules": rules,
 		"protected_dmz": dmz, "reserved_ports": s.cfg.ReservedPorts,
 		"persistence_warning": persistenceWarning,
-		"semantics": "owners persist per normal rule; Protected DMZ covers only otherwise-unused unreserved WAN ports, excludes enabled explicit forwarding ranges, and remains gated by the forwarding master",
+		"semantics":           "owners persist per normal rule; Protected DMZ covers only otherwise-unused unreserved WAN ports, excludes enabled explicit forwarding ranges, and remains gated by the forwarding master",
 	})
 }
 
@@ -511,7 +512,11 @@ func (s *adminForwardingExtensionServer) applyProtectedDMZLocked() error {
 	if err := s.validateTunnelTarget(dmz.TargetIP); err != nil {
 		return err
 	}
-	return nftScript(s.protectedDMZScript(*dmz, adminState))
+	reserved, err := withEnrollmentReservedPorts(s.cfg.ReservedPorts)
+	if err != nil {
+		return err
+	}
+	return nftScript(s.protectedDMZScript(*dmz, adminState, reserved))
 }
 
 func protectedDMZAllowedRanges(reserved []int, explicit []adminForwardRule) []string {
@@ -559,7 +564,11 @@ func protectedDMZAllowedRanges(reserved []int, explicit []adminForwardRule) []st
 	return out
 }
 
-func (s *adminForwardingExtensionServer) protectedDMZScript(dmz adminProtectedDMZ, adminState adminPersistentState) string {
+func (s *adminForwardingExtensionServer) protectedDMZScript(dmz adminProtectedDMZ, adminState adminPersistentState, reservations ...[]int) string {
+	reserved := s.cfg.ReservedPorts
+	if len(reservations) != 0 {
+		reserved = reservations[0]
+	}
 	protos := []string{dmz.Protocol}
 	if dmz.Protocol == "both" {
 		protos = []string{"tcp", "udp"}
@@ -570,7 +579,7 @@ func (s *adminForwardingExtensionServer) protectedDMZScript(dmz adminProtectedDM
 	}
 	var b strings.Builder
 	for _, proto := range protos {
-		for _, ports := range protectedDMZAllowedRanges(s.cfg.ReservedPorts, adminState.ForwardRules) {
+		for _, ports := range protectedDMZAllowedRanges(reserved, adminState.ForwardRules) {
 			fmt.Fprintf(&b, "add rule inet %s prerouting iifname %q %s dport %s dnat to %s comment %q\n", s.cfg.NftTable, s.cfg.WANInterface, proto, ports, formatDNAT(target, 0), adminProtectedDMZComment)
 		}
 	}

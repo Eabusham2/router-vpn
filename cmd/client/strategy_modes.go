@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,13 +28,14 @@ type strategyAttempt struct {
 }
 
 type strategyResult struct {
-	OK           bool              `json:"ok"`
-	Strategy     string            `json:"strategy"`
-	RuntimeMode  string            `json:"runtime_mode,omitempty"`
-	LogicalMode  string            `json:"logical_mode,omitempty"`
-	Requested    []string          `json:"requested_layers,omitempty"`
-	Attempts     []strategyAttempt `json:"attempts"`
-	RestoredMode string            `json:"restored_mode,omitempty"`
+	OK                  bool              `json:"ok"`
+	Strategy            string            `json:"strategy"`
+	RuntimeMode         string            `json:"runtime_mode,omitempty"`
+	LogicalMode         string            `json:"logical_mode,omitempty"`
+	RequestedTransports []string          `json:"requested_transports,omitempty"`
+	Requested           []string          `json:"requested_layers,omitempty"`
+	Attempts            []strategyAttempt `json:"attempts"`
+	RestoredMode        string            `json:"restored_mode,omitempty"`
 }
 
 type startupSelection struct {
@@ -150,11 +153,26 @@ func (a *app) strategyCustom(w http.ResponseWriter, r *http.Request) {
 	}
 	var request struct {
 		Layers                 []string        `json:"layers"`
+		Transports             json.RawMessage `json:"transports"`
 		ExpectedSelectedNodeID json.RawMessage `json:"expected_selected_node_id"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		http.Error(w, "CUSTOM requires one request object", http.StatusBadRequest)
+		return
+	}
+	var transports []string
+	if request.Transports != nil {
+		if bytes.Equal(bytes.TrimSpace(request.Transports), []byte("null")) || json.Unmarshal(request.Transports, &transports) != nil {
+			http.Error(w, "ordered CUSTOM transports require an explicit array", http.StatusBadRequest)
+			return
+		}
 	}
 	// The connection transaction also excludes profile selection and edits.
 	// Validate the displayed node before the solver can use any saved layers.
@@ -172,7 +190,21 @@ func (a *app) strategyCustom(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	result, err := a.runCustomStrategy(request.Layers)
+	if len(request.Layers) != 0 && len(transports) != 0 {
+		http.Error(w, "CUSTOM layers and ordered transports are mutually exclusive", http.StatusBadRequest)
+		return
+	}
+	if err := common.ValidateCustomTransports(transports); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var result strategyResult
+	var err error
+	if request.Transports != nil {
+		result, err = a.runOrderedCustomStrategy(transports)
+	} else {
+		result, err = a.runCustomStrategy(request.Layers)
+	}
 	writeStrategyResult(w, result, err)
 }
 
@@ -185,7 +217,7 @@ func writeStrategyResult(w http.ResponseWriter, result strategyResult, err error
 			status = http.StatusConflict
 		}
 		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error(), "strategy": result.Strategy, "requested_layers": result.Requested, "attempts": result.Attempts, "restored_mode": result.RestoredMode})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error(), "strategy": result.Strategy, "requested_layers": result.Requested, "requested_transports": result.RequestedTransports, "attempts": result.Attempts, "restored_mode": result.RestoredMode})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(result)
@@ -633,6 +665,15 @@ func (a *app) rankCustomModes(requested []string, preferred string) ([]rankedCus
 }
 
 func (a *app) runCustomStrategy(requested []string) (strategyResult, error) {
+	if len(requested) == 0 {
+		profile, err := a.strategyProfile()
+		if err != nil {
+			return strategyResult{Strategy: "custom", LogicalMode: "custom"}, err
+		}
+		if len(profile.CustomTransports) != 0 {
+			return a.runOrderedCustomStrategy(profile.CustomTransports)
+		}
+	}
 	const strategy = "custom"
 	result := strategyResult{Strategy: strategy, LogicalMode: strategy, Attempts: []strategyAttempt{}}
 	lock := strategyLockFor(a)
@@ -692,6 +733,83 @@ func (a *app) runCustomStrategy(requested []string) (strategyResult, error) {
 		return result, nil
 	}
 	return result, a.failStrategy(strategy, append([]string{"CUSTOM matching stacks existed but none passed selected-node path proof"}, failures...))
+}
+
+// An ordered request has one concrete native graph. It never searches a raw
+// catalog for a superset or silently retries a different order.
+func (a *app) runOrderedCustomStrategy(transports []string) (strategyResult, error) {
+	result := strategyResult{Strategy: "custom", LogicalMode: "custom", RequestedTransports: cloneStrings(transports), Attempts: []strategyAttempt{}}
+	if err := common.ValidateCustomTransports(transports); err != nil {
+		return result, err
+	}
+	if len(transports) == 0 {
+		return result, errors.New("ordered CUSTOM requires one to eight complete native transports")
+	}
+	lock := strategyLockFor(a)
+	lock.Lock()
+	defer lock.Unlock()
+	profile, err := a.strategyProfile()
+	if err != nil {
+		return result, err
+	}
+	if profile.MultihopEnabled {
+		return result, errors.New("ordered CUSTOM requires the selected single Router VPN node; turn Multihop off")
+	}
+	if err := a.checkConnectionOperation(); err != nil {
+		return result, err
+	}
+	a.mu.Lock()
+	current, found := a.profileByIDLocked(profile.ID)
+	if !found || a.profiles.SelectedID != profile.ID {
+		a.mu.Unlock()
+		return result, errors.New("selected CUSTOM node changed")
+	}
+	changed := !slices.Equal(current.CustomTransports, transports) || len(current.CustomLayers) != 0
+	if changed && (a.state.Connected || a.cmd != nil) {
+		a.mu.Unlock()
+		return result, errors.New("save a changed ordered CUSTOM stack while disconnected before connecting it")
+	}
+	if changed {
+		previous := cloneRouterProfileStore(a.profiles)
+		for i := range a.profiles.Profiles {
+			if a.profiles.Profiles[i].ID == profile.ID {
+				a.profiles.Profiles[i].CustomTransports = cloneStrings(transports)
+				a.profiles.Profiles[i].CustomLayers = nil
+				profile = a.profiles.Profiles[i]
+			}
+		}
+		if err := a.persistProfilesLocked(); err != nil {
+			a.rollbackProfilesLocked(previous)
+			a.mu.Unlock()
+			return result, err
+		}
+	} else {
+		profile = current
+	}
+	a.mu.Unlock()
+	a.declareStrategy("custom", profile)
+	mode, err := a.mode("custom")
+	if err != nil {
+		return result, err
+	}
+	sessionTrackerFor(a).strategyEvent("strategy-attempt", "CUSTOM ordered native transports: "+strings.Join(transports, " -> "))
+	err = a.startModeAttempt("custom", true)
+	attempt := strategyAttempt{Mode: "custom", Action: "ordered-native", Success: err == nil}
+	if err != nil {
+		attempt.Error = err.Error()
+	}
+	result.Attempts = append(result.Attempts, attempt)
+	if err != nil {
+		if errors.Is(err, errConnectionOperationCancelled) {
+			return result, a.finalizeCancelledFallback("CUSTOM")
+		}
+		return result, a.failStrategy("custom", []string{err.Error()})
+	}
+	if err := a.setStrategyWinner("custom", mode); err != nil {
+		return result, err
+	}
+	result.OK, result.RuntimeMode = true, "custom"
+	return result, nil
 }
 
 func (a *app) startupStatePath() string {

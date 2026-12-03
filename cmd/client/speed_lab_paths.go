@@ -30,6 +30,7 @@ type speedLabRequest struct {
 	Execution              string            `json:"execution,omitempty"`
 	ComparisonRequestID    string            `json:"comparison_request_id,omitempty"`
 	CustomLayers           []string          `json:"custom_layers,omitempty"`
+	CustomTransports       []string          `json:"custom_transports,omitempty"`
 	DurationMode           string            `json:"duration_mode,omitempty"`
 	MinSeconds             float64           `json:"min_seconds,omitempty"`
 	MaxSeconds             float64           `json:"max_seconds,omitempty"`
@@ -56,6 +57,7 @@ type speedLabPath struct {
 	RequestedMode       string              `json:"requested_mode,omitempty"`
 	RuntimeMode         string              `json:"runtime_mode,omitempty"`
 	LogicalMode         string              `json:"logical_mode,omitempty"`
+	CustomTransports    []string            `json:"custom_transports,omitempty"`
 	Base                string              `json:"base,omitempty"`
 	ExitMode            string              `json:"exit_mode,omitempty"`
 	Execution           string              `json:"execution,omitempty"`
@@ -169,6 +171,9 @@ func captureSpeedLabIdentityContext(ctx context.Context, a *app) (speedLabPathId
 		identity.ProfileToken = desktopOwnedNodeProfileToken(profile)
 	}
 	path := speedLabPath{Scope: "current", Topology: "router", NodeID: profile.ID, NodeName: profile.Name, RuntimeMode: st.RuntimeMode, LogicalMode: st.LogicalMode, Base: st.Base, Description: "actual currently connected Router VPN path; mutable selection is not used as path proof"}
+	if st.RuntimeMode == "custom" {
+		path.CustomTransports = cloneStrings(profile.CustomTransports)
+	}
 	if strings.EqualFold(profile.NodeKind, "external") || profile.External != nil {
 		path.Topology = "external"
 		if profile.External != nil {
@@ -483,6 +488,13 @@ func (a *app) speedLabRestoreTemporary(snapshot speedLabTemporarySnapshot) error
 
 func speedLabProfileOverrides(profile common.RouterProfile, q speedLabRequest) common.RouterProfile {
 	p := cloneRouterProfile(profile)
+	if len(q.CustomTransports) != 0 {
+		p.CustomTransports = cloneStrings(q.CustomTransports)
+		p.CustomLayers = nil
+	} else if len(q.CustomLayers) != 0 {
+		p.CustomLayers = cloneStrings(q.CustomLayers)
+		p.CustomTransports = nil
+	}
 	if base := normalizeBase(q.Base); base == "wg" || base == "awg" {
 		p.BaseTunnel = base
 	}
@@ -614,7 +626,13 @@ func (a *app) startSpeedLabRouterPath(q speedLabRequest) (path speedLabPath, res
 		actualBase = a.state.Base
 		a.mu.Unlock()
 	case "custom":
-		result, runErr := a.runCustomStrategy(q.CustomLayers)
+		var result strategyResult
+		var runErr error
+		if len(q.CustomTransports) != 0 {
+			result, runErr = a.runOrderedCustomStrategy(q.CustomTransports)
+		} else {
+			result, runErr = a.runCustomStrategy(q.CustomLayers)
+		}
 		if runErr != nil {
 			return speedLabPath{}, runErr
 		}
@@ -643,7 +661,11 @@ func (a *app) startSpeedLabRouterPath(q speedLabRequest) (path speedLabPath, res
 	if _, err := waitForSpeedLabConnectedIdentity(a, 2500*time.Millisecond); err != nil {
 		return speedLabPath{}, err
 	}
-	return speedLabPath{Scope: "temporary", Topology: "router", Temporary: true, NodeID: profile.ID, NodeName: profile.Name, RequestedMode: mode, RuntimeMode: runtimeID, LogicalMode: logical, Base: actualBase, Description: "temporary Router VPN path; linked-node selection and profile settings are restored after the test"}, nil
+	path = speedLabPath{Scope: "temporary", Topology: "router", Temporary: true, NodeID: profile.ID, NodeName: profile.Name, RequestedMode: mode, RuntimeMode: runtimeID, LogicalMode: logical, Base: actualBase, Description: "temporary Router VPN path; linked-node selection and profile settings are restored after the test"}
+	if runtimeID == "custom" {
+		path.CustomTransports = cloneStrings(profile.CustomTransports)
+	}
+	return path, nil
 }
 
 func (a *app) resolveSpeedLabMultihop(q speedLabRequest, control common.RouterProfile, profiles []common.RouterProfile) (multihopSelection, error) {

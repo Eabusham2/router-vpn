@@ -112,6 +112,7 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
     private let entryMode = NSPopUpButton()
     private let execution = NSPopUpButton()
     private let layers = NSTextField(string: "")
+    private let customKind = NSPopUpButton(frame: .zero, pullsDown: false)
     private let durationMode = NSPopUpButton()
     private let minTime = NSSlider(value: 4, minValue: 1, maxValue: 60, target: nil, action: nil)
     private let maxTime = NSSlider(value: 12, minValue: 1, maxValue: 60, target: nil, action: nil)
@@ -205,11 +206,14 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
         durationMode.addItems(withTitles: ["Auto timing", "Custom timing"]); durationMode.item(at: 0)?.representedObject = "auto"; durationMode.item(at: 1)?.representedObject = "custom"
         minTime.numberOfTickMarks = 60; minTime.allowsTickMarkValuesOnly = true; maxTime.numberOfTickMarks = 60; maxTime.allowsTickMarkValuesOnly = true
 
+        customKind.addItems(withTitles: ["Required layers", "Ordered complete transports"])
+        layers.placeholderString = "Comma-separated IDs in application → network order"
+        layers.toolTip = "For ordered CUSTOM enter 1–8 complete raw transport IDs. TLS, PQ and parallel lanes stay inside each unit."
         let grid = NSGridView(views: [
             [label("Test"), scope, label("Topology"), topology, label("Mode"), mode],
             [label("Node / exit"), node, label("Entry"), entry, label("Exit"), exit],
-            [label("Base"), base, label("Exit transport"), exitMode, label("CUSTOM layers"), layers],
-            [label("Entry mode"), entryMode, label("Execution"), execution, label(""), NSView()],
+            [label("Base"), base, label("Exit transport"), exitMode, label("CUSTOM choices"), layers],
+            [label("Entry mode"), entryMode, label("Execution"), execution, label("CUSTOM kind"), customKind],
             [label("Duration"), durationMode, minLabel, minTime, maxLabel, maxTime]
         ])
         grid.rowSpacing = 7; grid.columnSpacing = 8; root.addArrangedSubview(grid)
@@ -424,14 +428,14 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
     @objc private func refreshControls() {
         let available = !closed && optionsReady && request == nil
         let temporary = available && selected(scope) == "temporary"
-        let controls: [NSControl] = [topology,node,entry,exit,mode,base,exitMode,entryMode,execution,layers,daita,jumbo,encrypted,obfuscated]
+        let controls: [NSControl] = [topology,node,entry,exit,mode,base,exitMode,entryMode,execution,layers,customKind,daita,jumbo,encrypted,obfuscated]
         controls.forEach { $0.isEnabled = temporary }
         scope.isEnabled = available; durationMode.isEnabled = available
         runButton.isEnabled = !closed && (request != nil ? !loadingOptions && !cancelled : optionsReady)
         let top = selected(topology)
         entry.isEnabled = temporary && (top == "multihop" || top == "external")
         exit.isEnabled = temporary && top == "multihop"; exitMode.isEnabled = temporary && top == "multihop"
-        layers.isEnabled = temporary && top == "router" && selected(mode) == "custom"
+        layers.isEnabled = temporary && top == "router" && selected(mode) == "custom"; customKind.isEnabled = layers.isEnabled
         mode.isEnabled = temporary && top == "router"; node.isEnabled = temporary && ["router", "external"].contains(top)
         let routerEntry = RouterVPNMacSpeedLabPathPolicy.kind(RouterVPNMacSpeedLabPathPolicy.find(nodes, selected(entry))) == "router-vpn"
         base.isEnabled = temporary && (top == "router" || top == "multihop" && routerEntry)
@@ -486,7 +490,13 @@ private final class RouterVPNMacSpeedLabController: NSWindowController, NSWindow
         if ["router", "external"].contains(top) { body["node_id"] = selected(node) }
         if top == "router" {
             body["mode"] = selected(mode); body["base"] = selected(base)
-            if selected(mode) == "custom" { body["custom_layers"] = layers.stringValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+            if selected(mode) == "custom" {
+                let values = layers.stringValue.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                let ordered = customKind.indexOfSelectedItem == 1
+                let preset = MacConnectionCustomPreset(name: "Speed Lab", layers: ordered ? [] : values.filter { !$0.isEmpty }, transports: ordered ? values : [])
+                try preset.validate()
+                body[ordered ? "custom_transports" : "custom_layers"] = ordered ? preset.transports : preset.layers
+            }
         }
         if top == "multihop" {
             guard exitModes.contains(selected(exitMode)) else {

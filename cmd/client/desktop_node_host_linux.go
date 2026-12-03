@@ -148,7 +148,7 @@ func prepareDesktopLinuxNodeHostWith(operation context.Context, a *app, profile 
 	if err := current(); err != nil {
 		return nil, err
 	}
-	files, err := readDesktopNodeAssets(linuxOwnedControllerRoot, profile.ID, mode)
+	files, err := readDesktopSelectedNodeAssets(linuxOwnedControllerRoot, profile, mode)
 	if err != nil {
 		return nil, err
 	}

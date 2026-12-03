@@ -41,6 +41,7 @@ struct IOSRuntimeSelection: Hashable {
             return "\(entry) entry → \(rawProfileID) exit"
         }
         if engine == .libbox {
+            if rawProfileID == "custom" { return "CUSTOM ordered transports" }
             if rawProfileID == "wg-pq" { return "WireGuard + Rosenpass (Libbox)" }
             if rawProfileID == "awg2-pq" { return "AmneziaWG + Rosenpass (Libbox)" }
             return files["xray.json"] != nil ? "Xray 26.7.11 + Libbox 1.14.1" : "Libbox 1.14.1"
@@ -155,7 +156,24 @@ enum IOSRuntimeSelector {
         )
     }
 
+    static func selectCustom(bundle: ClientBundle) throws -> IOSRuntimeSelection {
+        guard let selected = IOSDNSRuntimePolicy.selectedProfile(in: bundle), selected.normalizedNodeKind == "router-vpn",
+              let root = try JSONSerialization.jsonObject(with: JSONEncoder().encode(bundle)) as? [String: Any],
+              let profile = try JSONSerialization.jsonObject(with: JSONEncoder().encode(selected)) as? [String: Any] else {
+            throw IOSOrderedCustom.issue("CUSTOM lost its exact selected Router source.")
+        }
+        let capture = try IOSOrderedCustom.capture(root: root, profile: profile, nodeID: bundle.nodeProofID)
+        var failure: NSError?
+        let config: String? = LibboxRouterCustomNodeConfig(capture.files, capture.profile, capture.start, capture.bootstrap, &failure)
+        if let failure { throw failure }
+        guard let config, !config.isEmpty, config.utf8.count <= 4 * 1024 * 1024 else { throw IOSOrderedCustom.issue("CUSTOM compiler returned no bounded tunnel graph.") }
+        let selection = IOSRuntimeSelection(engine: .libbox, logicalModeID: "custom", rawProfileID: "custom", files: ["sing-box.json": Data(config.utf8)])
+        try IOSDNSRuntimePolicy.validate(selection: selection, in: bundle)
+        return selection
+    }
+
     static func selectRaw(bundle: ClientBundle, rawProfileID: String) throws -> IOSRuntimeSelection {
+        if rawProfileID == "custom" { return try selectCustom(bundle: bundle) }
         let selection = try selectRawCore(bundle: bundle, rawProfileID: rawProfileID, logicalModeID: logicalModeID(for: rawProfileID, in: bundle))
         do { try IOSDNSRuntimePolicy.validate(selection: selection, in: bundle) }
         catch { throw IOSRuntimeSelectionError.unsupportedMode(error.localizedDescription) }

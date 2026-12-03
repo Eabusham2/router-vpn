@@ -106,12 +106,13 @@ static void linux_telemetry_fastest_changed_v9(GtkComboBox *combo, gpointer data
         if (!mode || !*mode) mode = "smart-auto";
         JsonObject *request = json_object_new();
         if (g_str_has_prefix(mode, "custom:")) {
-            g_autofree char *layers = linux_unified_custom_layers_for_mode_v8(mode);
+            gboolean ordered = FALSE;
+            g_autofree char *layers = linux_unified_custom_values_v18(mode, &ordered);
             if (!layers || !*layers) { json_object_unref(request); append_diag(t->app, "Restore the selected CUSTOM preset before connecting."); return; }
             g_auto(GStrv) parts = g_strsplit(layers, ",", -1);
             JsonArray *list = json_array_new();
             for (guint i=0; parts[i]; i++) if (*g_strstrip(parts[i])) json_array_add_string_element(list,parts[i]);
-            json_object_set_array_member(request, "layers", list); mode = "custom";
+            json_object_set_array_member(request, ordered ? "transports" : "layers", list); mode = "custom";
         }
         json_object_set_string_member(request, "mode", mode);
         json_object_set_int_member(request, "samples", 50);

@@ -26,7 +26,7 @@ var connectionProfilePreferenceKeys = map[string]struct{}{
 	"daita_enabled": {}, "daita_rate_kbps": {}, "jumbo_tun": {}, "socks_enabled": {},
 	"dns_mode": {}, "dns_protocol": {}, "dns_host": {}, "dns_port": {},
 	"dns_server_name": {}, "dns_path": {}, "home_dns_captured": {}, "multihop_enabled": {},
-	"multihop_entry_id": {}, "multihop_exit_id": {}, "multihop_entry_mode": {}, "custom_layers": {},
+	"multihop_entry_id": {}, "multihop_exit_id": {}, "multihop_entry_mode": {}, "custom_layers": {}, "custom_transports": {},
 	"multihop_nodes": {}, "multihop_execution": {},
 }
 
@@ -80,6 +80,13 @@ func (p *connectionProfilePreferences) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	p.CustomLayers = layers
+	if err := common.ValidateCustomTransports(p.CustomTransports); err != nil {
+		return err
+	}
+	if len(p.CustomLayers) != 0 && len(p.CustomTransports) != 0 {
+		return errors.New("CUSTOM layers and ordered transports are mutually exclusive")
+	}
+	p.CustomTransports = cloneStrings(p.CustomTransports)
 
 	// Reuse the live Settings normalizer for every persistent non-DNS policy
 	// field instead of maintaining a second set of enums/ranges here.

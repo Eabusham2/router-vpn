@@ -80,6 +80,7 @@ final class NativeXrayController {
             throw new IllegalStateException("This Xray mode requires its owned Libbox graph; legacy startup cannot bypass native validation.");
         }
         JSONObject root = loadBundle(privateBundle);
+        if(AndroidProfileSelection.selectedRouterProfile(root).has("custom_transports"))throw new IllegalStateException("Ordered CUSTOM cannot be replaced by a standalone Xray runtime.");
         JSONObject profiles = root.optJSONObject("profiles");
         JSONObject profile = profiles == null ? null : profiles.optJSONObject(modeId);
         if (profile == null) throw new IllegalStateException("The selected mode has no generated profile.");

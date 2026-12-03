@@ -22,9 +22,11 @@ func (s *server) mtuDatagram(packet []byte, address net.Addr, budget *mtuprobe.L
 	if !budget.Allow(peer.AddrPort().Addr(), now) {
 		return nil, true
 	}
-	reply, err := mtuprobe.Reply(packet, s.cfg.Token, s.cfg.NodeID, now)
-	if err != nil {
-		return nil, true
+	for _, token := range s.clientTokensForIP(peer.IP) {
+		reply, err := mtuprobe.Reply(packet, token, s.cfg.NodeID, now)
+		if err == nil {
+			return reply, true
+		}
 	}
-	return reply, true
+	return nil, true
 }

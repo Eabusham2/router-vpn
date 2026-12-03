@@ -84,11 +84,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Identify exact Windows Tor build inputs
+        id: tor-inputs
+        run: |
+          python3 -c "import runpy; print('sha256=' + runpy.run_path('deploy/build-desktop-tor.py')['source_inputs']()[1])" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: tor-compiled
+        with:
+          path: dist/tor-compiled/windows-amd64
+          key: tor-windows-ubuntu-24.04-${{ runner.arch }}-v1-${{ steps.tor-inputs.outputs.sha256 }}
       - name: Install source build tools
+        if: steps.tor-compiled.outputs.cache-hit != 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends autoconf automake libtool make perl pkg-config
       - name: Compile the exact user-mode Tor helper and native C tests
+        if: steps.tor-compiled.outputs.cache-hit != 'true'
         run: |
           python3 deploy/build-desktop-tor.py compile windows/amd64 dist/tor-compiled/windows-amd64 --work "$RUNNER_TEMP/tor-source-build" --cache "$RUNNER_TEMP/tor-source-cache" --compiler "$RUNNER_TEMP/tor-llvm-mingw" --jobs 2
+      - name: Verify the exact compiled Tor source and bytes
+        run: |
+          python3 -c "import runpy; runpy.run_path('deploy/build-desktop-tor.py')['verify_compile']('dist/tor-compiled/windows-amd64', 'windows/amd64')"
       - uses: actions/upload-artifact@v4
         with:
           name: RouterVPN-Tor-Windows-compile-${{ github.sha }}

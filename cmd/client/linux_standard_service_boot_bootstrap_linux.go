@@ -314,7 +314,7 @@ func (s *linuxStandardService) bootBootstrapRequest(ctx context.Context, peer *l
 			return nil, errors.New("bootstrap operation history is full")
 		}
 		if !strings.HasPrefix(q.Mode, "external-") {
-			files, e := readDesktopNodeAssets(s.root, profile.ID, q.Mode)
+			files, e := readDesktopSelectedNodeAssets(s.root, profile, q.Mode)
 			if e != nil {
 				return nil, e
 			}

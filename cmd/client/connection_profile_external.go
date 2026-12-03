@@ -345,6 +345,7 @@ func applySavedRouterConnectionPolicy(node common.RouterProfile, p *connectionPr
 		updated.HomeLANCIDRs = cloneStrings(*p.HomeLANCIDRs)
 	}
 	updated.CustomLayers = cloneStrings(p.CustomLayers)
+	updated.CustomTransports = cloneStrings(p.CustomTransports)
 	updated.MultihopEnabled, updated.MultihopEntryID, updated.MultihopExitID = p.MultihopEnabled, p.MultihopEntryID, p.MultihopExitID
 	entryMode, err := normalizeConnectionProfileEntryMode(p.MultihopEntryMode)
 	if err != nil {
