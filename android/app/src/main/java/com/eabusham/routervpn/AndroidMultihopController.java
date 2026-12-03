@@ -367,8 +367,6 @@ final class AndroidMultihopController {
             .put("entry_api",a.getString("router_api")).put("exit_api",b.getString("router_api"))
             .put("entry_token",a.getString("api_token")).put("exit_token",b.getString("api_token"))
             .put("entry_tag","entry-wg").put("exit_mode",exitMode).put("execution",execution);
-        String expectedAddress = AndroidPathProbe.expectedPublicIP(b);
-        if (!expectedAddress.isEmpty()) metadata.put("exit_public_ip", expectedAddress);
         if (serverIdentityPins != null) applyServerIdentityPins(metadata, execution, exitMode, serverIdentityPins);
         if (!AndroidStartLayer.OFF.equals(entryLayerMode)) metadata.put("entry_start_layer",entryLayerMode);
         if (!AndroidStartLayer.OFF.equals(exitLayerMode)) metadata.put("exit_start_layer",exitLayerMode);

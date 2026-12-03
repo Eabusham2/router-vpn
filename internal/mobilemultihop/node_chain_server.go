@@ -575,19 +575,19 @@ func newNodeChainServerPolicyFamilyReplacement(sourceJSON string, carrier *NodeC
 		proof.Position = index + 1
 		p.proofs = append(p.proofs, proof)
 		if p.openvpn != nil && index == len(p.nodes)-2 {
-			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: "1.1.1.1:443", ExpectedPublicIP: p.openvpn.middle.selection.ExpectedPublicIP})
+			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: externalPublicWitnessHost(p.openvpn.middle.selection.ExpectedPublicIP) + ":443", ExpectedPublicIP: p.openvpn.middle.selection.ExpectedPublicIP})
 			continue
 		}
 		if p.socks != nil && index == len(p.nodes)-2 {
-			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: "1.1.1.1:443", ExpectedPublicIP: p.socks.middle.selection.ExpectedPublicIP})
+			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: externalPublicWitnessHost(p.socks.middle.selection.ExpectedPublicIP) + ":443", ExpectedPublicIP: p.socks.middle.selection.ExpectedPublicIP})
 			continue
 		}
 		if p.connect != nil && index == len(p.nodes)-2 {
-			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: "1.1.1.1:443", ExpectedPublicIP: p.connect.middle.selection.ExpectedPublicIP})
+			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: externalPublicWitnessHost(p.connect.middle.selection.ExpectedPublicIP) + ":443", ExpectedPublicIP: p.connect.middle.selection.ExpectedPublicIP})
 			continue
 		}
 		if middle := p.importedSSMemberAt(index); middle != nil {
-			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: "1.1.1.1:443",
+			p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: externalPublicWitnessHost(middle.selection.ExpectedPublicIP) + ":443",
 				ExpectedPublicIP: middle.selection.ExpectedPublicIP})
 			continue
 		}
@@ -713,21 +713,21 @@ func (p *NodeChainServerPolicy) validateCapture() error {
 		proof := p.proofs[index]
 		if p.openvpn != nil && index == len(p.nodes)-2 {
 			middle, target := p.openvpn.middle, p.proofTargets[index]
-			if node != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source || proof.ProfileID != middle.id() || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" || proof.Mode != "openvpn" || proof.StartLayer != "off" || target.API != "" || target.Token != "" || target.Network != "tcp" || target.Address != "1.1.1.1:443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP || p.descriptor.Members[index].OpenVPNPairSHA256 != p.openvpn.pairSHA {
+			if node != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source || proof.ProfileID != middle.id() || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" || proof.Mode != "openvpn" || proof.StartLayer != "off" || target.API != "" || target.Token != "" || target.Network != "tcp" || target.Address != externalPublicWitnessHost(middle.selection.ExpectedPublicIP)+":443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP || p.descriptor.Members[index].OpenVPNPairSHA256 != p.openvpn.pairSHA {
 				return nodeChainServerError
 			}
 			continue
 		}
 		if p.socks != nil && index == len(p.nodes)-2 {
 			middle, target := p.socks.middle, p.proofTargets[index]
-			if node != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source || proof.ProfileID != middle.selection.ExitID || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" || proof.Mode != "socks5" || proof.StartLayer != "off" || target.API != "" || target.Token != "" || target.Network != "tcp" || target.Address != "1.1.1.1:443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP {
+			if node != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source || proof.ProfileID != middle.selection.ExitID || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" || proof.Mode != "socks5" || proof.StartLayer != "off" || target.API != "" || target.Token != "" || target.Network != "tcp" || target.Address != externalPublicWitnessHost(middle.selection.ExpectedPublicIP)+":443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP {
 				return nodeChainServerError
 			}
 			continue
 		}
 		if p.connect != nil && index == len(p.nodes)-2 {
 			middle, target := p.connect.middle, p.proofTargets[index]
-			if node != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source || proof.ProfileID != middle.selection.ExitID || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" || proof.Mode != middle.selection.Protocol || proof.StartLayer != "off" || target.API != "" || target.Token != "" || target.Network != "tcp" || target.Address != "1.1.1.1:443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP {
+			if node != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source || proof.ProfileID != middle.selection.ExitID || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" || proof.Mode != middle.selection.Protocol || proof.StartLayer != "off" || target.API != "" || target.Token != "" || target.Network != "tcp" || target.Address != externalPublicWitnessHost(middle.selection.ExpectedPublicIP)+":443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP {
 				return nodeChainServerError
 			}
 			continue
@@ -737,7 +737,7 @@ func (p *NodeChainServerPolicy) validateCapture() error {
 			if node != nil || middle.validate() != nil || proof.Position != index+1 || proof.SourceSHA256 != middle.source ||
 				proof.ProfileID != middle.id() || proof.NodeID != "" || proof.NodeKind != "external" || proof.Kind != "public-path" ||
 				proof.Mode != "shadowsocks" || proof.StartLayer != "off" || target.API != "" || target.Token != "" ||
-				target.Network != "tcp" || target.Address != "1.1.1.1:443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP {
+				target.Network != "tcp" || target.Address != externalPublicWitnessHost(middle.selection.ExpectedPublicIP)+":443" || target.ExpectedPublicIP != middle.selection.ExpectedPublicIP {
 				return nodeChainServerError
 			}
 			continue

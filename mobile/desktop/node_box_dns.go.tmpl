@@ -3,12 +3,121 @@ package box
 import (
 	"context"
 	"errors"
+	"net"
 	"time"
 
 	"github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
+	M "github.com/sagernet/sing/common/metadata"
 )
+
+func (owner *RouterVPNDesktopNodePhysical) ObservePairedPublicExit(parent context.Context, expected string) (string, error) {
+	if owner == nil || parent == nil {
+		return "", errors.New("Router exit proof has no captured native owner")
+	}
+	if err := adapter.RouterVPNLockContext(parent, &owner.mu); err != nil {
+		return "", err
+	}
+	_, _, _, err := owner.readbackContext(parent)
+	policy, ordinary := owner.policy.(*mobilemultihop.DesktopNodePolicy)
+	inbound, lifetime, instance := owner.inbound, owner.ctx, owner.instance
+	owner.mu.Unlock()
+	if err != nil || !ordinary || policy == nil || inbound == nil || lifetime == nil || instance == nil {
+		return "", errors.New("Router exit proof lost its original paired TUN")
+	}
+	current := func(call context.Context) error {
+		if err := owner.CurrentContext(call); err != nil {
+			return err
+		}
+		if err := adapter.RouterVPNLockContext(call, &owner.mu); err != nil {
+			return err
+		}
+		same := owner.inbound == inbound && owner.instance == instance && owner.policy == policy
+		owner.mu.Unlock()
+		if !same {
+			return errors.New("Router exit proof changed its original native route")
+		}
+		return call.Err()
+	}
+	return instance.routerVPNObservePairedExit(parent, lifetime, policy.Metadata().FinalTag, expected, current)
+}
+
+func (s *Box) routerVPNObservePairedExit(parent, lifetime context.Context, final, expected string, current func(context.Context) error) (string, error) {
+	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+	stop := context.AfterFunc(lifetime, cancel)
+	defer func() { stop(); cancel() }()
+	if err := current(ctx); err != nil {
+		return "", err
+	}
+	outbound, found, err := adapter.RouterVPNOutboundContext(ctx, s.outbound, final)
+	if err != nil || !found || outbound == nil {
+		return "", errors.New("Router exit proof lost its selected native outbound")
+	}
+	address, err := mobilemultihop.ObservePairedPublicIP(ctx, func(call context.Context, tag, target string) (net.Conn, error) {
+		actual, found, err := adapter.RouterVPNOutboundContext(call, s.outbound, final)
+		if err != nil || !found || actual != outbound || tag != final || !mobilemultihop.PublicExitWitnessSocket(target) || current(call) != nil {
+			return nil, errors.New("Router exit proof cannot dial another path")
+		}
+		connection, err := outbound.DialContext(call, "tcp", M.ParseSocksaddr(target))
+		if observed := current(call); err != nil || observed != nil {
+			if connection != nil {
+				err = errors.Join(err, connection.Close())
+			}
+			return nil, errors.Join(err, observed)
+		}
+		return connection, nil
+	}, final, expected)
+	if err != nil {
+		return "", err
+	}
+	return address, current(ctx)
+}
+
+// Existing unprotected native wrappers retain the same Box/TUN and path guard.
+// Their startup receipt is separate from an installed physical-policy owner.
+func (s *Box) RouterVPNPairedNodeStartup(parent context.Context, tunTag, expected string) (string, time.Duration, error) {
+	if s == nil || s.ctx == nil || s.ctx.Err() != nil || parent == nil || s.dnsRouter == nil {
+		return "", 0, errors.New("Router startup proof has no native instance")
+	}
+	inbound, present, err := adapter.RouterVPNInboundContext(parent, s.inbound, tunTag)
+	reader, ok := inbound.(interface {
+		RouterVPNDesktopMTUInterfaceContext(context.Context) (string, int, int, error)
+	})
+	if err != nil || !present || !ok || inbound.Type() != C.TypeTun {
+		return "", 0, errors.New("Router startup proof has no captured TUN reader")
+	}
+	name, index, mtu, err := reader.RouterVPNDesktopMTUInterfaceContext(parent)
+	if err != nil || name == "" || index < 1 {
+		return "", 0, errors.New("Router startup proof has no live TUN")
+	}
+	current := func(call context.Context) error {
+		actual, present, err := adapter.RouterVPNInboundContext(call, s.inbound, tunTag)
+		if err != nil || !present || actual != inbound || s.ctx.Err() != nil {
+			return errors.New("Router startup proof changed its native reader")
+		}
+		n, i, m, err := reader.RouterVPNDesktopMTUInterfaceContext(call)
+		if err != nil || n != name || i != index || m != mtu {
+			return errors.New("Router startup proof changed its native interface")
+		}
+		return call.Err()
+	}
+	ctx, cancel := context.WithTimeout(parent, 18*time.Second)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	dnsCtx, finishDNS := context.WithTimeout(ctx, 5*time.Second)
+	dnsCtx = adapter.WithContext(dnsCtx, &adapter.InboundContext{Inbound: inbound.Tag(), InboundType: C.TypeTun, Network: "udp", Protocol: "dns"})
+	started := time.Now()
+	err = routerVPNStrategyDNSExchange(dnsCtx, s.dnsRouter.Exchange)
+	elapsed := time.Since(started)
+	finishDNS()
+	if err != nil || elapsed <= 0 {
+		return "", 0, errors.New("Router startup selected DNS proof failed")
+	}
+	address, err := s.routerVPNObservePairedExit(ctx, s.ctx, "proxy", expected, current)
+	return address, elapsed, err
+}
 
 // ProveSelectedDNS uses this captured Box's actual DNS router and exact live
 // TUN metadata. The existing exchange disables both caches and validates a

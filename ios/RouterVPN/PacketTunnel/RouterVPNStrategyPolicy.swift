@@ -18,7 +18,6 @@ struct RouterVPNStrategyPlan: Sendable {
 
 struct RouterVPNStrategyPolicy: Sendable {
     let candidates: [RouterVPNStrategyCandidate]
-    let expectedPublicExit: String
     private let logicalOrders: [String: [String]]
     private let allOrder: [String]
     private let customLayers: Set<String>
@@ -78,7 +77,6 @@ struct RouterVPNStrategyPolicy: Sendable {
             throw Self.error("Owned strategies require a captured single Router VPN node and version 1 catalog.")
         }
         candidates = try Self.references(catalog["candidates"])
-        expectedPublicExit = try IOSPairedExit.expected(in: profile)
         guard root["logicalModes"] == nil || root["logicalModes"] is [[String: Any]],
               profile["base_tunnel"] == nil || profile["base_tunnel"] is String else {
             throw Self.error("The captured mode or base policy has an invalid type.")

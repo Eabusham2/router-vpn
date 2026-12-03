@@ -28,7 +28,7 @@ func proveExternalPublicIP(parent context.Context, dial func(context.Context, st
 	if !externalPublicIP(expected) {
 		return errors.New("external public proof has no captured route and selected address")
 	}
-	address, err := observePublicTrace(parent, dial, tag, "1.1.1.1", testTLS)
+	address, err := observePublicTrace(parent, dial, tag, externalPublicWitnessHost(expected), testTLS)
 	if err != nil {
 		return err
 	}
@@ -38,6 +38,14 @@ func proveExternalPublicIP(parent context.Context, dial func(context.Context, st
 	return nil
 }
 
+// The captured public pin fixes the witness family for imported-node proofs.
+func externalPublicWitnessHost(expected string) string {
+	if strings.Contains(expected, ":") {
+		return "[2606:4700:4700::1111]"
+	}
+	return "1.1.1.1"
+}
+
 // ObservePairedPublicIP runs after the paired private node is authenticated.
 // A saved address pins the required family and result. An unpinned node may
 // use either family, but still needs a public address from its owned route.
@@ -45,32 +53,10 @@ func ObservePairedPublicIP(ctx context.Context, dial func(context.Context, strin
 	return observePairedPublicIP(ctx, dial, tag, expected, nil)
 }
 
-func pairedExitPin(profile map[string]any) (string, error) {
-	if profile == nil {
-		return "", errors.New("paired final profile is missing")
-	}
-	value := profile["public_ip"]
-	if value == nil {
-		return "", nil
-	}
-	pin, ok := value.(string)
-	if !ok {
-		return "", errors.New("invalid paired public exit address")
-	}
-	return canonicalPairedExitPin(pin)
-}
-
 // PublicExitWitnessSocket limits privileged final-proof dials to the literal
 // HTTPS witnesses for the two address families.
 func PublicExitWitnessSocket(address string) bool {
 	return address == "1.1.1.1:443" || address == "[2606:4700:4700::1111]:443"
-}
-
-func nodeExitPin(node *NodeProfile) (string, error) {
-	if node == nil {
-		return "", errors.New("paired final profile is missing")
-	}
-	return pairedExitPin(node.profile)
 }
 
 func canonicalPairedExitPin(pin string) (string, error) {

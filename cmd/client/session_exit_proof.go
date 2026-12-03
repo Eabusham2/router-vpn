@@ -12,6 +12,12 @@ func (t *sessionTracker) snapshotWithLiveExitProof() connectionSession {
 	if !out.Connected || out.Phase != "connected" || out.PathProof != "passed" {
 		return out
 	}
+	if ready, err := t.a.desktopPairedExitForSession(out); err == nil {
+		out.ExitIP = ready.PublicExitIP
+		out.DNSProof.Status, out.DNSProof.LatencyMs = "passed", ready.DNSMilliseconds
+		out.DNSProof.Reason = "the original native selected-DNS query passed before connection; its captured process and tunnel remain current"
+		return out
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.a.mu.Lock()

@@ -1107,6 +1107,9 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 			return err
 		}
 	}
+	if native == nil {
+		return errors.New("the selected mode needs the native Router VPN package to verify its tunnel, selected DNS and public exit; install or update the native app for this operating system")
+	}
 	nativeStarted := false
 	defer func() {
 		if native != nil && !nativeStarted {
@@ -1266,8 +1269,10 @@ func (a *app) startModeAttempt(id string, holdOnFailure bool, transition ...*mod
 		_, healthErr = a.readDesktopOwnedNodeReady(native, false)
 	}
 	if healthErr == nil && native != nil && native.external == nil && native.mtuSession != "" {
-		if _, err := readDesktopNodeMTU(native); err != nil {
+		if record, err := readDesktopNodeMTU(native); err != nil {
 			healthErr = fmt.Errorf("captured native TUN readback is not ready: %w", err)
+		} else if native.ownedNode == nil {
+			healthErr = validateDesktopPairedWrapperReady(record)
 		}
 	}
 	if healthErr != nil {

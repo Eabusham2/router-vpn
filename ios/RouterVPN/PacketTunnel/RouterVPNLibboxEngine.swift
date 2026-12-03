@@ -1422,13 +1422,13 @@ final class RouterVPNLibboxEngine {
         }
     }
 
-    func provePairedSession(expectedExit: String) throws -> String {
+    func provePairedSession() throws -> String {
         ownershipLock.lock()
         let owned = server, generation = ownershipGeneration
         ownershipLock.unlock()
         guard let owned else { throw error("Paired proof has no owned native runtime") }
         var failure: NSError?
-        let address: String? = LibboxRouterVerifyPairedLibboxSession(owned, platform.mtu, expectedExit, &failure)
+        let address: String? = LibboxRouterVerifyPairedLibboxSession(owned, platform.mtu, "", &failure)
         if let failure { throw failure }
         ownershipLock.lock()
         let current = server === owned && ownershipGeneration == generation

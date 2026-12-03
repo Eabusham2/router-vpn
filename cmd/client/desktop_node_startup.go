@@ -30,6 +30,11 @@ func (a *app) testStartedModeHealth(parent, operation context.Context, profile c
 	if launch != nil && launch.ownedNode != nil {
 		return a.testDesktopOwnedNodeHealth(parent, operation, profile, launch)
 	}
+	if launch != nil && launch.chain == nil && !launch.importedEntry && launch.external == nil && launch.tor == nil {
+		if err := a.waitDesktopPairedWrapperReady(parent, operation, launch); err != nil {
+			return 0, err
+		}
+	}
 	if launch == nil || multihoprelay.NativeStartupAllowance(launch.mode) == 0 {
 		return a.testHealthContext(parent, profile)
 	}

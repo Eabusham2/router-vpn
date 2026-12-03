@@ -76,11 +76,10 @@ final class AndroidPathProbe {
             throw new Failure("identity", new IllegalStateException("Paired node identity did not match."));
         String phase = "selected-dns-or-public-exit";
         try {
-            String expected = expectedPublicIP(AndroidProfileSelection.selectedRouterProfile(source));
             route.check();
             String observed;
             if (libbox) {
-                observed = LayeredVpnService.provePairedExit(network, expected);
+                observed = LayeredVpnService.provePairedExit(network);
             } else {
                 String dns = AndroidNativeProfilePolicy.selectedPlainUdpDns(source);
                 network.requirePlainDNS(dns);
@@ -91,7 +90,7 @@ final class AndroidPathProbe {
                         network.network.bindSocket(duplicate.getFileDescriptor());
                     }
                     route.check();
-                }, dns, expected);
+                }, dns, "");
             }
             phase = "adoption";
             route.check();
@@ -99,14 +98,6 @@ final class AndroidPathProbe {
                 throw new IllegalStateException("The paired node or policy changed during proof.");
             return new PairedExit(network, observed);
         } catch (Exception failure) { throw new Failure(phase, failure); }
-    }
-
-    static String expectedPublicIP(JSONObject profile) throws Exception {
-        Object supplied = profile.opt("public_ip");
-        if (supplied != null && !(supplied instanceof String))
-            throw new IllegalArgumentException("Invalid paired public address.");
-        String expected = supplied == null ? "" : ((String) supplied).trim();
-        return expected.isEmpty() ? "" : publicAddress(expected);
     }
 
     private static String publicAddress(String literal) throws Exception {

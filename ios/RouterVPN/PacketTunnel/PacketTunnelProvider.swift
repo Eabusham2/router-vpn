@@ -504,7 +504,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completion(.failure(RouterVPNStrategyPolicy.error("The native path changed during node proof."))); return
             }
             do {
-                let address = try engine.provePairedSession(expectedExit: compiled.expectedExit)
+                let address = try engine.provePairedSession()
                 guard provedOwner(attempt) != nil else { throw RouterVPNStrategyPolicy.error("The native path changed during DNS or public exit proof.") }
                 try engine.activatePerformance()
                 guard provedOwner(attempt) != nil else { throw RouterVPNStrategyPolicy.error("The native path changed during performance activation.") }
@@ -827,7 +827,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func startWireGuard(provider: [String: Any], root: [String: Any], selectedProfile: [String: Any], completionHandler: @escaping (Error?) -> Void) throws {
         let requestedMode = (provider["mode"] as? String ?? "wg").lowercased()
         let bundleDigest = try installedBundleDigest()
-        let expectedExit = try IOSPairedExit.expected(in: selectedProfile)
         let nativeModes: Set<String> = ["wg", "awg2-fast", "awg2-strong"]
         guard nativeModes.contains(requestedMode) else { throw tunnelError(7, "Native WireGuard-family engine received unsupported mode \(requestedMode).") }
         try IOSStartLayer.validateWireGuard(profile: selectedProfile)
@@ -897,7 +896,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     }
                     let address = try mtu.activateWireGuard(interface: name, physical: physical, original: Int32(tunnelConfiguration.interface.mtu ?? 1280),
                         digest: digest, profile: policy, adaptive: adaptive, proofURL: proofURL, proofID: expectedNodeID,
-                        dns: dns, publicIP: expectedExit, current: current,
+                        dns: dns, current: current,
                         setMTU: { [weak adapter] value, deadline in
                             guard let adapter else { throw CancellationError() }
                             try adapter.routerVPNSetMTU(configuration: tunnelConfiguration, interface: name, lease: lease, mtu: value, deadline: deadline, current: current)
@@ -1098,8 +1097,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             "entry_api": entryProfile["router_api"] as? String ?? "", "exit_api": selectedProfile["router_api"] as? String ?? "",
             "entry_token": entryProfile["api_token"] as? String ?? "", "exit_token": selectedProfile["api_token"] as? String ?? "",
             "entry_tag": RouterVPNMultihopGraph.entryTag, "entry_mode": entryMode, "exit_mode": exitMode, "execution": restoredMultihopExecution ?? selectedProfile["multihop_execution"] as? String ?? "local"]
-        let expectedExit = try IOSPairedExit.expected(in: selectedProfile)
-        if !expectedExit.isEmpty { metadata["exit_public_ip"] = expectedExit }
         if entryLayer.mode != "off" { metadata["entry_start_layer"] = entryLayer.mode }
         if exitLayer.mode != "off" { metadata["exit_start_layer"] = exitLayer.mode }
         if let pins = restoredMultihopIdentityPins {
@@ -1569,7 +1566,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if let proofError { engine.stop(); if self.libboxEngine === engine { self.libboxEngine = nil }; completionHandler(proofError); return }
             guard self.currentPathProofGuard() === singlePathGuard else { engine.stop(); completionHandler(self.tunnelError(57,"Native path changed during node proof.")); return }
             do {
-                let address = try engine.provePairedSession(expectedExit: compiled.expectedExit)
+                let address = try engine.provePairedSession()
                 guard self.libboxEngine === engine, singlePathGuard.isCurrent else { throw CancellationError() }
                 try engine.activatePerformance()
                 guard self.libboxEngine === engine, singlePathGuard.isCurrent else { throw CancellationError() }
@@ -1594,7 +1591,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let nodeID: String
         let proofURL: URL
         let profile: Data
-        let expectedExit: String
     }
 
     private func installedBundleDigest() throws -> String {
@@ -1772,8 +1768,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         files = try performanceFiles(files, entryProfile: performanceProfile, exitProfile: performanceProfile)
         return LibboxCompilation(files: files, nodeID: expectedNodeID,
                                  proofURL: try selectedProofURL(selectedProfile),
-                                 profile: try JSONSerialization.data(withJSONObject: selectedProfile),
-                                 expectedExit: try IOSPairedExit.expected(in: selectedProfile))
+                                 profile: try JSONSerialization.data(withJSONObject: selectedProfile))
     }
 
     private func performanceFiles(_ files: [String: Data], entryProfile: [String: Any], exitProfile: [String: Any]) throws -> [String: Data] {

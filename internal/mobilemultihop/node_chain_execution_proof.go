@@ -35,7 +35,8 @@ func (s *nodeChainExecutionTrial) retainDial(operation *leaseStopIO, ctx context
 	allowed := false
 	for i, proof := range proofs {
 		if s.runtime.projection.policy.importedPublicAt(i) {
-			allowed = allowed || tag == proof.Tag && address == "1.1.1.1:443"
+			expected := s.runtime.projection.policy.importedExpectedPublicIPAt(i)
+			allowed = allowed || tag == proof.Tag && address == externalPublicWitnessHost(expected)+":443"
 			continue
 		}
 		api, err := privateAPI(predecessorText(s.runtime.projection.policy.local.nodes[i].profile, "router_api"))

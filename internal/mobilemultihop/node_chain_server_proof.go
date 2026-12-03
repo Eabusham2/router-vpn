@@ -172,12 +172,6 @@ func (p *NodeChainServerPolicy) prove(parent context.Context, original multihopr
 	result.DNSProven = true
 	last := len(targets) - 1
 	expected := targets[last].ExpectedPublicIP
-	if expected == "" {
-		expected, err = nodeExitPin(p.nodes[last])
-		if err != nil {
-			return fail()
-		}
-	}
 	publicCtx, publicDone := context.WithTimeout(ctx, 8*time.Second)
 	address, err := observePairedPublicIP(publicCtx, dial, final, expected, testTLS)
 	valid := err == nil && current(publicCtx) == nil

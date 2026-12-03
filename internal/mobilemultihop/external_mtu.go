@@ -62,6 +62,15 @@ func (r *ExternalProofRequest) MTUAuthorityContext(ctx context.Context, source, 
 	return policy.Config(), string(authority), ctx.Err()
 }
 
+// MTUVerificationTarget retains the proved exit's address family for the
+// platform's narrowly scoped through-TUN verification socket.
+func (r *ExternalProofRequest) MTUVerificationTarget() (string, string) {
+	if r == nil || !externalPublicIP(r.meta.ExpectedPublicIP) {
+		return "", ""
+	}
+	return ExternalFinalTag, externalPublicWitnessHost(r.meta.ExpectedPublicIP) + ":443"
+}
+
 // MTULifetime propagates proof cancellation into an already-running native
 // interface transaction or through-TUN socket. The caller must release it.
 func (r *ExternalProofRequest) MTULifetime(parent context.Context) (context.Context, context.CancelFunc, error) {
@@ -120,7 +129,7 @@ func (r *ExternalProofRequest) verifyMTU(parent context.Context, dial func(conte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return errors.New("external MTU proof nonce unavailable")
 	}
-	data, err := externalProofHTTP(ctx, dial, ExternalFinalTag, "https://1.1.1.1/cdn-cgi/trace?routervpn_mtu="+hex.EncodeToString(nonce[:]), "", testTLS)
+	data, err := externalProofHTTP(ctx, dial, ExternalFinalTag, "https://"+externalPublicWitnessHost(r.meta.ExpectedPublicIP)+"/cdn-cgi/trace?routervpn_mtu="+hex.EncodeToString(nonce[:]), "", testTLS)
 	if err != nil || externalTraceAddress(data, r.meta.ExpectedPublicIP) != nil || r.verifyCurrentPath(ctx) != nil || !r.Healthy() || ctx.Err() != nil {
 		return errors.New("external MTU public exit changed or proof failed")
 	}
@@ -149,7 +158,7 @@ func (r *ExternalProofRequest) verifyMTUContext(parent context.Context, dial fun
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return errors.New("external MTU proof nonce unavailable")
 	}
-	data, err := externalProofHTTP(ctx, dial, ExternalFinalTag, "https://1.1.1.1/cdn-cgi/trace?routervpn_mtu="+hex.EncodeToString(nonce[:]), "", testTLS)
+	data, err := externalProofHTTP(ctx, dial, ExternalFinalTag, "https://"+externalPublicWitnessHost(r.meta.ExpectedPublicIP)+"/cdn-cgi/trace?routervpn_mtu="+hex.EncodeToString(nonce[:]), "", testTLS)
 	if err != nil {
 		return err
 	}

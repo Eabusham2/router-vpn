@@ -279,7 +279,7 @@ func (c *NodeChain) finalExitPin() (string, error) {
 		}
 		return expected, nil
 	}
-	return nodeExitPin(c.nodes[last])
+	return "", nil
 }
 
 func (c *NodeChain) provePublic(parent context.Context) (string, error) {

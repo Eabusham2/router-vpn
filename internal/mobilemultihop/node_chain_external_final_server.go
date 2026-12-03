@@ -206,7 +206,7 @@ func NewNodeChainExternalFinalServerPolicy(input string) (*NodeChainServerPolicy
 	for i, proof := range proofs {
 		proof.Position = i + 1
 		p.proofs = append(p.proofs, proof)
-		p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: "1.1.1.1:443", ExpectedPublicIP: p.descriptor.Members[i].ExpectedPublicIP})
+		p.proofTargets = append(p.proofTargets, NodeChainServerProof{Proof: proof, Network: "tcp", Address: externalPublicWitnessHost(p.descriptor.Members[i].ExpectedPublicIP) + ":443", ExpectedPublicIP: p.descriptor.Members[i].ExpectedPublicIP})
 	}
 	router, err := json.Marshal(graph["dns"])
 	if err != nil {

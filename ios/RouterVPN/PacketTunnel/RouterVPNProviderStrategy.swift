@@ -262,7 +262,7 @@ final class RouterVPNProviderStrategy: @unchecked Sendable {
         switch result {
         case .failure: action = failedLocked()
         case .success(let proof):
-            if proof.nodeID != nodeID || !proof.dns || !IOSPairedExit.accepts(proof.publicExit, expected: policy.expectedPublicExit) {
+            if proof.nodeID != nodeID || !proof.dns || !IOSPairedExit.accepts(proof.publicExit) {
                 action = failedLocked()
             } else {
                 exitObservation = (attempt.epoch, proof.publicExit)

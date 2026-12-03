@@ -770,7 +770,7 @@ final class RouterVPNModel: ObservableObject {
               let connectedAt = manager.connection.connectedDate else { throw CancellationError() }
         let identity: IOSSessionIdentity?
         if status.isProven {
-            try requirePairedExit(status.publicExitIP, bundleData: bundleData)
+            try requirePairedExit(status.publicExitIP)
             identity = try IOSSessionIdentity(connectedAt: connectedAt, engine: "libbox", rawProfile: status.provenRaw,
                 bundleData: bundleData, entryBundleData: nil, providerSession: status.providerSession, runtimeEpoch: status.runtimeEpoch,
                 deviceMTU: IOSDeviceMTUPreference.decode((manager.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?[IOSDeviceMTUPreference.key]))
@@ -794,14 +794,9 @@ final class RouterVPNModel: ObservableObject {
         selection.displayName
     }
 
-    private func requirePairedExit(_ address: String, bundleData: Data) throws {
-        let frozen = try JSONDecoder().decode(ClientBundle.self, from: bundleData)
-        guard let profile = IOSDNSRuntimePolicy.selectedProfile(in: frozen) else { throw CancellationError() }
-        // A captured ordered route can use its first paired node as control
-        // while the native final owns a separate imported address pin.
-        let controlIsFinal = profile.multihopNodes?.last.map { $0.id == profile.id } ?? true
-        guard IOSPairedExit.accepts(address, expected: controlIsFinal ? profile.publicIP : nil) else {
-            throw IOSStrategyWire.failure("The running tunnel did not verify the selected node's public exit.")
+    private func requirePairedExit(_ address: String) throws {
+        guard IOSPairedExit.accepts(address) else {
+            throw IOSStrategyWire.failure("The running tunnel did not verify a public exit.")
         }
     }
 
@@ -874,7 +869,7 @@ final class RouterVPNModel: ObservableObject {
                           let address = fields.removeValue(forKey: "public_exit_ip"), fields == request else {
                         throw IOSStrategyWire.failure("The running tunnel did not return its current public exit.")
                     }
-                    try requirePairedExit(address, bundleData: data)
+                    try requirePairedExit(address)
                     publicExit = address
                 }
                 if identity.nodeChainExecutionSource != nil {

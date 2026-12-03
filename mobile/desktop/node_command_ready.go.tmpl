@@ -19,6 +19,10 @@ type routerVPNNodeCoverOwner interface {
 	Readiness() (int, string, error)
 }
 
+type routerVPNNodePublicExitOwner interface {
+	ObservePairedPublicExit(context.Context, string) (string, error)
+}
+
 // Ready is published only after an actual fresh native DNS query and an exact
 // TUN readback. The private record is bound to the same source and predecessor
 // as the handoff; the controller still owes its authenticated selected-node
@@ -70,6 +74,17 @@ func routerVPNProveNodeReadyCapturedCover(ctx context.Context, files *routerVPNE
 	if err != nil || elapsed <= 0 {
 		return routerVPNNodeFailure("ready-dns", err)
 	}
+	var publicExit string
+	if _, ordinary := policy.(*mobilemultihop.DesktopNodePolicy); ordinary {
+		proof, ok := owner.(routerVPNNodePublicExitOwner)
+		if !ok {
+			return routerVPNNodeFailure("ready-public-owner", nil)
+		}
+		publicExit, err = proof.ObservePairedPublicExit(ctx, "")
+		if err != nil {
+			return routerVPNNodeFailure("ready-public-exit", err)
+		}
+	}
 	name, index, mtu, err := owner.ClaimTUN(owner.Current)
 	if err != nil || index < 1 || uint64(index) > uint64(^uint32(0)) || ctx.Err() != nil || !owner.Current() || files.stopRequested(meta.SessionID, meta.ConfigSHA256) {
 		return routerVPNNodeFailure("ready-tun", err)
@@ -77,7 +92,7 @@ func routerVPNProveNodeReadyCapturedCover(ctx context.Context, files *routerVPNE
 	record := mobilemultihop.DesktopNodeReadyRecord{Schema: 1, Kind: "routervpn-node-ready-v1", SessionID: meta.SessionID,
 		SourceSHA256: meta.SourceSHA256, ConfigSHA256: meta.ConfigSHA256, TransferSHA256: transfer,
 		DNSConfigSHA256: capture.SelectedDNS.ConfigSHA256, InterfaceName: name, InterfaceIndex: uint32(index), MTU: mtu, ProvedAt: time.Now().UnixMilli(),
-		DNSMilliseconds: float64(elapsed.Nanoseconds()) / 1e6}
+		DNSMilliseconds: float64(elapsed.Nanoseconds()) / 1e6, PublicExitIP: publicExit}
 	if cover != nil {
 		record.CoverServices, record.CoverSHA256, err = cover.Readiness()
 		if err != nil {

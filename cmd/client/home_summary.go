@@ -273,6 +273,14 @@ func buildHomeSummary(a *app, profile common.RouterProfile, session connectionSe
 	actualExitStatus, actualExit, actualExitTested := "not-connected", "", ""
 	if session.Connected {
 		actualExitStatus = "unproven"
+		if ready, err := a.desktopPairedExitForSession(session); err == nil {
+			actualExit, actualExitStatus = ready.PublicExitIP, "proved"
+			actualExitTested = time.UnixMilli(ready.ProvedAt).UTC().Format(time.RFC3339)
+			if selected, err := expectedDNSSelection(profile); err == nil {
+				dnsMode, dnsHost = selected.Mode, selected.Host
+				dnsStatus, dnsLatency = "passed", ready.DNSMilliseconds
+			}
+		}
 		if raw, found := homeExitProofs.Load(a); found {
 			if proof, valid := raw.(*homeExitProof); valid && a.homeExitProofCurrent(proof, profile, session) && proof.SessionID == session.ID {
 				actualExit = proof.IP

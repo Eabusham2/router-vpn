@@ -34,24 +34,27 @@ import (
 const routerVPNNodeMTURecordLimit = 32 << 10
 
 type routerVPNNodeMTURecord struct {
-	OpenVPN        nativeopenvpn.PacketObservation `json:"openvpn,omitzero"`
-	NetworkReceipt string                          `json:"network_receipt,omitempty"`
-	Schema         int                             `json:"schema"`
-	Session        string                          `json:"session_id"`
-	Config         string                          `json:"config_sha256"`
-	Path           string                          `json:"path_id"`
-	Generation     uint64                          `json:"generation"`
-	Request        string                          `json:"request_id"`
-	Lease          string                          `json:"lease_id"`
-	Active         bool                            `json:"active"`
-	Restored       bool                            `json:"restored"`
-	Expired        bool                            `json:"expired,omitempty"`
-	Reader         uint64                          `json:"reader"`
-	Interface      string                          `json:"interface"`
-	Index          int                             `json:"index"`
-	MTU            int                             `json:"mtu"`
-	Heartbeat      int64                           `json:"heartbeat_at"`
-	Failure        string                          `json:"failure,omitempty"`
+	PublicExitIP    string                          `json:"public_exit_ip,omitempty"`
+	DNSMilliseconds float64                         `json:"dns_milliseconds,omitempty"`
+	ProvedAt        int64                           `json:"proved_at,omitempty"`
+	OpenVPN         nativeopenvpn.PacketObservation `json:"openvpn,omitzero"`
+	NetworkReceipt  string                          `json:"network_receipt,omitempty"`
+	Schema          int                             `json:"schema"`
+	Session         string                          `json:"session_id"`
+	Config          string                          `json:"config_sha256"`
+	Path            string                          `json:"path_id"`
+	Generation      uint64                          `json:"generation"`
+	Request         string                          `json:"request_id"`
+	Lease           string                          `json:"lease_id"`
+	Active          bool                            `json:"active"`
+	Restored        bool                            `json:"restored"`
+	Expired         bool                            `json:"expired,omitempty"`
+	Reader          uint64                          `json:"reader"`
+	Interface       string                          `json:"interface"`
+	Index           int                             `json:"index"`
+	MTU             int                             `json:"mtu"`
+	Heartbeat       int64                           `json:"heartbeat_at"`
+	Failure         string                          `json:"failure,omitempty"`
 }
 type routerVPNNodeMTUCommand struct {
 	Schema           int    `json:"schema"`
@@ -1391,6 +1394,26 @@ func routerVPNRunNodeMTULoopWithComplete(parent, ctx context.Context, files *rou
 		if err := prefix.attach(observe, owner); err != nil {
 			return err
 		}
+	}
+	if physical == nil && chain == nil && complete == nil && prefix == nil && openVPN == nil {
+		// Older unprotected wrappers still use this exact native instance and
+		// guarded TUN. They must prove the same startup facts before publication.
+		raw, err := files.read("capture.json", 64<<10)
+		var capture struct {
+			NodeID    string `json:"node_id"`
+			ProfileID string `json:"profile_id"`
+			Mode      string `json:"mode"`
+			Config    string `json:"config_sha256"`
+		}
+		if err != nil || json.Unmarshal(raw, &capture) != nil || !routerVPNExternalSource.MatchString(capture.NodeID) ||
+			capture.ProfileID == "" || !mobilemultihop.NodeProfileMode(capture.Mode) || capture.Config != config || guard(observe) != nil {
+			return routerVPNNodeFailure("paired-startup-capture", err)
+		}
+		address, dns, err := instance.RouterVPNPairedNodeStartup(observe, inbound.Tag(), "")
+		if err != nil || guard(observe) != nil || !files.current("capture.json") {
+			return routerVPNNodeFailure("paired-startup-proof", err)
+		}
+		owner.record.PublicExitIP, owner.record.DNSMilliseconds, owner.record.ProvedAt = address, float64(dns.Nanoseconds())/1e6, time.Now().UnixMilli()
 	}
 	if err := ready(); err != nil {
 		return routerVPNNodeFailure("readiness", err)

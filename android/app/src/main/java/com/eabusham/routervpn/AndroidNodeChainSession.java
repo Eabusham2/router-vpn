@@ -386,7 +386,7 @@ final class AndroidNodeChainSession {
             throw new IllegalStateException("The original complete ordered exit is unavailable.");
         String selected = provedExecution();
         AndroidNodeStore.ChainSource last = source.members.get(source.members.size() - 1);
-        String expected = last.imported ? last.external().expectedPublicIp : AndroidPathProbe.expectedPublicIP(last.profile());
+        String expected = last.imported ? last.external().expectedPublicIp : "";
         AndroidTelemetryNetwork network = AndroidPathProbe.awaitNetwork(LayeredVpnService::captureTelemetryNetwork);
         AndroidPathProbe.PairedExit proof = AndroidPathProbe.graphExit(progressJSON(), expected, network, true, statusLimit());
         if (!selected.equals(provedExecution()) || !LayeredVpnService.nodeChainReady(this))

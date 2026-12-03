@@ -100,8 +100,8 @@ func (p *NodeChainCandidatePreparation) AllowsDial(tag, address string) bool {
 	}
 	for position, proof := range p.proofs {
 		if proof.Tag == tag {
-			if _, public := p.prefixPublicIP(position); public {
-				if address == "1.1.1.1:443" {
+			if expected, public := p.prefixPublicIP(position); public {
+				if address == externalPublicWitnessHost(expected)+":443" {
 					return true
 				}
 			} else if node := p.prefixNode(position); node != nil {

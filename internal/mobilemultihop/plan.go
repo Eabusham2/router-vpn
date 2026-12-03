@@ -223,11 +223,9 @@ func New(config, metadata string) (*Controller, error) {
 	if exactJSON([]byte(metadata), &meta, 16384) != nil {
 		return nil, errors.New("invalid frozen multihop metadata")
 	}
-	pin, pinErr := canonicalPairedExitPin(meta.ExitPublicIP)
-	if pinErr != nil {
-		return nil, pinErr
-	}
-	meta.ExitPublicIP = pin
+	// Older captures copied a previously observed paired address into this
+	// field. A new session proves its current exit after the private node.
+	meta.ExitPublicIP = ""
 	if meta.EntryKind != "" {
 		return nil, errors.New("imported entry requires its complete captured source constructor")
 	}

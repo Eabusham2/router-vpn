@@ -239,7 +239,7 @@ func registeredServerProofs(nodes []*NodeProfile, imports []*registeredImportedC
 		proof.Position = i + 1
 		target := NodeChainServerProof{Proof: proof, Network: "tcp"}
 		if m := imports[i]; m != nil {
-			target.Address, target.ExpectedPublicIP = "1.1.1.1:443", m.selected.ExpectedPublicIP
+			target.Address, target.ExpectedPublicIP = externalPublicWitnessHost(m.selected.ExpectedPublicIP)+":443", m.selected.ExpectedPublicIP
 		} else if n := nodes[i]; n != nil {
 			target.API, target.Token = predecessorText(n.profile, "router_api"), predecessorText(n.profile, "api_token")
 			api, err := privateAPI(target.API)

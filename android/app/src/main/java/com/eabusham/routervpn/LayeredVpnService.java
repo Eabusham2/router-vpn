@@ -433,7 +433,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
                 throw new IllegalStateException("The complete ordered VPN path no longer owns this response.");
         });
     }
-    static String provePairedExit(AndroidTelemetryNetwork route, String expected) throws Exception {
+    static String provePairedExit(AndroidTelemetryNetwork route) throws Exception {
         LayeredVpnService service = currentService.get();
         if (service == null) throw new IllegalStateException("The paired Libbox owner is unavailable.");
         CommandServer core = service.commandServer;
@@ -441,7 +441,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         route.check();
         if (core == null || tun == null || !route.network.equals(tun.captureTelemetryNetwork().network))
             throw new IllegalStateException("The selected Libbox TUN changed before proof.");
-        String address = Libbox.routerVerifyPairedLibboxSession(core, tun, expected);
+        String address = Libbox.routerVerifyPairedLibboxSession(core, tun, "");
         route.check();
         if (currentService.get() != service || core != service.commandServer || tun != service.mtuSession)
             throw new IllegalStateException("The selected Libbox owner changed during proof.");
@@ -859,8 +859,7 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
             proof = AndroidPathProbe.pairedExit(finalBundle, network, true);
         } else {
             AndroidPathProbe.privateOnNetwork(finalBundle, network);
-            String expected = AndroidPathProbe.expectedPublicIP(AndroidProfileSelection.selectedRouterProfile(AndroidPathProbe.load(finalBundle)));
-            proof = AndroidPathProbe.graphExit(original.plan.progressJSON(), expected, network, false, 65536);
+            proof = AndroidPathProbe.graphExit(original.plan.progressJSON(), "", network, false, 65536);
         }
         if (!original.sameOwner(capturedMultihop(service, home.sessionId, pending)))
             throw new IllegalStateException("The selected final graph changed during exit proof.");

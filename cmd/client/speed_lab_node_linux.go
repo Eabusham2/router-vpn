@@ -40,6 +40,16 @@ type desktopLinuxNodePath struct {
 	savedOptions  [3]bool
 }
 
+func (path *desktopLinuxNodePath) startupReady(ctx context.Context) (mobilemultihop.DesktopNodeReadyRecord, error) {
+	if path == nil {
+		return mobilemultihop.DesktopNodeReadyRecord{}, errors.New("paired exit lost its Linux path")
+	}
+	if err := validateDesktopLinuxNodePath(ctx, path.app, path); err != nil {
+		return mobilemultihop.DesktopNodeReadyRecord{}, err
+	}
+	return path.ready, nil
+}
+
 func readDesktopLinuxNodePathReady(ctx context.Context, h *desktopLinuxNodeHost) (mobilemultihop.DesktopNodeReadyRecord, desktopNodeMTURecord, error) {
 	return h.readReadyLocked(ctx, false)
 }

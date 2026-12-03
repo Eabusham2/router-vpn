@@ -331,6 +331,13 @@ func (l *RouterVPNExternalMTULease) changeMTU(parent context.Context, expected a
 	}
 	return current, changeErr
 }
+func (l *RouterVPNExternalMTULease) VerificationTarget() (string, string) {
+	if l == nil || l.proof == nil || l.proof.request == nil {
+		return "", ""
+	}
+	return l.proof.request.MTUVerificationTarget()
+}
+
 func (l *RouterVPNExternalMTULease) Verify(ctx context.Context, dial func(context.Context, string, string) (net.Conn, error)) error {
 	if err := l.HealthyContext(ctx); err != nil {
 		return err

@@ -30,6 +30,7 @@ type DesktopNodeReadyRecord struct {
 	MTU             int     `json:"mtu"`
 	ProvedAt        int64   `json:"proved_at"`
 	DNSMilliseconds float64 `json:"dns_milliseconds"`
+	PublicExitIP    string  `json:"public_exit_ip,omitempty"`
 	CoverServices   int     `json:"cover_services,omitempty"`
 	CoverSHA256     string  `json:"cover_sha256,omitempty"`
 }
@@ -132,6 +133,13 @@ func (r DesktopNodeReadyRecord) Validate(policy DesktopPhysicalPolicy, transfer 
 func (r DesktopNodeReadyRecord) validateRead(policy DesktopPhysicalPolicy, transfer, config string, meta DesktopPhysicalMetadata, capture DesktopPhysicalCapture) error {
 	if !proofID.MatchString(transfer) {
 		return errors.New("native Router readiness lost its captured policy")
+	}
+	if _, ordinary := policy.(*DesktopNodePolicy); ordinary {
+		if !externalPublicIP(r.PublicExitIP) {
+			return errors.New("native Router readiness has no verified selected public exit")
+		}
+	} else if r.PublicExitIP != "" {
+		return errors.New("ordinary public exit proof belongs to a different native policy")
 	}
 	// Linux starts its exact captured native cover service before readiness.
 	// The count and digest describe that initial activation; its continuing
