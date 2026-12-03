@@ -1379,6 +1379,20 @@ class AndroidConnectionQualification:
                 self.result['android_traffic_probe_failure']=value
                 self.traffic_failure_snapshot(phase,kind,network)
                 raise ValueError('The original ordinary application did not prove its traffic and socket retirement')
+            admission=value.get('network_admission')
+            admitted=('network_admission' not in value)
+            if network:
+                admitted=(isinstance(admission,dict)
+                    and set(admission)=={'uid','network','startup_completed','first_blocked','elapsed_ms','admitted'}
+                    and type(admission['uid']) is int and admission['uid']==original_uid
+                    and type(admission['network']) is int and admission['network']==network
+                    and admission['startup_completed'] is True and admission['admitted'] is True
+                    and type(admission['first_blocked']) is bool
+                    and type(admission['elapsed_ms']) is int and 0<=admission['elapsed_ms']<=5000)
+            if not admitted:
+                self.result['android_traffic_probe_failure']=value
+                self.traffic_failure_snapshot(phase,kind,network)
+                raise ValueError('The original ordinary application did not prove UID network-policy admission')
         finally:
             # Instrumentation.finish retires its own process even on failed
             # DNS/traffic. Observe the captured PID and the entire original

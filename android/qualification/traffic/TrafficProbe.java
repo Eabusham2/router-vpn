@@ -7,6 +7,8 @@ import android.net.Network;
 import android.net.LinkProperties;
 import android.net.NetworkCapabilities;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.system.ErrnoException;
@@ -22,6 +24,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Qualification-only ordinary application. It has no VPN service, protection
  * permission, shared UID, socket binding or alternate connection API. */
@@ -50,6 +54,161 @@ public final class TrafficProbe extends Instrumentation {
                 || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
             throw new IllegalStateException("The ordinary application lost the original VPN network.");
         return network;
+    }
+
+    /** Instrumentation starts before main-thread attachment and UID policy
+     * publication have finished. Observe admission without binding or traffic. */
+    private final class NetworkAdmission extends ConnectivityManager.NetworkCallback {
+        private final Network original;
+        private final ConnectivityManager manager;
+        private final Handler main = new Handler(Looper.getMainLooper());
+        private final CountDownLatch changed = new CountDownLatch(1);
+        private final JSONObject receipt;
+        private final long started = SystemClock.elapsedRealtime();
+        private final long deadline = started + 5000;
+        private Boolean firstBlocked;
+        private boolean available, vpn, blockedSeen, blocked, ready, registered;
+        private String failureReason;
+
+        NetworkAdmission(Network original, JSONObject receipt) {
+            this.original = original;
+            this.receipt = receipt;
+            manager = (ConnectivityManager)getTargetContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+        }
+
+        private void stop(String reason) {
+            if (failureReason == null) failureReason = reason;
+            changed.countDown();
+        }
+
+        private boolean matches(Network network) {
+            if (network != null && original.equals(network)) return true;
+            stop("network-changed");
+            return false;
+        }
+
+        private void changed() {
+            if (failureReason == null && available && vpn && blockedSeen && !blocked) {
+                ready = true;
+                changed.countDown();
+            }
+        }
+
+        @Override public synchronized void onAvailable(Network network) {
+            if (!matches(network)) return;
+            available = true;
+            changed();
+        }
+
+        @Override public synchronized void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+            if (!matches(network)) return;
+            vpn = capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+            if (!vpn) stop("not-vpn"); else changed();
+        }
+
+        @Override public synchronized void onBlockedStatusChanged(Network network, boolean value) {
+            if (!matches(network)) return;
+            if (firstBlocked == null) firstBlocked = value;
+            blockedSeen = true;
+            blocked = value;
+            // Once admitted, an unrelated UID firewall cannot satisfy the
+            // connected negative control, even if it is later unblocked.
+            if (ready && blocked) stop("network-blocked");
+            changed();
+        }
+
+        @Override public synchronized void onLost(Network network) {
+            if (matches(network)) stop("network-lost");
+        }
+
+        private synchronized void record() throws Exception {
+            if (firstBlocked != null) receipt.put("first_blocked", firstBlocked);
+            if (failureReason != null)
+                receipt.put("admitted", false).put("failure_reason", failureReason);
+        }
+
+        private synchronized void reject(String reason) throws Exception {
+            stop(reason);
+            record();
+            throw new IllegalStateException("The ordinary application network admission failed: " + failureReason + ".");
+        }
+
+        private boolean await(CountDownLatch signal) throws InterruptedException {
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            return remaining > 0 && signal.await(remaining, TimeUnit.MILLISECONDS);
+        }
+
+        private void requireActive() throws Exception {
+            try {
+                if (original.equals(requireNetwork(original.getNetworkHandle()))) return;
+            } catch (Exception unavailable) { /* Report only the bounded admission category. */ }
+            reject("active-changed");
+        }
+
+        void awaitReady() throws Exception {
+            CountDownLatch attached = new CountDownLatch(1);
+            Runnable attachment = attached::countDown;
+            try {
+                // This post runs after handleBindApplication has returned.
+                // Both barriers share one budget; neither retries DNS.
+                try {
+                    if (!main.post(attachment)) reject("startup-rejected");
+                    if (!await(attached)) reject("startup-timeout");
+                } finally {
+                    main.removeCallbacks(attachment);
+                }
+                receipt.put("startup_completed", true);
+                requireActive();
+                try {
+                    manager.registerDefaultNetworkCallback(this, main);
+                    registered = true;
+                } catch (RuntimeException unavailable) {
+                    reject("callback-registration");
+                }
+                if (!await(changed)) {
+                    String reason;
+                    synchronized (this) {
+                        reason = failureReason != null ? failureReason : blockedSeen && blocked ? "blocked-timeout" : "callback-timeout";
+                    }
+                    reject(reason);
+                }
+                check();
+                long elapsed = SystemClock.elapsedRealtime() - started;
+                if (elapsed > 5000) reject("admission-timeout");
+                receipt.put("elapsed_ms", elapsed).put("admitted", true);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                reject("interrupted");
+            } finally {
+                if (!receipt.has("elapsed_ms")) receipt.put("elapsed_ms", SystemClock.elapsedRealtime() - started);
+                record();
+            }
+        }
+
+        void check() throws Exception {
+            synchronized (this) {
+                if (failureReason != null) reject(failureReason);
+                if (!ready || blocked) reject("not-admitted");
+            }
+            requireActive();
+            synchronized (this) {
+                if (failureReason != null) reject(failureReason);
+            }
+            record();
+        }
+
+        void close() throws Exception {
+            try {
+                if (registered) {
+                    registered = false;
+                    try { manager.unregisterNetworkCallback(this); }
+                    catch (RuntimeException unavailable) { reject("callback-unregister"); }
+                }
+            } finally {
+                record();
+            }
+            check();
+        }
     }
 
     private static String failureClass(Throwable failure) {
@@ -123,6 +282,7 @@ public final class TrafficProbe extends Instrumentation {
         LinkProperties originalDnsLinks = null;
         JSONObject dnsBefore = null;
         long resolutionStarted = 0;
+        NetworkAdmission admission = null;
         try {
             JSONObject fixture = new JSONObject(new String(Base64.decode(arguments.getString("fixture"), Base64.NO_WRAP), StandardCharsets.UTF_8));
             String run = fixture.getString("run_id"), phase = fixture.getString("phase"), kind = fixture.getString("kind");
@@ -141,6 +301,14 @@ public final class TrafficProbe extends Instrumentation {
                     .put("uid", Process.myUid()).put("pid", Process.myPid()).put("network", network);
             operation = "network";
             originalNetwork = requireNetwork(network);
+            if (network > 0) {
+                operation = "network-admission";
+                JSONObject readiness = new JSONObject().put("uid", Process.myUid()).put("network", network)
+                        .put("startup_completed", false).put("admitted", false);
+                result.put("network_admission", readiness);
+                admission = new NetworkAdmission(originalNetwork, readiness);
+                admission.awaitReady();
+            }
             String target = "control".equals(kind) ? "10.0.2.2" : privateAddress;
             boolean dns = "private".equals(kind) && "connected".equals(phase);
             String hostname = dns ? run + ".app.desktop-smoke.invalid" : target;
@@ -150,6 +318,10 @@ public final class TrafficProbe extends Instrumentation {
                     originalDnsLinks = manager.getLinkProperties(originalNetwork);
                     dnsBefore = dnsObservation(originalNetwork, originalDnsLinks, null);
                 } catch (Throwable ignored) { /* Passive diagnostics never replace the original probe. */ }
+            }
+            if (admission != null) {
+                operation = "network-admission";
+                admission.check();
             }
             operation = "inet-address";
             resolutionStarted = SystemClock.elapsedRealtime();
@@ -190,6 +362,10 @@ public final class TrafficProbe extends Instrumentation {
             } catch (IOException denied) {
                 result.put("network_error", denied.getClass().getSimpleName());
             }
+            if (admission != null) {
+                operation = "network-admission";
+                admission.check();
+            }
             operation = "final-network";
             requireNetwork(network);
             operation = "outcome";
@@ -217,7 +393,19 @@ public final class TrafficProbe extends Instrumentation {
             } catch (Throwable ignored) { }
         } finally {
             try {
-                if (socket != null) socket.close();
+                try {
+                    if (socket != null) socket.close();
+                } finally {
+                    if (admission != null) {
+                        try { admission.close(); }
+                        catch (Throwable failure) {
+                            passed = false;
+                            if (!result.has("failure"))
+                                result.put("failure", failureClass(failure)).put("failure_phase", "network-admission")
+                                        .put("failure_chain", failureChain(failure));
+                        }
+                    }
+                }
                 boolean closed = socket != null && socket.isClosed();
                 result.put("socket_closed", closed).put("socket_connected", socketConnected)
                         .put("status", passed && closed ? "passed" : "failed");
