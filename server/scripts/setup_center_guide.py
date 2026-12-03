@@ -48,7 +48,7 @@ GUIDE_PANEL = r'''
         <li>Use the real WAN interface and home-LAN CIDR. The endpoint can stay blank when automatic public-address detection is appropriate.</li>
         <li>Let initialization/finalization finish, then open Setup Center and use its health/admin surfaces before linking clients.</li>
       </ol>
-      <div class="rg-warn">Never WAN-expose Setup Center/control 8786–8793, SOCKS5 1080, loopback OverTLS 14444, private DAITA-like UDP 45999, Portainer, AdGuard admin, or SSH.</div>
+      <div class="rg-warn">Never WAN-expose Setup Center/control 8786–8793, SOCKS5 1080, loopback OverTLS 14444, private DAITA-like UDP 45999, Portainer, AdGuard admin, or SSH. Engine connection APIs use private credentials and unused loopback-only ports, normally 8794/8795. Their selected ports stay outside generic forwarding.</div>
     </section>
     <section class="rg-step" data-step="2">
       <h3>3. ASUS router forwarding</h3>
@@ -72,14 +72,14 @@ GUIDE_PANEL = r'''
       <h4>Tor censorship bridges in the Router VPN app</h4>
       <p>On platforms where the native Tor dataplane is actually installed, <b>Add Node → Tor censorship bridge</b> can create a private bridge profile without hand-editing JSON. Paste Tor-issued bridge lines in the app; Setup Center never needs to publish or retain those lines.</p>
       <ul>
-        <li><b>obfs4</b> makes bridge traffic look random and resists active probing. A single literal obfs4 bridge is the only Tor PT configuration that can currently use Router VPN's strict endpoint-scoped pre-tunnel kill switch.</li>
+        <li><b>obfs4</b> makes bridge traffic look random and resists active probing. The native app can protect supported bridge sets through their captured sockets.</li>
         <li><b>meek / meek_lite</b> carries Tor through HTTPS/domain-fronting style infrastructure so blocking the path can create collateral damage for the censor.</li>
         <li><b>Snowflake</b> uses a broker plus short-lived volunteer WebRTC proxies, so there is no single stable bridge address for a censor to block.</li>
         <li><b>WebTunnel</b> makes bridge traffic resemble ordinary HTTPS web traffic.</li>
         <li><b>Auto / Custom</b> accepts a validated set of Tor-issued obfs4, meek, Snowflake, or WebTunnel lines; unknown pluggable transports, arbitrary torrc directives, and executable paths are rejected.</li>
       </ul>
       <div class="rg-note">The pluggable transport is the censorship-evasion outer layer. Tor's proved circuit remains the encrypted final path; Router VPN does not substitute homemade XOR/custom cryptography for Tor's protocol.</div>
-      <div class="rg-warn">meek, Snowflake, WebTunnel, mixed custom sets, or multi-bridge profiles have dynamic CDN/WebRTC/bootstrap egress. Router VPN therefore requires Kill Switch Off for those profiles until that bootstrap traffic can be owned without broad firewall exceptions. Unsupported platforms stay unavailable instead of pretending the bridge works.</div>
+      <div class="rg-warn">Strict protection depends on the selected bridge, entry and native runtime. Router VPN checks bootstrap DNS and the captured sockets before connecting. Read the selected path's capability reason in the app. Server execution requires an authorized paired entry; Compare also requires an independently measurable last node.</div>
       <div class="rg-note">Unavailable or unproven lanes must stay grey/unavailable. Setup Center should never present an external app as supported only because the protocol name looks compatible.</div>
     </section>
     <section class="rg-step" data-step="4">

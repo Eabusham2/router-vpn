@@ -107,6 +107,7 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
         let note = NSTextField(wrappingLabelWithString: "Choose exact required layers. Router VPN only tries runnable stacks containing every selected layer, prefers fewer extra layers/less overhead, and fails closed when no compatible stack passes selected-node proof.")
         note.textColor = .secondaryLabelColor
         root.addArrangedSubview(note)
+        note.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -36).isActive = true
 
         let presetRow = NSStackView(); presetRow.orientation = .horizontal; presetRow.spacing = 8
         presetPopup.target = self; presetPopup.action = #selector(presetChanged)
@@ -142,6 +143,7 @@ private final class RouterVPNCustomPresetBuilder: NSWindowController {
 
         status.textColor = .secondaryLabelColor
         root.addArrangedSubview(status)
+        status.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -36).isActive = true
 
         let buttons = NSStackView(); buttons.orientation = .horizontal; buttons.spacing = 8
         let save = NSButton(title: "Save preset", target: self, action: #selector(savePreset)); save.bezelStyle = .rounded
@@ -326,14 +328,13 @@ extension ProductWindowController {
             root.topAnchor.constraint(equalTo: content.topAnchor), root.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
 
-        map.delegate = self; map.showsCompass = true; map.showsScale = true; map.pointOfInterestFilter = .excludingAll; map.translatesAutoresizingMaskIntoConstraints = false
+        map.delegate = self; map.showsCompass = true; map.showsScale = false; map.pointOfInterestFilter = .excludingAll; map.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(map)
         NSLayoutConstraint.activate([
             map.leadingAnchor.constraint(equalTo: root.leadingAnchor), map.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             map.topAnchor.constraint(equalTo: root.topAnchor), map.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
-        // Keep MapKit's existing scale visible above the node controls.
         let nodeCard = unifiedGlassCard()
         root.addSubview(nodeCard)
         let nodeRow = NSStackView(); nodeRow.orientation = .horizontal; nodeRow.spacing = 8; nodeRow.edgeInsets = NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10); nodeRow.translatesAutoresizingMaskIntoConstraints = false
@@ -348,6 +349,7 @@ extension ProductWindowController {
         ])
 
         let statusCard = unifiedGlassCard()
+        statusCard.identifier = NSUserInterfaceItemIdentifier("unified-status-card")
         root.addSubview(statusCard)
         let statusStack = NSStackView(); statusStack.orientation = .vertical; statusStack.spacing = 2; statusStack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10); statusStack.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.font = .systemFont(ofSize: 13, weight: .semibold); detailLabel.font = .systemFont(ofSize: 11); detailLabel.textColor = .secondaryLabelColor; detailLabel.maximumNumberOfLines = 2
@@ -362,7 +364,7 @@ extension ProductWindowController {
         let sheet = NSVisualEffectView(); sheet.identifier = NSUserInterfaceItemIdentifier("unified-sheet"); sheet.material = .sidebar; sheet.blendingMode = .withinWindow; sheet.state = .active; sheet.wantsLayer = true; sheet.layer?.cornerRadius = 22; sheet.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sheet)
         NSLayoutConstraint.activate([
-            sheet.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), sheet.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), sheet.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            sheet.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), sheet.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), sheet.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -44),
             sheet.heightAnchor.constraint(lessThanOrEqualToConstant: 390)
         ])
 
@@ -446,6 +448,7 @@ extension ProductWindowController {
         options.isHidden = !expanded
         height.constant = expanded ? 350 : 100
         toggle.title = expanded ? "Hide connection options" : "Show connection options"
+        refreshUnifiedMapChromeLayout()
     }
 
     @objc private func toggleConnectionSheet(_ sender: NSButton) {

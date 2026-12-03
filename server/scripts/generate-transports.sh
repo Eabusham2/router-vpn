@@ -83,9 +83,9 @@ python3 "$PRIVATE_WRITE" "$BASE/client-bundle/generated/hysteria2/cert.pem" < "$
 
 GEN_TMP=$(mktemp -d "$BASE/config/transports/.generate.XXXXXX")
 trap 'rm -rf "${TLS_TMP:-}" "${GEN_TMP:-}" "${CHECK_CONFIG:-}"' EXIT
-python3 - "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$HY2_PORT" "$SS_PORT" "$SS_KEY" "$HY2_PASSWORD" "$CERT_NAME" "$SING_BOX_IMAGE" <<'PY'
+python3 - "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$HY2_PORT" "$SS_PORT" "$SS_KEY" "$HY2_PASSWORD" "$CERT_NAME" "$SING_BOX_IMAGE" "$TRANSPORT_SERVER" <<'PY'
 import json,pathlib,sys
-(tmp,endpoint,dns,hp,sp,sskey,hy2pass,tls_name,image)=sys.argv[1:]
+(tmp,endpoint,dns,hp,sp,sskey,hy2pass,tls_name,image,previous_path)=sys.argv[1:]
 tmp=pathlib.Path(tmp); hp,sp=map(int,(hp,sp))
 server={
  "log":{"level":"warn"},
@@ -103,6 +103,14 @@ server={
  "dns":{"servers":[{"type":"udp","tag":"home-dns","server":dns,"server_port":53}],"final":"home-dns"},
  "route":{"final":"direct","default_domain_resolver":"home-dns"}
 }
+previous=pathlib.Path(previous_path)
+if previous.exists() or previous.is_symlink():
+ import runpy
+ read=runpy.run_path('/src/server/scripts/verified-regular-read.py')['read_verified_regular']
+ original=json.loads(read(previous,private=True))
+ if 'experimental' in original:
+  if not isinstance(original['experimental'],dict): raise ValueError('Existing transport experimental state is invalid')
+  server['experimental']=original['experimental']
 
 def client(outbound,mtu):
  return {

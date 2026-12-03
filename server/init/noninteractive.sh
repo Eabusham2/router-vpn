@@ -201,6 +201,8 @@ SOCKS5 password: $SOCKS_PASSWORD
 Router API client-control token: $TOKEN
 Setup Center access credential is NOT in this bundle; it remains only on the router at /opt/router-vpn/config/setup-center.token.
 TXT
+# Configure private engine observation only after their TLS/configuration exists.
+python3 /src/server/scripts/ensure-setup-auth.py "$BASE" --proxy-inventory >/dev/null
 /src/server/scripts/create-bundle-json.py "$BASE" "$ENDPOINT" "$TOKEN" "http://$ADGUARD4:8787" "$ADGUARD4" "$SOCKS_USER" "$SOCKS_PASSWORD"
 /src/server/scripts/apply-runtime.sh "$WAN_INTERFACE" "$LAN_CIDR"
 printf 'initialized\n' | python3 "$PRIVATE_WRITE" "$BASE/.initialized"

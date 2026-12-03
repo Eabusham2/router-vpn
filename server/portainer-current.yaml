@@ -133,6 +133,8 @@ services:
 
   transports:
     image: ghcr.io/sagernet/sing-box:v1.13.12
+    labels:
+      io.routervpn.proxy-inventory: "1"
     container_name: router-vpn-transports
     network_mode: host
     restart: unless-stopped
@@ -232,10 +234,6 @@ services:
       update-controller: {condition: service_started}
     # setup-center-product-server.py composes the existing authenticated AI wrapper,
     # which in turn loads the original Setup Center core/download broker.
-    # Broker provenance marker for repository validation (not a direct entrypoint):
-    # /src/server/scripts/download-broker.py
-    # Legacy string-only CI compatibility marker (not the active entrypoint):
-    # entrypoint: ["python3", "/src/server/scripts/setup-center-ai-server.py"]
     entrypoint: ["python3", "/src/server/scripts/setup-center-product-server.py"]
     command: ["--base", "/opt/router-vpn", "--bind", "0.0.0.0", "--port", "8786"]
     volumes:
@@ -254,6 +252,8 @@ services:
 
   socks5:
     image: ghcr.io/sagernet/sing-box:v1.13.12
+    labels:
+      io.routervpn.proxy-inventory: "1"
     container_name: router-vpn-socks5
     network_mode: host
     restart: unless-stopped

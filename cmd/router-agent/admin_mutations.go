@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -132,11 +133,65 @@ func startAdminMutationPlane(c cfg) {
 	mux.HandleFunc("/api/admin/clients/ban", a.ban)
 	mux.HandleFunc("/api/admin/clients/unban", a.unban)
 	mux.HandleFunc("/api/admin/clients/revoke", a.revoke)
+	mux.HandleFunc("/api/admin/proxy-connections/close", a.closeProxyConnection)
 	server := &http.Server{Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	log.Printf("router persistent admin mutation plane listening on %s", listen)
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Printf("router persistent admin stopped: %v", err)
 	}
+}
+
+// Disconnect closes one current native engine flow. Shared protocol credentials
+// remain valid, so this operation neither revokes a device nor prevents retries.
+func (a *adminMutationServer) closeProxyConnection(w http.ResponseWriter, r *http.Request) {
+	if !a.require(w, r, http.MethodPost) {
+		return
+	}
+	var request struct {
+		Backend string `json:"backend"`
+		ID      string `json:"id"`
+	}
+	if decodeAdminJSON(w, r, &request) != nil || !proxyFlowID.MatchString(request.ID) {
+		writeAdminJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid proxy flow"})
+		return
+	}
+	c, err := loadProxyController(proxyConfigRoot(), request.Backend)
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	contains := func() (bool, error) {
+		body, err := c.request(ctx, http.MethodGet, "/connections")
+		if err != nil {
+			return false, err
+		}
+		flows, err := parseProxyFlows(c, body)
+		if err != nil {
+			return false, err
+		}
+		for _, flow := range flows {
+			if flow.ID == request.ID {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if err == nil {
+		var found bool
+		found, err = contains()
+		if err == nil && found {
+			_, err = c.request(ctx, http.MethodDelete, "/connections/"+request.ID)
+			if err == nil {
+				found, err = contains()
+				if err == nil && found {
+					err = fmt.Errorf("flow is still active")
+				}
+			}
+		}
+	}
+	if err != nil {
+		writeAdminJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]any{"ok": true, "state": "stopped", "reconnect_allowed": true})
 }
 
 func defaultAdminState() adminPersistentState {

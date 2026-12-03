@@ -98,6 +98,8 @@ http://AI_BOARD_IP:8786/healthz
 
 Never WAN-forward Setup Center/control/private services `8786-8793`, SOCKS5 `1080`, internal OverTLS `14444`, DAITA-like UDP `45999`, Portainer, SSH, or AdGuard management.
 
+Native proxy connection observation uses separate authenticated loopback APIs, normally on unused `8794`/`8795`. Setup selects other unused ports when an existing transport owns those numbers, preserves private API credentials, and reserves the actual controller ports from generic forwarding. Shared proxy credentials do not identify devices. Disconnect closes one native flow and permits reconnecting. Other proxy engines show established TCP activity with unknown authentication, and shared UDP sockets do not provide a client inventory.
+
 The Setup Center provides onboarding, Full Guide, private node linking/pairing data, platform downloads, Simple Methods, ASUS helper/status guidance, Connected Clients, forwarding controls, recovery/diagnostics and server-side AI Help.
 
 ### Client download policy

@@ -32,9 +32,9 @@ type adminServerControl struct {
 	statePath string
 	// opMu serializes Stop/Resume/Emergency and background emergency
 	// reconciliation across their entire live+durable transaction.
-	opMu      sync.Mutex
-	mu        sync.Mutex
-	state     adminServerControlState
+	opMu  sync.Mutex
+	mu    sync.Mutex
+	state adminServerControlState
 }
 
 type emergencyPeerResult struct {
@@ -185,10 +185,16 @@ var serverControlInfrastructurePorts = map[int]bool{
 	9443: true, 18080: true,
 }
 
-func serverControlServicePorts(reserved []int) []int {
+func serverControlServicePorts(reserved []int, controllerLists ...[]int) []int {
 	seen := map[int]bool{}
+	controllers := map[int]bool{}
+	for _, list := range controllerLists {
+		for _, port := range list {
+			controllers[port] = true
+		}
+	}
 	for _, port := range reserved {
-		if port < 1 || port > 65535 || serverControlInfrastructurePorts[port] {
+		if port < 1 || port > 65535 || serverControlInfrastructurePorts[port] || controllers[port] {
 			continue
 		}
 		seen[port] = true
@@ -227,7 +233,7 @@ func (s *adminServerControl) apply() error {
 }
 
 func (s *adminServerControl) applyLocked() error {
-	return nftScript(renderServerControlRules(serverControlTable, s.cfg.WANInterface, s.state.Paused, serverControlServicePorts(s.cfg.ReservedPorts)))
+	return nftScript(renderServerControlRules(serverControlTable, s.cfg.WANInterface, s.state.Paused, serverControlServicePorts(s.cfg.ReservedPorts, s.cfg.ProxyControllerOnlyPorts)))
 }
 
 func (s *adminServerControl) status(w http.ResponseWriter, r *http.Request) {
@@ -236,15 +242,15 @@ func (s *adminServerControl) status(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	state := s.state
-	ports := serverControlServicePorts(s.cfg.ReservedPorts)
+	ports := serverControlServicePorts(s.cfg.ReservedPorts, s.cfg.ProxyControllerOnlyPorts)
 	s.mu.Unlock()
 	writeAdminJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
-		"paused": state.Paused,
-		"emergency": state.Emergency,
-		"updated_at": state.UpdatedAt,
+		"ok":                    true,
+		"paused":                state.Paused,
+		"emergency":             state.Emergency,
+		"updated_at":            state.UpdatedAt,
 		"blocked_service_ports": ports,
-		"semantics": "Stop pauses Router VPN transport/service ingress while preserving Setup Center/admin/recovery infrastructure. Emergency Stop is marked complete only after both wg and awg control sources re-enumerate with zero remaining peers. Resume restores ingress without rotating keys or deleting configuration.",
+		"semantics":             "Stop pauses Router VPN transport/service ingress while preserving Setup Center/admin/recovery infrastructure. Emergency Stop is marked complete only after both wg and awg control sources re-enumerate with zero remaining peers. Resume restores ingress without rotating keys or deleting configuration.",
 	})
 }
 

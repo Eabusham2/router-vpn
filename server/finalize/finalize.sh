@@ -226,6 +226,7 @@ Private Device Setup WebGUI (home LAN only): http://$ADGUARD4:8786/router-vpn-de
 Router API token: $TOKEN
 TXT
 
+python3 /src/server/scripts/ensure-setup-auth.py "$BASE" --proxy-inventory >/dev/null
 python3 /src/server/scripts/create-bundle-json.py \
   "$BASE" "$ENDPOINT" "$TOKEN" "http://$ADGUARD4:8787" "$ADGUARD4" "" ""
 

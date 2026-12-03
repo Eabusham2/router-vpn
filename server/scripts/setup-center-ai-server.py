@@ -112,7 +112,13 @@ class Handler(_core.Handler):
             state = str(row.get("state") or "unknown")[:64]
             states[state] = states.get(state, 0) + 1
         coverage = value.get("coverage") if isinstance(value.get("coverage"), dict) else {}
-        return {"ok": bool(value.get("ok")), "count": len(rows), "states": states, "coverage": coverage}
+        proxy_coverage = value.get("proxy_coverage") if isinstance(value.get("proxy_coverage"), list) else []
+        # Provider context receives aggregate availability only, never source
+        # endpoints, destinations, private API secrets or native flow IDs.
+        proxy_summary = [{key: row.get(key) for key in ("backend", "state", "count", "detail", "observed_at")}
+                         for row in proxy_coverage[:8] if isinstance(row, dict)]
+        return {"ok": bool(value.get("ok")), "count": len(rows), "states": states, "coverage": coverage,
+                "proxy_observation": proxy_summary}
 
     def _ai_context(self) -> dict:
         status = self._loopback_admin_json(_core.ADMIN_READ_BASE, "/api/admin/status")

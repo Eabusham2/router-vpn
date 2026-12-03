@@ -22,14 +22,15 @@ import (
 )
 
 type cfg struct {
-	Listen        string   `json:"listen"`
-	Token         string   `json:"token"`
-	NodeID        string   `json:"node_id"`
-	TunnelCIDRs   []string `json:"tunnel_cidrs"`
-	WANInterface  string   `json:"wan_interface"`
-	ReservedPorts []int    `json:"reserved_ports"`
-	NftTable      string   `json:"nft_table"`
-	DAITAListen   string   `json:"daita_listen"`
+	Listen                   string   `json:"listen"`
+	Token                    string   `json:"token"`
+	NodeID                   string   `json:"node_id"`
+	TunnelCIDRs              []string `json:"tunnel_cidrs"`
+	WANInterface             string   `json:"wan_interface"`
+	ReservedPorts            []int    `json:"reserved_ports"`
+	ProxyControllerOnlyPorts []int    `json:"-"`
+	NftTable                 string   `json:"nft_table"`
+	DAITAListen              string   `json:"daita_listen"`
 }
 
 type server struct {

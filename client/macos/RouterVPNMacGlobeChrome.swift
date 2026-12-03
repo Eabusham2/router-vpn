@@ -11,6 +11,7 @@ private var unifiedMapLocationControllerKey: UInt8 = 0
 
 private final class RouterVPNMacRouteChromeView: NSView {
     weak var mapView: MKMapView?
+    weak var controlSheet: NSView?
     private(set) var activeIDs: [String]?
     private(set) var coordinates: [CLLocationCoordinate2D?] = []
     private var routeID = ""
@@ -78,8 +79,9 @@ private final class RouterVPNMacRouteChromeView: NSView {
             .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
             .foregroundColor: NSColor(calibratedRed: 0.73, green: 0.82, blue: 0.94, alpha: 0.88)
         ])
+        let footerY = max(18, controlSheet.map { $0.convert($0.bounds, to: self).maxY + 8 } ?? 18)
         let truth = "Only linked real coordinates • no IP geolocation or fabricated device pin" as NSString
-        truth.draw(at: NSPoint(x: 22, y: 18), withAttributes: [
+        truth.draw(at: NSPoint(x: 22, y: footerY), withAttributes: [
             .font: NSFont.systemFont(ofSize: 9, weight: .regular),
             .foregroundColor: NSColor.secondaryLabelColor.withAlphaComponent(0.78)
         ])
@@ -104,7 +106,7 @@ private final class RouterVPNMacRouteChromeView: NSView {
         }
 
         guard routeConnected else { return }
-        let mid = NSPoint(x: bounds.midX, y: bounds.minY + 34)
+        let mid = NSPoint(x: bounds.midX, y: footerY + 22)
         let label = (pathMs > 0 && ProcessInfo.processInfo.systemUptime < latencyDeadline ? String(format: "PATH %.1f ms", pathMs) : "Connected route • direction") as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
@@ -264,6 +266,7 @@ extension ProductWindowController {
         map.layer?.backgroundColor = NSColor(calibratedRed: 0.03, green: 0.07, blue: 0.13, alpha: 1).cgColor
 
         let chrome = RouterVPNMacRouteChromeView(mapView: map)
+        chrome.controlSheet = findUnifiedView("unified-sheet")
         chrome.translatesAutoresizingMaskIntoConstraints = false
         map.addSubview(chrome, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
@@ -275,14 +278,16 @@ extension ProductWindowController {
         unifiedMapChromeView = chrome
 
         let locationButton = NSButton(title: "Show my location", target: nil, action: nil)
+        locationButton.identifier = NSUserInterfaceItemIdentifier("unified-user-location")
         locationButton.bezelStyle = .rounded
         locationButton.controlSize = .small
         locationButton.toolTip = "Show a fresh real macOS location fix. Router VPN never infers a device pin from IP."
         locationButton.translatesAutoresizingMaskIntoConstraints = false
-        map.addSubview(locationButton, positioned: .above, relativeTo: chrome)
+        (map.superview ?? map).addSubview(locationButton)
+        let locationTop = findUnifiedView("unified-status-card")?.bottomAnchor ?? map.topAnchor
         NSLayoutConstraint.activate([
             locationButton.trailingAnchor.constraint(equalTo: map.trailingAnchor, constant: -18),
-            locationButton.topAnchor.constraint(equalTo: map.topAnchor, constant: 16),
+            locationButton.topAnchor.constraint(equalTo: locationTop, constant: 8),
         ])
         let locationController = RouterVPNMacUserLocationController(chrome: chrome, button: locationButton)
         locationButton.target = locationController
@@ -310,6 +315,10 @@ extension ProductWindowController {
         }
         objc_setAssociatedObject(self, &unifiedMapChromeRefreshTimerKey, refresh, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         refreshUnifiedMapChrome()
+    }
+
+    func refreshUnifiedMapChromeLayout() {
+        unifiedMapChromeView?.needsDisplay = true
     }
 
     var activeMapNodeIDs: [String]? { unifiedMapChromeView?.activeIDs }
