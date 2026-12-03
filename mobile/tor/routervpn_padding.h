@@ -1,4 +1,4 @@
-/* AI-Board-VPN's bounded outgoing circuit cover extension for pinned C Tor.
+/* Router VPN's bounded outgoing circuit cover extension for pinned C Tor.
  * Distributed under the repository license; Tor integration retains Tor's
  * license. This interface is private to the daemon's main event loop. */
 #ifndef ROUTERVPN_TOR_PADDING_H

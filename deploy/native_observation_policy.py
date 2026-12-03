@@ -4,7 +4,7 @@ import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
 RELATIVE = 'experimental/libbox/routervpn/common/observation_context.go'
-SOURCES = ('observation_context.go', 'connection_options.go')
+SOURCES = ('observation_context.go', 'connection_options.go', 'custom_transports.go')
 
 
 def inputs():
