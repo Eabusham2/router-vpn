@@ -598,7 +598,7 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 	// Read actual anonymous range/set encodings and distinguish explicit
 	// client forwarding from only the owned Protected DMZ catchall.
 	run("nft", "add table inet router_vpn_forwarding_test\nadd chain inet router_vpn_forwarding_test prerouting { type nat hook prerouting priority -100; policy accept; }\nadd rule inet router_vpn_forwarding_test prerouting tcp dport { 30050-30052, 30055 } dnat ip to 10.77.0.9 comment \"router-vpn admin rule native-range\"\nadd rule inet router_vpn_forwarding_test prerouting udp dport 30060 dnat ip to 10.77.0.9 comment \"router-vpn admin rule native-udp\"\nadd rule inet router_vpn_forwarding_test prerouting tcp dport 1-65535 dnat ip to 10.77.0.9 comment \"router-vpn admin protected dmz\"\n", "-f", "-")
-	forwarded, err := collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test")
+	forwarded, err := collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test", wan)
 	if err != nil || !reflect.DeepEqual(forwarded, []int{30050, 30051, 30052, 30055, 30060}) {
 		t.Fatalf("native explicit forwarding range/set ownership lost or DMZ consumed all ports: %v %v", forwarded, err)
 	}
@@ -805,7 +805,7 @@ sock=socket.socket(socket.AF_PACKET,socket.SOCK_RAW);sock.bind((peer,0));sock.se
 	run("iptables-legacy", "", "-t", "nat", "-A", "PREROUTING", "-p", "tcp", "-m", "multiport", "--dports", "30050:30052,30055", "-m", "comment", "--comment", "router-vpn admin rule native-range", "-j", "DNAT", "--to-destination", "198.51.100.9")
 	run("iptables-legacy", "", "-t", "nat", "-A", "PREROUTING", "-p", "udp", "--dport", "30060", "-m", "comment", "--comment", "router-vpn admin rule native-udp", "-j", "DNAT", "--to-destination", "198.51.100.9")
 	run("iptables-legacy", "", "-t", "nat", "-A", "PREROUTING", "-p", "tcp", "--dport", "1:65535", "-m", "comment", "--comment", adminProtectedDMZComment, "-j", "DNAT", "--to-destination", "198.51.100.9")
-	forwarded, err = collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test")
+	forwarded, err = collectEnrollmentForwardedPorts(ctx, "router_vpn_forwarding_test", wan)
 	if err != nil || !reflect.DeepEqual(forwarded, []int{30050, 30051, 30052, 30055, 30060}) {
 		t.Fatalf("real legacy NAT ownership range/UDP/DMZ accounting failed with nft unavailable: %v %v", forwarded, err)
 	}

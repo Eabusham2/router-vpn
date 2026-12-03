@@ -501,11 +501,11 @@ func enrollmentPeerIdentity(peers []enrollment.Peer, ports []enrollment.Port) st
 	return hex.EncodeToString(digest[:])
 }
 
-func collectEnrollmentForwardedPorts(ctx context.Context, table string, interfaces ...string) ([]int, error) {
+func collectEnrollmentForwardedPorts(ctx context.Context, table, wan string) ([]int, error) {
 	body, err := exec.CommandContext(ctx, "nft", "-j", "-nn", "list", "chain", "inet", table, "prerouting").Output()
 	if err != nil {
-		if len(interfaces) == 1 && interfaces[0] != "" {
-			return collectEnrollmentIPTForwardedPorts(ctx, interfaces[0])
+		if wan != "" {
+			return collectEnrollmentIPTForwardedPorts(ctx, wan)
 		}
 		return nil, errors.New("live forwarding port ownership unavailable")
 	}
