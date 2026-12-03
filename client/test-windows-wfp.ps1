@@ -293,13 +293,28 @@ public sealed class RouterVPNWfpDatagramEcho : IDisposable {
 }
 public static class RouterVPNWfpFixtureClient {
     static int Transfer(TcpClient client) {
-        try { NetworkStream stream = client.GetStream(); stream.ReadTimeout = 1500; stream.WriteTimeout = 1500; byte[] bytes = new byte[] { 19, 37, 211, 7 }; stream.Write(bytes, 0, bytes.Length); for (int i = 0; i < bytes.Length; i++) if (stream.ReadByte() != bytes[i]) return 22; return 0; }
+        try {
+            Stopwatch deadline = Stopwatch.StartNew();
+            NetworkStream stream = client.GetStream(); stream.WriteTimeout = 1500;
+            byte[] bytes = new byte[] { 19, 37, 211, 7 }; stream.Write(bytes, 0, bytes.Length);
+            for (int i = 0; i < bytes.Length; i++) {
+                int remaining = 1500 - (int)deadline.ElapsedMilliseconds;
+                if (remaining <= 0) return 23;
+                stream.ReadTimeout = remaining;
+                if (stream.ReadByte() != bytes[i]) return 22;
+            }
+            return 0;
+        }
         catch (IOException) { return 23; } catch (SocketException) { return 23; }
     }
     public static int Main(string[] args) {
         if (args.Length != 3 || (args[0] != "once" && args[0] != "stream" && args[0] != "udp")) return 90;
         IPAddress address; int port;
         if (!IPAddress.TryParse(args[1], out address) || !Int32.TryParse(args[2], out port) || port < 1 || port > 65535) return 91;
+        // Separate CLR startup from the unchanged parent network deadline.
+        // No socket operation begins before the owner consumes this signal.
+        Console.WriteLine("started"); Console.Out.Flush();
+        if (Console.ReadLine() != "connect") return 93;
         if (args[0] == "udp") {
             using (UdpClient udp = new UdpClient(address.AddressFamily)) {
                 udp.Client.ReceiveTimeout = 1500; udp.Client.SendTimeout = 1500;
@@ -379,19 +394,48 @@ function Start-Client([string]$Exe,[string]$Mode,[string]$Address,[int]$Port) {
     $start.FileName=$Exe;$start.Arguments=$Mode+' '+$Address+' '+$Port;$start.UseShellExecute=$false
     $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true;$start.RedirectStandardInput=$true
     $process=New-Object Diagnostics.Process;$process.StartInfo=$start
-    Check $process.Start() 'The captured fixture process did not start.'
-    return $process
+    $started=$false
+    try {
+        $started=$process.Start()
+        Check $started 'The captured fixture process did not start.'
+        # First-launch CLR/JIT work is not a connection attempt. Still bound
+        # startup, and require the exact child acknowledgement for every mode.
+        $ack=Read-Line $process 30000 'startup acknowledgement'
+        Check ($ack -ceq 'started') ('The fixture returned an invalid startup acknowledgement: '+$ack)
+        $process.StandardInput.WriteLine('connect');$process.StandardInput.Flush()
+        return $process
+    } catch {
+        $failure=$_
+        if($started) { Stop-FailedClient $process ('startup '+$Mode+' '+$Address+':'+$Port+' exe='+$Exe) }
+        $process.Dispose()
+        throw $failure
+    }
+}
+function Stop-FailedClient([Diagnostics.Process]$Process,[string]$Label) {
+    $failures=New-Object 'Collections.Generic.List[string]'
+    Invoke-FixtureCleanup {
+        if(-not $Process.HasExited) { $Process.Kill();Check $Process.WaitForExit(3000) 'An owned failed fixture process did not exit.' }
+        # Read only after checked exit; a hung child must never hold cleanup
+        # in a synchronous pipe read. The child's output is strictly bounded.
+        [Console]::Error.WriteLine('WFP fixture '+$Label+' exit='+$Process.ExitCode+' stderr='+$Process.StandardError.ReadToEnd())
+    } $Label $failures
 }
 function Probe([string]$Exe,[string]$Address,[int]$Port,[string]$Protocol='once') {
     $process=Start-Client $Exe $Protocol $Address $Port
     try {
         Check $process.WaitForExit(5000) 'The fixture probe exceeded its bounded connection deadline.'
-        return [int]$process.ExitCode
-    } finally { if(-not $process.HasExited) { $process.Kill();[void]$process.WaitForExit(3000) };$process.Dispose() }
+        $result=[int]$process.ExitCode
+        Check ($result -in @(0,22,23,24)) 'The fixture probe exited without a network result.'
+        return $result
+    } catch {
+        $failure=$_
+        Stop-FailedClient $process ('network '+$Protocol+' '+$Address+':'+$Port+' exe='+$Exe)
+        throw $failure
+    } finally { $process.Dispose() }
 }
-function Read-Line([Diagnostics.Process]$Process) {
+function Read-Line([Diagnostics.Process]$Process,[int]$TimeoutMilliseconds=5000,[string]$Phase='owned acknowledgement') {
     $task=$Process.StandardOutput.ReadLineAsync()
-    Check $task.Wait(5000) 'The fixture process did not produce its owned acknowledgement.'
+    Check $task.Wait($TimeoutMilliseconds) ('The fixture process did not produce its '+$Phase+' within '+$TimeoutMilliseconds+'ms.')
     return $task.Result
 }
 function Stream-Check([Diagnostics.Process]$Process,[string]$Expected,[string]$Message) {
