@@ -278,9 +278,9 @@ def main():
     cap = runpy.run_path(str(HERE / "ss_service_capability.py"))
     ss_source = base64.b64decode(profiles["shadowsocks"]["sing-box.json"])
     paired_ss = cap["pair"](encoded(transports), ss_source)
-    # The supervisor uses the exact pinned upstream binary copied into the
-    # AI-Board-VPN init image. State its engine source without misidentifying the
-    # enclosing managed container as the standalone upstream image.
+    # Init and the versioned engine image use the same checksum-locked release
+    # installer. The owner remains the managed init image; the engine source
+    # identifies our distribution of those verified upstream engine bytes.
     claim = {"schema": 2, "node_id": bundle["nodeProofId"], "owner_kind": "named-device-native",
              "owner_image_repository": "ghcr.io/eabusham2/router-vpn-init", "engine_version": "1.14.7", "engine_source_image": cap["IMAGE"], "enrollment_id": args.id,
              "uot_version": 2, "endpoint": paired_ss["server"], "port": paired_ss["server_port"], "method": paired_ss["method"],

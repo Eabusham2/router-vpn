@@ -13,7 +13,7 @@ case "$REALITY_CLIENT_FLOW" in
 esac
 PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 xr(){ if command -v xray >/dev/null 2>&1; then xray "$@"; else docker run --rm -v "$BASE:$BASE" ghcr.io/xtls/xray-core:26.7.11 "$@"; fi; }
-sb(){ if command -v sing-box >/dev/null 2>&1; then sing-box "$@"; else docker run --rm -v "$BASE:$BASE" ghcr.io/sagernet/sing-box:v1.14.7 "$@"; fi; }
+sb(){ if command -v sing-box >/dev/null 2>&1; then sing-box "$@"; else docker run --rm -v "$BASE:$BASE" ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7 "$@"; fi; }
 umask 077
 mkdir -p "$BASE/config/xray" \
   "$BASE/client-bundle/generated/reality-vision" \

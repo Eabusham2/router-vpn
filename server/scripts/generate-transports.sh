@@ -7,7 +7,7 @@ REALITY_PORT=${4:-24443}
 HY2_PORT=${5:-8443}
 SS_PORT=${6:-8388}
 REALITY_TARGET=${7:-www.microsoft.com:443}
-SING_BOX_IMAGE=${SING_BOX_IMAGE:-ghcr.io/sagernet/sing-box:v1.14.7}
+SING_BOX_IMAGE=${SING_BOX_IMAGE:-ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7}
 PRIVATE_WRITE=/src/server/scripts/atomic-private-write.py
 PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 umask 077

@@ -66,6 +66,26 @@ func TestExactReleaseCompositionAndStagedUpdater(t *testing.T) {
 	if _, err := validateAndMaterializeTemplate(missing, testNewSHA); err == nil {
 		t.Fatal("incomplete owned image set accepted")
 	}
+	engine := "ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7"
+	withEngine := testTemplate() + "  transports:\n    image: " + engine + "\n"
+	materialized, err := validateAndMaterializeTemplate(withEngine, testNewSHA)
+	if err != nil || !strings.Contains(materialized, "image: "+engine) || composeSHA(materialized) != testNewSHA {
+		t.Fatal("exact versioned engine alias lost the app SHA contract", err)
+	}
+	for _, other := range []string{
+		"ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.8",
+		"ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7-extra",
+		"ghcr.io/eabusham2/router-vpn-agent:sing-box-v1.14.7",
+		"ghcr.io/eabusham2/router-vpn-init:latest",
+	} {
+		if _, err := validateAndMaterializeTemplate(strings.Replace(withEngine, engine, other, 1), testNewSHA); err == nil {
+			t.Fatal("unapproved non-SHA image accepted", other)
+		}
+	}
+	onlyEngineInit := strings.ReplaceAll(withEngine, "ghcr.io/eabusham2/router-vpn-init:"+testOldSHA, engine)
+	if _, err := validateAndMaterializeTemplate(onlyEngineInit, testNewSHA); err == nil {
+		t.Fatal("engine alias substituted for the required SHA-pinned init app")
+	}
 	if _, err := validateAndMaterializeTemplate(testTemplate()+"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n", testNewSHA); err == nil {
 		t.Fatal("host Docker socket admitted")
 	}

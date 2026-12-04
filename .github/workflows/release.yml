@@ -644,6 +644,20 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the versioned server engine in the existing public package
+        if: matrix.name == 'init'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: server/sing-box/Dockerfile
+          platforms: linux/arm64
+          push: true
+          tags: ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7
+          labels: |
+            org.opencontainers.image.source=https://github.com/Eabusham2/AI-Board-VPN
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source-tree=${{ env.SOURCE_TREE_SHA }}
+            org.opencontainers.image.version=sing-box-v1.14.7
       - uses: docker/build-push-action@v6
         id: publish
         with:
@@ -755,7 +769,7 @@ jobs:
         run: |
           set -euo pipefail
           compose="dist/production-release/RouterVPN-Portainer-$GITHUB_SHA.yaml"
-          mapfile -t tags < <(awk '$1 == "image:" && $2 ~ /^ghcr[.]io\/eabusham2\/router-vpn-/ {print $2}' "$compose" | sort -u)
+          mapfile -t tags < <(awk '$1 == "image:" && $2 ~ /^ghcr[.]io\/eabusham2\/router-vpn-/ && $2 != "ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7" {print $2}' "$compose" | sort -u)
           declare -A source
           for tagged in "${tags[@]}"; do
             image=${tagged%:*}

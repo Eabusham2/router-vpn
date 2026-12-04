@@ -767,6 +767,11 @@ func ownedImageSHAs(content string) (map[string]string, error) {
 		allowed[repo] = true
 	}
 	for _, match := range ownedImageRE.FindAllStringSubmatch(content, -1) {
+		// This checksum-locked engine distribution shares the existing public
+		// package, but it is not one of the nine application images.
+		if match[0] == "ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7" {
+			continue
+		}
 		repo, tag := match[1], match[2]
 		if !allowed[repo] {
 			return nil, fmt.Errorf("production compose contains unrecognized AI-Board-VPN image %s", repo)

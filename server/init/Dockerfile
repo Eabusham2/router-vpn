@@ -58,7 +58,15 @@ RUN set -eu; for arch in amd64 arm64; do \
       python3 /src/deploy/build-amnezia-runtime.py "windows/$arch" "/amnezia/windows-$arch"; \
     done
 
-FROM ghcr.io/sagernet/sing-box:v1.14.7 AS singbox
+# Build from the verified upstream release; do not depend on a registry tag
+# being published before this image in the same release matrix.
+FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS singbox
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl gzip tar \
+ && rm -rf /var/lib/apt/lists/*
+COPY server/sing-box/install-release.sh /usr/local/bin/install-sing-box-release
+RUN sh /usr/local/bin/install-sing-box-release "$TARGETARCH" /out
 FROM --platform=$BUILDPLATFORM golang:1.26.3-alpine AS xray
 RUN apk add --no-cache git python3
 WORKDIR /src
@@ -83,7 +91,8 @@ RUN apt-get update \
 COPY --from=go-toolchain /opt/routervpn-go /usr/local/go
 ENV GOROOT=/usr/local/go GOTOOLCHAIN=local
 ENV PATH="/usr/local/go/bin:${PATH}"
-COPY --from=singbox /usr/local/bin/sing-box /usr/local/bin/sing-box
+COPY --from=singbox /out/sing-box /out/libcronet.so /usr/local/bin/
+COPY --from=singbox /out/LICENSE /usr/local/share/licenses/sing-box/LICENSE
 COPY --from=xray-server /server-xray/ /src/runtime/server-xray/
 COPY --from=xray-server /server-xray/xray /usr/local/bin/xray
 COPY --from=rosenpass /usr/local/bin/rosenpass /usr/local/bin/rosenpass

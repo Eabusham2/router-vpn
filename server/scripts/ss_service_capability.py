@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-IMAGE = 'ghcr.io/sagernet/sing-box:v1.14.7'
+IMAGE = 'ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7'
 ASSET = 'routervpn-ss-service.json'
 
 def digest(data):

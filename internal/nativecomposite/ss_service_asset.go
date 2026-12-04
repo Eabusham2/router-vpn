@@ -10,7 +10,7 @@ import (
 )
 
 const SSServiceAsset = "routervpn-ss-service.json"
-const SSServiceImage = "ghcr.io/sagernet/sing-box:v1.14.7"
+const SSServiceImage = "ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7"
 
 func ssServiceEngineVersion(image any) string {
 	value, ok := image.(string)

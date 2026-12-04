@@ -11,7 +11,7 @@ enum IOSMultihopStartLayer {
     static func ssServiceEngineVersion(_ image: Any?) -> String? {
         switch image as? String {
         case "ghcr.io/sagernet/sing-box:v1.13.12": return "1.13.12"
-        case "ghcr.io/sagernet/sing-box:v1.14.7": return "1.14.7"
+        case "ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7": return "1.14.7"
         default: return nil
         }
     }
