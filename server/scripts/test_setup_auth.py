@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
+import base64
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -23,7 +25,61 @@ auth = load("router_vpn_setup_auth", SCRIPT_DIR / "ensure-setup-auth.py")
 pair = load("router_vpn_pairing", SCRIPT_DIR / "pairing.py")
 
 
+def test_legacy_initialization_marker() -> None:
+    state = load("router_vpn_install_state", SCRIPT_DIR / "install-state.py")
+    writer = load("router_vpn_legacy_writer", SCRIPT_DIR / "atomic-private-write.py")
+    with tempfile.TemporaryDirectory(prefix="router-vpn-legacy-marker-") as td:
+        base = Path(td)
+        key = base64.b64encode(bytes(range(32))).decode()
+        wg = "[Interface]\nPrivateKey = " + key + "\n[Peer]\nPublicKey = " + key + "\nPresharedKey = " + key + "\n"
+        saved = dict(standard_uuid="standard-legacy", pq_uuid="pq-legacy-user",
+                     standard_short_id="12345678", pq_short_id="abcdef12",
+                     reality_public_key="public-legacy-key", vless_encryption="none")
+        server = {"inbounds": [dict(tag=tag, settings=dict(clients=[dict(id=uuid)], decryption="none"),
+                  streamSettings=dict(realitySettings=dict(privateKey="private-legacy-key", shortIds=[short])))
+                  for tag, uuid, short in [("reality-in", saved["standard_uuid"], saved["standard_short_id"]),
+                                           ("pq-reality-in", saved["pq_uuid"], saved["pq_short_id"])]]}
+        files = {".env": "WAN_INTERFACE=eth0\nLAN_CIDR=192.168.50.0/24\nADGUARD4=192.168.50.133\n",
+                 "config/wireguard/wg0.conf": wg, "config/awg2/awg0.conf": wg,
+                 "config/setup-center.token": "s" * 48 + "\n",
+                 "config/router-agent.json": json.dumps({"token": "t" * 48}),
+                 "config/socks5.json": json.dumps({"inbounds": [{"users": [{"username": "vpn", "password": "preserved-password"}]}]}),
+                 "config/xray/server.json": json.dumps(server),
+                 "config/xray/generated-secrets.json": json.dumps(saved)}
+        for name, body in files.items():
+            writer.atomic_private_write(base / name, body.encode())
+        marker = base / ".initialized"
+        marker.touch(mode=0o600)
+        assert state.classify(base) == "complete" and marker.read_bytes() == b"", "classification must remain read-only"
+        assert state.initialized_marker(base, adopt_legacy=True) == "initialized"
+        assert marker.read_bytes() == b"initialized\n"
+        assert all((base / name).read_text() == body for name, body in files.items()), "marker adoption changed saved credentials"
+        state.initialized_marker(base, adopt_legacy=True)
+        marker.write_bytes(b"")
+        (base / "config/wireguard/wg0.conf").unlink()
+        try:
+            state.initialized_marker(base, adopt_legacy=True)
+        except (OSError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("partial legacy installation was adopted")
+        assert marker.read_bytes() == b""
+        before = marker.stat()
+        foreign = base / "replacement"
+        foreign.touch(mode=0o600)
+        os.replace(foreign, marker)
+        try:
+            writer.atomic_private_write(marker, b"initialized\n", expected=before)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("legacy marker replacement race was adopted")
+        assert marker.read_bytes() == b""
+
+
 def main() -> int:
+    if os.name != "nt":
+        test_legacy_initialization_marker()
     with tempfile.TemporaryDirectory(prefix="router-vpn-auth-test-") as td:
         base = Path(td)
         path = auth.ensure_token(base)

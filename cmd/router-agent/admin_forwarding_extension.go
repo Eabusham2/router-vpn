@@ -496,6 +496,9 @@ func (s *adminForwardingExtensionServer) applyProtectedDMZLocked() error {
 		dmz = &copyDMZ
 	}
 	s.mu.Unlock()
+	if handled, err := s.applyLegacyProtectedDMZ(dmz); handled {
+		return err
+	}
 	if err := s.removeProtectedDMZRules(); err != nil {
 		return err
 	}

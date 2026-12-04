@@ -26,6 +26,73 @@ import (
 	"router-vpn/internal/mtuprobe"
 )
 
+func TestCommentlessEnrollmentOwnership(t *testing.T) {
+	parse := func(text string) [][]string {
+		t.Helper()
+		var rows [][]string
+		for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+			row, err := ingressIPTArgs(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows = append(rows, row)
+		}
+		return rows
+	}
+	listing := `-P INPUT ACCEPT
+-P FORWARD ACCEPT
+-N ROUTER_VPN_GUARD
+-N RV_ENROLL_INGRESS
+-N RV_ENROLL_OWN_V1
+-A INPUT -i eth0 -j ROUTER_VPN_GUARD
+-A ROUTER_VPN_GUARD -s 192.168.50.0/24 -j ACCEPT
+-A ROUTER_VPN_GUARD -i eth0 -j RV_ENROLL_INGRESS
+-A ROUTER_VPN_GUARD -j DROP
+-A RV_ENROLL_INGRESS -p tcp -m tcp --dport 30001 -j ACCEPT
+-A RV_ENROLL_INGRESS -p udp -m udp --dport 30002 -j ACCEPT
+-A RV_ENROLL_INGRESS -j RV_ENROLL_OWN_V1
+-A RV_ENROLL_OWN_V1 -j RETURN`
+	state, err := readEnrollmentCompatIPTIngress(parse(listing), "iptables-legacy", "eth0")
+	if err != nil || !state.compat || !reflect.DeepEqual(state.ports, []enrollmentIngressPort{{"tcp", 30001}, {"udp", 30002}}) {
+		t.Fatalf("native comment-free graph lost exact TCP/UDP listeners: %v", err)
+	}
+	for name, invalid := range map[string]string{
+		"foreign owner reference":   listing + "\n-A FORWARD -j RV_ENROLL_OWN_V1",
+		"foreign ingress reference": listing + "\n-A FORWARD -g RV_ENROLL_INGRESS",
+		"duplicate WAN hook":        listing + "\n-A INPUT -i eth0 -j ROUTER_VPN_GUARD",
+		"changed owner meaning":     strings.Replace(listing, "-A RV_ENROLL_OWN_V1 -j RETURN", "-A RV_ENROLL_OWN_V1 -j ACCEPT", 1),
+		"changed protocol":          strings.Replace(listing, "-p udp -m udp", "-p tcp -m udp", 1),
+		"misplaced accept hook":     strings.Replace(listing, "-A ROUTER_VPN_GUARD -i eth0 -j RV_ENROLL_INGRESS\n-A ROUTER_VPN_GUARD -j DROP", "-A ROUTER_VPN_GUARD -j DROP\n-A ROUTER_VPN_GUARD -i eth0 -j RV_ENROLL_INGRESS", 1),
+		"empty marker collision":    strings.Replace(listing, "\n-A RV_ENROLL_OWN_V1 -j RETURN", "", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := readEnrollmentCompatIPTIngress(parse(invalid), "iptables-legacy", "eth0"); err == nil {
+				t.Fatal("foreign or changed native graph was adopted")
+			}
+		})
+	}
+	for _, fixture := range []struct {
+		line, chain string
+		ipv6        bool
+		want        enrollmentGuardRule
+	}{
+		{"-A RV_ENROLL_DENY_PRE -i eth0 -p tcp -m tcp --dport 34001 -j DROP", "RV_ENROLL_DENY_PRE", false, enrollmentGuardRule{Chain: "prerouting", Protocol: "tcp", Port: 34001}},
+		{"-A RV_ENROLL_DENY_FWD -i eth0 -p udp -m conntrack --ctorigdstport 30002 -j DROP", "RV_ENROLL_DENY_FWD", true, enrollmentGuardRule{Chain: "forward", Protocol: "udp", Port: 30002, Original: true}},
+		{"-A RV_ENROLL_DENY_IN -s 10.77.0.16/32 -i wg0 -j DROP", "RV_ENROLL_DENY_IN", false, enrollmentGuardRule{Chain: "input", Tunnel: "wg0", Address: "10.77.0.16"}},
+		{"-A RV_ENROLL_DENY_FWD -s fd78:78::10/128 -i awg0 -j DROP", "RV_ENROLL_DENY_FWD", true, enrollmentGuardRule{Chain: "forward", Tunnel: "awg0", Address: "fd78:78::10"}},
+	} {
+		row := parse(fixture.line)[0]
+		got, err := enrollmentCompatIPTGuardRule(row, fixture.chain, "eth0", fixture.ipv6)
+		if err != nil || got != fixture.want {
+			t.Fatalf("native comment-free denial lost its actual meaning: %s: %v", fixture.line, err)
+		}
+		row[len(row)-1] = "ACCEPT"
+		if _, err := enrollmentCompatIPTGuardRule(row, fixture.chain, "eth0", fixture.ipv6); err == nil {
+			t.Fatal("a changed denial verdict was adopted")
+		}
+	}
+}
+
 func TestEnrolledCredentialsAreSourceBoundAndRevocable(t *testing.T) {
 	peerOutput := map[string]*adminPeer{}
 	if err := applyWGOutput(peerOutput, "wg", "allowed-ips", "wg0 test-peer\t10.77.0.16/32 fd77:77::10/128\n"); err != nil || len(peerOutput["wg0\x00test-peer"].AllowedIPs) != 2 {
@@ -595,6 +662,10 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 	if verifyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil || applyEnrollmentLegacyIngress(ctx, access, "lo", false, "") == nil {
 		t.Fatal("native iptables accepted a misplaced tagged jump")
 	}
+	// Restore only the rule deliberately moved by this negative fixture. The
+	// installer must reject a changed owner graph rather than silently adopt it.
+	run("iptables-legacy", "", append([]string{"-t", "filter", "-D", "ROUTER_VPN_GUARD"}, hook[2:]...)...)
+	run("iptables-legacy", "", append([]string{"-t", "filter", "-I", "ROUTER_VPN_GUARD", strconv.Itoa(len(ipt.guard) - 2)}, hook[2:]...)...)
 	// Read actual anonymous range/set encodings and distinguish explicit
 	// client forwarding from only the owned Protected DMZ catchall.
 	run("nft", "add table inet router_vpn_forwarding_test\nadd chain inet router_vpn_forwarding_test prerouting { type nat hook prerouting priority -100; policy accept; }\nadd rule inet router_vpn_forwarding_test prerouting tcp dport { 30050-30052, 30055 } dnat ip to 10.77.0.9 comment \"router-vpn admin rule native-range\"\nadd rule inet router_vpn_forwarding_test prerouting udp dport 30060 dnat ip to 10.77.0.9 comment \"router-vpn admin rule native-udp\"\nadd rule inet router_vpn_forwarding_test prerouting tcp dport 1-65535 dnat ip to 10.77.0.9 comment \"router-vpn admin protected dmz\"\n", "-f", "-")

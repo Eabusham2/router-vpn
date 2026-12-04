@@ -501,11 +501,11 @@ func enrollmentPeerIdentity(peers []enrollment.Peer, ports []enrollment.Port) st
 	return hex.EncodeToString(digest[:])
 }
 
-func collectEnrollmentForwardedPorts(ctx context.Context, table, wan string) ([]int, error) {
+func collectEnrollmentForwardedPorts(ctx context.Context, table, wan string, configs ...cfg) ([]int, error) {
 	body, err := exec.CommandContext(ctx, "nft", "-j", "-nn", "list", "chain", "inet", table, "prerouting").Output()
 	if err != nil {
 		if wan != "" {
-			return collectEnrollmentIPTForwardedPorts(ctx, wan)
+			return collectEnrollmentIPTForwardedPorts(ctx, wan, configs...)
 		}
 		return nil, errors.New("live forwarding port ownership unavailable")
 	}
@@ -603,7 +603,7 @@ func collectEnrollmentForwardedPorts(ctx context.Context, table, wan string) ([]
 	return sortedIntKeys(ports), nil
 }
 
-func collectEnrollmentIPTForwardedPorts(ctx context.Context, wan string) ([]int, error) {
+func collectEnrollmentIPTForwardedPorts(ctx context.Context, wan string, configs ...cfg) ([]int, error) {
 	states, err := selectEnrollmentIPTIngress(ctx, wan)
 	if err != nil {
 		return nil, err
@@ -614,12 +614,35 @@ func collectEnrollmentIPTForwardedPorts(ctx context.Context, wan string) ([]int,
 		if err != nil {
 			return nil, errors.New("legacy NAT ownership readback unavailable")
 		}
+		var rows [][]string
 		for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
 			args, err := ingressIPTArgs(line)
+			if err != nil || len(args) < 2 {
+				return nil, errors.New("invalid legacy NAT listing")
+			}
+			rows = append(rows, args)
+		}
+		var structuralDMZ bool
+		if state.compat {
+			if len(configs) != 1 || configs[0].WANInterface != wan {
+				return nil, errors.New("structural forwarding requires the current node configuration")
+			}
+			owned, err := inspectIPTOwned(rows, legacyNATChains(wan))
 			if err != nil {
 				return nil, err
 			}
+			if err := validateLegacyNAT(owned, configs[0], strings.HasPrefix(state.command, "ip6")); err != nil {
+				return nil, err
+			}
+			structuralDMZ = owned.owned[legacyDMZChain]
+		}
+		for _, args := range rows {
 			if len(args) < 2 || args[0] != "-A" {
+				continue
+			}
+			if structuralDMZ && args[1] == legacyDMZChain {
+				// Only a fully validated, versioned DMZ graph is a fallback;
+				// it cannot reserve every unused port against new enrollments.
 				continue
 			}
 			nat, dmz := false, false
@@ -964,7 +987,7 @@ func (a *adminMutationServer) reconcileEnrollment(w http.ResponseWriter, r *http
 		return
 	}
 	if _, exists := ledger.Devices[device.ID]; !exists {
-		forwarded, readErr := collectEnrollmentForwardedPorts(ctx, a.cfg.NftTable, a.cfg.WANInterface)
+		forwarded, readErr := collectEnrollmentForwardedPorts(ctx, a.cfg.NftTable, a.cfg.WANInterface, a.cfg)
 		if readErr != nil {
 			fail(readErr)
 			return

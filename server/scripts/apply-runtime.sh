@@ -60,100 +60,193 @@ pick_filter(){
   return 1
 }
 
-clear_guard(){
-  local ipt=$1
-  while "$ipt" -D INPUT -i "$WAN" -j ROUTER_VPN_GUARD >/dev/null 2>&1; do :; done
-  "$ipt" -F ROUTER_VPN_GUARD >/dev/null 2>&1 || true
-  "$ipt" -X ROUTER_VPN_GUARD >/dev/null 2>&1 || true
-}
-
-# Keep a narrow, empty enrollment hook after a full legacy guard reapply.
-# The authenticated agent must repopulate and read it back before Ready.
-validate_enrollment_hook(){
-  local ipt=$1 rules
-  if rules=$("$ipt" -t filter -S RV_ENROLL_INGRESS 2>/dev/null); then
-    ENROLLMENT_RULES="$rules" python3 - <<'PY'
-import os,shlex
-rows=[shlex.split(line) for line in os.environ['ENROLLMENT_RULES'].splitlines()]
-chain='RV_ENROLL_INGRESS'; owner='router-vpn enrollment ingress owner v1'
-def require(ok):
-    if not ok: raise SystemExit('Enrollment hook ownership changed; keeping the active legacy guard.')
-require(len(rows)>=2 and rows[0]==['-N',chain])
-require(rows[-1]==['-A',chain,'-m','comment','--comment',owner,'-j','RETURN'])
-seen=[]
-for row in rows[1:-1]:
-    require(len(row)==14 and row[3] in ('tcp','udp'))
-    protocol=row[3]; port=int(row[7]); require(1024<=port<=65535)
-    comment=f'router-vpn enrollment ingress {protocol} {port} v1'
-    require(row==['-A',chain,'-p',protocol,'-m',protocol,'--dport',str(port),'-m','comment','--comment',comment,'-j','ACCEPT'])
-    seen.append((protocol,port))
-require(seen==sorted(set(seen)))
-PY
-  fi
-}
-
-reset_enrollment_hook(){
-  local ipt=$1
-  if "$ipt" -t filter -S RV_ENROLL_INGRESS >/dev/null 2>&1; then
-    "$ipt" -t filter -F RV_ENROLL_INGRESS
-  else
-    "$ipt" -t filter -N RV_ENROLL_INGRESS
-  fi
-  "$ipt" -t filter -A RV_ENROLL_INGRESS -m comment --comment 'router-vpn enrollment ingress owner v1' -j RETURN
-  "$ipt" -A ROUTER_VPN_GUARD -i "$WAN" -m comment --comment 'router-vpn enrollment ingress jump v1' -j RV_ENROLL_INGRESS
-}
-
 install_iptables_guard(){
-  local ipt4 ipt6 port
+  local ipt4 ipt6
   ipt4=$(pick_filter 4) || { echo 'ERROR: nftables failed and no usable IPv4 iptables filter backend exists.' >&2; return 1; }
   ipt6=$(pick_filter 6 || true)
+  python3 - "$ipt4" "$ipt6" "$WAN" "$LAN" "$LAN6" \
+    "$WG_PORT,$AWG_PORT,$ROSENPASS_PORT,$HY2_PORT,$SS_PORT,$START_LAYER_XOR_PORT,$NAIVE_PORT,$SSR_PORT" \
+    "$ACME_HTTP_PORT,$REALITY_PORT,$SS_PORT,$START_LAYER_XOR_PORT,$XRAY_PQ_PORT,$XHTTP_PORT,$SS_V2RAY_PORT,$NAIVE_PORT,$OVERTLS_PORT,$SSR_PORT" <<'PY_GUARD'
+import ipaddress,json,re,secrets,shlex,shutil,subprocess,sys
+ipt4,ipt6,wan,lan4,lan6,udp,tcp=sys.argv[1:]
+GUARD='ROUTER_VPN_GUARD'; INGRESS='RV_ENROLL_INGRESS'; MARKER='RV_ENROLL_OWN_V1'
+OWNER='router-vpn enrollment ingress owner v1'; JUMP='router-vpn enrollment ingress jump v1'
+marker=[['-N',MARKER],['-A',MARKER,'-j','RETURN']]
+def require(ok,message):
+    if not ok: raise RuntimeError(message)
+require(re.fullmatch(r'[A-Za-z0-9_.:-]{1,15}',wan),'invalid WAN interface')
+lan4=str(ipaddress.IPv4Network(lan4,strict=False)); lan6=str(ipaddress.IPv6Network(lan6,strict=False))
+def ports(value):
+    out=value.split(','); require(all(p.isdigit() and 1<=int(p)<=65535 for p in out),'invalid firewall listener port')
+    return [str(int(p)) for p in out]
+udp=ports(udp); tcp=ports(tcp)
+def run(command,args,body=None):
+    return subprocess.run([command,*args],input=body,text=True,capture_output=True,timeout=20)
+def listing(command):
+    result=run(command,['-t','filter','-S'])
+    require(result.returncode==0,'cannot inspect existing firewall')
+    rows=[shlex.split(line) for line in result.stdout.splitlines() if line.strip()]
+    for row in rows:
+        for i in range(len(row)-1):
+            if row[i] in ('--ctstate','--state'): row[i+1]=','.join(sorted(row[i+1].split(',')))
+    return rows
+def chains(rows):
+    out={}
+    for row in rows:
+        require(len(row)>=2,'invalid existing firewall listing')
+        out.setdefault(row[1],[]).append(row)
+    return out
+def refs(rows,target):
+    return [row for row in rows if any(row[i] in ('-j','-g') and row[i+1]==target for i in range(len(row)-1))]
+def kernel_rule_available(command,args):
+    # --test only parses on some vendor kernels. Commit one rule in a new,
+    # unattached chain and prove its native readback before claiming support.
+    probe='RV_CAP_'+secrets.token_hex(8)
+    require(probe not in chains(listing(command)),'capability probe chain already exists')
+    result=run(command,['-w','2','-t','filter','-N',probe])
+    require(result.returncode==0,'cannot create isolated capability probe')
+    empty=[['-N',probe]]
+    expected=empty
+    row=['-A',probe,*args]
+    try:
+        observed=listing(command)
+        require(chains(observed).get(probe)==empty and not refs(observed,probe),'capability probe ownership changed')
+        result=run(command,['-w','2','-t','filter',*row])
+        if result.returncode==0: expected=[*empty,row]
+        observed=listing(command)
+        require(chains(observed).get(probe)==expected and not refs(observed,probe),'capability probe readback changed')
+        return result.returncode==0
+    finally:
+        observed=listing(command)
+        require(chains(observed).get(probe)==expected and not refs(observed,probe),'refusing cleanup of changed capability probe')
+        if len(expected)>1:
+            result=run(command,['-w','2','-t','filter','-D',probe,*args])
+            require(result.returncode==0,'cannot remove owned capability probe rule')
+        observed=listing(command)
+        require(chains(observed).get(probe)==empty and not refs(observed,probe),'capability probe changed before removal')
+        result=run(command,['-w','2','-t','filter','-X',probe])
+        require(result.returncode==0,'cannot remove owned capability probe chain')
+        require(probe not in chains(listing(command)),'capability probe cleanup readback failed')
 
-  # Refuse a foreign child chain before touching the active legacy guard.
-  validate_enrollment_hook "$ipt4"
-  [[ -z $ipt6 ]] || validate_enrollment_hook "$ipt6"
-
-  clear_guard "$ipt4"
-  "$ipt4" -N ROUTER_VPN_GUARD
-  "$ipt4" -A ROUTER_VPN_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
-    "$ipt4" -A ROUTER_VPN_GUARD -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
-  "$ipt4" -A ROUTER_VPN_GUARD -s "$LAN" -j ACCEPT
-  for port in "$WG_PORT" "$AWG_PORT" "$ROSENPASS_PORT" "$HY2_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$NAIVE_PORT" "$SSR_PORT"; do
-    "$ipt4" -A ROUTER_VPN_GUARD -p udp --dport "$port" -j ACCEPT
-  done
-  for port in "$ACME_HTTP_PORT" "$REALITY_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$XRAY_PQ_PORT" "$XHTTP_PORT" "$SS_V2RAY_PORT" "$NAIVE_PORT" "$OVERTLS_PORT" "$SSR_PORT"; do
-    "$ipt4" -A ROUTER_VPN_GUARD -p tcp --dport "$port" -j ACCEPT
-  done
-  reset_enrollment_hook "$ipt4"
-  "$ipt4" -A ROUTER_VPN_GUARD -j DROP
-  "$ipt4" -I INPUT 1 -i "$WAN" -j ROUTER_VPN_GUARD
-
-  if [[ -n $ipt6 ]]; then
-    clear_guard "$ipt6"
-    "$ipt6" -N ROUTER_VPN_GUARD
-    "$ipt6" -A ROUTER_VPN_GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
-      "$ipt6" -A ROUTER_VPN_GUARD -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
-    "$ipt6" -A ROUTER_VPN_GUARD -s fe80::/10 -j ACCEPT
-    "$ipt6" -A ROUTER_VPN_GUARD -s "$LAN6" -j ACCEPT
-    "$ipt6" -A ROUTER_VPN_GUARD -p ipv6-icmp -j ACCEPT
-    for port in "$WG_PORT" "$AWG_PORT" "$ROSENPASS_PORT" "$HY2_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$NAIVE_PORT" "$SSR_PORT"; do
-      "$ipt6" -A ROUTER_VPN_GUARD -p udp --dport "$port" -j ACCEPT
-    done
-    for port in "$ACME_HTTP_PORT" "$REALITY_PORT" "$SS_PORT" "$START_LAYER_XOR_PORT" "$XRAY_PQ_PORT" "$XHTTP_PORT" "$SS_V2RAY_PORT" "$NAIVE_PORT" "$OVERTLS_PORT" "$SSR_PORT"; do
-      "$ipt6" -A ROUTER_VPN_GUARD -p tcp --dport "$port" -j ACCEPT
-    done
-    reset_enrollment_hook "$ipt6"
-    "$ipt6" -A ROUTER_VPN_GUARD -j DROP
-    "$ipt6" -I INPUT 1 -i "$WAN" -j ROUTER_VPN_GUARD
-  else
-    echo 'Warning: no usable IPv6 iptables filter backend; IPv6 fallback guard is unavailable.' >&2
-  fi
-  echo "AI-Board-VPN firewall: iptables-compatible fallback active on $WAN."
+def restore_row(row):
+    # iptables-restore understands double quotes, not POSIX single-quote escaping.
+    return ' '.join(a if re.fullmatch(r'[A-Za-z0-9_.:/,-]+',a) else json.dumps(a) for a in row)
+def transaction(changes,extra=()):
+    lines=['*filter']
+    for chain,rows in changes.items():
+        lines.append(':'+chain+' - [0:0]')
+    for rows in changes.values():
+        lines.extend(restore_row(row) for row in rows[1:])
+    lines.extend(restore_row(row) for row in extra)
+    return '\n'.join(lines+['COMMIT',''])
+def port_rule(network,port,comments):
+    row=['-A',INGRESS,'-p',network,'-m',network,'--dport',str(port)]
+    if comments: row+=['-m','comment','--comment',f'router-vpn enrollment ingress {network} {port} v1']
+    return row+['-j','ACCEPT']
+def hook(comments):
+    row=['-A',GUARD,'-i',wan]
+    if comments: row+=['-m','comment','--comment',JUMP]
+    return row+['-j',INGRESS]
+def tail(comments):
+    return ['-A',INGRESS,'-m','comment','--comment',OWNER,'-j','RETURN'] if comments else ['-A',INGRESS,'-j',MARKER]
+def validate_owned(rows,comments):
+    by=chains(rows); child=by.get(INGRESS,[]); proof=by.get(MARKER,[])
+    if proof:
+        require(proof==marker and not comments,'enrollment ownership marker changed')
+    if child:
+        require(comments or proof==marker,'missing enrollment ownership marker')
+        require(child[0]==['-N',INGRESS] and len(child)>=2 and child[-1]==tail(comments),'enrollment child owner changed')
+        seen=[]
+        for row in child[1:-1]:
+            require(len(row)>7 and row[3] in ('tcp','udp') and row[7].isdigit(),'invalid enrollment listener rule')
+            network,port=row[3],int(row[7])
+            require(1024<=port<=65535 and row==port_rule(network,port,comments),'enrollment listener meaning changed')
+            seen.append((network,port))
+        require(seen==sorted(set(seen)),'enrollment listener order changed')
+        require(refs(rows,INGRESS)==[hook(comments)],'foreign enrollment child reference')
+        guard=by.get(GUARD,[])
+        require(len(guard)>=3 and guard[-2]==hook(comments) and guard[-1]==['-A',GUARD,'-j','DROP'],'enrollment hook position changed')
+    else:
+        require(not refs(rows,INGRESS) and not proof,'incomplete enrollment ownership graph')
+    if proof:
+        require(refs(rows,MARKER)==[tail(False)],'foreign enrollment marker reference')
+    return by
+plans=[]
+for command,ipv6 in [(ipt4,False)]+([(ipt6,True)] if ipt6 else []):
+    restore=command+'-restore'
+    require(shutil.which(restore) is not None,'missing atomic firewall restore tool: '+restore)
+    before=listing(command); by=chains(before)
+    comments=MARKER not in by and kernel_rule_available(command,['-m','comment','--comment','router-vpn capability probe','-j','RETURN'])
+    by=validate_owned(before,comments)
+    existing=by.get(GUARD,[]); expected_input=['-A','INPUT','-i',wan,'-j',GUARD]
+    input_refs=refs(before,GUARD)
+    require(input_refs in ([],[expected_input]),'foreign WAN guard reference')
+    if existing:
+        require(existing[0]==['-N',GUARD] and len(existing)>=2 and existing[-1]==['-A',GUARD,'-j','DROP'],'existing WAN guard owner changed')
+    else:
+        require(not input_refs,'WAN guard reference without its chain')
+    guard=[['-N',GUARD]]
+    established=['-A',GUARD,'-m','conntrack','--ctstate','ESTABLISHED,RELATED','-j','ACCEPT']
+    if not kernel_rule_available(command,established[2:]):
+        established=['-A',GUARD,'-m','state','--state','ESTABLISHED,RELATED','-j','ACCEPT']
+        require(kernel_rule_available(command,established[2:]),'no usable stateful firewall match')
+    guard.append(established)
+    if ipv6: guard.append(['-A',GUARD,'-s','fe80::/10','-j','ACCEPT'])
+    guard.append(['-A',GUARD,'-s',lan6 if ipv6 else lan4,'-j','ACCEPT'])
+    if ipv6: guard.append(['-A',GUARD,'-p','ipv6-icmp','-j','ACCEPT'])
+    for network,values in [('udp',udp),('tcp',tcp)]:
+        guard.extend(['-A',GUARD,'-p',network,'-m',network,'--dport',p,'-j','ACCEPT'] for p in values)
+    guard.extend([hook(comments),['-A',GUARD,'-j','DROP']])
+    desired={GUARD:guard,INGRESS:[['-N',INGRESS],tail(comments)]}
+    if not comments: desired[MARKER]=marker
+    extra=[]
+    if not input_refs:
+        # Keep an existing enrollment denial hook ahead of the WAN ACCEPT rules.
+        input_rules=[r for r in by.get('INPUT',[]) if r[0]=='-A']
+        denial=[['-A','INPUT','-j','RV_ENROLL_DENY_IN'],['-A','INPUT','-m','comment','--comment','router-vpn enrollment denial owner v1 INPUT','-j','RV_ENROLL_DENY_IN']]
+        position='2' if input_rules and input_rules[0] in denial else '1'
+        extra=[['-I','INPUT',position,*expected_input[2:]]]
+    body=transaction(desired,extra)
+    tested=run(restore,['--test','--noflush'],body)
+    require(tested.returncode==0,'firewall preflight failed: '+tested.stderr.strip())
+    old={name:by[name] for name in desired if name in by}
+    inverse=[]
+    if extra: inverse.append(['-D','INPUT',*expected_input[2:]])
+    created=[name for name in (GUARD,INGRESS,MARKER) if name in desired and name not in by]
+    inverse.extend(['-F',name] for name in created)
+    inverse.extend(['-X',name] for name in created)
+    plans.append(dict(command=command,restore=restore,body=body,desired=desired,inverse=transaction(old,inverse),comments=comments))
+def verify(plan):
+    rows=listing(plan['command']); by=validate_owned(rows,plan['comments'])
+    require(all(by.get(name)==want for name,want in plan['desired'].items()),'installed firewall readback changed')
+    require(refs(rows,GUARD)==[['-A','INPUT','-i',wan,'-j',GUARD]],'installed WAN guard reference changed')
+applied=[]
+try:
+    for plan in plans:
+        result=run(plan['restore'],['--noflush'],plan['body'])
+        require(result.returncode==0,'atomic firewall update failed: '+result.stderr.strip())
+        applied.append(plan)
+        verify(plan)
+except Exception:
+    for plan in reversed(applied):
+        try:
+            verify(plan)  # Never overwrite a concurrent foreign replacement while rolling back.
+            result=run(plan['restore'],['--noflush'],plan['inverse'])
+            require(result.returncode==0,'owned firewall rollback failed: '+result.stderr.strip())
+        except Exception as rollback:
+            print('Firewall rollback refused/failed; existing protection retained: '+str(rollback),file=sys.stderr)
+    raise
+print('AI-Board-VPN firewall: iptables-compatible fallback active on '+wan+'.')
+if not ipt6: print('Warning: no usable IPv6 iptables filter backend; IPv6 fallback guard is unavailable.',file=sys.stderr)
+PY_GUARD
 }
 
 NFT_OK=0
 if [[ $FIREWALL_BACKEND != iptables ]]; then
-  nft delete table inet router_vpn_guard >/dev/null 2>&1 || true
+  nft_delete=''
+  if nft list table inet router_vpn_guard >/dev/null 2>&1; then nft_delete='delete table inet router_vpn_guard'; fi
   if nft -f - <<NFT
+$nft_delete
 add table inet router_vpn_guard
 add chain inet router_vpn_guard input { type filter hook input priority -100; policy accept; }
 add chain inet router_vpn_guard router_vpn_enrollment_ingress { comment "router-vpn enrollment ingress owner v1"; }
@@ -172,7 +265,6 @@ NFT
     echo "AI-Board-VPN firewall: nftables active on $WAN."
   else
     echo 'Warning: nftables is unsupported on this host; trying iptables-compatible backends.' >&2
-    nft delete table inet router_vpn_guard >/dev/null 2>&1 || true
   fi
 fi
 

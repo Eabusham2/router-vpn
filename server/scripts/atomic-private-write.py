@@ -33,7 +33,7 @@ def ensure_private_parent(path: pathlib.Path) -> pathlib.Path:
     return path
 
 
-def require_target_unchanged(path: pathlib.Path, before: os.stat_result | None) -> None:
+def require_target_unchanged(path: pathlib.Path, before: os.stat_result | None, *, metadata: bool = False) -> None:
     try:
         current = path.lstat()
     except FileNotFoundError:
@@ -50,9 +50,12 @@ def require_target_unchanged(path: pathlib.Path, before: os.stat_result | None) 
         or not os.path.samestat(before, current)
     ):
         raise RuntimeError(f"private target identity changed before adoption: {path}")
+    if metadata and any(getattr(current, key) != getattr(before, key) for key in
+                        ("st_mode", "st_uid", "st_gid", "st_size", "st_mtime_ns", "st_ctime_ns")):
+        raise RuntimeError(f"validated private target changed before adoption: {path}")
 
 
-def atomic_private_write(path: pathlib.Path, body: bytes) -> None:
+def atomic_private_write(path: pathlib.Path, body: bytes, *, expected: os.stat_result | None = None) -> None:
     if not body or len(body) > MAX_BYTES:
         raise RuntimeError(f"private output is empty or oversized: {path}")
     path = ensure_private_parent(path)
@@ -62,6 +65,8 @@ def atomic_private_write(path: pathlib.Path, body: bytes) -> None:
         info = None
     if info is not None and (stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode)):
         raise RuntimeError(f"refusing non-regular/symlink private target: {path}")
+    if expected is not None:
+        require_target_unchanged(path, expected, metadata=True)
 
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.tmp-", dir=path.parent)
     tmp = pathlib.Path(name)
@@ -82,6 +87,8 @@ def atomic_private_write(path: pathlib.Path, body: bytes) -> None:
 
         path = ensure_private_parent(path)
         require_target_unchanged(path, info)
+        if expected is not None:
+            require_target_unchanged(path, expected, metadata=True)
         os.replace(tmp, path)
         adopted = True
 

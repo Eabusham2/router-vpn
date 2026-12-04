@@ -677,6 +677,9 @@ func (a *adminMutationServer) applyPolicy() error {
 }
 
 func (a *adminMutationServer) applyPolicyLocked() error {
+	if handled, err := applyLegacyAdminPolicy(a.cfg, a.state, a.lanCIDR4, a.lanCIDR6); handled {
+		return err
+	}
 	const table = "router_vpn_admin"
 	var b strings.Builder
 	// add is idempotent and makes deletion valid on first initialization.
@@ -762,6 +765,9 @@ func (a *adminMutationServer) applyForwardRules() error {
 }
 
 func (a *adminMutationServer) applyForwardRulesLocked() error {
+	if handled, err := applyLegacyAdminForwards(a.cfg, a.state); handled {
+		return err
+	}
 	out, err := exec.Command("nft", "-a", "list", "chain", "inet", a.cfg.NftTable, "prerouting").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("list forwarding chain: %v: %s", err, strings.TrimSpace(string(out)))

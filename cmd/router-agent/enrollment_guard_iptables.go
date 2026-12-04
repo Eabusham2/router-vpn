@@ -127,6 +127,7 @@ func enrollmentIPTGuardLess(a, b enrollmentGuardRule) bool {
 
 type enrollmentIPTGuardState struct {
 	command string
+	compat  bool
 	legacy  map[string][]byte
 	owned   map[string]bool
 	first   map[string]bool
@@ -137,6 +138,13 @@ type enrollmentIPTGuardState struct {
 // survives verbatim; an owned jump can be moved back ahead of a reapplied
 // legacy WAN hook, but a foreign reference or altered child is never adopted.
 func readEnrollmentIPTGuard(ctx context.Context, command, wan string) (*enrollmentIPTGuardState, error) {
+	ingress, err := readEnrollmentIPTIngress(ctx, command, wan)
+	if err != nil {
+		return nil, err
+	}
+	if ingress != nil && ingress.compat {
+		return readEnrollmentCompatIPTGuard(ctx, command, wan)
+	}
 	state := &enrollmentIPTGuardState{command: command, legacy: map[string][]byte{}, owned: map[string]bool{}, first: map[string]bool{}, rules: map[string][][]string{}}
 	ipv6 := strings.HasPrefix(command, "ip6")
 	for _, table := range []string{"raw", "filter"} {
@@ -198,6 +206,7 @@ func readEnrollmentIPTGuard(ctx context.Context, command, wan string) (*enrollme
 				previous = &copyRule
 			}
 			state.owned[chain.name], state.rules[chain.name] = true, child[:len(child)-1]
+			state.first[chain.name] = enrollmentIPTHookPrecedesAccepts(rows, chain.parent, enrollmentIPTGuardHook(chain.parent), wan)
 		}
 		for _, row := range rows {
 			owned := false
@@ -261,6 +270,13 @@ func verifyEnrollmentIPTGuardState(state *enrollmentIPTGuardState, wan string, r
 	if err != nil {
 		return err
 	}
+	if state.compat {
+		for name, rows := range want {
+			for index, row := range rows {
+				want[name][index] = withoutIPTComment(row)
+			}
+		}
+	}
 	for _, chain := range enrollmentIPTGuardChains {
 		if !state.owned[chain.name] || !state.first[chain.name] || !reflect.DeepEqual(state.rules[chain.name], want[chain.name]) {
 			return errors.New("native enrollment denial hooks or exact rules are unconfirmed")
@@ -287,6 +303,8 @@ func verifyEnrollmentIPTGuard(ctx context.Context, wan string, rules []enrollmen
 }
 
 func applyEnrollmentIPTGuard(ctx context.Context, wan string, rules []enrollmentGuardRule) error {
+	iptMutationMu.Lock()
+	defer iptMutationMu.Unlock()
 	backends, err := selectEnrollmentIPTIngress(ctx, wan)
 	if err != nil {
 		return err
@@ -299,7 +317,13 @@ func applyEnrollmentIPTGuard(ctx context.Context, wan string, rules []enrollment
 		}
 		states = append(states, state)
 	}
+	if err := applyEnrollmentCompatIPTGuard(ctx, states, wan, rules); err != nil {
+		return err
+	}
 	for _, state := range states {
+		if state.compat {
+			continue
+		}
 		want, err := enrollmentIPTGuardDesired(state.command, wan, rules)
 		if err != nil {
 			return err

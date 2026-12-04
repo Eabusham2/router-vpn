@@ -490,6 +490,9 @@ func validateForward(q common.ForwardRequest, reserved []int) error {
 }
 
 func (s *server) ensureBaseRules() error {
+	if handled, err := ensureLegacyForwarding(s.cfg); handled {
+		return err
+	}
 	script := fmt.Sprintf(`
 add table inet %s
 add chain inet %s prerouting { type nat hook prerouting priority dstnat; policy accept; }
@@ -519,6 +522,9 @@ func peerForwardScript(table, wan string, ip net.IP, q common.ForwardRequest) st
 }
 
 func (s *server) applyForward(ip net.IP, q common.ForwardRequest) error {
+	if handled, err := applyLegacyPeerForward(s.cfg, ip, &q); handled {
+		return err
+	}
 	return nftScript(peerForwardScript(s.cfg.NftTable, s.cfg.WANInterface, ip, q))
 }
 
@@ -551,6 +557,9 @@ func peerForwardDeleteScript(chainListing, table string, ip net.IP) string {
 }
 
 func (s *server) clearPeerForwarding(ip net.IP) error {
+	if handled, err := applyLegacyPeerForward(s.cfg, ip, nil); handled {
+		return err
+	}
 	out, err := exec.Command("nft", "-a", "list", "chain", "inet", s.cfg.NftTable, "prerouting").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("list peer forwarding chain: %v: %s", err, strings.TrimSpace(string(out)))

@@ -217,6 +217,11 @@ func readEnrollmentNFTIngress(ctx context.Context, wan string) (*enrollmentNFTIn
 		if errors.As(err, &native) && strings.Contains(string(native.Stderr), "No such file or directory") {
 			return nil, nil
 		}
+		if errors.As(err, &native) && (strings.Contains(string(native.Stderr), "Protocol not supported") || strings.Contains(string(native.Stderr), "Operation not supported")) {
+			// Some vendor kernels include legacy iptables but no nf_tables.
+			// The fallback still has to prove the original native ingress graph.
+			return nil, nil
+		}
 		return nil, errors.New("original native nft ingress ownership is unreadable")
 	}
 	if len(body) > 4<<20 {
@@ -406,6 +411,7 @@ type enrollmentIPTIngress struct {
 	owned   bool
 	hook    bool
 	ports   []enrollmentIngressPort
+	compat  bool
 }
 
 // iptables -S quotes comments and escapes shell metacharacters. Parse those
@@ -496,6 +502,11 @@ func readEnrollmentIPTIngress(ctx context.Context, command, wan string) (*enroll
 	if err != nil {
 		return nil, nil
 	}
+	for _, row := range all {
+		if row[1] == enrollmentIPTMarker {
+			return readEnrollmentCompatIPTIngress(all, command, wan)
+		}
+	}
 	var guard, input, owned [][]string
 	for _, rule := range all {
 		switch rule[1] {
@@ -519,6 +530,11 @@ func readEnrollmentIPTIngress(ctx context.Context, command, wan string) (*enroll
 			if denialHooks > 1 {
 				return nil, errors.New("duplicate enrollment denial INPUT hook")
 			}
+			continue
+		}
+		if rule[0] == "-A" && verifyCompatIPTInputHook(all, wan, rule) == nil {
+			// A separately proved DROP/RETURN-only policy cannot bypass this
+			// WAN guard, even on the original commented ownership backend.
 			continue
 		}
 		inputIndex++
@@ -616,11 +632,19 @@ func selectEnrollmentIPTIngress(ctx context.Context, wan string) ([]*enrollmentI
 }
 
 func applyEnrollmentIPTIngress(ctx context.Context, ports []enrollmentIngressPort, wan string) error {
+	iptMutationMu.Lock()
+	defer iptMutationMu.Unlock()
 	states, err := selectEnrollmentIPTIngress(ctx, wan)
 	if err != nil {
 		return err
 	}
+	if err := applyEnrollmentCompatIPTIngress(ctx, states, ports, wan); err != nil {
+		return err
+	}
 	for _, state := range states {
+		if state.compat {
+			continue
+		}
 		var batch strings.Builder
 		fmt.Fprintf(&batch, "*filter\n:%s - [0:0]\n-F %s\n", enrollmentIngressIPTChain, enrollmentIngressIPTChain)
 		line := func(args []string) {

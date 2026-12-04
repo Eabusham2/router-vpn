@@ -574,9 +574,9 @@ func (a *adminServer) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listeners, listenerErr := collectListeners()
-	forwardCount, forwardErr := countForwardRules(a.cfg.NftTable)
+	forwardCount, forwardErr := countForwardRules(a.cfg)
 	forwardContext, stopForwardRead := context.WithTimeout(r.Context(), 1500*time.Millisecond)
-	forwarded, forwardPortErr := collectEnrollmentForwardedPorts(forwardContext, a.cfg.NftTable, a.cfg.WANInterface)
+	forwarded, forwardPortErr := collectEnrollmentForwardedPorts(forwardContext, a.cfg.NftTable, a.cfg.WANInterface, a.cfg)
 	stopForwardRead()
 	reserved, reservedErr := withEnrollmentReservedPorts(a.cfg.ReservedPorts)
 	reservationSource := "current-projection"
@@ -856,12 +856,28 @@ func listenerPort(address string) int {
 	return value
 }
 
-func countForwardRules(table string) (int, error) {
-	out, err := exec.Command("nft", "list", "chain", "inet", table, "prerouting").CombinedOutput()
+func countForwardRules(c cfg) (int, error) {
+	count := 0
+	if handled, err := withLegacyForwarding(c, func(_ context.Context, backends []*legacyForwardingBackend) error {
+		for _, backend := range backends {
+			if !backend.nat.owned[legacyForwardChain] {
+				return fmt.Errorf("legacy forwarding table ownership is unavailable")
+			}
+			for _, chain := range legacyNATChains(c.WANInterface)[1:] {
+				count += len(backend.nat.bodies[chain.name])
+			}
+		}
+		return nil
+	}); handled {
+		if err != nil {
+			return 0, err
+		}
+		return count, err
+	}
+	out, err := exec.Command("nft", "list", "chain", "inet", c.NftTable, "prerouting").CombinedOutput()
 	if err != nil {
 		return 0, fmt.Errorf("nft: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	count := 0
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.Contains(line, " dnat to ") {
 			count++

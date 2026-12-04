@@ -24,7 +24,6 @@ if [[ -e "$BASE/config/xray/server.json" || -L "$BASE/config/xray/server.json" |
 fi
 PRIVATE_WRITE=/src/server/scripts/atomic-private-write.py
 PRIVATE_DIR=/src/server/scripts/private-directory.py
-VERIFIED_READ=/src/server/scripts/verified-regular-read.py
 umask 077
 for dir in \
   "$BASE" \
@@ -49,11 +48,8 @@ python3 /src/server/scripts/ensure-setup-auth.py "$BASE" >/dev/null
 rm -f "$BASE/downloads/router-vpn-client-bundle.zip" "$BASE/router-vpn-client-bundle.zip" \
       "$BASE/downloads/router-vpn-bundle.json" "$BASE/downloads/CREDENTIALS.txt"
 
-rm -rf "$BASE/source"
-mkdir -p "$BASE/source"
-cp -a /src/. "$BASE/source/"
 if [[ -e "$BASE/.initialized" || -L "$BASE/.initialized" ]]; then
-  marker=$(python3 "$VERIFIED_READ" --private "$BASE/.initialized") || {
+  marker=$(python3 /src/server/scripts/install-state.py --adopt-legacy-marker "$BASE") || {
     echo 'Existing initialization marker is unsafe; refusing credential regeneration.' >&2
     exit 1
   }
