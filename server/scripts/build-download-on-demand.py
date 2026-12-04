@@ -533,6 +533,9 @@ def build_private_bundle(work: Path, base: Path, src_root: Path) -> Path:
     copy_file(src_root / "configs" / "client" / "logical-modes.json", root / "logical-modes.json")
     copy_file(src_root / "LICENSE", root / "LICENSE")
     copy_tree(src_root / "dist" / "xray", root / "dist" / "xray")
+    if (root / "generated/hysteria2/sing-box.json").exists():
+        masking = runpy.run_path(str(src_root / "server/scripts/hysteria2_settings.py"))
+        masking["refresh_private_output"](root, base)
     return root
 
 

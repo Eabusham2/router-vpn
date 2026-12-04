@@ -218,8 +218,44 @@ class OverTLSJSONRequired(ValueError):
     """A valid configuration needs the native JSON import to retain its fields."""
 
 
+def normalize_overtls_listener(config: dict) -> tuple[str, int]:
+    """Keep the 0.3.18 URI and older clients' listener fields in agreement."""
+    client = config.get("client_settings")
+    if not isinstance(client, dict):
+        raise ValueError("OverTLS client settings are required")
+    uri = client.get("listen")
+    parsed = None
+    if uri is None:
+        host, port = client.get("listen_host", "127.0.0.1"), client.get("listen_port", 1080)
+        scheme = "socks5"
+    else:
+        if not isinstance(uri, str) or re.search(r"[\s\x00]", uri):
+            raise ValueError("invalid OverTLS listener URI")
+        try:
+            parsed = urllib.parse.urlsplit(uri)
+            host, port, scheme = parsed.hostname, parsed.port, parsed.scheme
+        except ValueError as exc:
+            raise ValueError("invalid OverTLS listener URI") from exc
+        if (client.get("listen_host", host) != host or client.get("listen_port", port) != port):
+            raise ValueError("OverTLS URI and legacy listener fields disagree")
+    if (not isinstance(host, str) or not host or isinstance(port, bool) or not isinstance(port, int)
+            or not 1 <= port <= 65535):
+        raise ValueError("invalid OverTLS listener endpoint")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise ValueError("OverTLS listener must use a literal IP address") from exc
+    if "listen_port" in client and (isinstance(client["listen_port"], bool) or not isinstance(client["listen_port"], int)):
+        raise ValueError("invalid legacy OverTLS listener port")
+    if parsed is not None and (scheme not in ("socks5", "mixed") or parsed.username is not None
+            or parsed.password is not None or parsed.path or parsed.query or parsed.fragment):
+        raise OverTLSJSONRequired("Additional listener policy requires the complete OverTLS JSON file")
+    client.update(listen=f"{scheme}://{_hostport(host, port)}", listen_host=host, listen_port=port)
+    return host, port
+
+
 def overtls_uri(config: dict, *, label: str = "AI-Board-VPN OverTLS") -> str:
-    """Match the pinned native OverTLS 0.3.12 import, including selected trust.
+    """Match the native OverTLS import, including selected trust and listener.
 
     This is OverTLS's extension of ssr://, not a generic SSR client import.
     Its upstream parser cannot represent IPv6 endpoints or local listener
@@ -281,6 +317,7 @@ def overtls_uri(config: dict, *, label: str = "AI-Board-VPN OverTLS") -> str:
         if not isinstance(client_id, str):
             raise ValueError("invalid OverTLS client identity")
         client_id = str(uuid.UUID(client_id))
+    listener_host, listener_port = normalize_overtls_listener(config)
     if is_ipv6:
         raise OverTLSJSONRequired("IPv6 endpoints require the OverTLS JSON file; the upstream URL parser cannot retain IPv6")
     if host.lower() == "router.invalid":
@@ -289,9 +326,8 @@ def overtls_uri(config: dict, *, label: str = "AI-Board-VPN OverTLS") -> str:
     if set(config) - top_fields or isinstance(path, list):
         raise OverTLSJSONRequired("Additional top-level settings or multiple tunnel paths require the complete OverTLS JSON file")
     representable = {"disable_tls", "dangerous_mode", "server_host", "server_port", "server_domain", "cafile",
-                     "client_id", "listen_host", "listen_port"}
-    if (set(client) - representable or client.get("listen_host", "127.0.0.1") != "127.0.0.1"
-            or client.get("listen_port", 1080) != 1080):
+                     "client_id", "listen", "listen_host", "listen_port"}
+    if (set(client) - representable or listener_host != "127.0.0.1" or listener_port != 1080):
         raise OverTLSJSONRequired("Additional listener/client settings require the complete OverTLS JSON file")
     if certificate_path:
         raise OverTLSJSONRequired("A selected certificate file path requires the complete OverTLS JSON file and that certificate")
@@ -387,11 +423,24 @@ def hysteria2_config(text: str) -> tuple[dict, dict]:
     return config, proxy
 
 
+def hysteria2_obfs(proxy: dict) -> dict | None:
+    """Absent masking preserves Hysteria2 TLS/auth; a selected mask stays exact."""
+    obfs = proxy.get("obfs")
+    if obfs is None:
+        return None
+    if (not isinstance(obfs, dict) or obfs.get("type") != "salamander"
+            or not isinstance(obfs.get("password"), str) or not obfs["password"]
+            or len(obfs["password"]) > 4096
+            or any(ord(char) < 32 or ord(char) == 127 for char in obfs["password"])):
+        raise ValueError("Hysteria2 requires a complete selected Salamander secret or no masking")
+    return obfs
+
+
 def hysteria2_official_profile(config: dict, server_pin: str, home_dns: dict) -> tuple[dict, str]:
     # This named app-proxy export is additional to the complete native TUN
     # configuration. Do not silently discard selected outbound/TLS options.
     _, proxy = hysteria2_config(json.dumps(config))
-    tls, obfs = proxy["tls"], proxy.get("obfs")
+    tls, obfs = proxy["tls"], hysteria2_obfs(proxy)
     certificate = tls.get("certificate")
     if isinstance(certificate, list) and all(isinstance(line, str) for line in certificate):
         certificate = "\n".join(certificate)
@@ -405,19 +454,17 @@ def hysteria2_official_profile(config: dict, server_pin: str, home_dns: dict) ->
             or not 1 <= port <= 65535 or not isinstance(password, str) or not password
             or any(ord(char) < 32 or ord(char) == 127 for char in password)):
         raise ValueError("invalid selected Hysteria2 endpoint or password")
-    if (not isinstance(obfs, dict) or obfs.get("type") != "salamander"
-            or not isinstance(obfs.get("password"), str) or not obfs["password"]):
-        raise ValueError("Hysteria2 requires the selected Salamander secret")
     # Validate trust/identity before deciding that optional settings need the
     # native JSON. Invalid material is never a representability fallback.
-    query = {"sni": tls["server_name"], "insecure": "0", "pinSHA256": server_pin,
-             "obfs": "salamander", "obfs-password": obfs["password"]}
+    query = {"sni": tls["server_name"], "insecure": "0", "pinSHA256": server_pin}
+    if obfs is not None:
+        query.update({"obfs": "salamander", "obfs-password": obfs["password"]})
     uri = ("hysteria2://" + urllib.parse.quote(password, safe="") + "@" + _hostport(host, port)
            + "/?" + urllib.parse.urlencode(query) + "#Router%20VPN%20Hysteria2")
     validate_hysteria2_uri(uri)
     if (set(proxy) - {"type", "tag", "server", "server_port", "password", "obfs", "tls"}
             or set(tls) - {"enabled", "server_name", "insecure", "certificate"}
-            or set(obfs) - {"type", "password"}):
+            or set(obfs or {}) - {"type", "password"}):
         raise Hysteria2JSONRequired("Additional selected transport/TLS settings require the complete sing-box JSON")
     if not isinstance(home_dns, dict) or home_dns.get("protocol") != "udp" or home_dns.get("port") != 53:
         raise ValueError("Hysteria2 requires the explicitly captured home UDP DNS policy")

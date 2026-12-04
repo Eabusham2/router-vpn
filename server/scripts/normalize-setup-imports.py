@@ -46,7 +46,7 @@ CONTRACTS = {
 }
 
 SETUP_METHOD_LANES = ("simple-native", "universal", "universal-compat", "manual-app-proxy")
-OVERTLS_CLIENT_RELEASE = "https://github.com/ShadowsocksR-Live/overtls/releases/tag/v0.3.12"
+OVERTLS_CLIENT_RELEASE = "https://github.com/ShadowsocksR-Live/overtls/releases/tag/v0.3.18"
 MIHOMO_CLIENT_RELEASE = "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.33"
 HYSTERIA_CLIENT_RELEASE = "https://github.com/HyNetworks/hysteria/releases/tag/app/v2.13.0"
 
@@ -125,11 +125,15 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
     elif ident == "overtls" and method.get("config"):
         config = imports.json_config(str(method["config"]))
         config.setdefault("remarks", "AI-Board-VPN OverTLS")
+        try:
+            imports.normalize_overtls_listener(config)
+        except imports.OverTLSJSONRequired:
+            pass  # Keep a non-default listener's complete JSON unchanged.
         method["config"] = json.dumps(config, indent=2) + "\n"
         method["clientReleaseURL"] = OVERTLS_CLIENT_RELEASE
-        method["apps"] = ["ShadowsocksR-Live OverTLS 0.3.12 (Windows, macOS, Linux)"]
+        method["apps"] = ["ShadowsocksR-Live OverTLS 0.3.18 (Windows, macOS, Linux)"]
         method["native"] = (
-            "1. Open the OverTLS 0.3.12 client release and extract the package for your desktop OS/CPU. "
+            "1. Open the OverTLS 0.3.18 client release and extract the package for your desktop OS/CPU. "
             "2. Download this method's router-vpn-overtls.json into that folder. "
             "3. In Terminal run ./overtls-bin -r client -c router-vpn-overtls.json; "
             "in Windows PowerShell run .\\overtls-bin.exe -r client -c router-vpn-overtls.json. "
@@ -139,8 +143,8 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
         method["note"] = (
             "This import requires the OverTLS extension of ssr://; a generic SOCKS5 or SSR scanner cannot read it. "
             "The exact selected server, TLS name, tunnel path and certificate verification are retained. "
-            "The pinned desktop client works for TCP. Its SOCKS5 UDP replies name your application's local socket "
-            "as the sender, so apps that verify the remote peer can reject UDP or DNS replies. "
+            "Use TCP through the desktop client's local SOCKS5 listener. "
+            "Mobile and off-LAN UDP/DNS behavior still need device validation. "
             "Upstream mobile libraries are not installable phone apps."
         )
         try:
@@ -152,12 +156,14 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
             method["note"] += " " + str(exc) + "."
     elif ident == "hysteria2" and method.get("config"):
         config, proxy = imports.hysteria2_config(str(method["config"]))
+        masking = imports.hysteria2_obfs(proxy) is not None
         method["url"] = ""
         method["qrSupported"] = qr_supported = False
         method["importType"] = "hysteria2-config-with-ca"
         method["apps"] = ["sing-box", "AI-Board-VPN"]
         method["native"] = "Import router-vpn-hysteria2.json into sing-box; its selected certificate is embedded."
         method["note"] = "A compact Hysteria URI cannot carry this node's selected CA. Use the complete configuration downloads; certificate verification stays enabled."
+        method["note"] += " Traffic masking is " + ("on (Salamander)" if masking else "off") + "; TLS encryption, authentication and certificate verification remain enabled. After changing masking on Server, download and import an updated profile."
         try:
             profile, certificate = imports.hysteria2_official_profile(config, method.get("hysteria2ServerPin"), home_dns)
         except imports.Hysteria2JSONRequired as exc:
@@ -183,7 +189,7 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
                     "The separate router-vpn-hysteria2.json is the complete sing-box TUN configuration with embedded CA."
                 )
                 method["note"] += (
-                    " The official desktop profile retains the selected endpoint, TLS name, leaf fingerprint, password and Salamander secret. "
+                    " The official desktop profile retains the selected endpoint, TLS name, leaf fingerprint, password and the selected masking state. "
                     "Its local TCP/UDP DNS listener 127.0.0.1:1053 forwards to Home AdGuard " + str(home_dns["host"]) +
                     ":53 through Hysteria, with no public fallback. Apps with a custom DNS setting can use that listener. "
                     "Resolving a hostname node endpoint uses the device's existing system DNS before the tunnel can connect. "

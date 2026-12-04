@@ -24,6 +24,7 @@ struct RouterVPNStrategyPolicy: Sendable {
     private let requireEncrypted: Bool
     private let requireObfuscation: Bool
     private let requirePQ: Bool
+    private let selectedLayers: [String: Set<String>]
 
     static func error(_ message: String) -> NSError {
         NSError(domain: "RouterVPN.Strategy", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
@@ -148,6 +149,19 @@ struct RouterVPNStrategyPolicy: Sendable {
         requirePQ = try Self.boolean(profile, "auto_require_pq")
         requireEncrypted = try Self.boolean(profile, "auto_require_encrypted")
         requireObfuscation = try Self.boolean(profile, "auto_require_obfuscation")
+        var actualLayers = Self.layers
+        actualLayers["hysteria2"]?.remove("salamander")
+        if let files = assets["hysteria2"] as? [String: String], let encoded = files["sing-box.json"],
+           let data = Data(base64Encoded: encoded),
+           let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let outbounds = config["outbounds"] as? [[String: Any]] {
+            let proxies = outbounds.filter { $0["type"] as? String == "hysteria2" && $0["tag"] as? String == "proxy" }
+            if proxies.count == 1, let obfs = proxies[0]["obfs"] as? [String: Any],
+               obfs["type"] as? String == "salamander", let password = obfs["password"] as? String, !password.isEmpty {
+                actualLayers["hysteria2"]?.insert("salamander")
+            }
+        }
+        selectedLayers = actualLayers
     }
 
     func plan(_ value: [String: Any], initial: Bool) throws -> RouterVPNStrategyPlan {
@@ -183,7 +197,7 @@ struct RouterVPNStrategyPolicy: Sendable {
         }
         if kind == .auto || kind == .smart {
             for candidate in refs {
-                let layers = Self.layers[candidate.raw] ?? []
+                let layers = selectedLayers[candidate.raw] ?? []
                 if requireEncrypted && layers.isDisjoint(with: Self.encryptedLayers) {
                     throw Self.error("AUTO candidate violates Require encrypted.")
                 }
@@ -193,7 +207,7 @@ struct RouterVPNStrategyPolicy: Sendable {
             }
         }
         if kind == .custom {
-            guard !customLayers.isEmpty, refs.allSatisfy({ customLayers.isSubset(of: Self.layers[$0.raw] ?? []) }) else {
+            guard !customLayers.isEmpty, refs.allSatisfy({ customLayers.isSubset(of: selectedLayers[$0.raw] ?? []) }) else {
                 throw Self.error("CUSTOM candidates must contain every captured requested layer.")
             }
         }

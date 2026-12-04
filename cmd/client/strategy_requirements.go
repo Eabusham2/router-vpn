@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
@@ -28,6 +29,7 @@ func (a *app) modeMeetsAutoRequirements(mode common.Mode, profile common.RouterP
 	// candidate selection must agree with Connect rather than search Data for
 	// an unrelated package marker. Actual preparation still verifies package,
 	// supported graph, credentials and policy before stopping a proved path.
+	mode = a.selectedHysteriaMask(mode, profile)
 	encrypted, obfuscated := modeHasEncryptedTransport(mode), modeHasObfuscation(mode)
 	if mode.ID == "custom" {
 		if err := common.ValidateCustomTransports(profile.CustomTransports); err != nil || len(profile.CustomTransports) == 0 {
@@ -41,6 +43,7 @@ func (a *app) modeMeetsAutoRequirements(mode common.Mode, profile common.RouterP
 					continue
 				}
 				found = true
+				unit = a.selectedHysteriaMask(unit, profile)
 				encrypted = encrypted || modeHasEncryptedTransport(unit)
 				if position == len(profile.CustomTransports)-1 {
 					// Inner camouflage is carried inside the outermost protocol.
@@ -55,6 +58,37 @@ func (a *app) modeMeetsAutoRequirements(mode common.Mode, profile common.RouterP
 	}
 	return modeMeetsAutoRequirementsWithProperties(mode, profile,
 		desktopStartLayerSupportsRawMode(mode.ID) || a.desktopNodeConnectionSelected(mode.ID), encrypted, obfuscated)
+}
+
+// Salamander is optional node state, so a global catalog cannot grant it to
+// AUTO/CUSTOM after an administrator disables it on the paired listener.
+func (a *app) selectedHysteriaMask(mode common.Mode, profile common.RouterProfile) common.Mode {
+	if mode.ID != "hysteria2" {
+		return mode
+	}
+	mode.Layers = []string{"hysteria2", "quic"}
+	files, err := readDesktopNodeAssets(clientRoot(a), profile.ID, mode.ID)
+	if err != nil {
+		return mode
+	}
+	var config struct {
+		Outbounds []struct {
+			Type string `json:"type"`
+			Tag  string `json:"tag"`
+			Obfs *struct {
+				Type     string `json:"type"`
+				Password string `json:"password"`
+			} `json:"obfs"`
+		} `json:"outbounds"`
+	}
+	if json.Unmarshal(files["sing-box.json"], &config) == nil {
+		for _, proxy := range config.Outbounds {
+			if proxy.Type == "hysteria2" && proxy.Tag == "proxy" && proxy.Obfs != nil && proxy.Obfs.Type == "salamander" && proxy.Obfs.Password != "" {
+				mode.Layers = append(mode.Layers, "salamander")
+			}
+		}
+	}
+	return mode
 }
 
 func modeMeetsAutoRequirementsWithStartLayer(mode common.Mode, profile common.RouterProfile, startLayerSupported bool) (bool, string) {

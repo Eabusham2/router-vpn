@@ -124,6 +124,9 @@ node_proof_id = str(agent_config.get("node_id") or "").strip()
 if not re.fullmatch(r"[0-9a-f]{64}", node_proof_id):
     raise SystemExit("router-agent node proof id is missing or invalid")
 modes = read_json(base / "client-bundle/modes.json", private=True, expected=list)
+masking = runpy.run_path(str(SCRIPT_DIR / "hysteria2_settings.py"))
+selected_hysteria = masking["selection"](base)
+masking["overlay_modes"](modes, selected_hysteria["masking"])
 logical_path = base / "client-bundle" / "logical-modes.json"
 try:
     logical_path.lstat()
@@ -264,6 +267,8 @@ bundle = {
     "modes": modes,
     "profiles": profiles,
 }
+masking["overlay_bundle"](bundle, selected_hysteria["proxy"], selected_hysteria["masking"], selected_hysteria["ca_bytes"], selected_hysteria["server_pin"])
+masking["verify_trust"](selected_hysteria)
 write_private_json_batch(
     [
         (base / "client-bundle" / "client.json", client_config),

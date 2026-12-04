@@ -10,7 +10,10 @@ Neither loopback admin port nor the Setup Center token is exposed to browser JS.
 from __future__ import annotations
 
 import argparse
+import copy
 from importlib.util import module_from_spec, spec_from_file_location
+import hashlib
+import io
 import json
 import ipaddress
 import os
@@ -20,6 +23,7 @@ import stat
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BROKER_PATH = SCRIPT_DIR / "download-broker.py"
@@ -28,6 +32,9 @@ if _spec is None or _spec.loader is None:
     raise RuntimeError(f"cannot load {BROKER_PATH}")
 _broker = module_from_spec(_spec)
 _spec.loader.exec_module(_broker)
+_masking_spec = spec_from_file_location("routervpn_hysteria2_settings", SCRIPT_DIR / "hysteria2_settings.py")
+_masking = module_from_spec(_masking_spec)
+_masking_spec.loader.exec_module(_masking)
 
 ADMIN_READ_BASE = "http://127.0.0.1:8789"
 ADMIN_MUTATION_BASE = "http://127.0.0.1:8790"
@@ -62,6 +69,7 @@ button:disabled,.btn:disabled{opacity:.55;cursor:not-allowed;background-color:#1
     <div id="adminSummary" class="grid3" style="margin-top:12px"></div>
   </div>
   <div class="card"><h2>Server policy</h2><div id="adminPolicy"><div class="small">Loading…</div></div><p class="small">Forwarding master is a real forward-path gate. LAN access blocks tunnel-to-home-LAN forwarding while leaving the tunnel itself available.</p></div>
+  <div class="card"><h2>Hysteria2</h2><div class="switchrow"><label for="hy2Masking"><b>Traffic masking</b><div class="small">Salamander disguises QUIC traffic. TLS encryption, authentication and certificate verification stay enabled when masking is off. This changes the shared Hysteria2 listener; individually enrolled devices keep their own settings.</div></label><input id="hy2Masking" type="checkbox" role="switch" disabled style="width:auto"></div><p class="small">Download the updated profile <b>before Apply</b>. Apply briefly reloads shared Hysteria2 and Shadowsocks, disconnecting their current sessions and modes using them. Then import/select the updated Hysteria2 profile to reconnect; an old profile with the other masking setting cannot connect.</p><div class="admin-actions"><select id="hy2ProfileFormat"><option value="uri">Potatso / Hysteria share link</option><option value="sing-box">sing-box configuration</option><option value="official">Official Hysteria profile + CA ZIP</option><option value="bundle">AI-Board-VPN node bundle</option></select><button id="hy2Prepare" class="btn" type="button" disabled>1. Download updated profile</button><button id="hy2Apply" class="btn primary" type="button" disabled>2. Apply masking setting</button></div><div id="hy2LinkBox" hidden><label for="hy2LinkText">Private import link</label><textarea id="hy2LinkText" rows="3" readonly spellcheck="false"></textarea><button id="hy2CopyLink" class="btn" type="button">Copy link</button><p class="small">Save/copy this link before Apply, then import it in Potatso or another Hysteria2 client that supports the included certificate fingerprint. Certificate verification stays on.</p></div><p id="hy2Feedback" class="small" role="status">Loading Hysteria2 settings…</p></div>
   <div class="card"><h2>Connected clients</h2><p class="small">WireGuard/AmneziaWG peer state uses real handshake age and transfer counters. <b>Ban</b> is reversible network blocking. <b>Revoke</b> also removes the live WireGuard-family peer and persists that revocation; it is intentionally harder to undo.</p><div id="adminClients" class="scroll"><div class="small">Loading…</div></div></div>
   <div class="card"><h2>Individually enrolled devices</h2><p class="small">Enroll a device, download its private bundle, and import that bundle on that device. Each enrollment has independent WG/AWG peers and native protocol instances. Ban pauses it, Unban restores it, Disconnect restarts only its sessions, and Revoke permanently disables this enrollment. Existing shared profiles remain working; previously held shared credentials retain access and cannot be revoked by naming a device.</p><div class="row"><label class="grow">Device name<input id="enrollmentName" maxlength="96" placeholder="Living room laptop"></label><button class="btn primary" id="enrollmentCreate">Enroll device</button><button class="btn" onclick="refreshEnrolledDevices()">Refresh devices</button></div><p id="enrollmentFeedback" class="small" role="status"></p><p class="small">At most 32 active devices. Only active enrollments run native processes. Dedicated public ports shown below must be forwarded to this server when it is behind another router. A bundle becomes available after all required native owners confirm its source and listeners.</p><div id="enrolledDevices" class="scroll"><p class="small">Loading…</p></div></div>
   <div class="card"><h2>Proxy connections</h2><p class="small">Native Shadowsocks 2022, Hysteria2 and private SOCKS5 flows report source endpoints and payload counters. One device can open many flows. Shared credentials and source addresses do not identify a device. <b>Disconnect</b> closes only the selected flow, and the client can reconnect.</p><div id="adminProxyCoverage" class="small" aria-live="polite">Loading observation coverage…</div><p id="adminProxyAction" class="small" role="status"></p><div id="adminProxyFlows" class="scroll"></div><h3>Other proxy TCP activity</h3><p class="small">These are established TCP transport observations on the configured Xray, Naive, V2Ray, OverTLS and SSR listener ports. Authentication is unknown. Socket bytes include transport framing. UDP clients and device identities are unavailable through this observation.</p><div id="adminProxyTransports" class="scroll"></div></div>
@@ -104,6 +112,14 @@ ADMIN_SCRIPT = r'''
     transports.innerHTML=adminTransports.length?'<table><thead><tr><th>Configured protocol</th><th>Source endpoint</th><th>Local endpoint</th><th>TCP upload</th><th>TCP download</th><th>Observed process</th><th>Authentication</th></tr></thead><tbody>'+adminTransports.map(t=>`<tr><td>${esc(t.protocol)}</td><td><code>${esc(t.source_endpoint)}</code></td><td><code>${esc(t.local_endpoint)}</code></td><td>${t.upload_bytes==null?'Unavailable':esc(fmtBytes(t.upload_bytes))}</td><td>${t.download_bytes==null?'Unavailable':esc(fmtBytes(t.download_bytes))}</td><td>${esc(t.process||'Unavailable in this PID namespace')}</td><td>Unknown</td></tr>`).join('')+'</tbody></table>':`<p class="small">${tcpAvailable?'No established TCP sockets observed on these configured proxy ports.':'TCP transport observation is unavailable.'}</p>`;
   }
   window.setAdminSetting=async function(key,value){try{await api('/api/admin/settings',{method:'PUT',body:{[key]:value}});await refreshServerAdmin()}catch(e){alert('Setting failed: '+e.message)}};
+  let hy2Prepared=null,hy2Busy=false;
+  const hy2=id=>document.getElementById('hy2'+id);
+  function resetHy2(keepLink=false){hy2Prepared=null;hy2('Apply').disabled=true;if(!keepLink){hy2('LinkBox').hidden=true;hy2('LinkText').value=''}}
+  hy2('Masking').onchange=()=>resetHy2();hy2('ProfileFormat').onchange=()=>resetHy2();
+  hy2('CopyLink').onclick=()=>{const input=hy2('LinkText');input.select();input.setSelectionRange(0,input.value.length);try{if(!document.execCommand('copy'))throw new Error('Select and copy the link above.');hy2('Feedback').textContent='Link copied. Apply, then import/select this link in your Hysteria2 app to reconnect.'}catch(e){hy2('Feedback').textContent='Select and copy the private link above before Apply.'}};
+  async function refreshHy2(){if(hy2Busy)return;try{const d=await api('/api/admin/hysteria2');hy2('Masking').checked=d.masking;hy2('Masking').disabled=!d.apply_available;hy2('Prepare').disabled=!d.apply_available;hy2('Feedback').textContent=d.apply_available?`Traffic masking is ${d.masking?'on':'off'}. Choose a setting, then download its updated profile before Apply.`:d.reason;resetHy2()}catch(e){hy2('Masking').disabled=true;hy2('Prepare').disabled=true;hy2('Feedback').textContent=e.message;resetHy2()}}
+  hy2('Prepare').onclick=async()=>{hy2Busy=true;resetHy2();hy2('Prepare').disabled=true;hy2('Masking').disabled=true;hy2('ProfileFormat').disabled=true;hy2('Feedback').textContent='Preparing the profile for your chosen setting…';try{const masking=hy2('Masking').checked,format=hy2('ProfileFormat').value,d=await api('/api/admin/hysteria2/preview',{method:'POST',body:{masking}});const r=await fetch('/api/admin/hysteria2/profile?'+new URLSearchParams({masking:masking?'1':'0',revision:d.revision,format}),{cache:'no-store'});if(!r.ok){let error={};try{error=await r.json()}catch{}throw new Error(error.error||`HTTP ${r.status}`)}const blob=await r.blob(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=format==='uri'?'ai-board-hysteria2-link.txt':format==='bundle'?'router-vpn-bundle.json':format==='official'?'ai-board-hysteria2-official.zip':'router-vpn-hysteria2.json';if(format==='uri'){hy2('LinkText').value=(await blob.text()).trim();hy2('LinkBox').hidden=false}a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);hy2Prepared={masking,revision:d.revision};hy2('Apply').disabled=false;hy2('Feedback').textContent='Profile downloaded. Keep it available. Apply will briefly disconnect Hysteria2; then import/select this profile to reconnect.'}catch(e){hy2('Feedback').textContent='Profile preparation failed: '+e.message}finally{hy2Busy=false;hy2('Prepare').disabled=false;hy2('Masking').disabled=false;hy2('ProfileFormat').disabled=false}};
+  hy2('Apply').onclick=async()=>{if(!hy2Prepared||hy2Prepared.masking!==hy2('Masking').checked)return;hy2Busy=true;hy2('Apply').disabled=true;hy2('Prepare').disabled=true;hy2('Masking').disabled=true;hy2('Feedback').textContent='Applying and verifying Hysteria2. If this tunnel disconnects, reconnect using the profile you already downloaded.';try{await api('/api/admin/hysteria2',{method:'POST',body:{...hy2Prepared,profile_downloaded:true}});hy2('Feedback').textContent='Applied and verified. Import/select the downloaded profile on every client using shared Hysteria2. Reload this page for current method downloads.';resetHy2(true)}catch(e){hy2('Feedback').textContent='Apply could not be confirmed: '+e.message+'. Reconnect using the downloaded profile, or check the server from your home LAN.'}finally{hy2Busy=false;hy2('Prepare').disabled=false;hy2('Masking').disabled=false}};
   window.banAdminPeer=async function(key){const p=adminPeers.find(x=>x.public_key===key);if(!p)return;try{await api('/api/admin/clients/ban',{method:'POST',body:peerPayload(p)});await refreshServerAdmin()}catch(e){alert('Ban failed: '+e.message)}};
   window.unbanAdminPeer=async function(key){try{await api('/api/admin/clients/unban',{method:'POST',body:{public_key:key}});await refreshServerAdmin()}catch(e){alert('Unban failed: '+e.message)}};
   window.revokeAdminPeer=async function(key){const p=adminPeers.find(x=>x.public_key===key);if(!p)return;if(!confirm('Revoke this peer? This removes the live WireGuard-family peer and persists the revocation. Use a newly issued node/client profile to restore access.'))return;try{await api('/api/admin/clients/revoke',{method:'POST',body:peerPayload(p)});await refreshServerAdmin()}catch(e){alert('Revoke failed: '+e.message)}};
@@ -111,6 +127,7 @@ ADMIN_SCRIPT = r'''
   window.toggleAdminForward=async function(id){const r=(adminForwarding.rules||[]).find(x=>x.id===id);if(!r)return;try{await api('/api/admin/forwarding',{method:'POST',body:{...r,enabled:!r.enabled}});await refreshServerAdmin()}catch(e){alert('Forwarding update failed: '+e.message)}};
   window.deleteAdminForward=async function(id){if(!confirm('Delete this persistent forwarding rule?'))return;try{await api('/api/admin/forwarding/'+encodeURIComponent(id),{method:'DELETE'});await refreshServerAdmin()}catch(e){alert('Delete failed: '+e.message)}};
   window.refreshServerAdmin=async function(){
+    refreshHy2();
     const epoch=++adminRefreshEpoch;
     const summary=document.getElementById('adminSummary'),clientsEl=document.getElementById('adminClients'),listenersEl=document.getElementById('adminListeners'),capsEl=document.getElementById('adminCapabilities');
     adminFlows=[];adminTransports=[];adminCoverage=[];renderProxyConnections();
@@ -167,6 +184,91 @@ def _mutation_route(path: str, method: str) -> bool:
 
 class Handler(_broker.Handler):
     server_version = "RouterVPNSetupCenter/6"
+
+    def _hysteria2(self, path: str, method: str) -> bool:
+        if path not in ("/api/admin/hysteria2", "/api/admin/hysteria2/preview", "/api/admin/hysteria2/profile"):
+            return False
+        if not self._require_auth():
+            return True
+        try:
+            selected = _masking.selection(self.server.base_dir)
+            if method == "GET" and path == "/api/admin/hysteria2":
+                try:
+                    _masking.owner(selected)
+                    available, reason = True, ""
+                except ValueError as error:
+                    available, reason = False, str(error)
+                self._json(200, {"ok": True, "masking": selected["masking"], "revision": selected["revision"],
+                                 "apply_available": available, "reason": reason})
+            elif method == "POST" and path in ("/api/admin/hysteria2", "/api/admin/hysteria2/preview"):
+                body = self._read_body_json(4096)
+                expected = {"masking"} if path.endswith("/preview") else {"masking", "revision", "profile_downloaded"}
+                if set(body) != expected or type(body.get("masking")) is not bool:
+                    raise ValueError("Supply the supported traffic masking setting")
+                if path.endswith("/preview"):
+                    self._json(200, {"ok": True, "masking": body["masking"], "revision": selected["revision"]})
+                else:
+                    if body.get("profile_downloaded") is not True:
+                        raise ValueError("Download the updated profile before Apply")
+                    result = _masking.apply(self.server.base_dir, body["masking"], body.get("revision"))
+                    self._json(200, {"ok": True, "masking": result["masking"], "revision": result["revision"]})
+            elif method == "GET" and path.endswith("/profile"):
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True)
+                if (set(query) != {"masking", "revision", "format"} or any(len(v) != 1 for v in query.values())
+                        or query["masking"][0] not in ("0", "1") or query["revision"][0] != selected["revision"]):
+                    raise ValueError("The profiles changed. Prepare the updated profile again")
+                masking, format = query["masking"][0] == "1", query["format"][0]
+                raw, name, content_type = self._hysteria2_profile(selected, masking, format)
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers(); self.wfile.write(raw)
+            else:
+                self.send_error(405)
+        except ValueError as error:
+            self._json(409, {"ok": False, "error": str(error)})
+        except Exception as error:
+            self._json(503, {"ok": False, "error": str(error)})
+        return True
+
+    def _hysteria2_profile(self, selected, masking, format):
+        if format == "bundle":
+            bundle = json.loads(_broker.read_verified_regular(self.server.base_dir / "client-bundle/router-vpn-bundle.json", private=True))
+            return _masking.encoded(_masking.overlay_bundle(bundle, selected["proxy"], masking, selected["ca_bytes"], selected["server_pin"])), "router-vpn-bundle.json", "application/json"
+        config = copy.deepcopy(selected["client"])
+        _masking.overlay_config(config, selected["proxy"], masking)
+        proxy = next(v for v in config["outbounds"] if v.get("tag") == "proxy")
+        certificate = selected["ca_bytes"].decode()
+        proxy["tls"].pop("certificate_path", None)
+        proxy["tls"]["certificate"] = [certificate]
+        if format == "sing-box":
+            return _masking.encoded(config), "router-vpn-hysteria2.json", "application/json"
+        if format not in ("official", "uri"):
+            raise ValueError("Choose a supported Hysteria2 profile format")
+        pin = selected["server_pin"]
+        dns = config["dns"]["servers"][0]
+        profile, ca = _masking._imports.hysteria2_official_profile(config, pin, {"protocol": "udp", "host": dns["server"], "port": 53})
+        if format == "uri":
+            return (profile["server"] + "\n").encode(), "ai-board-hysteria2-link.txt", "text/plain; charset=utf-8"
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            output.writestr("router-vpn-hysteria2-official.json", _masking.encoded(profile))
+            output.writestr("router-vpn-hysteria2-ca.pem", ca)
+        return archive.getvalue(), "ai-board-hysteria2-official.zip", "application/zip"
+
+    def _metadata_bytes(self, name: str) -> bytes:
+        raw = _broker.read_verified_regular(Path(self.server.static_dir) / name, private=True)
+        if name == "setup-assets.json":
+            selected = _masking.selection(self.server.base_dir)
+            value = _masking.overlay_setup(json.loads(raw), selected["proxy"], selected["masking"], selected["ca_bytes"], selected["server_pin"])
+            return json.dumps(value, separators=(",", ":")).encode() + b"\n"
+        if name in ("index.html", "router-vpn-device-setup.html"):
+            render = getattr(self, "_inject_product_ui", None)
+            text = (render(raw.decode()) if render else
+                    _inject_admin_ui(_masking.overlay_html(raw.decode(), self.server.base_dir)))
+            return text.encode()
+        return raw
 
     def _proxy_enrollment(self, path: str, method: str) -> bool:
         valid = path == "/api/admin/enrollments" and method in ("GET", "POST")
@@ -252,7 +354,7 @@ class Handler(_broker.Handler):
         path = Path(self.server.static_dir) / name
         try:
             raw = _broker.read_verified_regular(path, private=True)
-            text = _inject_admin_ui(raw.decode("utf-8"))
+            text = _inject_admin_ui(_masking.overlay_html(raw.decode("utf-8"), self.server.base_dir))
         except FileNotFoundError:
             self.send_error(404)
             return
@@ -268,6 +370,35 @@ class Handler(_broker.Handler):
 
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if self._hysteria2(path, "GET"):
+            return
+        if path in ("/setup-assets.json", "/SHA256SUMS"):
+            if self._require_auth():
+                try:
+                    if path == "/setup-assets.json":
+                        body = self._metadata_bytes("setup-assets.json")
+                        content_type = "application/json"
+                    else:
+                        # These three responses include current node state/UI;
+                        # their served bytes, rather than an older publication,
+                        # must match the authenticated static-file manifest.
+                        lines = _broker.read_verified_regular(Path(self.server.static_dir) / "SHA256SUMS", private=True).decode().splitlines()
+                        rendered = {"setup-assets.json", "index.html", "router-vpn-device-setup.html"}
+                        result = []
+                        for line in lines:
+                            digest, name = line.split(None, 1)
+                            if name in rendered:
+                                digest = hashlib.sha256(self._metadata_bytes(name)).hexdigest()
+                            result.append(digest + "  " + name)
+                        body = ("\n".join(result) + "\n").encode()
+                        content_type = "text/plain; charset=utf-8"
+                    self.send_response(200)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers(); self.wfile.write(body)
+                except Exception as error:
+                    self._json(503, {"ok": False, "error": str(error)})
+            return
         if self._proxy_enrollment(path, "GET"):
             return
         if path in ADMIN_READ_ROUTES:
@@ -291,6 +422,8 @@ class Handler(_broker.Handler):
 
     def do_POST(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if self._hysteria2(path, "POST"):
+            return
         if self._proxy_enrollment(path, "POST"):
             return
         if _mutation_route(path, "POST"):

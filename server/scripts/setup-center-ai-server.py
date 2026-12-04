@@ -57,6 +57,8 @@ class Handler(_core.Handler):
         return text.replace("</body>", fragment + "\n</body>", 1) if "</body>" in text else text + fragment
 
     def _inject_product_ui(self, text: str) -> str:
+        if "const DATA=" in text:
+            text = _core._masking.overlay_html(text, self.server.base_dir)
         enriched = _core._inject_admin_ui(text)
         if 'id="rvpn-guide-open"' not in enriched:
             enriched = self._before_body(enriched, _guide.GUIDE_PANEL)

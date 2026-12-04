@@ -115,6 +115,7 @@ def main() -> int:
     hy2 = load(hy2_path)
     pq_wrapper = load(pq_wrapper_path)
     hy2_outbound = tagged_proxy(hy2)
+    hy2_layers = ["Hysteria2", "QUIC", "TLS 1.3"] + (["Salamander obfuscation"] if hy2_outbound.get("obfs") else []) + ["UDP"]
 
     tmp_root = pathlib.Path(tempfile.mkdtemp(prefix=".stack-profiles-", dir=generated))
     try:
@@ -135,7 +136,7 @@ def main() -> int:
                 "Dual Transport",
                 False,
                 ["VLESS", "REALITY", "XTLS Vision", "Chrome uTLS", "TCP"],
-                ["Hysteria2", "QUIC", "TLS 1.3", "Salamander obfuscation", "UDP"],
+                hy2_layers,
             ),
         )
 
@@ -157,7 +158,7 @@ def main() -> int:
                 "PQ Dual Transport",
                 True,
                 ["VLESS hybrid-PQ encryption", "REALITY", "XTLS Vision", "Chrome uTLS", "TCP"],
-                ["Hysteria2", "QUIC", "TLS 1.3", "Salamander obfuscation", "UDP"],
+                hy2_layers,
             ),
         )
 

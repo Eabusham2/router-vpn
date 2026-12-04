@@ -164,10 +164,9 @@ services:
     depends_on:
       finalize-current: {condition: service_completed_successfully}
     volumes:
-      - /opt/router-vpn/config/transports/server.json:/etc/sing-box/config.json:ro
-      - /opt/router-vpn/config/transports/cert.pem:/etc/sing-box/cert.pem:ro
-      - /opt/router-vpn/config/transports/key.pem:/etc/sing-box/key.pem:ro
-    command: ["run", "-c", "/etc/sing-box/config.json"]
+      # Directory binding makes atomic settings publication visible on reload.
+      - /opt/router-vpn/config/transports:/etc/sing-box:ro
+    command: ["run", "-c", "/etc/sing-box/server.json"]
 
   xray-pq:
     image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
@@ -252,22 +251,29 @@ services:
     image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
     container_name: router-vpn-bundle-web
     network_mode: host
+    # The authenticated masking control can signal only this original native
+    # owner; it receives no host PID namespace or Docker management socket.
+    pid: service:transports
     restart: unless-stopped
     depends_on:
       finalize-current: {condition: service_completed_successfully}
       update-controller: {condition: service_started}
+      transports: {condition: service_started}
     # setup-center-product-server.py composes the existing authenticated AI wrapper,
     # which in turn loads the original Setup Center core/download broker.
     entrypoint: ["python3", "/src/server/scripts/setup-center-product-server.py"]
     command: ["--base", "/opt/router-vpn", "--bind", "0.0.0.0", "--port", "8786"]
     volumes:
       - /opt/router-vpn:/opt/router-vpn:ro
+      - /opt/router-vpn/config/transports:/opt/router-vpn/config/transports
+      - /opt/router-vpn/client-bundle/generated/hysteria2:/opt/router-vpn/client-bundle/generated/hysteria2
       - /opt/router-vpn/enrollment-discovery:/run/router-vpn-enrollment-discovery:ro
     # Enrollment bundles and private keys are served only by the authenticated
     # manager API, never by the broadly mounted legacy package broker.
     tmpfs:
       - /opt/router-vpn/enrollments:ro,nosuid,nodev,noexec,mode=000,size=1m
     environment:
+      ROUTER_VPN_TRANSPORT_RELOAD: "1"
       ROUTER_VPN_ENROLLMENT_DISCOVERY: /run/router-vpn-enrollment-discovery/manager.json
       ROUTER_VPN_GITHUB_REPO: Eabusham2/AI-Board-VPN
       ROUTER_VPN_GITHUB_BRANCH: main

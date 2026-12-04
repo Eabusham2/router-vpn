@@ -58,8 +58,25 @@ enum IOSStrategyCatalog {
         "naive", "https", "protocol-split"
     ]
 
-    static func autoRequirementFailure(rawID: String, profile: RouterProfile) -> String? {
-        let modeLayers = layers[rawID] ?? []
+    static func selectedLayers(rawID: String, profiles: [String: [String: String]]) -> Set<String>? {
+        guard var result = layers[rawID] else { return nil }
+        if rawID == "hysteria2" {
+            result.remove("salamander")
+            if let encoded = profiles[rawID]?["sing-box.json"], let data = Data(base64Encoded: encoded),
+               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let outbounds = config["outbounds"] as? [[String: Any]] {
+                let proxies = outbounds.filter { $0["type"] as? String == "hysteria2" && $0["tag"] as? String == "proxy" }
+                if proxies.count == 1, let obfs = proxies[0]["obfs"] as? [String: Any],
+                   obfs["type"] as? String == "salamander", let password = obfs["password"] as? String, !password.isEmpty {
+                    result.insert("salamander")
+                }
+            }
+        }
+        return result
+    }
+
+    static func autoRequirementFailure(rawID: String, profile: RouterProfile, bundle: ClientBundle) -> String? {
+        let modeLayers = selectedLayers(rawID: rawID, profiles: bundle.profiles) ?? []
         if profile.autoRequirePQ == true && !RouterProfile.hasPQ(rawID) {
             return "\(rawID) filtered: this candidate has no post-quantum key exchange."
         }
@@ -113,7 +130,7 @@ extension RouterVPNModel {
         for raw in bundle.modes.map(\.id) {
             guard IOSStrategyCatalog.layers[raw] != nil,
                   (try? IOSRuntimeSelector.selectRaw(bundle: bundle, rawProfileID: raw)) != nil else { continue }
-            values.formUnion(IOSStrategyCatalog.layers[raw] ?? [])
+            values.formUnion(IOSStrategyCatalog.selectedLayers(rawID: raw, profiles: bundle.profiles) ?? [])
         }
         return values.sorted()
     }
@@ -230,8 +247,8 @@ extension RouterVPNModel {
         let preferred = (profile.baseTunnel ?? "wg").lowercased()
         var candidates: [Candidate] = []
         for mode in modes {
-            guard let layers = IOSStrategyCatalog.layers[mode.id], requested.allSatisfy(layers.contains),
-                  let refreshed = self.bundle,
+            guard let refreshed = self.bundle,
+                  let layers = IOSStrategyCatalog.selectedLayers(rawID: mode.id, profiles: refreshed.profiles), requested.allSatisfy(layers.contains),
                   (try? IOSRuntimeSelector.selectRaw(bundle: refreshed, rawProfileID: mode.id)) != nil else { continue }
             let hasWG = layers.contains("wireguard")
             let hasAWG = layers.contains("amneziawg2")

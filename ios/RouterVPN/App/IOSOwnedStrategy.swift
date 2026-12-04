@@ -32,7 +32,7 @@ import Libbox
             (try? IOSRuntimeSelector.candidates(bundle: bundle, logicalModeID: $0.id)) ?? []
         }.filter { seen.insert($0.rawProfileID).inserted }
         if kind == .automatic || kind == .smart {
-            candidates = candidates.filter { IOSStrategyCatalog.autoRequirementFailure(rawID: $0.rawProfileID, profile: profile) == nil }
+            candidates = candidates.filter { IOSStrategyCatalog.autoRequirementFailure(rawID: $0.rawProfileID, profile: profile, bundle: bundle) == nil }
         }
         guard !candidates.isEmpty else {
             throw IOSStrategyWire.failure("AUTO failed closed: no iOS-runnable candidate satisfies the saved requirements.")

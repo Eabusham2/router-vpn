@@ -161,6 +161,7 @@ def main() -> int:
             "server_port": overtls_port,
             "server_domain": tls_name,
             "dangerous_mode": False,
+            "listen": "socks5://127.0.0.1:1080",
             "listen_host": "127.0.0.1",
             "listen_port": 1080,
         },

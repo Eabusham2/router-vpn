@@ -651,6 +651,15 @@ def _pairing_bundle(base: Path) -> bytes:
         raise RuntimeError(f"private node bundle is unavailable or unsafe: {exc}") from exc
     if not isinstance(value, dict) or int(value.get("bundleVersion") or 0) < 1:
         raise RuntimeError("private node bundle is invalid")
+    # Masking is live node state. Project it at delivery without granting the
+    # web process writable access to the whole private bundle/download tree.
+    if "hysteria2" in value.get("profiles", {}):
+        spec = spec_from_file_location("routervpn_pairing_masking", Path(__file__).with_name("hysteria2_settings.py"))
+        masking = module_from_spec(spec)
+        spec.loader.exec_module(masking)
+        selected = masking.selection(base)
+        data = masking.encoded(masking.overlay_bundle(value, selected["proxy"], selected["masking"], selected["ca_bytes"], selected["server_pin"]))
+        masking.verify_trust(selected)
     return data
 
 

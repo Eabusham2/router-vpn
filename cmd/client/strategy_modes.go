@@ -626,8 +626,13 @@ func customBasePenalty(mode common.Mode, preferred string) int {
 }
 
 func (a *app) rankCustomModes(requested []string, preferred string) ([]rankedCustomMode, error) {
+	profile, err := a.strategyProfile()
+	if err != nil {
+		return nil, err
+	}
 	candidates := []rankedCustomMode{}
 	for _, mode := range a.modes {
+		mode = a.selectedHysteriaMask(mode, profile)
 		if err := a.checkConnectionOperation(); errors.Is(err, errConnectionOperationCancelled) {
 			return nil, errConnectionOperationCancelled
 		}

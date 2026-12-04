@@ -91,7 +91,6 @@ server={
  "log":{"level":"warn"},
  "inbounds":[
   {"type":"hysteria2","tag":"hy2-in","listen":"::","listen_port":hp,
-   "obfs":{"type":"salamander","password":hy2pass},
    "users":[{"name":"router-vpn","password":hy2pass}],
    "ignore_client_bandwidth":True,
    "tls":{"enabled":True,"certificate_path":"/etc/sing-box/cert.pem","key_path":"/etc/sing-box/key.pem"},
@@ -103,11 +102,17 @@ server={
  "dns":{"servers":[{"type":"udp","tag":"home-dns","server":dns,"server_port":53}],"final":"home-dns"},
  "route":{"final":"direct","default_domain_resolver":"home-dns"}
 }
+mask={"type":"salamander","password":hy2pass}
 previous=pathlib.Path(previous_path)
 if previous.exists() or previous.is_symlink():
  import runpy
  read=runpy.run_path('/src/server/scripts/verified-regular-read.py')['read_verified_regular']
  original=json.loads(read(previous,private=True))
+ sys.path.insert(0, '/src/server/scripts')
+ from import_payloads import hysteria2_obfs
+ selected=[i for i in original.get('inbounds',[]) if isinstance(i,dict) and i.get('tag')=='hy2-in' and i.get('type')=='hysteria2']
+ if len(selected)!=1: raise ValueError('Existing Hysteria2 listener is missing or ambiguous')
+ mask=hysteria2_obfs(selected[0])
  if 'experimental' in original:
   if not isinstance(original['experimental'],dict): raise ValueError('Existing transport experimental state is invalid')
   server['experimental']=original['experimental']
@@ -121,8 +126,11 @@ def client(outbound,mtu):
   "route":{"rules":[{"protocol":"dns","action":"hijack-dns"}],"auto_detect_interface":True,"final":"proxy"}
  }
 
-hy2={"type":"hysteria2","tag":"proxy","server":endpoint,"server_port":hp,"password":hy2pass,"obfs":{"type":"salamander","password":hy2pass},
+hy2={"type":"hysteria2","tag":"proxy","server":endpoint,"server_port":hp,"password":hy2pass,
  "tls":{"enabled":True,"server_name":tls_name,"certificate_path":"cert.pem"}}
+if mask is not None:
+ server["inbounds"][0]["obfs"]=mask.copy()
+ hy2["obfs"]=mask.copy()
 ss={"type":"shadowsocks","tag":"proxy","server":endpoint,"server_port":sp,"method":"2022-blake3-aes-256-gcm","password":sskey}
 values={
  "server.json":server,

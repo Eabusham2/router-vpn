@@ -84,6 +84,10 @@ def main():
     # JSON string replacement. They are optional Setup Center presentation, not
     # native node sources. Named bundles carry only their rekeyed raw captures.
     bundle["setupAssets"] = {}
+    masking = runpy.run_path(str(HERE / "hysteria2_settings.py"))
+    selected_hysteria = masking["selection"](base)
+    masking["overlay_bundle"](bundle, selected_hysteria["proxy"], selected_hysteria["masking"], selected_hysteria["ca_bytes"], selected_hysteria["server_pin"])
+    masking["verify_trust"](selected_hysteria)
     profiles = bundle.get("profiles")
     if not isinstance(profiles, dict) or not profiles or not isinstance(bundle.get("routerProfiles"), list) or len(bundle["routerProfiles"]) != 1:
         raise ValueError("canonical node bundle has no unique captured home profile")

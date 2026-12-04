@@ -438,6 +438,13 @@ def main() -> int:
     modes = read_json(base/"client-bundle"/"modes.json", private=False)
     if not isinstance(modes, list):
         modes=[]
+    # The source catalog describes the default; node metadata reflects the
+    # persistent shared listener selected by the administrator.
+    import runpy
+    masking = runpy.run_path(str(SCRIPT_DIR / "hysteria2_settings.py"))
+    if (gen / "hysteria2/sing-box.json").exists():
+        selected = masking["selection"](base)
+        masking["overlay_modes"](modes, selected["masking"])
     data={
       "warning":"This page and its QR codes can contain private router credentials. Keep port 8786 LAN-only.",
       "endpoint":endpoint,
