@@ -7,6 +7,7 @@ ADGUARD4=${ADGUARD4:-192.168.50.133}
 ENDPOINT=${ENDPOINT:-}
 CONFIG_ENDPOINT=${ENDPOINT:-router.invalid}
 WG_PORT=${WG_PORT:-51820}
+export ACME_HTTP_PORT=${ACME_HTTP_PORT:-18080}
 AWG_PORT=${AWG_PORT:-585}
 REALITY_PORT=${REALITY_PORT:-24443}
 HY2_PORT=${HY2_PORT:-8443}
@@ -169,9 +170,12 @@ done
 
 /src/server/scripts/generate-transports.sh "$BASE" "$CONFIG_ENDPOINT" "$ADGUARD4" "$REALITY_PORT" "$HY2_PORT" "$SS_PORT" "$REALITY_TARGET"
 /src/server/scripts/generate-xray-pq.sh "$BASE" "$CONFIG_ENDPOINT" "$ADGUARD4" "$XRAY_PQ_PORT" "$REALITY_TARGET" "$REALITY_PORT"
-python3 - "$TOKEN" "$WAN_INTERFACE" <<'PY' | python3 "$PRIVATE_WRITE" "$BASE/config/router-agent.json"
+python3 - "$TOKEN" "$WAN_INTERFACE" "$ACME_HTTP_PORT" <<'PY' | python3 "$PRIVATE_WRITE" "$BASE/config/router-agent.json"
 import json,sys
 x=json.load(open('/src/configs/router/router-agent.json.example')); x['token']=sys.argv[1]; x['wan_interface']=sys.argv[2]
+acme=int(sys.argv[3])
+if not 1 <= acme <= 65535: raise ValueError('invalid ACME_HTTP_PORT')
+x['reserved_ports']=sorted(set(x.get('reserved_ports',[])+[acme]))
 print(json.dumps(x,indent=2))
 PY
 python3 - "$SOCKS_USER" "$SOCKS_PASSWORD" "$ADGUARD4" <<'PY' | python3 "$PRIVATE_WRITE" "$BASE/config/socks5.json"

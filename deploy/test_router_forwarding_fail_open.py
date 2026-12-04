@@ -73,6 +73,7 @@ C=${ROUTER_VPN_TEST_HEALTH_COUNT:-}; if [ -n "$C" ]; then N=0; [ ! -f "$C" ] || 
 printf '%s\n' "${ROUTER_VPN_TEST_RESPONSE:-ready}"
 ''')
     exe(bin/'ip6tables-save',"#!/bin/sh\nprintf '%s\\n' '*filter' '-A FORWARD -m comment --comment ROUTER_VPN_OTHER -j ACCEPT' 'COMMIT'\n")
+    exe(bin/'modprobe',"#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$ROUTER_VPN_TEST_MODULE_CALLS\"\n")
     nat=jffs/'nat-start'; fw=jffs/'firewall-start'
     (jffs/'services-start').write_text('#!/bin/sh\nexit 0\n')
     nat.write_text('#!/bin/sh\necho unrelated-nat-hook >/dev/null\n/jffs/scripts/router-vpn-forward.sh apply-nat\n')
@@ -81,16 +82,50 @@ printf '%s\n' "${ROUTER_VPN_TEST_RESPONSE:-ready}"
     fw.write_text(f'#!/bin/sh\n{jffs}/cod-na-block.sh &\n{jffs}/rogue-dhcp-ra-guard.sh\n{jffs}/att-bgw-guard.sh\n/jffs/scripts/router-vpn-forward.sh apply-filter\n')
     env=os.environ.copy(); env['REALITY_PORT']=str(reality_port); env.update(PATH=str(bin)+os.pathsep+env.get('PATH',''),ROUTER_VPN_JFFS_DIR=str(jffs),ROUTER_VPN_IPTABLES=str(bin/'iptables'),ROUTER_VPN_TEST_STATE=str(state),ROUTER_VPN_WAN_INTERFACE='eth0',ROUTER_VPN_SKIP_NVRAM='1',ROUTER_VPN_TEST_HEALTH='up',ROUTER_VPN_TEST_HEALTH_COUNT=str(b/'health-count'))
 
-    run(['/bin/sh',str(HELPER),'install'],env); rt=jffs/'router-vpn-forward.sh'; cfg=jffs/'router-vpn-forward.conf'
+    env['ROUTER_VPN_TEST_MODULE_CALLS']=str(b/'module-calls')
+    helper=HELPER
+    collision=None
+    if reality_port == 443:
+        # Exercise the minimal ASUS shell in an existing simulation: no usable
+        # command builtin or mktemp executable, including an occupied stage name.
+        for name in ('awk','cat','chmod','grep','mv','rm','rmdir','sed','wc','python3','flock'):
+            source=shutil.which(name)
+            if source and not (bin/name).exists(): (bin/name).symlink_to(source)
+        helper=b/'minimal-asus-helper.sh'
+        helper.write_text(HELPER.read_text().replace('set -eu\n','set -eu\ncommand(){ return 127; }\n',1))
+        real_mkdir=shlex.quote(shutil.which('mkdir'))
+        exe(bin/'mkdir',f'''#!/bin/sh
+case "${{1:-}}" in
+ *.router-vpn.*)
+   if [ $# -eq 1 ] && [ ! -f "$ROUTER_VPN_TEST_STATE/staging-collision" ]; then
+     {real_mkdir} "$1" || exit 1
+     printf 'foreign\\n' >"$1/foreign"
+     printf '%s\\n' "$1" >"$ROUTER_VPN_TEST_STATE/staging-collision"
+     exit 1
+   fi ;;
+esac
+exec {real_mkdir} "$@"
+''')
+        env['PATH']=str(bin)
+
+    run(['/bin/sh',str(helper),'install'],env); rt=jffs/'router-vpn-forward.sh'; cfg=jffs/'router-vpn-forward.conf'
+    if reality_port == 443:
+        collision=Path((state/'staging-collision').read_text().strip())
+        assert (collision/'foreign').read_text()=='foreign\n'
     assert rt.exists() and cfg.exists(); assert f'{rt} watch || true' in nat.read_text(); assert f'{rt} watch || true' in fw.read_text(); assert unrelated(state)==baseline
     assert 'echo unrelated-nat-hook >/dev/null' in nat.read_text()
     for protected in ('cod-na-block.sh','rogue-dhcp-ra-guard.sh','att-bgw-guard.sh'): assert protected in fw.read_text()
     if os.name != 'nt':
         assert rt.stat().st_mode & 0o777 == 0o755 and cfg.stat().st_mode & 0o777 == 0o600
         assert nat.stat().st_mode & 0o777 == 0o755 and fw.stat().st_mode & 0o777 == 0o755
-    assert not list(jffs.glob('.*.router-vpn.*')), 'atomic JFFS staging files survived install'
+    assert list(jffs.glob('.*.router-vpn.*'))==([collision] if collision else []), 'owned atomic JFFS stages survived install'
     assert not (state/'nat.ROUTER_VPN_DNAT').exists() and not (state/'filter.ROUTER_VPN_FWD').exists(); assert tuple(map(len,owned(state)))==(18,18)
+    module_calls=Path(env['ROUTER_VPN_TEST_MODULE_CALLS'])
+    modules=module_calls.read_text()
+    assert 'xt_comment' in modules
     run(['/bin/sh',str(rt),'verify'],env)
+    run(['/bin/sh',str(rt),'status'],env)
+    assert module_calls.read_text()==modules, 'read-only actions loaded a kernel module'
 
     hc=Path(env['ROUTER_VPN_TEST_HEALTH_COUNT']); hc.write_text('0\n'); run(['/bin/sh',str(rt),'apply'],env); assert hc.read_text().strip()=='1'
     cron=state/'cron'; services=jffs/'services-start'
@@ -168,6 +203,7 @@ printf '%s\n' "${ROUTER_VPN_TEST_RESPONSE:-ready}"
     redirected=env|{'ROUTER_VPN_JFFS_DIR':str(alias/'scripts')}
     run(['/bin/sh',str(HELPER),'status'],redirected,False)
     assert not list(real_scripts.iterdir()), 'redirected JFFS ancestry received AI-Board-VPN state'
+    if collision: assert (collision/'foreign').read_text()=='foreign\n', 'foreign staging collision was removed'
   print(f'ASUS AI-Board-VPN fail-open forwarding simulation (REALITY {reality_port}): OK')
 
 def forwarding_health():

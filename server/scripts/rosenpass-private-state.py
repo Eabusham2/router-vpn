@@ -2,10 +2,12 @@
 """Verify/preserve Rosenpass identity without pathname-following races."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
 import shlex
+import socket
 import stat
 import subprocess
 import sys
@@ -13,6 +15,19 @@ import tempfile
 
 MAX_PRIVATE_BYTES = 4 << 20
 PRIVATE_MODE = 0o600
+
+
+def server_listeners(port: int) -> list[str]:
+    if not 1 <= port <= 65535:
+        raise RuntimeError("invalid Rosenpass port")
+    # Explicit IPv4 + IPv6 wildcards collide on Linux's dual-stack default.
+    # Query an unbound socket so fixed-port listeners match this host's policy.
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
+            v6_only = probe.getsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY)
+    except OSError:
+        return [f"0.0.0.0:{port}"]
+    return ([f"0.0.0.0:{port}"] if v6_only else []) + [f"[::]:{port}"]
 
 
 def _validate_existing_ancestors(parent: Path, label: str) -> None:
@@ -141,12 +156,24 @@ def refresh_existing(base: Path, endpoint: str, port: int) -> None:
     awg_env = values["awg_env"].decode("utf-8", errors="strict")
     wg_toml = values["wg_toml"].decode("utf-8", errors="strict")
     awg_toml = values["awg_toml"].decode("utf-8", errors="strict")
+    server_toml = values["server_toml"].decode("utf-8", errors="strict")
+    server_env = values["server_env"].decode("utf-8", errors="strict")
+    listen_lines = re.findall(r"(?m)^listen\s*=\s*(.+)$", server_toml)
+    if len(listen_lines) != 1:
+        raise RuntimeError("preserved Rosenpass server has ambiguous/missing owned listen field")
+    old_listeners = json.loads(listen_lines[0])
+    if (not isinstance(old_listeners, list) or not old_listeners
+            or any(not isinstance(item, str) or not re.fullmatch(r"(?:0\.0\.0\.0|\[::\]):[1-9][0-9]{0,4}", item)
+                   for item in old_listeners)):
+        raise RuntimeError("preserved Rosenpass server has unsupported custom listen addresses")
+    server_toml = re.sub(r"(?m)^listen\s*=.*$", "listen = " + json.dumps(server_listeners(port)), server_toml)
+    server_env, server_count = re.subn(r"(?m)^ROSENPASS_PORT=.*$", f"ROSENPASS_PORT={port}", server_env)
     wg_env, wg_count = re.subn(r"(?m)^ROSENPASS_INTERFACE=.*$", "ROSENPASS_INTERFACE=wg", wg_env)
     awg_env, awg_count = re.subn(r"(?m)^ROSENPASS_INTERFACE=.*$", "ROSENPASS_INTERFACE=awg", awg_env)
     replacement = f'endpoint = "{endpoint}:{port}"'
     wg_toml, wg_toml_count = re.subn(r"(?m)^endpoint\s*=.*$", replacement, wg_toml)
     awg_toml, awg_toml_count = re.subn(r"(?m)^endpoint\s*=.*$", replacement, awg_toml)
-    if (wg_count, awg_count, wg_toml_count, awg_toml_count) != (1, 1, 1, 1):
+    if (wg_count, awg_count, wg_toml_count, awg_toml_count, server_count) != (1, 1, 1, 1, 1):
         raise RuntimeError("preserved Rosenpass metadata has ambiguous/missing owned fields")
 
     helper = Path(__file__).with_name("atomic-private-batch.py")
@@ -159,6 +186,8 @@ def refresh_existing(base: Path, endpoint: str, port: int) -> None:
             "awg.env": awg_env.encode(),
             "wg.toml": wg_toml.encode(),
             "awg.toml": awg_toml.encode(),
+            "server.toml": server_toml.encode(),
+            "server.env": server_env.encode(),
         }
         for name, body in staged.items():
             path = tmp_dir / name
@@ -172,6 +201,8 @@ def refresh_existing(base: Path, endpoint: str, port: int) -> None:
                 f"{items['awg_env']}={tmp_dir / 'awg.env'}",
                 f"{items['wg_toml']}={tmp_dir / 'wg.toml'}",
                 f"{items['awg_toml']}={tmp_dir / 'awg.toml'}",
+                f"{items['server_toml']}={tmp_dir / 'server.toml'}",
+                f"{items['server_env']}={tmp_dir / 'server.env'}",
             ],
             check=True,
         )
@@ -216,12 +247,14 @@ def emit_assignments(values: dict[str, str]) -> None:
 
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
-        print("usage: rosenpass-private-state.py probe|refresh|base-keys BASE [ENDPOINT PORT]", file=sys.stderr)
+        print("usage: rosenpass-private-state.py probe|refresh|base-keys BASE [ENDPOINT PORT] | listeners PORT", file=sys.stderr)
         return 2
     action = argv[1]
     base = Path(argv[2])
     try:
-        if action == "probe":
+        if action == "listeners" and len(argv) == 3:
+            print(json.dumps(server_listeners(int(argv[2]))))
+        elif action == "probe":
             print("present" if verify_existing(base) is not None else "absent")
         elif action == "refresh" and len(argv) == 5:
             refresh_existing(base, argv[3], int(argv[4]))

@@ -40,10 +40,11 @@ cp "$TMP/server/awg-client-public" "$TMP/awg/rosenpass-client-public"
 cp "$TMP/server/server-public" "$TMP/wg/rosenpass-server-public"
 cp "$TMP/server/server-public" "$TMP/awg/rosenpass-server-public"
 
+RP_LISTEN=$(python3 /src/server/scripts/rosenpass-private-state.py listeners "$RP_PORT")
 cat >"$TMP/server/server.toml" <<CFG
 public_key = "/data/server-public"
 secret_key = "/data/server-secret"
-listen = ["0.0.0.0:$RP_PORT", "[::]:$RP_PORT"]
+listen = $RP_LISTEN
 verbosity = "Quiet"
 
 [[peers]]

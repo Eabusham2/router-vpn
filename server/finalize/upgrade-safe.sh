@@ -6,6 +6,7 @@ LAN_CIDR=${LAN_CIDR:-192.168.50.0/24}
 ADGUARD4=${ADGUARD4:-192.168.50.133}
 ENDPOINT=${ENDPOINT:-}
 WG_PORT=${WG_PORT:-51820}
+export ACME_HTTP_PORT=${ACME_HTTP_PORT:-18080}
 AWG_PORT=${AWG_PORT:-585}
 ROSENPASS_PORT=${ROSENPASS_PORT:-51822}
 REALITY_PORT=${REALITY_PORT:-24443}
@@ -85,7 +86,7 @@ fi
 # both metadata files first, then adopt them as one private transaction.
 META_TMP=$(mktemp -d "$BASE/config/.upgrade-meta.XXXXXX")
 trap 'rm -rf "${META_TMP:-}"' EXIT
-python3 - "$BASE" "$ADGUARD4" "$META_TMP" <<'PY'
+python3 - "$BASE" "$ADGUARD4" "$META_TMP" "$ACME_HTTP_PORT" <<'PY'
 from pathlib import Path
 import json,os,stat,sys
 base=Path(sys.argv[1]); dns=sys.argv[2]; out=Path(sys.argv[3])
@@ -121,9 +122,16 @@ for profile in routers.get('profiles',[]):
     profile.setdefault('base_tunnel','wg')
     profile.setdefault('dns_mode','home')
 stage('routers.json',routers)
+
+agent=read_private_json(base/'config'/'router-agent.json')
+acme=int(sys.argv[4])
+if not 1 <= acme <= 65535: raise ValueError('invalid ACME_HTTP_PORT')
+agent['reserved_ports']=sorted(set(agent.get('reserved_ports',[])+[acme]))
+stage('router-agent.json',agent)
 PY
 python3 "$PRIVATE_BATCH" \
   "$BASE/config/socks5.json=$META_TMP/socks5.json" \
+  "$BASE/config/router-agent.json=$META_TMP/router-agent.json" \
   "$BASE/client-bundle/routers.json=$META_TMP/routers.json"
 rm -rf "$META_TMP"
 META_TMP=
@@ -196,7 +204,7 @@ Naive HTTPS TCP/UDP: $NAIVE_PORT
 SOCKS5 + TLS / OverTLS TCP: $OVERTLS_PORT
 ShadowsocksR legacy TCP/UDP: $SSR_PORT
 Automatic TLS hostname: $TLS_INFO
-Certificate challenge external TCP: 80 -> AI Board TCP 18080
+Certificate challenge external TCP: 80 -> AI Board TCP $ACME_HTTP_PORT
 Fastest public DNS at home: $DNS_FASTEST
 Default DNS policy: Home AdGuard (changeable to fastest public, common/custom DNS, DoT, DoH, DoH3, or rescue in client)
 SOCKS5 after VPN connects: $ADGUARD4:1080

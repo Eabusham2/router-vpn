@@ -92,10 +92,30 @@ warn(){ printf 'WARNING: %s\n' "$*" >&2; }
 fail(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 invalid(){ printf 'ERROR: %s\n' "$*" >&2; return 1; }
 
+# Some ASUS BusyBox shells omit the `command` builtin. All lookups here are
+# external executables, so use PATH directly without depending on which/type.
+command_path(){ (
+  set -f
+  IFS=:
+  for COMMAND_DIR in ${PATH:-/usr/sbin:/usr/bin:/sbin:/bin}; do
+    [ -n "$COMMAND_DIR" ] || COMMAND_DIR=.
+    if [ -f "$COMMAND_DIR/$1" ] && [ -x "$COMMAND_DIR/$1" ]; then
+      printf '%s\n' "$COMMAND_DIR/$1"
+      return 0
+    fi
+  done
+  return 1
+); }
+
 ACTIVE_TMP=''
+ACTIVE_TMP_DIR=''
 cleanup_tmp(){
   [ -z "$ACTIVE_TMP" ] || rm -f -- "$ACTIVE_TMP"
   ACTIVE_TMP=''
+  if [ -n "$ACTIVE_TMP_DIR" ]; then
+    rmdir -- "$ACTIVE_TMP_DIR" 2>/dev/null || true
+    ACTIVE_TMP_DIR=''
+  fi
 }
 trap cleanup_tmp EXIT
 trap 'cleanup_tmp; exit 1' HUP INT TERM
@@ -115,8 +135,25 @@ new_jffs_tmp(){
   FILE=$1
   DIR=${FILE%/*}
   NAME=${FILE##*/}
-  TMP=$(mktemp "$DIR/.$NAME.router-vpn.XXXXXX") || fail "could not create private JFFS staging file for $FILE"
-  ACTIVE_TMP=$TMP
+  if command_path mktemp >/dev/null 2>&1; then
+    TMP=$(mktemp "$DIR/.$NAME.router-vpn.XXXXXX") || fail "could not create private JFFS staging file for $FILE"
+    ACTIVE_TMP=$TMP
+    return
+  fi
+  # Minimal ASUS firmware also omits mktemp. Atomic mkdir refuses every existing
+  # file/symlink; only a directory this invocation created can become our stage.
+  ATTEMPT=0
+  while [ "$ATTEMPT" -lt 10 ]; do
+    TMP_DIR="$DIR/.$NAME.router-vpn.$$.$ATTEMPT"
+    if (umask 077; mkdir "$TMP_DIR") 2>/dev/null; then
+      ACTIVE_TMP_DIR=$TMP_DIR
+      ACTIVE_TMP="$TMP_DIR/stage"
+      (umask 077; set -C; : > "$ACTIVE_TMP") || fail "could not create private JFFS stage for $FILE"
+      return
+    fi
+    ATTEMPT=$((ATTEMPT+1))
+  done
+  fail "could not create private JFFS staging directory for $FILE"
 }
 
 commit_jffs_tmp(){
@@ -128,6 +165,7 @@ commit_jffs_tmp(){
   [ ! -e "$FILE" ] || [ -f "$FILE" ] || fail "AI-Board-VPN persistent target changed type before adoption: $FILE"
   mv -f "$ACTIVE_TMP" "$FILE"
   ACTIVE_TMP=''
+  cleanup_tmp
 }
 
 validate_port(){
@@ -194,7 +232,7 @@ is_private_port(){
 resolve_iptables(){
   [ -n "$IPTABLES" ] || {
     if [ -x /usr/sbin/iptables ]; then IPTABLES=/usr/sbin/iptables
-    else IPTABLES=$(command -v iptables 2>/dev/null || true)
+    else IPTABLES=$(command_path iptables 2>/dev/null || true)
     fi
   }
   [ -n "$IPTABLES" ] && [ -x "$IPTABLES" ] || fail 'iptables is unavailable on this router.'
@@ -209,8 +247,13 @@ need_router(){
     [ -d "$JFFS_DIR" ] || mkdir -p "$JFFS_DIR"
   fi
   [ -d "$JFFS_DIR" ] && [ ! -L "$JFFS_DIR" ] || fail "AI-Board-VPN JFFS directory is missing or unsafe: $JFFS_DIR"
-  command -v mktemp >/dev/null 2>&1 || fail 'mktemp is required for atomic AI-Board-VPN JFFS persistence.'
   resolve_iptables
+  # ASUS may ship xt_comment without working iptables module autoloading.
+  # Normal vendor-module loading is needed again after reboot; reads stay inert.
+  case "$ACTION" in
+    status|verify) ;;
+    *) command_path modprobe >/dev/null 2>&1 && modprobe xt_comment >/dev/null 2>&1 || true ;;
+  esac
   "$IPTABLES" -m comment -h >/dev/null 2>&1 || fail 'iptables comment match is required so AI-Board-VPN can own/remove only its own rules.'
   "$IPTABLES" -m state -h >/dev/null 2>&1 || fail 'iptables state match is required for narrow NEW-only AI-Board-VPN forwarding.'
 }
@@ -229,7 +272,7 @@ wan_if(){
 
 health_response(){
   URL="http://$DST:$ROUTER_VPN_HEALTH_PORT$1"
-  if command -v curl >/dev/null 2>&1; then
+  if command_path curl >/dev/null 2>&1; then
     curl -fsS --connect-timeout 1 --max-time 4 "$URL" 2>/dev/null
   else
     wget -q -T 4 -O - "$URL" 2>/dev/null
@@ -456,7 +499,7 @@ watch_line(){
 }
 
 schedule_watch(){
-  command -v cru >/dev/null 2>&1 || { invalid 'Merlin cru is required for ongoing forwarding health checks.'; return 1; }
+  command_path cru >/dev/null 2>&1 || { invalid 'Merlin cru is required for ongoing forwarding health checks.'; return 1; }
   LINE=$(watch_line)
   [ "$LINE" != "$WATCH_SPEC #$WATCH_JOB#" ] || return 0
   [ -z "$LINE" ] || { invalid "Another cron entry already uses $WATCH_JOB."; return 1; }
@@ -476,7 +519,7 @@ managed_watch(){
 }
 
 unschedule_watch(){
-  if command -v cru >/dev/null 2>&1 && [ "$(watch_line)" = "$WATCH_SPEC #$WATCH_JOB#" ]; then
+  if command_path cru >/dev/null 2>&1 && [ "$(watch_line)" = "$WATCH_SPEC #$WATCH_JOB#" ]; then
     cru d "$WATCH_JOB" && [ -z "$(watch_line)" ]
   fi
 }
@@ -581,7 +624,7 @@ verify(){
       warn "The tagged $TABLE rules differ from the configured exact forwarding set."; ERR=1
     fi
   done
-  if command -v ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | rule_field --comment "$TAG" >/dev/null 2>&1; then warn 'AI-Board-VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
+  if command_path ip6tables-save >/dev/null 2>&1 && ip6tables-save 2>/dev/null | rule_field --comment "$TAG" >/dev/null 2>&1; then warn 'AI-Board-VPN IPv6 iptables rules exist even though IPv6 WAN forwarding is not implemented/tested'; ERR=1; fi
   [ "$ERR" -eq 0 ] || return 1
   say 'VERIFY OK: only narrow AI-Board-VPN-owned IPv4 WAN rules are present; no legacy catch-all, forbidden port, duplicate, LAN->WAN mutation, or AI-Board-VPN IPv6 rule was found.'
 }

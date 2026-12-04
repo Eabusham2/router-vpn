@@ -26,6 +26,7 @@ services:
       LAN_CIDR6: ${LAN_CIDR6:-fd00::/8}
       ADGUARD4: ${ADGUARD4:-192.168.50.133}
       ENDPOINT: ${ENDPOINT:-}
+      ACME_HTTP_PORT: ${ACME_HTTP_PORT:-18080}
       WG_PORT: ${WG_PORT:-51820}
       AWG_PORT: ${AWG_PORT:-585}
       ROSENPASS_PORT: ${ROSENPASS_PORT:-51822}
@@ -61,6 +62,7 @@ services:
       LAN_CIDR6: ${LAN_CIDR6:-fd00::/8}
       ADGUARD4: ${ADGUARD4:-192.168.50.133}
       ENDPOINT: ${ENDPOINT:-}
+      ACME_HTTP_PORT: ${ACME_HTTP_PORT:-18080}
       WG_PORT: ${WG_PORT:-51820}
       AWG_PORT: ${AWG_PORT:-585}
       ROSENPASS_PORT: ${ROSENPASS_PORT:-51822}
@@ -92,6 +94,8 @@ services:
       - /opt/router-vpn/config:/etc/router-vpn:ro
       - /opt/router-vpn/admin-state:/var/lib/router-vpn
       - /opt/router-vpn/enrollments/access:/var/lib/router-vpn-enrollment-access:ro
+      - wireguard-uapi:/var/run/wireguard
+      - amneziawg-uapi:/var/run/amneziawg
     environment:
       ROUTER_VPN_CONFIG: /etc/router-vpn/router-agent.json
       ROUTER_VPN_ADMIN_STATE: /var/lib/router-vpn/admin-state.json
@@ -109,6 +113,7 @@ services:
       finalize-current: {condition: service_completed_successfully}
     volumes:
       - /opt/router-vpn/config/wireguard:/data:ro
+      - wireguard-uapi:/var/run/wireguard
       - /lib/modules:/lib/modules:ro
     environment:
       WAN_INTERFACE: ${WAN_INTERFACE:-eth0}
@@ -125,6 +130,7 @@ services:
     devices: [/dev/net/tun:/dev/net/tun]
     volumes:
       - /opt/router-vpn/config/awg2:/data:ro
+      - amneziawg-uapi:/var/run/amneziawg
       - /lib/modules:/lib/modules:ro
     environment:
       WAN_INTERFACE: ${WAN_INTERFACE:-eth0}
@@ -142,6 +148,8 @@ services:
       awg2: {condition: service_started}
     volumes:
       - /opt/router-vpn/config/rosenpass:/data
+      - wireguard-uapi:/var/run/wireguard
+      - amneziawg-uapi:/var/run/amneziawg
     environment:
       ROSENPASS_CONFIG: /data/server.toml
       ROSENPASS_ENV: /data/server.env
@@ -187,6 +195,7 @@ services:
       - /opt/router-vpn/caddy-config:/config
     environment:
       ROUTER_VPN_TLS_SETTINGS: /router-vpn/settings.env
+      ACME_HTTP_PORT: ${ACME_HTTP_PORT:-18080}
 
   ss-v2ray:
     image: ghcr.io/eabusham2/router-vpn-ss-v2ray:e2a616278142ff4579a11728f05b081bd7e4d665
@@ -363,3 +372,9 @@ services:
       awg2: {condition: service_started}
     volumes:
       - /opt/router-vpn/enrollments/runtime/rosenpass:/var/lib/router-vpn/enrollment/runtime/rosenpass:ro
+      - wireguard-uapi:/var/run/wireguard
+      - amneziawg-uapi:/var/run/amneziawg
+
+volumes:
+  wireguard-uapi:
+  amneziawg-uapi:

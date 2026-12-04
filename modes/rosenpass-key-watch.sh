@@ -6,7 +6,8 @@ PEER=${3:?peer public key}
 KEY_FILE=${4:?Rosenpass key_out file}
 
 LAST=$(mktemp)
-trap 'rm -f "$LAST"' EXIT INT TERM
+trap 'rm -f "$LAST"' EXIT
+trap 'exit 0' INT TERM
 : >"$LAST"
 
 while :; do

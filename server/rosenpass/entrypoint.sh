@@ -11,6 +11,7 @@ source "$ENV_FILE"
 
 PIDS=()
 cleanup(){
+  trap - EXIT INT TERM
   for pid in "${PIDS[@]:-}"; do kill "$pid" >/dev/null 2>&1 || true; done
   wait >/dev/null 2>&1 || true
 }
@@ -28,6 +29,9 @@ bash /usr/local/lib/router-vpn/rosenpass-key-watch.sh \
   "$ROSENPASS_AWG_TOOL" "$ROSENPASS_AWG_INTERFACE" "$ROSENPASS_AWG_PEER" "$ROSENPASS_AWG_KEY_OUT" &
 PIDS+=("$!")
 
-# Fail the container if Rosenpass itself exits. Watchers intentionally retry because
-# WG/AWG interfaces may appear a moment after this service starts.
-wait "${PIDS[0]}"
+# None of these children should exit during normal operation. Watchers retry
+# until WG/AWG appears; a failed exchange or watcher must fail the container.
+status=0
+wait -n "${PIDS[@]}" || status=$?
+(( status != 0 )) || status=1
+exit "$status"

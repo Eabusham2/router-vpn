@@ -7,6 +7,7 @@ LAN_CIDR=${LAN_CIDR:-192.168.50.0/24}
 ADGUARD4=${ADGUARD4:-192.168.50.133}
 ENDPOINT=${ENDPOINT:-}
 WG_PORT=${WG_PORT:-51820}
+export ACME_HTTP_PORT=${ACME_HTTP_PORT:-18080}
 AWG_PORT=${AWG_PORT:-585}
 ROSENPASS_PORT=${ROSENPASS_PORT:-51822}
 REALITY_PORT=${REALITY_PORT:-24443}
@@ -217,7 +218,7 @@ Naive HTTPS TCP/UDP: $NAIVE_PORT
 SOCKS5 + TLS / OverTLS TCP: $OVERTLS_PORT
 ShadowsocksR legacy TCP/UDP: $SSR_PORT
 Automatic TLS hostname: $TLS_INFO
-Certificate challenge external TCP: 80 -> AI Board TCP 18080
+Certificate challenge external TCP: 80 -> AI Board TCP $ACME_HTTP_PORT
 Fastest public DNS at home: $DNS_FASTEST
 Default DNS policy: Home AdGuard (changeable to Fastest measured, common/custom UDP/TCP, DoT, DoH, DoH3, or Rescue in the client)
 SOCKS5 after VPN connects: $ADGUARD4:1080
