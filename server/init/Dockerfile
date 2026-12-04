@@ -58,7 +58,7 @@ RUN set -eu; for arch in amd64 arm64; do \
       python3 /src/deploy/build-amnezia-runtime.py "windows/$arch" "/amnezia/windows-$arch"; \
     done
 
-FROM ghcr.io/sagernet/sing-box:v1.13.12 AS singbox
+FROM ghcr.io/sagernet/sing-box:v1.14.7 AS singbox
 FROM --platform=$BUILDPLATFORM golang:1.26.3-alpine AS xray
 RUN apk add --no-cache git python3
 WORKDIR /src
@@ -66,6 +66,13 @@ COPY . /src
 # Prepared at image build time in CI; the private server never recompiles these
 # engines at startup or when serving a requested package.
 RUN python3 /src/deploy/build-xray-runtime.py all /xray
+# The server CLI is independent of the native client wrappers above.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS xray-server
+RUN apk add --no-cache git python3
+WORKDIR /src
+COPY . /src
+ARG TARGETARCH
+RUN python3 /src/deploy/build-xray-runtime.py linux/${TARGETARCH} /server-xray --server
 FROM ghcr.io/rosenpass/rosenpass:sha-00569eb AS rosenpass
 
 FROM debian:bookworm-slim
@@ -77,7 +84,8 @@ COPY --from=go-toolchain /opt/routervpn-go /usr/local/go
 ENV GOROOT=/usr/local/go GOTOOLCHAIN=local
 ENV PATH="/usr/local/go/bin:${PATH}"
 COPY --from=singbox /usr/local/bin/sing-box /usr/local/bin/sing-box
-COPY --from=xray /xray/linux-${TARGETARCH}/xray /usr/local/bin/xray
+COPY --from=xray-server /server-xray/ /src/runtime/server-xray/
+COPY --from=xray-server /server-xray/xray /usr/local/bin/xray
 COPY --from=rosenpass /usr/local/bin/rosenpass /usr/local/bin/rosenpass
 WORKDIR /src
 COPY . /src
@@ -107,6 +115,7 @@ RUN find /src -type f \( -name '*.sh' -o -name '*.py' \) -exec sed -i 's/\r$//' 
  && go version \
  && python3 /src/server/scripts/build-download-on-demand.py --verify-desktop-runtimes \
  && python3 /src/client/verify-bundled-xray.py /src/runtime/xray >/dev/null \
+ && python3 /src/deploy/build-xray-runtime.py linux/${TARGETARCH} /src/runtime/server-xray --server --verify >/dev/null \
  && /usr/local/bin/rosenpass --version >/dev/null \
  && command -v qrencode >/dev/null \
  && command -v sysctl >/dev/null \

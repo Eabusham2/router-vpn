@@ -9,7 +9,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-REVISION = '0527dfa47639714dd8f5c9ffbd9d40d19083f0ba'
+REVISION = '08fe3d33bbb116be09a6183d02609311b8b0c9e8'
+# This server release already includes the timer lock correction upstream.
+# Keep its exact fixed source and still run the same real callback regression.
+TIMER_BLOB = 'bebe4ea48b9d9bcd93b585227c4ffd8f564490f0'
 _spec = importlib.util.spec_from_file_location('server_awg_timer_patch', ROOT / 'deploy/prepare-amnezia-timers.py')
 TIMERS = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(TIMERS)
@@ -55,10 +58,15 @@ def replace_owned(path, data, mode):
         temporary.unlink(missing_ok=True)
 
 
+def verify_timer(data):
+    if TIMERS.git_blob(data) != TIMER_BLOB or data.count(TIMERS.NEW) != 1 or TIMERS.OLD in data:
+        raise ValueError('Pinned AWG server lost its upstream timer lock correction')
+
+
 def verify(source, revision):
     timer, bind, test = paths(source, revision)
     data, _ = regular(timer, 64 * 1024)
-    TIMERS.original(data)
+    verify_timer(data)
     data, _ = regular(bind, 64 * 1024)
     TIMERS.original_bind(data)
     actual_test, _ = regular(test, 256 * 1024)
@@ -68,12 +76,8 @@ def verify(source, revision):
 
 def prepare(source, revision):
     timer, bind, test = paths(source, revision)
-    data, mode = regular(timer, 64 * 1024)
-    if TIMERS.git_blob(data) == TIMERS.BLOB:
-        fixed = TIMERS.patch(data)
-    else:
-        TIMERS.original(data)
-        fixed = data
+    data, _ = regular(timer, 64 * 1024)
+    verify_timer(data)
     bind_data, bind_mode = regular(bind, 64 * 1024)
     if TIMERS.git_blob(bind_data) == TIMERS.BIND_BLOB:
         fixed_bind = TIMERS.patch_bind(bind_data)
@@ -87,8 +91,6 @@ def prepare(source, revision):
         if captured_test != expected_test:
             raise ValueError('Refusing an unrelated server timer test destination')
     # Validate every existing input before writing any owned source file.
-    if fixed != data:
-        replace_owned(timer, fixed, mode)
     if fixed_bind != bind_data:
         replace_owned(bind, fixed_bind, bind_mode)
     if not test.exists():

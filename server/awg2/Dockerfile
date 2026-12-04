@@ -1,5 +1,6 @@
-FROM golang:1.25.12-bookworm AS go-build
-ARG AWG_GO_COMMIT=0527dfa47639714dd8f5c9ffbd9d40d19083f0ba
+FROM golang:1.26.3-bookworm AS go-build
+ARG AWG_GO_COMMIT=08fe3d33bbb116be09a6183d02609311b8b0c9e8
+ARG AWG_GO_SHA256=e33d8a62928222592df23b75356d79e0ea6b590943cbe3a4cfcdf9c357bb416e
 RUN apt-get -o Acquire::Retries=5 update \
  && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl gzip tar gcc libc6-dev python3 \
  && rm -rf /var/lib/apt/lists/*
@@ -18,6 +19,7 @@ RUN set -eux; \
     fetch_tar /tmp/amneziawg-go.tar.gz \
       "https://codeload.github.com/amnezia-vpn/amneziawg-go/tar.gz/${AWG_GO_COMMIT}" \
       "https://github.com/amnezia-vpn/amneziawg-go/archive/${AWG_GO_COMMIT}.tar.gz"; \
+    printf '%s  %s\n' "$AWG_GO_SHA256" /tmp/amneziawg-go.tar.gz | sha256sum -c -; \
     tar -xzf /tmp/amneziawg-go.tar.gz -C /src/amneziawg-go --strip-components=1; \
     rm -f /tmp/amneziawg-go.tar.gz; \
     python3 /opt/routervpn-build/deploy/prepare-server-amnezia-timers.py /src/amneziawg-go --revision "${AWG_GO_COMMIT}"; \
@@ -25,10 +27,11 @@ RUN set -eux; \
     go mod verify; \
     go test -race -count=1 -timeout=30s ./device -run '^TestRouterVPNAmneziaTimer'; \
     python3 /opt/routervpn-build/deploy/prepare-server-amnezia-timers.py /src/amneziawg-go --revision "${AWG_GO_COMMIT}" --verify; \
-    go build -ldflags '-linkmode external -extldflags "-fno-PIC -static"' -v -o /out/amneziawg-go .
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w' -v -o /out/amneziawg-go .
 
 FROM debian:bookworm AS tools-build
-ARG AWGTOOLS_COMMIT=5e882890fbca2316f8ca40e992789d24f67f0118
+ARG AWGTOOLS_COMMIT=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+ARG AWGTOOLS_SHA256=22438f231d39ea27e4bdc69707ec3103357f3cecc9ad3eecba18a61e5b39c9b9
 RUN apt-get -o Acquire::Retries=5 update \
  && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates curl gzip tar make gcc libc6-dev pkg-config linux-libc-dev \
  && rm -rf /var/lib/apt/lists/*
@@ -44,6 +47,7 @@ RUN set -eux; \
     fetch_tar /tmp/amneziawg-tools.tar.gz \
       "https://codeload.github.com/amnezia-vpn/amneziawg-tools/tar.gz/${AWGTOOLS_COMMIT}" \
       "https://github.com/amnezia-vpn/amneziawg-tools/archive/${AWGTOOLS_COMMIT}.tar.gz"; \
+    printf '%s  %s\n' "$AWGTOOLS_SHA256" /tmp/amneziawg-tools.tar.gz | sha256sum -c -; \
     tar -xzf /tmp/amneziawg-tools.tar.gz -C /src/amneziawg-tools --strip-components=1; \
     rm -f /tmp/amneziawg-tools.tar.gz; \
     make -C /src/amneziawg-tools/src

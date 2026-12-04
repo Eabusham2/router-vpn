@@ -155,7 +155,7 @@ services:
       ROSENPASS_ENV: /data/server.env
 
   transports:
-    image: ghcr.io/sagernet/sing-box:v1.13.12
+    image: ghcr.io/sagernet/sing-box:v1.14.7
     labels:
       io.routervpn.proxy-inventory: "1"
     container_name: router-vpn-transports
@@ -281,7 +281,7 @@ services:
       start_period: 10s
 
   socks5:
-    image: ghcr.io/sagernet/sing-box:v1.13.12
+    image: ghcr.io/sagernet/sing-box:v1.14.7
     labels:
       io.routervpn.proxy-inventory: "1"
     container_name: router-vpn-socks5

@@ -1,5 +1,5 @@
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
-use socks5_impl::protocol::Address;
+use super::Address;
 use std::{collections::HashMap, io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::UdpSocket,

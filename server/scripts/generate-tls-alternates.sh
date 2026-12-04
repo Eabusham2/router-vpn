@@ -8,7 +8,7 @@ NAIVE_PORT=${NAIVE_PORT:-13443}
 SS_V2RAY_PATH=${SS_V2RAY_PATH:-/cdn/assets}
 SS_PORT=${SS_PORT:-8388}
 MAX_V2RAY_PORT=${MAX_V2RAY_PORT:-13838}
-SING_BOX_IMAGE=${SING_BOX_IMAGE:-ghcr.io/sagernet/sing-box:v1.13.12}
+SING_BOX_IMAGE=${SING_BOX_IMAGE:-ghcr.io/sagernet/sing-box:v1.14.7}
 PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 umask 077
 for port in "$SS_PORT" "$MAX_V2RAY_PORT"; do

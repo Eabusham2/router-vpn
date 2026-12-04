@@ -282,7 +282,7 @@ def main():
     # AI-Board-VPN init image. State its engine source without misidentifying the
     # enclosing managed container as the standalone upstream image.
     claim = {"schema": 2, "node_id": bundle["nodeProofId"], "owner_kind": "named-device-native",
-             "owner_image_repository": "ghcr.io/eabusham2/router-vpn-init", "engine_version": "1.13.12", "engine_source_image": cap["IMAGE"], "enrollment_id": args.id,
+             "owner_image_repository": "ghcr.io/eabusham2/router-vpn-init", "engine_version": "1.14.7", "engine_source_image": cap["IMAGE"], "enrollment_id": args.id,
              "uot_version": 2, "endpoint": paired_ss["server"], "port": paired_ss["server_port"], "method": paired_ss["method"],
              "key_sha256": hashlib.sha256(paired_ss["password"].encode()).hexdigest(), "source_sha256": hashlib.sha256(ss_source).hexdigest()}
     owner_source = os.environ.get("ROUTER_VPN_SOURCE_SHA") or os.environ.get("ROUTER_VPN_GITHUB_SHA")

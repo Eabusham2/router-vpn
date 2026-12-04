@@ -8,8 +8,8 @@ COPY internal/enrollment ./internal/enrollment
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-start-layer-relay ./cmd/start-layer-relay \
  && CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollment-supervisor ./cmd/enrollment-supervisor
 
-FROM rust:1.88.0-bookworm AS overtls-upstream-build
-ARG OVERTLS_VERSION=0.3.12
+FROM rust:1.97.1-bookworm AS overtls-upstream-build
+ARG OVERTLS_VERSION=0.3.18
 ENV CARGO_TARGET_DIR=/build-target
 RUN cargo install overtls --version "${OVERTLS_VERSION}" --locked --root /out \
  && /out/bin/overtls-bin --version >/dev/null
@@ -17,8 +17,8 @@ RUN cargo install overtls --version "${OVERTLS_VERSION}" --locked --root /out \
 FROM overtls-upstream-build AS overtls-build
 COPY server/aux-proxies/overtls_udp_flows.rs /src/routervpn_udp.rs
 COPY server/aux-proxies/patches/overtls-preserve-selected-dns.patch /patches/overtls-preserve-selected-dns.patch
-RUN echo "1b6d2e7b35f6977a36dea2394bb237607e8a31a3d6ba33ee00382cafffcc3f4a  /patches/overtls-preserve-selected-dns.patch" | sha256sum --check - \
- && printf '65ddf4401a40f832aaf0d368886c882c2acacfab787ee3bc5786f4b095a528f4  %s\n' "${CARGO_HOME}/registry/cache/"*/"overtls-${OVERTLS_VERSION}.crate" | sha256sum --check - \
+RUN echo "95c0114f8bf45996d3e53c0f66ae623c46057d201d8f308f5f4c7ed15c4b3f58  /patches/overtls-preserve-selected-dns.patch" | sha256sum --check - \
+ && printf 'eff87b0b843290b3dfbc436277a22d34359c5e66a857f907c8167bc86e102283  %s\n' "${CARGO_HOME}/registry/cache/"*/"overtls-${OVERTLS_VERSION}.crate" | sha256sum --check - \
  && mkdir -p /src \
  && cp -a "${CARGO_HOME}/registry/src/"*/"overtls-${OVERTLS_VERSION}" /src/overtls-production \
  && git -C /src/overtls-production apply --check /patches/overtls-preserve-selected-dns.patch \

@@ -5,7 +5,7 @@ COPY cmd/enrollment-supervisor ./cmd/enrollment-supervisor
 COPY internal/enrollment ./internal/enrollment
 RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollment-supervisor ./cmd/enrollment-supervisor
 
-FROM pocat/naiveproxy:v2.11.4-uot
+FROM pocat/naiveproxy:v2.11.7-uot@sha256:4242f8b4f45c7dcc78b338eb78b5f8ce5366783da61385eccebd04664a16d9be
 
 USER root
 ENV XDG_DATA_HOME=/data XDG_CONFIG_HOME=/config

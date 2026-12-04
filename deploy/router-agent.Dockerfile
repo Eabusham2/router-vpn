@@ -7,12 +7,14 @@ RUN mkdir -m 0700 /relay-image-check \
  && chmod 0600 /relay-image-check/entry.json /relay-image-check/registry.json
 
 FROM alpine:3.22 AS awg-tools-build
-ARG AWGTOOLS_COMMIT=5e882890fbca2316f8ca40e992789d24f67f0118
+ARG AWGTOOLS_COMMIT=ee0f0a9aa34ff0a0da4b3433b9512781cfe02843
+ARG AWGTOOLS_SHA256=22438f231d39ea27e4bdc69707ec3103357f3cecc9ad3eecba18a61e5b39c9b9
 RUN apk add --no-cache build-base linux-headers curl tar \
  && mkdir -p /src/amneziawg-tools \
  && curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
       "https://codeload.github.com/amnezia-vpn/amneziawg-tools/tar.gz/${AWGTOOLS_COMMIT}" \
       -o /tmp/amneziawg-tools.tar.gz \
+ && printf '%s  %s\n' "$AWGTOOLS_SHA256" /tmp/amneziawg-tools.tar.gz | sha256sum -c - \
  && tar -xzf /tmp/amneziawg-tools.tar.gz -C /src/amneziawg-tools --strip-components=1 \
  && rm -f /tmp/amneziawg-tools.tar.gz \
  && make -C /src/amneziawg-tools/src \

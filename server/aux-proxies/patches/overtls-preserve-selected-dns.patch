@@ -7,22 +7,24 @@
  use crate::{
      b64str_to_address,
      config::{Config, TEST_TIMEOUT_SECS},
-@@ -11,13 +14,12 @@
- use futures_util::{SinkExt, StreamExt};
- use socks5_impl::protocol::Address;
+@@ -12,14 +15,14 @@
+ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+ use socks5_impl::Address;
  use std::{
--    collections::HashMap,
+-    collections::{HashMap, HashSet},
++    collections::HashSet,
      net::{Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs},
+     path::{Path, PathBuf},
      sync::Arc,
  };
  use tokio::{
      io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
 -    net::{TcpListener, UdpSocket},
 +    net::TcpListener,
-     sync::Mutex,
+     sync::{Mutex, mpsc, watch},
  };
  use tokio_rustls::{TlsAcceptor, rustls};
-@@ -510,13 +512,8 @@
+@@ -636,13 +639,8 @@
      traffic_audit: TrafficAuditPtr,
      client_id: &Option<Uuid>,
  ) -> Result<()> {
@@ -35,9 +37,9 @@
 -
 -    let dst_src_pairs = Arc::new(Mutex::new(HashMap::new()));
      let mut enable_check = tokio::time::interval(std::time::Duration::from_secs(1));
+     let mn = method_name_unstable!();
 
-     loop {
-@@ -529,7 +526,8 @@
+@@ -656,7 +654,8 @@
                      break;
                  }
              }
@@ -47,8 +49,8 @@
                  let msg = msg?;
                  if let Some(client_id) = client_id {
                      let len = (msg.len() + WS_MSG_HEADER_LEN) as u64;
-@@ -547,8 +545,11 @@
-                         log::trace!("[UDP] received pong message, ignoring");
+@@ -674,8 +673,11 @@
+                         log::trace!("{mn} -- [UDP] received pong message, ignoring");
                      }
                      Message::Binary(data) => {
 -                        let buf = BytesMut::from(&data[..]);
@@ -56,12 +58,12 @@
 +                        let mut buf = BytesMut::from(&data[..]);
 +                        let (target, source, pkt) = crate::udprelay::decode_udp_packet(&mut buf)?;
 +                        if let Err(e) = flows.send(source, target, &pkt).await {
-+                            log::debug!("[UDP] datagram send failed: {e}");
++                            log::debug!("{mn} -- [UDP] datagram send failed: {e}");
 +                        }
                      }
                      Message::Text(_) => {
-                         log::warn!("[UDP] unexpected text message, ignoring");
-@@ -558,61 +559,14 @@
+                         log::warn!("{mn} -- [UDP] unexpected text message, ignoring");
+@@ -685,62 +687,14 @@
                      }
                  }
              }
@@ -90,8 +92,9 @@
 -    udp_socket: &UdpSocket,
 -    udp_socket_v6: &UdpSocket,
 -) -> Result<()> {
+-    let mn = method_name_unstable!();
 -    let (dst_addr, src_addr, pkt) = crate::udprelay::decode_udp_packet(&mut buf)?;
--    log::trace!("[UDP] {src_addr} -> {dst_addr} length {}", pkt.len());
+-    log::trace!("{mn} -- [UDP] {src_addr} -> {dst_addr} length {}", pkt.len());
 -
 -    dst_src_pairs.lock().await.insert(dst_addr.clone(), src_addr.clone());
 -
@@ -126,7 +129,7 @@
      }
      Ok(())
  }
-@@ -632,33 +586,6 @@
+@@ -760,34 +714,6 @@
          SocketAddr::V4(addr) => addr_v4_is_private(addr.ip()),
          SocketAddr::V6(addr) => addr_v6_is_private(addr.ip()),
      }
@@ -140,6 +143,7 @@
 -    traffic_audit: &TrafficAuditPtr,
 -    client_id: &Option<Uuid>,
 -) -> Result<()> {
+-    let mn = method_name_unstable!();
 -    let dst_addr = Address::from(addr);
 -    let src_addr = dst_src_pairs.lock().await.get(&dst_addr).cloned();
 -    if let Some(src_addr) = src_addr {
@@ -148,10 +152,10 @@
 -
 -        let msg = Message::binary(buf.to_vec());
 -
--        log::trace!("[UDP] {src_addr} <- {dst_addr} length {}", pkt.len());
+-        log::trace!("{mn} -- [UDP] {src_addr} <- {dst_addr} length {}", pkt.len());
 -        if let Some(client) = client_id {
 -            let len = (msg.len() + WS_MSG_HEADER_LEN) as u64;
--            traffic_audit.lock().await.add_downstream_traffic_of(client, len);
+-            traffic_audit.lock().await.add_downstream(client, len);
 -        }
 -
 -        ws_stream.send(msg).await?;

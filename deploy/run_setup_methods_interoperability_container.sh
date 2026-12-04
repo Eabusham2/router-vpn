@@ -8,7 +8,7 @@ case "$mode" in
   socks|hysteria) setup_options=(--cap-add NET_ADMIN --cap-add NET_BIND_SERVICE --dns 127.0.0.55) ;;
   *) echo 'Unknown Setup Center interoperability mode' >&2; exit 2 ;;
 esac
-transport=ghcr.io/sagernet/sing-box:v1.13.12
+transport=ghcr.io/sagernet/sing-box:v1.14.7
 workspace=$(mktemp -d)
 source_container=''
 owned=''

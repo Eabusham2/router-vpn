@@ -8,6 +8,13 @@ import CryptoKit
 /// native compiler validates its encryption, peer identity and graph ownership.
 enum IOSMultihopStartLayer {
     static let maximumBytes = 16384
+    static func ssServiceEngineVersion(_ image: Any?) -> String? {
+        switch image as? String {
+        case "ghcr.io/sagernet/sing-box:v1.13.12": return "1.13.12"
+        case "ghcr.io/sagernet/sing-box:v1.14.7": return "1.14.7"
+        default: return nil
+        }
+    }
     struct Capture {
         let mode: String
         let source: String?
@@ -53,15 +60,15 @@ enum IOSMultihopStartLayer {
         let namedFields: Set<String> = ["schema","node_id","owner_kind","owner_image_repository","engine_version","engine_source_image","enrollment_id","uot_version","endpoint","port","method","key_sha256","source_sha256"]
         let fields = Set(claim.keys)
         let legacy = schema.doubleValue == 1 && fields == legacyFields &&
-            claim["configured_image"] as? String == "ghcr.io/sagernet/sing-box:v1.13.12"
+            ssServiceEngineVersion(claim["configured_image"]) != nil
         let validOwnerSource = claim["owner_source_sha"] == nil ||
             ((claim["owner_source_sha"] as? String)?.utf8.count == 40 &&
              (claim["owner_source_sha"] as? String)?.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil)
+        let engineVersion = ssServiceEngineVersion(claim["engine_source_image"])
         let named = schema.doubleValue == 2 && (fields == namedFields || fields == namedFields.union(["owner_source_sha"])) &&
             claim["owner_kind"] as? String == "named-device-native" &&
             claim["owner_image_repository"] as? String == "ghcr.io/eabusham2/router-vpn-init" &&
-            claim["engine_version"] as? String == "1.13.12" &&
-            claim["engine_source_image"] as? String == "ghcr.io/sagernet/sing-box:v1.13.12" &&
+            engineVersion != nil && claim["engine_version"] as? String == engineVersion &&
             (claim["enrollment_id"] as? String)?.utf8.count == 32 &&
             (claim["enrollment_id"] as? String)?.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil && validOwnerSource
         guard legacy || named else { throw issue(bad) }

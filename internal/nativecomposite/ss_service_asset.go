@@ -10,7 +10,21 @@ import (
 )
 
 const SSServiceAsset = "routervpn-ss-service.json"
-const SSServiceImage = "ghcr.io/sagernet/sing-box:v1.13.12"
+const SSServiceImage = "ghcr.io/sagernet/sing-box:v1.14.7"
+
+func ssServiceEngineVersion(image any) string {
+	value, ok := image.(string)
+	if !ok {
+		return ""
+	}
+	switch value {
+	case "ghcr.io/sagernet/sing-box:v1.13.12":
+		return "1.13.12"
+	case SSServiceImage:
+		return "1.14.7"
+	}
+	return ""
+}
 
 var ssServiceNode = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var ssServiceEnrollment = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -33,9 +47,10 @@ func ValidateSSServiceCompanion(originalData, data []byte, node string) error {
 	if err != nil {
 		return bad
 	}
-	legacy := len(claim) == 9 && claim["schema"] == float64(1) && claim["configured_image"] == SSServiceImage
+	legacy := len(claim) == 9 && claim["schema"] == float64(1) && ssServiceEngineVersion(claim["configured_image"]) != ""
 	enrollmentID, _ := claim["enrollment_id"].(string)
-	managed := (len(claim) == 13 || len(claim) == 14) && claim["schema"] == float64(2) && claim["owner_kind"] == "named-device-native" && claim["owner_image_repository"] == "ghcr.io/eabusham2/router-vpn-init" && claim["engine_version"] == "1.13.12" && claim["engine_source_image"] == SSServiceImage && ssServiceEnrollment.MatchString(enrollmentID) && fields(claim, "schema", "node_id", "owner_kind", "owner_image_repository", "engine_version", "engine_source_image", "enrollment_id", "uot_version", "endpoint", "port", "method", "key_sha256", "source_sha256", "owner_source_sha")
+	engineVersion := ssServiceEngineVersion(claim["engine_source_image"])
+	managed := (len(claim) == 13 || len(claim) == 14) && claim["schema"] == float64(2) && claim["owner_kind"] == "named-device-native" && claim["owner_image_repository"] == "ghcr.io/eabusham2/router-vpn-init" && engineVersion != "" && claim["engine_version"] == engineVersion && ssServiceEnrollment.MatchString(enrollmentID) && fields(claim, "schema", "node_id", "owner_kind", "owner_image_repository", "engine_version", "engine_source_image", "enrollment_id", "uot_version", "endpoint", "port", "method", "key_sha256", "source_sha256", "owner_source_sha")
 	if source, exists := claim["owner_source_sha"]; exists {
 		value, ok := source.(string)
 		managed = managed && ok && ssServiceOwnerSource.MatchString(value)
