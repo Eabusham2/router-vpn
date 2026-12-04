@@ -681,7 +681,21 @@ func TestEnrollmentNativeKernelIngress(t *testing.T) {
 	run("nft", "", "delete", "table", "inet", enrollmentGuardTable)
 	reapply("iptables")
 	for _, tool := range []string{"iptables-legacy", "ip6tables-legacy"} {
+		owner, err := readEnrollmentIPTIngress(ctx, tool, "lo")
+		if err != nil || owner == nil || !owner.owned || !owner.hook {
+			t.Fatalf("cannot retire the fixture's original loopback guard: %v", err)
+		}
+		// This fixture now changes WAN interfaces. Remove its proved old
+		// graph explicitly; the installer must not adopt a hook for another WAN.
 		run(tool, "", "-D", "INPUT", "-i", "lo", "-j", "ROUTER_VPN_GUARD")
+		for _, chain := range []string{"ROUTER_VPN_GUARD", enrollmentIngressIPTChain} {
+			run(tool, "", "-F", chain)
+			run(tool, "", "-X", chain)
+		}
+		if owner.compat {
+			run(tool, "", "-F", enrollmentIPTMarker)
+			run(tool, "", "-X", enrollmentIPTMarker)
+		}
 	}
 	for _, pair := range [][2]string{{"rvwan0", "rvwanp"}, {"wg0", "rvwgp"}, {"awg0", "rvawgp"}} {
 		run("ip", "", "link", "add", pair[0], "type", "veth", "peer", "name", pair[1])
