@@ -38,29 +38,37 @@ func ReadDesktopLinuxLegacyTransitionAbsence(ctx context.Context) (failure error
 		return err
 	}
 	defer func() { failure = errors.Join(failure, endpoint.close()) }()
-	before, err := endpoint.generation(ctx)
-	if err != nil {
-		return err
+	// The still-running original guardian can renew a socket permit while
+	// this read-only preflight lists tables. Discard only that unstable dump
+	// and require a fresh stable one within the same deadline and namespace.
+	for ctx.Err() == nil {
+		before, err := endpoint.generation(ctx)
+		if err != nil {
+			return err
+		}
+		raw, err := desktopLinuxNFTCommand(ctx, []string{"-j", "-n", "list", "tables"}, "")
+		if err != nil {
+			return err
+		}
+		rows, err := desktopLinuxNFTRows(raw)
+		if err != nil {
+			return err
+		}
+		if err := desktopLinuxTableListAbsent(rows, func(name string) bool { return name == desktopLinuxNFTTable }); err != nil {
+			return err
+		}
+		after, err := endpoint.generation(ctx)
+		if err != nil {
+			return err
+		}
+		retained, retainedErr := namespace.Stat()
+		current, currentErr := os.Stat("/proc/thread-self/ns/net")
+		if retainedErr != nil || currentErr != nil || !os.SameFile(identity, retained) || !os.SameFile(identity, current) || ctx.Err() != nil {
+			return errors.Join(retainedErr, currentErr, ctx.Err(), errors.New("Linux legacy transition left its captured native namespace"))
+		}
+		if before == after {
+			return nil
+		}
 	}
-	raw, err := desktopLinuxNFTCommand(ctx, []string{"-j", "-n", "list", "tables"}, "")
-	if err != nil {
-		return err
-	}
-	rows, err := desktopLinuxNFTRows(raw)
-	if err != nil {
-		return err
-	}
-	if err := desktopLinuxTableListAbsent(rows, func(name string) bool { return name == desktopLinuxNFTTable }); err != nil {
-		return err
-	}
-	after, err := endpoint.generation(ctx)
-	if err != nil || before != after {
-		return errors.Join(err, errors.New("Linux legacy transition changed during its original native snapshot"))
-	}
-	retained, retainedErr := namespace.Stat()
-	current, currentErr := os.Stat("/proc/thread-self/ns/net")
-	if retainedErr != nil || currentErr != nil || !os.SameFile(identity, retained) || !os.SameFile(identity, current) || ctx.Err() != nil {
-		return errors.Join(retainedErr, currentErr, ctx.Err(), errors.New("Linux legacy transition left its captured native namespace"))
-	}
-	return nil
+	return errors.Join(ctx.Err(), errors.New("Linux legacy transition changed during its original native snapshot"))
 }
