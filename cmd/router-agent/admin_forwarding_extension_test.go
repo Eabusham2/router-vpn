@@ -879,11 +879,18 @@ sock=socket.socket(socket.AF_PACKET,socket.SOCK_RAW);sock.bind((peer,0));sock.se
 		}
 		run(row.tool, "", "-t", "nat", "-D", "PREROUTING", "-i", wan, "-p", "udp", "--dport", "30002", "-j", "DNAT", "--to-destination", row.destination)
 	}
-	// The real original installer may put its WAN/FORWARD accepts first.
-	// Reconciliation restores only our owned hook order and retains those rules.
+	// Reapplying the installer preserves denial-first ordering. Deliberately
+	// move this fixture's WAN hook to prove reconciliation repairs only its owner.
 	reapply("iptables")
+	if err := verifyEnrollmentGuard(ctx, wan, enrollmentGuardRules(access, false, "")); err != nil {
+		t.Fatalf("legacy installer displaced a verified denial hook: %v", err)
+	}
+	for _, tool := range []string{"iptables-legacy", "ip6tables-legacy"} {
+		run(tool, "", "-D", "INPUT", "-i", wan, "-j", "ROUTER_VPN_GUARD")
+		run(tool, "", "-I", "INPUT", "1", "-i", wan, "-j", "ROUTER_VPN_GUARD")
+	}
 	if verifyEnrollmentGuard(ctx, wan, enrollmentGuardRules(access, false, "")) == nil {
-		t.Fatal("legacy installer displaced a denial hook without invalidating verification")
+		t.Fatal("a WAN accept hook ahead of enrollment denial passed verification")
 	}
 	apply(false, "")
 	public(true)
