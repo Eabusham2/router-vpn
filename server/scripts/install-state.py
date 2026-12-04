@@ -20,6 +20,60 @@ def lexical_exists(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
+def harden_legacy_bundle(base: Path) -> None:
+    """Tighten only known legacy catalogs/generated data, without replacing bytes."""
+    bundle = Path(base) / "client-bundle"
+    if not lexical_exists(bundle):
+        return
+    owner = os.geteuid()
+
+    def directory(path: Path) -> None:
+        reader["parent_chain_snapshot"](path / ".legacy-bundle-check")
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+            raise RuntimeError("unsafe legacy bundle directory")
+
+    directory(bundle)
+    paths = [bundle / name for name in ("modes.json", "logical-modes.json", "LICENSE")
+             if lexical_exists(bundle / name)]
+    generated = bundle / "generated"
+    if lexical_exists(generated):
+        directory(generated)
+        for mode in generated.iterdir():
+            info = mode.lstat()
+            if stat.S_ISREG(info.st_mode):
+                continue  # Root-level generated manifests are not mode directories.
+            directory(mode)
+            for path in mode.iterdir():
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    raise RuntimeError("legacy generated mode contains a redirected or nested entry")
+                if not info.st_mode & 0o111:
+                    paths.append(path)
+    for path in paths:
+        parents = reader["parent_chain_snapshot"](path)
+        before = path.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != owner or before.st_nlink != 1
+                or stat.S_IMODE(before.st_mode) not in (0o600, 0o644)):
+            raise RuntimeError("unsafe legacy bundle data file")
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            opened, current = os.fstat(fd), path.lstat()
+            reader["verify_parent_chain"](parents)
+            if (not os.path.samestat(before, opened) or not os.path.samestat(opened, current)
+                    or opened.st_uid != owner or opened.st_nlink != 1 or opened.st_mode != before.st_mode):
+                raise RuntimeError("legacy bundle data changed during open")
+            if stat.S_IMODE(opened.st_mode) == 0o644:
+                os.fchmod(fd, 0o600)
+            reader["verify_parent_chain"](parents)
+            after, current = os.fstat(fd), path.lstat()
+            if (not os.path.samestat(after, current) or stat.S_IMODE(after.st_mode) != 0o600
+                    or after.st_uid != before.st_uid or after.st_gid != before.st_gid or after.st_nlink != 1):
+                raise RuntimeError("legacy bundle hardening ownership changed")
+        finally:
+            os.close(fd)
+
+
 def initialized_marker(base: Path, *, adopt_legacy: bool = False) -> str:
     """Recognize the original empty marker only beside intact private state."""
     base = Path(base)
@@ -114,10 +168,14 @@ def classify(base: Path) -> str:
 
 def main(argv: list[str]) -> int:
     adopt = len(argv) == 3 and argv[1] == "--adopt-legacy-marker"
-    if len(argv) != 2 and not adopt:
-        print("usage: install-state.py [--adopt-legacy-marker] BASE", file=sys.stderr)
+    harden = len(argv) == 3 and argv[1] == "--harden-legacy-bundle"
+    if len(argv) != 2 and not adopt and not harden:
+        print("usage: install-state.py [--adopt-legacy-marker|--harden-legacy-bundle] BASE", file=sys.stderr)
         return 2
     try:
+        if harden:
+            harden_legacy_bundle(Path(argv[2]))
+            return 0
         if adopt:
             print(initialized_marker(Path(argv[2]), adopt_legacy=True))
             return 0

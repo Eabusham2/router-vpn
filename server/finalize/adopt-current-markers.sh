@@ -9,6 +9,7 @@ PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 VERIFIED_READ=/src/server/scripts/verified-regular-read.py
 python3 "$PRIVATE_DIR" "$CONFIG"
 python3 "$PRIVATE_DIR" "$GEN"
+python3 /src/server/scripts/install-state.py --harden-legacy-bundle "$BASE"
 
 CORE_MARKER="$CONFIG/.core-transports-xray-v2"
 ADV_MARKER="$CONFIG/.advanced-profiles-v2"

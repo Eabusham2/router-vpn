@@ -211,10 +211,10 @@ services:
       finalize-current: {condition: service_completed_successfully}
     volumes:
       - /opt/router-vpn/config/aux:/router-vpn:ro
-      - /opt/router-vpn/config/transports/server.json:/router-vpn/transports-server.json:ro
+      - /opt/router-vpn/config/transports/server.json:/etc/router-vpn-transports-server.json:ro
     environment:
       ROUTER_VPN_AUX_DIR: /router-vpn
-      ROUTER_VPN_START_LAYER_KEY_CONFIG: /router-vpn/transports-server.json
+      ROUTER_VPN_START_LAYER_KEY_CONFIG: /etc/router-vpn-transports-server.json
       ROUTER_VPN_START_LAYER_PORT: ${START_LAYER_XOR_PORT:-8389}
       ROUTER_VPN_START_LAYER_TARGET_PORT: ${SS_PORT:-8388}
 

@@ -7,6 +7,7 @@ PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 VERIFIED_READ=/src/server/scripts/verified-regular-read.py
 
 python3 "$PRIVATE_DIR" "$BUNDLE"
+python3 /src/server/scripts/install-state.py --harden-legacy-bundle "$BASE"
 STAGE=$(mktemp -d "$BUNDLE/.runtime-metadata.XXXXXX")
 cleanup(){ rm -rf -- "$STAGE"; }
 trap cleanup EXIT

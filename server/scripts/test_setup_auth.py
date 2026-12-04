@@ -55,6 +55,32 @@ def test_legacy_initialization_marker() -> None:
         assert marker.read_bytes() == b"initialized\n"
         assert all((base / name).read_text() == body for name, body in files.items()), "marker adoption changed saved credentials"
         state.initialized_marker(base, adopt_legacy=True)
+        legacy = {}
+        for name in ("modes.json", "logical-modes.json", "LICENSE", "generated/wg/wg.conf"):
+            path = base / "client-bundle" / name
+            writer.atomic_private_write(path, b"preserved legacy bytes\n")
+            path.chmod(0o644)
+            legacy[path] = (path.read_bytes(), path.stat())
+        state.harden_legacy_bundle(base)
+        for path, (body, before_stat) in legacy.items():
+            after_stat = path.stat()
+            assert path.read_bytes() == body and os.path.samestat(before_stat, after_stat)
+            assert (after_stat.st_uid, after_stat.st_gid, after_stat.st_mtime_ns) == (before_stat.st_uid, before_stat.st_gid, before_stat.st_mtime_ns)
+            assert after_stat.st_mode & 0o777 == 0o600
+        outside = base / "outside"
+        outside.write_bytes(b"outside bytes")
+        outside.chmod(0o644)
+        link = base / "client-bundle/generated/wg/foreign.json"
+        for hardlink in (False, True):
+            os.link(outside, link) if hardlink else link.symlink_to(outside)
+            try:
+                state.harden_legacy_bundle(base)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("legacy permission migration followed a redirected/shared file")
+            assert outside.read_bytes() == b"outside bytes" and outside.stat().st_mode & 0o777 == 0o644
+            link.unlink()
         marker.write_bytes(b"")
         (base / "config/wireguard/wg0.conf").unlink()
         try:

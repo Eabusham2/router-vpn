@@ -19,6 +19,7 @@ case "$REALITY_CLIENT_FLOW" in
   *) echo 'Invalid REALITY_CLIENT_FLOW; use an empty value or an exact supported Vision flow.' >&2; exit 2 ;;
 esac
 export REALITY_CLIENT_FLOW
+python3 /src/server/scripts/install-state.py --harden-legacy-bundle "$BASE"
 if [[ -e "$BASE/config/xray/server.json" || -L "$BASE/config/xray/server.json" || -e "$BASE/config/xray/generated-secrets.json" || -L "$BASE/config/xray/generated-secrets.json" ]]; then
   python3 /src/server/scripts/preserve-generated-state.py verify-xray-client-flow "$BASE" ''
 fi
