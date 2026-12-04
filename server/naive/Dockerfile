@@ -8,6 +8,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /out/router-vpn-enrollm
 FROM pocat/naiveproxy:v2.11.4-uot
 
 USER root
+ENV XDG_DATA_HOME=/data XDG_CONFIG_HOME=/config
 COPY --from=enrollment-build /out/router-vpn-enrollment-supervisor /usr/local/bin/router-vpn-enrollment-supervisor
 COPY --chmod=0755 server/naive/entrypoint.sh /usr/local/bin/router-vpn-naive
 RUN mkdir -p /srv \

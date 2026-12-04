@@ -79,6 +79,7 @@ OVERTLS_PORT=${OVERTLS_PORT:-14443}
 SSR_PORT=${SSR_PORT:-15443}
 ACME_EXTERNAL_PORT=${ACME_EXTERNAL_PORT:-80}
 ACME_INTERNAL_PORT=${ACME_INTERNAL_PORT:-18080}
+ROUTER_VPN_ALLOW_PORT_OVERRIDE=${ROUTER_VPN_ALLOW_PORT_OVERRIDE:-0}
 ROUTER_VPN_WAN_INTERFACE=${ROUTER_VPN_WAN_INTERFACE:-}
 ROUTER_VPN_HEALTH_PORT=${ROUTER_VPN_HEALTH_PORT:-8786}
 ROUTER_VPN_HEALTH_PATH=${ROUTER_VPN_HEALTH_PATH:-/forwarding-healthz}
@@ -194,6 +195,10 @@ validate_settings(){
   esac
   case "$ROUTER_VPN_HEALTH_PATH" in
     *[!A-Za-z0-9._~/?=%:-]*) invalid 'ROUTER_VPN_HEALTH_PATH contains unsupported characters.'; return 1 ;;
+  esac
+  case "$ROUTER_VPN_ALLOW_PORT_OVERRIDE" in
+    0|1) ;;
+    *) invalid 'ROUTER_VPN_ALLOW_PORT_OVERRIDE must be 0 or 1.'; return 1 ;;
   esac
   validate_port WG_PORT "$WG_PORT" || return 1
   validate_port AWG_PORT "$AWG_PORT" || return 1
@@ -317,18 +322,83 @@ forward_specs(){
     "tcp:$SSR_PORT" "udp:$SSR_PORT" "udp:$WG_PORT" "udp:$ROSENPASS_PORT"
 }
 
+# Scan every NAT chain conservatively: ASUS game forwards live behind jumps and
+# commonly claim destination-port ranges rather than direct PREROUTING rules.
+nat_port_conflicts(){
+  awk -v wanted_proto="$1" -v wanted_port="$2" -v tag="$TAG" '
+    function overlaps(spec, parts, count, k, bounds, low, high) {
+      count=split(spec,parts,",")
+      for (k=1;k<=count;k++) {
+        if (parts[k] ~ /^[0-9]+$/) {
+          if (wanted_port+0 == parts[k]+0) return 1
+        } else if (parts[k] ~ /^[0-9]*:[0-9]*$/) {
+          split(parts[k],bounds,":")
+          low=(bounds[1]=="" ? 0 : bounds[1]+0)
+          high=(bounds[2]=="" ? 65535 : bounds[2]+0)
+          if (wanted_port+0 >= low && wanted_port+0 <= high) return 1
+        } else return 2 # Unknown service/range syntax cannot prove no overlap.
+      }
+      return 0
+    }
+    {
+      rest=$0; n=0
+      while (match(rest, /"([^"\\]|\\.)*"|[^[:space:]"]+/)) {
+        value=substr(rest,RSTART,RLENGTH)
+        if (value ~ /^".*"$/) value=substr(value,2,length(value)-2)
+        field[++n]=value; rest=substr(rest,RSTART+RLENGTH)
+      }
+      dnat=0; own=0; proto=""; pinvert=0; ports=""; have_ports=0; dinvert=0
+      for (i=1;i<n;i++) {
+        if (field[i]=="-j" && field[i+1]=="DNAT") dnat=1
+        if (field[i]=="--comment" && field[i+1]==tag) own=1
+        if (field[i]=="-p" || field[i]=="--protocol") {
+          proto=field[i+1]; pinvert=(i>1 && field[i-1]=="!")
+        }
+        if (field[i]=="--dport" || field[i]=="--destination-port" ||
+            field[i]=="--dports" || field[i]=="--destination-ports") {
+          ports=field[i+1]; have_ports=1; dinvert=(i>1 && field[i-1]=="!")
+        }
+      }
+      if (!dnat || own) next
+      if (proto=="6") proto="tcp"
+      if (proto=="17") proto="udp"
+      match_proto=(proto=="" || proto=="all" || proto=="0" || proto==wanted_proto)
+      if (pinvert) match_proto=!match_proto
+      if (!match_proto) next
+      match_port=(have_ports ? overlaps(ports) : 1)
+      if (dinvert && match_port!=2) match_port=!match_port
+      if (match_port) { print; found=1 }
+    }
+    END { exit !found }'
+}
+
 preflight_port_conflicts(){
-  WAN=$1
-  RULES=$("$IPTABLES" -t nat -S PREROUTING) || return 1
-  for SPEC in $(forward_specs)
-  do
+  RULES=$("$IPTABLES" -t nat -S) || return 1
+  [ "$ROUTER_VPN_ALLOW_PORT_OVERRIDE" != 1 ] || return 0
+  for SPEC in $(forward_specs); do
     PROTO=${SPEC%%:*}; PORT=${SPEC#*:}; PORT=${PORT%%:*}
-    if printf '%s\n' "$RULES" | rule_field -i "$WAN" | rule_field -p "$PROTO" | rule_field --dport "$PORT" | rule_field -j DNAT | rule_field --comment "$TAG" 1 >/dev/null 2>&1; then
-      warn "Existing non-AI-Board-VPN DNAT owns $PROTO/$PORT; refusing to compete with or reorder that ASUS/add-on forward."
+    if printf '%s\n' "$RULES" | nat_port_conflicts "$PROTO" "$PORT" >/dev/null; then
+      warn "Existing non-AI-Board-VPN DNAT can own $PROTO/$PORT (including nested/range forwards); explicit exact-port priority approval is required."
       return 1
     fi
   done
   return 0
+}
+
+nat_priority_ok(){
+  ORDER=$("$IPTABLES" -t nat -S PREROUTING) || return 1
+  FOREIGN_SEEN=0
+  while IFS= read -r RULE; do
+    case "$RULE" in
+      "-A PREROUTING "*)
+        if printf '%s\n' "$RULE" | rule_field --comment "$TAG" >/dev/null; then
+          [ "$FOREIGN_SEEN" = 0 ] || return 1
+        else FOREIGN_SEEN=1
+        fi ;;
+    esac
+  done <<RULE_ORDER
+$ORDER
+RULE_ORDER
 }
 
 apply_specs(){
@@ -343,7 +413,12 @@ apply_specs(){
       set -- -i "$WAN" -d "$DST" -p "$PROTO" --dport "$INT" -m state --state NEW -m comment --comment "$TAG" -j ACCEPT
     fi
     if ! "$IPTABLES" -t "$TABLE" -C "$CHAIN" "$@" >/dev/null 2>&1; then
-      [ "$OP" = apply ] && "$IPTABLES" -t "$TABLE" -A "$CHAIN" "$@" || return 1
+      [ "$OP" = apply ] || return 1
+      if [ "$TABLE" = nat ] && [ "$ROUTER_VPN_ALLOW_PORT_OVERRIDE" = 1 ]; then
+        "$IPTABLES" -t "$TABLE" -I "$CHAIN" 1 "$@" || return 1
+      else
+        "$IPTABLES" -t "$TABLE" -A "$CHAIN" "$@" || return 1
+      fi
     fi
   done
 }
@@ -398,7 +473,11 @@ apply_forwarding(){
   need_router
   if validate_settings && WAN=$(wan_if) && require_health && preflight_port_conflicts "$WAN"; then
     remove_legacy_chains
-    if { [ "$SCOPE" = filter ] || apply_specs nat "$WAN"; } &&
+    PRIORITY_READY=1
+    if [ "$SCOPE" != filter ] && [ "$ROUTER_VPN_ALLOW_PORT_OVERRIDE" = 1 ] && ! nat_priority_ok; then
+      remove_owned_from_chain nat PREROUTING || PRIORITY_READY=0
+    fi
+    if [ "$PRIORITY_READY" = 1 ] && { [ "$SCOPE" = filter ] || apply_specs nat "$WAN"; } &&
        { [ "$SCOPE" = nat ] || apply_specs filter "$WAN"; } && verify "$SCOPE"; then
       return 0
     fi
@@ -491,6 +570,7 @@ write_config(){
   write_saved SSR_PORT "$SSR_PORT" "$ACTIVE_TMP"
   write_saved ACME_EXTERNAL_PORT "$ACME_EXTERNAL_PORT" "$ACTIVE_TMP"
   write_saved ACME_INTERNAL_PORT "$ACME_INTERNAL_PORT" "$ACTIVE_TMP"
+  write_saved ROUTER_VPN_ALLOW_PORT_OVERRIDE "$ROUTER_VPN_ALLOW_PORT_OVERRIDE" "$ACTIVE_TMP"
   commit_jffs_tmp "$CONFIG" 600
 }
 
@@ -579,6 +659,7 @@ status(){
   WAN=$(wan_if)
   say "WAN interface: $WAN"
   say "Destination:   $DST"
+  say "Exact-port priority override: $ROUTER_VPN_ALLOW_PORT_OVERRIDE"
   if health_ok; then say 'Private health: OK'; else say 'Private health: UNAVAILABLE (normal household Internet is unaffected)'; fi
   say 'Expected external -> internal mapping:'
   printf 'TCP      %-7s -> %s\n' "$ACME_EXTERNAL_PORT" "$ACME_INTERNAL_PORT"
@@ -611,6 +692,10 @@ verify(){
   ERR=0
   NAT_RULES=$("$IPTABLES" -t nat -S PREROUTING) || return 1
   FWD_RULES=$("$IPTABLES" -S FORWARD) || return 1
+  preflight_port_conflicts "$WAN" || ERR=1
+  if [ "$ROUTER_VPN_ALLOW_PORT_OVERRIDE" = 1 ] && ! nat_priority_ok; then
+    warn 'Exact-port priority is enabled, but a foreign PREROUTING rule precedes the owned NAT block.'; ERR=1
+  fi
   if printf '%s\n' "$NAT_RULES" | rule_field -j ROUTER_VPN_DNAT >/dev/null 2>&1; then warn 'broad legacy PREROUTING -> ROUTER_VPN_DNAT catch-all still exists'; ERR=1; fi
   if printf '%s\n' "$FWD_RULES" | rule_field -j ROUTER_VPN_FWD >/dev/null 2>&1; then warn 'broad legacy FORWARD -> ROUTER_VPN_FWD catch-all still exists'; ERR=1; fi
   NAT_OWNED=$(printf '%s\n' "$NAT_RULES" | rule_field --comment "$TAG" || true)

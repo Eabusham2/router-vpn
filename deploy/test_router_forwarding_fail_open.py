@@ -49,6 +49,9 @@ OP=${1:-}; [ "$OP" = -S ] && { C=${2:-}; [ -n "$C" ] && { [ ! -f "$STATE/$TABLE.
 case "$OP" in
  -C) [ -f "$F" ] && grep -Fqx -- "$R" "$F" ;;
  -A) case " $* " in *" --dport ${ROUTER_VPN_TEST_FAIL_ADD_PORT:-__none__} "*) [ -z "${ROUTER_VPN_TEST_FAIL_ADD_PORT:-}" ] || exit 7;; esac; printf '%s\n' "$R" >>"$F" ;;
+ -I) [ "${1:-}" = 1 ] || exit 2; shift; R="-A $C $*"
+     case " $* " in *" --dport ${ROUTER_VPN_TEST_FAIL_ADD_PORT:-__none__} "*) [ -z "${ROUTER_VPN_TEST_FAIL_ADD_PORT:-}" ] || exit 7;; esac
+     T="$F.$$"; printf '%s\n' "$R" >"$T"; [ ! -f "$F" ] || cat "$F" >>"$T"; mv "$T" "$F" ;;
  -D) [ -f "$F" ] && grep -Fqx -- "$R" "$F" || exit 1; T="$F.$$"; grep -Fvx -- "$R" "$F" >"$T" || true; mv "$T" "$F" ;;
  -F) [ -f "$F" ] || exit 1; : >"$F" ;;
  -X) [ -f "$F" ] && [ ! -s "$F" ] || exit 1; rm -f "$F" ;;
@@ -159,6 +162,46 @@ exec {real_mkdir} "$@"
     assert unrelated(state)==ub and independent in lines(state,'nat','PREROUTING') and tuple(map(len,owned(state)))==(18,18)
     nf.write_text('\n'.join(x for x in lines(state,'nat','PREROUTING') if x!=independent)+'\n')
     assert unrelated(state)==baseline
+
+    if reality_port == 24443:
+        # ASUS game forwarding hides broad DNAT ranges behind an earlier jump.
+        # Default setup must refuse it; explicit opt-in owns only exact VPN ports.
+        game=state/'nat.GAME_VSERVER'
+        game_rules='\n'.join(f'-A GAME_VSERVER -p {proto} --dport {ports} -j DNAT --to-destination 192.168.50.96'
+            for proto,ports in [('tcp','80'),('tcp','443'),('tcp','7000:9000'),('udp','7000:9000'),('udp','49152:65535')])+'\n'
+        game.write_text(game_rules)
+        jump='-A PREROUTING -d 99.88.243.10/32 -j GAME_VSERVER'
+        nf.write_text(jump+'\n'+nf.read_text()); gaming_baseline=unrelated(state)
+        run(['/bin/sh',str(rt),'verify'],env,False)
+        run(['/bin/sh',str(rt),'apply'],env,False)
+        assert owned(state)==([],[]) and unrelated(state)==gaming_baseline and game.read_text()==game_rules
+        for restriction,port in [('tcp --dport 7000:9000','tcp/8388'),
+                                 ('udp --dport 49152:65535','udp/51820'),
+                                 ('udp -m multiport --dports 8443,9000','udp/8443')]:
+            game.write_text(f'-A GAME_VSERVER -p {restriction} -j DNAT --to-destination 192.168.50.96\n')
+            refused=run(['/bin/sh',str(rt),'apply'],env,False)
+            assert f'can own {port}' in refused.stderr and owned(state)==([],[])
+        game.write_text(game_rules)
+        saved_config=cfg.read_text()
+        priority=env|{'ROUTER_VPN_ALLOW_PORT_OVERRIDE':'1'}
+        run(['/bin/sh',str(rt),'install'],priority)
+        assert ': "${ROUTER_VPN_ALLOW_PORT_OVERRIDE:=1}"' in cfg.read_text()
+        run(['/bin/sh',str(rt),'verify'],env) # The priority decision persists.
+        assert tuple(map(len,owned(state)))==(18,18) and unrelated(state)==gaming_baseline
+        assert all(has_field(row,'--comment','ROUTER_VPN') for row in lines(state,'nat','PREROUTING')[:18])
+        # A later ASUS refresh may prepend the game jump. Verify catches it and
+        # reconciliation moves only our rules, preserving foreign relative order.
+        nf.write_text(jump+'\n'+'\n'.join(row for row in lines(state,'nat','PREROUTING') if row!=jump)+'\n')
+        run(['/bin/sh',str(rt),'verify'],env,False)
+        run(['/bin/sh',str(rt),'apply'],env)
+        assert all(has_field(row,'--comment','ROUTER_VPN') for row in lines(state,'nat','PREROUTING')[:18])
+        assert unrelated(state)==gaming_baseline and game.read_text()==game_rules
+        run(['/bin/sh',str(rt),'remove'],env)
+        assert owned(state)==([],[]) and unrelated(state)==gaming_baseline and game.read_text()==game_rules
+        nf.write_text('\n'.join(row for row in lines(state,'nat','PREROUTING') if row!=jump)+'\n'); game.unlink()
+        cfg.write_text(saved_config); cfg.chmod(0o600)
+        run(['/bin/sh',str(rt),'install'],env)
+        assert unrelated(state)==baseline
 
     # A failed readback after writes withdraws both sets. Use an extra same-tag
     # rule on a previously configured port to represent a stale installation.
