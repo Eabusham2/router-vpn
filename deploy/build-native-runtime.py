@@ -2121,6 +2121,13 @@ def desktop_connect(package, family, evidence, android_apk=None):
                 code = child.wait(remaining)
                 command_joined = True
                 if code != 0:
+                    # This fixed compiler consumes only the public probe source.
+                    # Preserve its bounded error instead of hiding SDK failures.
+                    if (android and str(argv[0]) == 'javac' and
+                            str(argv[-1]) == str(ROOT/'android/qualification/traffic/TrafficProbe.java')):
+                        output.seek(0)
+                        detail = output.read(4096).decode('utf-8', errors='replace')
+                        raise ValueError('Android traffic probe compilation failed:\n'+detail)
                     raise ValueError('A fixed desktop inspection or installation command failed')
             except BaseException as failure:
                 primary = failure

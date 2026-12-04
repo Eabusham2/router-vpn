@@ -147,7 +147,9 @@ public final class TrafficProbe extends Instrumentation {
 
         void awaitReady() throws Exception {
             CountDownLatch attached = new CountDownLatch(1);
-            Runnable attachment = attached::countDown;
+            Runnable attachment = new Runnable() {
+                @Override public void run() { attached.countDown(); }
+            };
             try {
                 // This post runs after handleBindApplication has returned.
                 // Both barriers share one budget; neither retries DNS.
