@@ -128,7 +128,11 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 	owner, err := mobilepq.NewPeerOwner(ctx, protocol, func(call context.Context) (net.Conn, error) {
 		// This dialer inherits the active VPN owner's protection and optional
 		// outer detour. Neither protocol code nor imported assets can bypass it.
-		return d.DialContext(call, N.NetworkUDP, destination)
+		conn, err := d.DialContext(call, N.NetworkUDP, destination)
+		if err != nil || conn == nil {
+			return conn, err
+		}
+		return mobilepq.NewDeadlineConn(conn), nil
 	}, &nativePeer{base}, runtime.PeerPublic)
 	if err != nil {
 		cleanup()

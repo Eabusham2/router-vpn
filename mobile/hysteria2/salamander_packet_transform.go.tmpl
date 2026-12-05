@@ -1,0 +1,97 @@
+package hysteria2
+
+import (
+	"crypto/rand"
+	"io"
+	"net"
+	"reflect"
+	"syscall"
+
+	N "github.com/sagernet/sing/common/network"
+
+	"golang.org/x/crypto/blake2b"
+)
+
+// These explicit methods let QUIC batch only through the masking codec. No raw
+// descriptor is exposed by either Salamander connection type.
+func (s *SalamanderPacketConn) QUICPacketConn() net.PacketConn { return s.PacketConn }
+func (s *SalamanderConn) QUICConn() net.Conn {
+	reader, reads := N.UnwrapCountReader(s.Conn, nil)
+	writer, writes := N.UnwrapCountWriter(s.Conn, nil)
+	socket, ok := reader.(syscall.Conn)
+	writeSocket, writeOK := writer.(syscall.Conn)
+	if !ok || !writeOK || !reflect.TypeOf(socket).Comparable() || !reflect.TypeOf(writeSocket).Comparable() || socket != writeSocket {
+		return s.Conn
+	}
+	result := &salamanderUpstreamConn{Conn: s.Conn, socket: socket, reads: reads, writes: writes}
+	if activity, ok := socket.(interface{ IOActivityFuncs() (func(int), func(int)) }); ok {
+		result.onRead, result.onWrite = activity.IOActivityFuncs()
+	}
+	return result
+}
+func (*SalamanderPacketConn) QUICPacketOverhead() int { return salamanderSaltLen }
+func (*SalamanderConn) QUICPacketOverhead() int       { return salamanderSaltLen }
+
+func salamanderEncodePacket(password, dst, src []byte) error {
+	if len(dst) != len(src)+salamanderSaltLen {
+		return io.ErrShortBuffer
+	}
+	if _, err := io.ReadFull(rand.Reader, dst[:salamanderSaltLen]); err != nil {
+		return err
+	}
+	key := blake2b.Sum256(append(password, dst[:salamanderSaltLen]...))
+	salamanderXOR(dst[salamanderSaltLen:], src, &key, 0)
+	return nil
+}
+
+func salamanderDecodePacket(password, packet []byte) ([]byte, error) {
+	if len(packet) <= salamanderSaltLen {
+		return nil, io.ErrUnexpectedEOF
+	}
+	key := blake2b.Sum256(append(password, packet[:salamanderSaltLen]...))
+	data := packet[salamanderSaltLen:]
+	salamanderXOR(data, data, &key, 0)
+	return data, nil
+}
+
+func (s *SalamanderPacketConn) QUICEncodePacket(dst, src []byte) error {
+	return salamanderEncodePacket(s.password, dst, src)
+}
+func (s *SalamanderConn) QUICEncodePacket(dst, src []byte) error {
+	return salamanderEncodePacket(s.password, dst, src)
+}
+func (s *SalamanderPacketConn) QUICDecodePacket(packet []byte) ([]byte, error) {
+	return salamanderDecodePacket(s.password, packet)
+}
+func (s *SalamanderConn) QUICDecodePacket(packet []byte) ([]byte, error) {
+	return salamanderDecodePacket(s.password, packet)
+}
+
+// Replace only transparent tracking/counter I/O. The original connection owns
+// Close and deadlines, and another encryption/guard wrapper stops unwrapping.
+type salamanderUpstreamConn struct {
+	net.Conn
+	socket          syscall.Conn
+	reads, writes   []N.CountFunc
+	onRead, onWrite func(int)
+}
+
+func (c *salamanderUpstreamConn) SyscallConn() (syscall.RawConn, error) {
+	return c.socket.SyscallConn()
+}
+func (c *salamanderUpstreamConn) IOActivityFuncs() (func(int), func(int)) {
+	activity := func(counters []N.CountFunc, existing func(int)) func(int) {
+		if len(counters) == 0 && existing == nil {
+			return nil
+		}
+		return func(size int) {
+			if existing != nil {
+				existing(size)
+			}
+			for _, counter := range counters {
+				counter(int64(size))
+			}
+		}
+	}
+	return activity(c.reads, c.onRead), activity(c.writes, c.onWrite)
+}

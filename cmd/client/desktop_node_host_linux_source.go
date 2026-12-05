@@ -39,11 +39,14 @@ func newDesktopLinuxNodeHostWithSource(ctx context.Context, parent *desktopLinux
 	if err != nil {
 		return nil, err
 	}
-	physical, err := captureDesktopLinuxNodeRunningPath(policy)
+	config, meta, capture, err := policy.ReadValidated()
 	if err != nil {
 		return nil, err
 	}
-	meta := policy.Metadata()
+	physical, err := captureDesktopLinuxRunningPath(capture.PhysicalRoots, capture.IPv6Mode)
+	if err != nil {
+		return nil, err
+	}
 	selection := linuxprotection.NodeSelection{SessionID: meta.SessionID, SourceSHA256: meta.SourceSHA256,
 		ConfigSHA256: meta.ConfigSHA256, Policy: meta.KillSwitchPolicy, HomeLAN: meta.HomeLANAccess}
 	input, err := original.LaunchInput()
@@ -60,7 +63,7 @@ func newDesktopLinuxNodeHostWithSource(ctx context.Context, parent *desktopLinux
 		selection: selection, source: []byte(input), network: network, revision: desktopOwnedNodeProfileToken(profile),
 		options: [3]bool{profile.DAITAEnabled, profile.JumboTUN, profile.SocksEnabled}, savedOptions: savedOptions, physical: physical,
 		launch: &desktopNodeLaunch{root: linuxOwnedControllerRoot, endpoint: endpoint, profileID: profile.ID, mode: mode,
-			config: []byte(policy.Config()), metadata: metadata, configSHA256: meta.ConfigSHA256, mtuSession: session}}
+			config: []byte(config), metadata: metadata, configSHA256: meta.ConfigSHA256, mtuSession: session}}
 	discard := func() {
 		clear(host.source)
 		clear(host.launch.config)

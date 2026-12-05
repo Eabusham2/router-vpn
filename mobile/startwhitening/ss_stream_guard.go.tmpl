@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/startwhitening"
+	"github.com/sagernet/sing/common/buf"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 )
@@ -40,7 +41,77 @@ func routerVPNDialStream(ctx context.Context, raw net.Conn, method interface {
 func routerVPNGuardPacket(raw net.Conn, method interface {
 	DialPacketConn(net.Conn) N.NetPacketConn
 }) net.PacketConn {
-	return startwhitening.GuardAuthenticatedPacket(raw, func(owned net.Conn) net.PacketConn {
-		return method.DialPacketConn(owned)
+	var cipher N.NetPacketConn
+	guard := startwhitening.GuardAuthenticatedPacket(raw, func(owned net.Conn) net.PacketConn {
+		cipher = method.DialPacketConn(owned)
+		return cipher
 	})
+	return &routerVPNPacketGuard{PacketGuard: guard,
+		frontHeadroom: N.CalculateFrontHeadroom(cipher), rearHeadroom: N.CalculateRearHeadroom(cipher)}
+}
+
+// Preserve the cipher's packet API through bound/unbound relay adapters.
+// Ordinary net.PacketConn callers retain complete authentication before
+// truncation. No upstream, replaceable-reader or raw-FD capability is exposed.
+type routerVPNPacketGuard struct {
+	*startwhitening.PacketGuard
+	frontHeadroom, rearHeadroom int
+}
+
+func (c *routerVPNPacketGuard) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err error) {
+	err = c.ReadAuthenticatedPacket(func(cipher net.PacketConn) error {
+		packets := cipher.(N.NetPacketConn)
+		if buffer.FreeLen() >= 65535 {
+			destination, err = packets.ReadPacket(buffer)
+			return err
+		}
+		// A small plaintext buffer cannot hold an entire encrypted frame.
+		// Authenticate one complete datagram before applying its truncation.
+		frame := buf.NewSize(65535)
+		defer frame.Release()
+		destination, err = packets.ReadPacket(frame)
+		if err == nil {
+			buffer.Truncate(copy(buffer.FreeBytes(), frame.Bytes()))
+		}
+		return err
+	})
+	return
+}
+
+func (c *routerVPNPacketGuard) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
+	defer func() { buffer.Release() }()
+	return c.WriteAuthenticatedPacket(func(cipher net.PacketConn) error {
+		buffer = (N.ReadWaitOptions{FrontHeadroom: c.frontHeadroom, RearHeadroom: c.rearHeadroom}).Copy(buffer)
+		return cipher.(N.NetPacketConn).WritePacket(buffer, destination)
+	})
+}
+
+func (c *routerVPNPacketGuard) FrontHeadroom() int { return c.frontHeadroom }
+func (c *routerVPNPacketGuard) RearHeadroom() int  { return c.rearHeadroom }
+
+func (c *routerVPNPacketGuard) CreateReadWaiter() (N.PacketReadWaiter, bool) {
+	return &routerVPNPacketReadWaiter{conn: c}, true
+}
+
+type routerVPNPacketReadWaiter struct {
+	conn    *routerVPNPacketGuard
+	options N.ReadWaitOptions
+}
+
+func (w *routerVPNPacketReadWaiter) InitializeReadWaiter(options N.ReadWaitOptions) bool {
+	w.options = options
+	return false
+}
+
+func (w *routerVPNPacketReadWaiter) WaitReadPacket() (*buf.Buffer, M.Socksaddr, error) {
+	// Return an owned pooled buffer: the relay writer takes its lifetime.
+	// MTU is a plaintext hint and must not truncate authenticated ciphertext.
+	buffer := w.options.NewBufferSize(65535)
+	destination, err := w.conn.ReadPacket(buffer)
+	if err != nil {
+		buffer.Release()
+		return nil, M.Socksaddr{}, err
+	}
+	w.options.PostReturn(buffer)
+	return buffer, destination, nil
 }

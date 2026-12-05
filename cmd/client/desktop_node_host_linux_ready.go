@@ -21,12 +21,12 @@ import (
 // Private Router proof and selected DNS targets never become outer exceptions.
 func captureDesktopLinuxNodeRunningPath(policy *mobilemultihop.DesktopNodePolicy) (mobiletor.DesktopLinuxNodeRunningSelection, error) {
 	var selected mobiletor.DesktopLinuxNodeRunningSelection
-	if policy == nil || policy.Validate() != nil || policy.Metadata().TargetOS != "linux" {
+	if policy == nil {
 		return selected, errors.New("Linux running path requires its original sealed policy")
 	}
-	capture, err := policy.Capture()
-	if err != nil {
-		return selected, err
+	_, meta, capture, err := policy.ReadValidated()
+	if err != nil || meta.TargetOS != "linux" {
+		return selected, errors.New("Linux running path requires its original sealed policy")
 	}
 	return captureDesktopLinuxRunningPath(capture.PhysicalRoots, capture.IPv6Mode)
 }

@@ -58,6 +58,19 @@ RUN set -eu; for arch in amd64 arm64; do \
       python3 /src/deploy/build-amnezia-runtime.py "windows/$arch" "/amnezia/windows-$arch"; \
     done
 
+# The full upstream server keeps every official feature tag; only verified
+# owned QUIC/HY2 module copies receive the masking-aware batching correction.
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS patched-singbox
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git python3 \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY deploy/build-server-sing-box.py deploy/prepare-hysteria2-deadlines.py /src/deploy/
+COPY mobile/hysteria2/quic_packet_transform.go.tmpl mobile/hysteria2/salamander_packet_transform.go.tmpl /src/mobile/hysteria2/
+COPY server/sing-box/install-release.sh /src/server/sing-box/install-release.sh
+RUN python3 /src/deploy/build-server-sing-box.py linux/${TARGETARCH} /patched
+
 # Build from the verified upstream release; do not depend on a registry tag
 # being published before this image in the same release matrix.
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS singbox
@@ -91,7 +104,9 @@ RUN apt-get update \
 COPY --from=go-toolchain /opt/routervpn-go /usr/local/go
 ENV GOROOT=/usr/local/go GOTOOLCHAIN=local
 ENV PATH="/usr/local/go/bin:${PATH}"
-COPY --from=singbox /out/sing-box /out/libcronet.so /usr/local/bin/
+COPY --from=singbox /out/libcronet.so /usr/local/bin/
+COPY --from=patched-singbox /patched/sing-box /usr/local/bin/
+COPY --from=patched-singbox /patched/SING-BOX-RUNTIME.json /patched/BUILDINFO.txt /patched/SING-BOX-LICENSE /usr/local/share/routervpn/server-sing-box/
 COPY --from=singbox /out/LICENSE /usr/local/share/licenses/sing-box/LICENSE
 COPY --from=xray-server /server-xray/ /src/runtime/server-xray/
 COPY --from=xray-server /server-xray/xray /usr/local/bin/xray
@@ -125,6 +140,7 @@ RUN find /src -type f \( -name '*.sh' -o -name '*.py' \) -exec sed -i 's/\r$//' 
  && python3 /src/server/scripts/build-download-on-demand.py --verify-desktop-runtimes \
  && python3 /src/client/verify-bundled-xray.py /src/runtime/xray >/dev/null \
  && python3 /src/deploy/build-xray-runtime.py linux/${TARGETARCH} /src/runtime/server-xray --server --verify >/dev/null \
+ && python3 /src/deploy/build-server-sing-box.py linux/${TARGETARCH} /usr/local/share/routervpn/server-sing-box --verify --binary /usr/local/bin/sing-box >/dev/null \
  && /usr/local/bin/rosenpass --version >/dev/null \
  && command -v qrencode >/dev/null \
  && command -v sysctl >/dev/null \

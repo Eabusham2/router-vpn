@@ -291,10 +291,15 @@ func (s *server) runDAITASink() {
 	s.servePrivateDatagrams(pc)
 }
 func (s *server) servePrivateDatagrams(pc net.PacketConn) {
+	endpoint, err := newPrivateDatagramConn(pc)
+	if err != nil {
+		log.Printf("DAITA-like cover endpoint: %v", err)
+		return
+	}
 	buf := make([]byte, maxPrivateDatagram+1)
 	budget := &mtuprobe.Limiter{}
 	for {
-		n, addr, err := pc.ReadFrom(buf)
+		n, addr, source, err := endpoint.readFrom(buf)
 		if err != nil {
 			log.Printf("DAITA-like cover endpoint: %v", err)
 			return
@@ -304,7 +309,7 @@ func (s *server) servePrivateDatagrams(pc net.PacketConn) {
 		}
 		if reply, handled := s.mtuDatagram(buf[:n], addr, budget); handled {
 			if reply != nil {
-				_, _ = pc.WriteTo(reply, addr)
+				_, _ = endpoint.writeTo(reply, addr, source)
 			}
 			continue
 		}
@@ -318,7 +323,7 @@ func (s *server) servePrivateDatagrams(pc net.PacketConn) {
 		if _, err := rand.Read(reply); err != nil {
 			continue
 		}
-		_, _ = pc.WriteTo(reply, addr)
+		_, _ = endpoint.writeTo(reply, addr, source)
 	}
 }
 

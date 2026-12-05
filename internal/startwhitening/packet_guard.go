@@ -72,6 +72,27 @@ func (c *PacketGuard) WriteTo(p []byte, address net.Addr) (int, error) {
 	return c.cipher.WriteTo(p, address)
 }
 
+// Packet-aware adapters may use the original cipher's complete-frame API.
+// The callback runs under the same direction lock as ordinary packet I/O;
+// neither the physical socket nor an unguarded cipher escapes this owner.
+func (c *PacketGuard) ReadAuthenticatedPacket(operation func(net.PacketConn) error) error {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.closed.Load() {
+		return net.ErrClosed
+	}
+	return operation(c.cipher)
+}
+
+func (c *PacketGuard) WriteAuthenticatedPacket(operation func(net.PacketConn) error) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() {
+		return net.ErrClosed
+	}
+	return operation(c.cipher)
+}
+
 func (c *PacketGuard) Close() error {
 	c.once.Do(func() {
 		c.closed.Store(true)

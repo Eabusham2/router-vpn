@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 )
 
@@ -165,18 +166,27 @@ func (c *desktopSocketConn) SetWriteDeadline(t time.Time) error {
 }
 
 type desktopSocketPacket struct {
-	socket    *desktopSocket
-	connected bool
+	socket     *desktopSocket
+	connected  bool
+	readMu     sync.Mutex
+	readBuffer []byte
 }
 
 func (p *desktopSocketPacket) ReadFrom(data []byte) (int, net.Addr, error) {
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
 	s := p.socket
 	if err := s.beginIO(); err != nil {
 		return 0, nil, err
 	}
 	defer s.io.Done()
 	// Never put an ungranted peer's datagram in application-owned memory.
-	buffer := make([]byte, min(len(data), 65535))
+	// Keep one full-datagram quarantine per socket, including for small callers.
+	if p.readBuffer == nil {
+		p.readBuffer = make([]byte, 65535)
+	}
+	buffer := p.readBuffer
+	defer clear(buffer)
 	for discarded := 0; discarded < DesktopSocketPeerLimit; discarded++ {
 		n, address, err := s.packet.ReadFrom(buffer)
 		if err != nil {
@@ -226,7 +236,15 @@ func (p *desktopSocketPacket) WriteTo(data []byte, address net.Addr) (int, error
 	return n, err
 }
 
-func (p *desktopSocketPacket) Close() error                  { return p.socket.close() }
+func (p *desktopSocketPacket) Close() error {
+	// Interrupt and join the physical read before waiting for its quarantine.
+	err := p.socket.close()
+	p.readMu.Lock()
+	clear(p.readBuffer)
+	p.readBuffer = nil
+	p.readMu.Unlock()
+	return err
+}
 func (p *desktopSocketPacket) LocalAddr() net.Addr           { return net.UDPAddrFromAddrPort(p.socket.local) }
 func (p *desktopSocketPacket) SetDeadline(t time.Time) error { return p.socket.deadline(t, true, true) }
 func (p *desktopSocketPacket) SetReadDeadline(t time.Time) error {

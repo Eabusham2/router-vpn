@@ -1,0 +1,229 @@
+package quic
+
+import (
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/sagernet/quic-go/internal/protocol"
+)
+
+// The explicit codec contract preserves datagram boundaries and addresses.
+// Unlike syscall.Conn it never permits I/O to bypass the packet transform.
+type packetTransformCodec interface {
+	QUICPacketOverhead() int
+	QUICEncodePacket(dst, src []byte) error
+	QUICDecodePacket(packet []byte) ([]byte, error)
+}
+
+type packetTransformOwner interface {
+	Close() error
+	SetReadDeadline(time.Time) error
+}
+
+type packetReadSizer interface{ setReadPacketSize(int) }
+
+type packetTransformConn struct {
+	rawConn
+	codec           packetTransformCodec
+	owner           packetTransformOwner
+	overhead        int
+	onRead, onWrite func(int)
+}
+
+var _ rawConn = (*packetTransformConn)(nil)
+var _ net.PacketConn = (*packetTransformConn)(nil)
+
+func wrapPacketTransform(pc net.PacketConn) (rawConn, bool, error) {
+	wrapper, ok := pc.(interface {
+		packetTransformCodec
+		QUICPacketConn() net.PacketConn
+	})
+	if !ok {
+		return nil, false, nil
+	}
+	if wrapper.QUICPacketOverhead() <= 0 || wrapper.QUICPacketOverhead() > 256 {
+		return nil, true, errors.New("invalid packet transform overhead")
+	}
+	upstream := wrapper.QUICPacketConn()
+	if upstream == nil {
+		return nil, true, errors.New("missing packet transform socket")
+	}
+	conn, err := wrapConn(upstream)
+	if err != nil {
+		return nil, true, err
+	}
+	wrapped, err := newPacketTransformConn(conn, wrapper, pc)
+	return wrapped, true, err
+}
+
+func wrapConnectedPacketTransform(c net.Conn) (rawConn, bool, error) {
+	wrapper, ok := c.(interface {
+		packetTransformCodec
+		QUICConn() net.Conn
+	})
+	if !ok {
+		return nil, false, nil
+	}
+	if wrapper.QUICPacketOverhead() <= 0 || wrapper.QUICPacketOverhead() > 256 {
+		return nil, true, errors.New("invalid connected packet transform overhead")
+	}
+	upstream := wrapper.QUICConn()
+	if upstream == nil {
+		return nil, true, errors.New("missing connected packet transform socket")
+	}
+	conn, err := wrapNetConn(upstream)
+	if err != nil {
+		return nil, true, err
+	}
+	wrapped, err := newPacketTransformConn(conn, wrapper, c)
+	return wrapped, true, err
+}
+
+func newPacketTransformConn(conn rawConn, codec packetTransformCodec, owner packetTransformOwner) (*packetTransformConn, error) {
+	sizer, ok := conn.(packetReadSizer)
+	if !ok {
+		return nil, errors.New("packet transform cannot size the receive buffer")
+	}
+	overhead := codec.QUICPacketOverhead()
+	sizer.setReadPacketSize(protocol.MaxPacketBufferSize + overhead)
+	result := &packetTransformConn{rawConn: conn, codec: codec, owner: owner, overhead: overhead}
+	if activity, ok := conn.(interface{ takePacketActivityFuncs() (func(int), func(int)) }); ok {
+		result.onRead, result.onWrite = activity.takePacketActivityFuncs()
+	}
+	return result, nil
+}
+
+func readPacketBuffer(size int) *packetBuffer {
+	if size == 0 {
+		size = protocol.MaxPacketBufferSize
+	}
+	var buffer *packetBuffer
+	if size > protocol.MaxPacketBufferSize {
+		buffer = getLargePacketBuffer()
+	} else {
+		buffer = getPacketBuffer()
+	}
+	buffer.Data = buffer.Data[:size]
+	return buffer
+}
+
+func (c *basicConn) setReadPacketSize(size int)          { c.packetReadSize = size }
+func (c *basicConnectedConn) setReadPacketSize(size int) { c.packetReadSize = size }
+func (c *packetTransformConn) setReadPacketSize(size int) {
+	c.rawConn.(packetReadSizer).setReadPacketSize(size + c.overhead)
+}
+
+func (c *packetTransformConn) ReadPacket() (receivedPacket, error) {
+	for {
+		packet, err := c.rawConn.ReadPacket()
+		if err != nil {
+			return receivedPacket{}, err
+		}
+		if c.onRead != nil && len(packet.data) > 0 {
+			c.onRead(len(packet.data))
+		}
+		data, err := c.codec.QUICDecodePacket(packet.data)
+		if err != nil || len(data) == 0 {
+			packet.buffer.Release()
+			continue
+		}
+		packet.data = data
+		return packet, nil
+	}
+}
+
+// Only encrypted wire bytes enter this pool. Its per-call storage is bounded by
+// the maximum IPv4 UDP payload, including every segment's independent overhead.
+const transformedUDPLimit = 65507
+
+var transformedWritePool = sync.Pool{New: func() interface{} { return new([transformedUDPLimit]byte) }}
+
+func (c *packetTransformConn) WritePacket(p []byte, addr net.Addr, oob []byte, gsoSize uint16, ecn protocol.ECN) (int, error) {
+	segmentSize := len(p)
+	if gsoSize > 0 {
+		segmentSize = int(gsoSize)
+	}
+	if segmentSize == 0 {
+		segmentSize = 1
+	}
+	count := max(1, (len(p)+segmentSize-1)/segmentSize)
+	if len(p) > transformedUDPLimit || count > (transformedUDPLimit-len(p))/c.overhead || segmentSize+c.overhead > 65535 {
+		return 0, errors.New("transformed UDP datagram exceeds wire bound")
+	}
+	total := len(p) + count*c.overhead
+	storage := transformedWritePool.Get().(*[transformedUDPLimit]byte)
+	defer transformedWritePool.Put(storage)
+	wire := storage[:total]
+	start, wireStart := 0, 0
+	for range count {
+		end := min(start+segmentSize, len(p))
+		wireEnd := wireStart + (end - start) + c.overhead
+		if err := c.codec.QUICEncodePacket(wire[wireStart:wireEnd], p[start:end]); err != nil {
+			return 0, err
+		}
+		start, wireStart = end, wireEnd
+	}
+	var wireGSO uint16
+	if gsoSize > 0 && len(p) > int(gsoSize) {
+		wireGSO = uint16(int(gsoSize) + c.overhead)
+	}
+	n, err := c.rawConn.WritePacket(wire, addr, oob, wireGSO, ecn)
+	if c.onWrite != nil && n > 0 {
+		c.onWrite(n)
+	}
+	if n == len(wire) {
+		return len(p), err
+	}
+	// Linux can return -1 on a failed sendmsg. Positive progress on Darwin is
+	// measured in complete wire datagrams; translate it before sconn retries.
+	n = max(n, 0)
+	accepted := 0
+	if wireGSO > 0 && n < len(wire) && n%int(wireGSO) == 0 {
+		accepted = (n / int(wireGSO)) * segmentSize
+	}
+	if err == nil {
+		err = io.ErrShortWrite
+	}
+	return accepted, err
+}
+
+func (c *packetTransformConn) Close() error                      { return c.owner.Close() }
+func (c *packetTransformConn) SetReadDeadline(t time.Time) error { return c.owner.SetReadDeadline(t) }
+
+// DialConn stores raw connections through net.PacketConn as well. Preserve that
+// public interface by forwarding ordinary one-datagram calls to the mask owner;
+// QUIC itself continues to use ReadPacket/WritePacket for transformed batching.
+func (c *packetTransformConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	if owner, ok := c.owner.(net.PacketConn); ok {
+		return owner.ReadFrom(p)
+	}
+	if owner, ok := c.owner.(net.Conn); ok {
+		n, err := owner.Read(p)
+		return n, owner.RemoteAddr(), err
+	}
+	return 0, nil, errors.ErrUnsupported
+}
+func (c *packetTransformConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	if owner, ok := c.owner.(net.PacketConn); ok {
+		return owner.WriteTo(p, addr)
+	}
+	if owner, ok := c.owner.(net.Conn); ok {
+		return owner.Write(p)
+	}
+	return 0, errors.ErrUnsupported
+}
+func (c *packetTransformConn) SetDeadline(t time.Time) error {
+	if owner, ok := c.owner.(interface{ SetDeadline(time.Time) error }); ok {
+		return owner.SetDeadline(t)
+	}
+	return errors.ErrUnsupported
+}
+func (c *packetTransformConn) SetWriteDeadline(t time.Time) error {
+	if owner, ok := c.owner.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return owner.SetWriteDeadline(t)
+	}
+	return errors.ErrUnsupported
+}

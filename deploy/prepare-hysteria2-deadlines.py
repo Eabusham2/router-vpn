@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Preserve native HY2 deadlines, cleanup ownership and upstream masking speed.
+"""Preserve native HY2 deadlines, ownership and transform-aware UDP batching.
 
 Only checksum-verified, disposable copies of the two pinned modules are changed.
 The shared QUIC connection, normal SendDatagram API, framing, and socket owner
 remain unchanged. The pinned Salamander implementation receives its exact
-upstream XOR optimization. All clients and the relay use these source inputs.
+upstream XOR optimization and reserves salt outside the caller's receive buffer.
+Optimized UDP I/O always passes through the explicit per-datagram mask codec.
+All clients and the relay use these source inputs.
 """
 from pathlib import Path, PurePosixPath
 import argparse
@@ -208,6 +210,287 @@ HY2['patches'][SALAMANDER] = (
         '\treturn s.Conn\n}\n'
     ),
 )
+# Receive capacity belongs to the unmasked QUIC datagram. Its eight-byte salt
+# must fit in addition to the caller's buffer; this does not raise the path MTU.
+# Keep the upstream-only form so complete older prepared copies can be verified
+# and upgraded without accepting unrelated dependency edits.
+SALAMANDER_UPSTREAM_PATCHES = HY2['patches'][SALAMANDER]
+SALAMANDER_READ_CAPACITY_PATCHES = (
+    (
+        '''func (s *SalamanderPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
+	n, addr, err = s.PacketConn.ReadFrom(p)
+	if err != nil {
+		return
+	}
+	if n <= salamanderSaltLen {
+		return 0, addr, nil
+	}
+	key := blake2b.Sum256(append(s.password, p[:salamanderSaltLen]...))
+	data := p[:copy(p, p[salamanderSaltLen:n])]
+	salamanderXOR(data, data, &key, 0)
+	return n - salamanderSaltLen, addr, nil
+}
+''',
+        '''func (s *SalamanderPacketConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
+	if len(p) == 0 {
+		_, addr, err = s.PacketConn.ReadFrom(p)
+		return 0, addr, err
+	}
+	// The caller's capacity is for QUIC ciphertext; the wire also carries salt.
+	buffer := buf.NewSize(len(p) + salamanderSaltLen)
+	defer buffer.Release()
+	wire := buffer.FreeBytes()
+	for {
+		n, addr, err = s.PacketConn.ReadFrom(wire)
+		if err != nil {
+			return 0, addr, err
+		}
+		if n <= salamanderSaltLen {
+			continue
+		}
+		key := blake2b.Sum256(append(s.password, wire[:salamanderSaltLen]...))
+		salamanderXOR(p, wire[salamanderSaltLen:n], &key, 0)
+		return n - salamanderSaltLen, addr, nil
+	}
+}
+''',
+    ),
+    (
+        '''func (s *SalamanderConn) Read(p []byte) (n int, err error) {
+	n, err = s.Conn.Read(p)
+	if err != nil {
+		return
+	}
+	if n <= salamanderSaltLen {
+		return 0, nil
+	}
+	key := blake2b.Sum256(append(s.password, p[:salamanderSaltLen]...))
+	data := p[:copy(p, p[salamanderSaltLen:n])]
+	salamanderXOR(data, data, &key, 0)
+	return n - salamanderSaltLen, nil
+}
+''',
+        '''func (s *SalamanderConn) Read(p []byte) (n int, err error) {
+	if len(p) == 0 {
+		_, err = s.Conn.Read(p)
+		return 0, err
+	}
+	// The caller's capacity is for QUIC ciphertext; the wire also carries salt.
+	buffer := buf.NewSize(len(p) + salamanderSaltLen)
+	defer buffer.Release()
+	wire := buffer.FreeBytes()
+	for {
+		n, err = s.Conn.Read(wire)
+		if err != nil {
+			return 0, err
+		}
+		if n <= salamanderSaltLen {
+			continue
+		}
+		key := blake2b.Sum256(append(s.password, wire[:salamanderSaltLen]...))
+		salamanderXOR(p, wire[salamanderSaltLen:n], &key, 0)
+		return n - salamanderSaltLen, nil
+	}
+}
+''',
+    ),
+)
+HY2['patches'][SALAMANDER] += SALAMANDER_READ_CAPACITY_PATCHES
+# Both pinned QUIC versions use these exact edit hunks. The server builder
+# supplies its own original-file guards and complete upstream module checksum.
+QUIC_PACKET_TRANSFORM_PATCHES = {
+    'sys_conn.go': (
+        ('''
+func wrapConn(pc net.PacketConn) (rawConn, error) {
+	var sysConn syscall.RawConn
+	syscallConn, isSyscallConn := pc.(syscall.Conn)
+''', '''
+func wrapConn(pc net.PacketConn) (rawConn, error) {
+	if conn, handled, err := wrapPacketTransform(pc); handled {
+		return conn, err
+	}
+	var sysConn syscall.RawConn
+	syscallConn, isSyscallConn := pc.(syscall.Conn)
+'''),
+        ('''// as passed to [DialConn] and [DialEarlyConn].
+func wrapNetConn(c net.Conn) (rawConn, error) {
+	var sysConn syscall.RawConn
+	syscallConn, isSyscallConn := c.(syscall.Conn)
+''', '''// as passed to [DialConn] and [DialEarlyConn].
+func wrapNetConn(c net.Conn) (rawConn, error) {
+	if conn, handled, err := wrapConnectedPacketTransform(c); handled {
+		return conn, err
+	}
+	var sysConn syscall.RawConn
+	syscallConn, isSyscallConn := c.(syscall.Conn)
+'''),
+        ('''type basicConn struct {
+	net.PacketConn
+	supportsDF bool
+}
+
+''', '''type basicConn struct {
+	net.PacketConn
+	supportsDF     bool
+	packetReadSize int
+}
+
+'''),
+        ('''
+func (c *basicConn) ReadPacket() (receivedPacket, error) {
+	buffer := getPacketBuffer()
+	// The packet size should not exceed protocol.MaxPacketBufferSize bytes
+	// If it does, we only read a truncated packet, which will then end up undecryptable
+	buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
+	n, addr, err := c.ReadFrom(buffer.Data)
+	if err != nil {
+''', '''
+func (c *basicConn) ReadPacket() (receivedPacket, error) {
+	buffer := readPacketBuffer(c.packetReadSize)
+	n, addr, err := c.ReadFrom(buffer.Data)
+	if err != nil {
+'''),
+        ('''type basicConnectedConn struct {
+	net.Conn
+	remoteAddr net.Addr
+	supportsDF bool
+}
+
+''', '''type basicConnectedConn struct {
+	net.Conn
+	remoteAddr     net.Addr
+	supportsDF     bool
+	packetReadSize int
+}
+
+'''),
+        ('''
+func (c *basicConnectedConn) ReadPacket() (receivedPacket, error) {
+	buffer := getPacketBuffer()
+	// The packet size should not exceed protocol.MaxPacketBufferSize bytes
+	// If it does, we only read a truncated packet, which will then end up undecryptable
+	buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
+	n, err := c.Read(buffer.Data)
+	if err != nil {
+''', '''
+func (c *basicConnectedConn) ReadPacket() (receivedPacket, error) {
+	buffer := readPacketBuffer(c.packetReadSize)
+	n, err := c.Read(buffer.Data)
+	if err != nil {
+'''),
+    ),
+    'sys_conn_oob.go': (
+        ('''	remoteAddr     net.Addr
+	remoteAddrPort netip.AddrPort
+
+	readPos uint8
+	// Packets received from the kernel, but not yet returned by ReadPacket().
+	messages []ipv4.Message
+	buffers  [batchSize]*packetBuffer
+''', '''	remoteAddr     net.Addr
+	remoteAddrPort netip.AddrPort
+
+	readPos        uint8
+	packetReadSize int
+	// Packets received from the kernel, but not yet returned by ReadPacket().
+	messages []ipv4.Message
+	buffers  [batchSize]*packetBuffer
+'''),
+        ('''		c.messages = c.messages[:batchSize]
+		// replace buffers data buffers up to the packet that has been consumed during the last ReadBatch call
+		for i := uint8(0); i < c.readPos; i++ {
+			buffer := getPacketBuffer()
+			buffer.Data = buffer.Data[:protocol.MaxPacketBufferSize]
+			c.buffers[i] = buffer
+			c.messages[i].Buffers[0] = c.buffers[i].Data
+		}
+''', '''		c.messages = c.messages[:batchSize]
+		// replace buffers data buffers up to the packet that has been consumed during the last ReadBatch call
+		for i := uint8(0); i < c.readPos; i++ {
+			buffer := readPacketBuffer(c.packetReadSize)
+			c.buffers[i] = buffer
+			c.messages[i].Buffers[0] = c.buffers[i].Data
+		}
+'''),
+        ('''	binary.NativeEndian.PutUint32(b[offset:offset+dataLen], uint32(val.ToHeaderBits()))
+	return b
+}
+''', '''	binary.NativeEndian.PutUint32(b[offset:offset+dataLen], uint32(val.ToHeaderBits()))
+	return b
+}
+
+func (c *oobConn) setReadPacketSize(size int) { c.packetReadSize = size }
+
+// Transform wrappers account each datagram and accepted wire byte exactly once,
+// instead of the native path's first-packet/whole-offered-buffer notifications.
+func (c *oobConn) takePacketActivityFuncs() (func(int), func(int)) {
+	read, write := c.onRead, c.onWrite
+	c.onRead, c.onWrite = nil, nil
+	return read, write
+}
+'''),
+    ),
+    'send_conn.go': (
+        ('''func (c *sconn) Write(p []byte, gsoSize uint16, ecn protocol.ECN) error {
+	ai := c.remoteAddrInfo.Load()
+	err := c.writePacket(p, ai.addr, ai.oob, gsoSize, ecn)
+	if err != nil && isGSOError(err) {
+		// disable GSO for future calls
+		c.gotGSOError = true
+''', '''func (c *sconn) Write(p []byte, gsoSize uint16, ecn protocol.ECN) error {
+	ai := c.remoteAddrInfo.Load()
+	n, err := c.writePacketCount(p, ai.addr, ai.oob, gsoSize, ecn)
+	if err != nil && gsoSize > 0 && isGSOError(err) {
+		p = p[min(max(n, 0), len(p)):]
+		// disable GSO for future calls
+		c.gotGSOError = true
+'''),
+        ('''
+func (c *sconn) writePacket(p []byte, addr net.Addr, oob []byte, gsoSize uint16, ecn protocol.ECN) error {
+	_, err := c.WritePacket(p, addr, oob, gsoSize, ecn)
+	if err != nil && !c.wroteFirstPacket && isPermissionError(err) {
+		_, err = c.WritePacket(p, addr, oob, gsoSize, ecn)
+	}
+	c.wroteFirstPacket = true
+	return err
+}
+
+''', '''
+func (c *sconn) writePacket(p []byte, addr net.Addr, oob []byte, gsoSize uint16, ecn protocol.ECN) error {
+	_, err := c.writePacketCount(p, addr, oob, gsoSize, ecn)
+	return err
+}
+
+func (c *sconn) writePacketCount(p []byte, addr net.Addr, oob []byte, gsoSize uint16, ecn protocol.ECN) (int, error) {
+	n, err := c.WritePacket(p, addr, oob, gsoSize, ecn)
+	if err != nil && n <= 0 && !c.wroteFirstPacket && isPermissionError(err) {
+		n, err = c.WritePacket(p, addr, oob, gsoSize, ecn)
+	}
+	c.wroteFirstPacket = true
+	return max(n, 0), err
+}
+
+'''),
+    ),
+}
+
+def previous_module_copy(spec):
+    return dict(spec, guards=dict(spec['guards']), patches=dict(spec['patches']), extra=dict(spec['extra']))
+
+# New owned paths preserve old prepared sources intact until all current module
+# copies verify. Go replacements change only after both fresh copies are ready.
+QUIC['previous'] = previous_module_copy(QUIC)
+HY2['previous'] = previous_module_copy(HY2)
+QUIC['copy'] = 'routervpn-patched-quic-packet-transform'
+HY2['copy'] = 'routervpn-patched-hysteria2-packet-transform'
+QUIC['guards'].update({
+    'sys_conn.go': '112d9e54efc4654a60449e534c72a20e9aec57af',
+    'sys_conn_oob.go': 'bf1eac0e27d2d3918d42bf2f589a4f94bb60d111',
+    'send_conn.go': '48a9b7e4c391f25a3a70379727f31691d82273cd',
+})
+QUIC['patches'].update(QUIC_PACKET_TRANSFORM_PATCHES)
+QUIC['extra']['routervpn_packet_transform.go'] = 'quic_packet_transform.go.tmpl'
+HY2['extra']['hysteria2/routervpn_salamander_transform.go'] = 'salamander_packet_transform.go.tmpl'
 MODULES = (QUIC, HY2)
 
 
@@ -284,16 +567,25 @@ def prepare_existing(spec, directory):
         verify_tree(spec, directory)
         return
     except ValueError:
-        if spec['module'] != HY2['module']:
+        if spec['module'] != HY2['module'] or spec['version'] != HY2['version']:
             raise
-    # Upgrade only a complete, checksum-verified copy from before the upstream
-    # Salamander backport; unrelated or partially modified trees still fail.
-    legacy = dict(spec, guards={key: value for key, value in spec['guards'].items() if key != SALAMANDER},
-                  patches={key: value for key, value in spec['patches'].items() if key != SALAMANDER})
-    verify_tree(legacy, directory)
+    # Accept only a complete exact module from before either Salamander change.
+    # Reverse the verified former edits before applying the complete current set.
+    # A partially modified tree cannot match either full upstream module checksum.
+    upstream = dict(spec, patches=dict(spec['patches'], **{SALAMANDER: SALAMANDER_UPSTREAM_PATCHES}))
+    unpatched = dict(spec, guards={key: value for key, value in spec['guards'].items() if key != SALAMANDER},
+                     patches={key: value for key, value in spec['patches'].items() if key != SALAMANDER})
+    for legacy in (upstream, unpatched):
+        try:
+            verify_tree(legacy, directory)
+            break
+        except ValueError:
+            continue
+    else:
+        raise ValueError('Prepared HY2 deadline source has unrelated changes')
     path = directory / SALAMANDER
     before = path.read_bytes()
-    after = transform(spec, SALAMANDER, before)
+    after = transform(spec, SALAMANDER, transform(legacy, SALAMANDER, before, reverse=True))
     mode = stat.S_IMODE(path.stat().st_mode)
     fd, name = tempfile.mkstemp(prefix='.routervpn-salamander-', dir=path.parent)
     temporary = Path(name)
@@ -342,7 +634,20 @@ def extract_verified(spec, archive, target):
     verify_tree(spec, target)
 
 
-def module_plan(vendor, go='go', env=None, *, modules=MODULES):
+def previous_module_specs(spec):
+    previous = spec.get('previous')
+    if previous is None:
+        return ()
+    candidates = [previous]
+    if previous['module'] == HY2['module'] and previous['version'] == HY2['version']:
+        candidates.append(dict(previous, patches=dict(previous['patches'], **{SALAMANDER: SALAMANDER_UPSTREAM_PATCHES})))
+        candidates.append(dict(previous,
+            guards={key: value for key, value in previous['guards'].items() if key != SALAMANDER},
+            patches={key: value for key, value in previous['patches'].items() if key != SALAMANDER}))
+    return tuple(candidates)
+
+
+def module_plan(vendor, go='go', env=None, *, modules=MODULES, allow_previous=False):
     plan = json.loads(subprocess.check_output([go, 'mod', 'edit', '-json'], cwd=vendor, env=env, text=True))
     if plan.get('Module', {}).get('Path') != 'github.com/sagernet/sing-box':
         raise ValueError('Expected the owned native core module')
@@ -354,14 +659,29 @@ def module_plan(vendor, go='go', env=None, *, modules=MODULES):
         expected = {'Old': {'Path': spec['module'], 'Version': spec['version']},
                     'New': {'Path': './' + spec['copy']}}
         if replacements and replacements != [expected]:
-            raise ValueError('Refusing an unrelated HY2 deadline replacement')
+            previous = spec.get('previous')
+            old_expected = None if previous is None else {
+                'Old': {'Path': previous['module'], 'Version': previous['version']},
+                'New': {'Path': './' + previous['copy']}}
+            if not allow_previous or replacements != [old_expected]:
+                raise ValueError('Refusing an unrelated HY2 deadline replacement')
+            # A path name alone never authorizes replacement of an old module.
+            # Verify its full original checksum through an exact historical view.
+            for historical in previous_module_specs(spec):
+                try:
+                    verify_tree(historical, vendor / previous['copy'])
+                    break
+                except ValueError:
+                    continue
+            else:
+                raise ValueError('Previous HY2 module copy has unrelated source changes')
 
 
 def prepare(vendor, *, modules=MODULES):
     vendor = vendor.resolve()
     if subprocess.check_output(['git', '-C', str(vendor), 'rev-parse', 'HEAD'], text=True).strip() != CORE:
         raise ValueError('HY2 deadlines require the exact disposable native core')
-    module_plan(vendor, modules=modules)
+    module_plan(vendor, modules=modules, allow_previous=True)
     for spec in modules:
         target = vendor / spec['copy']
         if target.exists() or target.is_symlink():
@@ -380,7 +700,7 @@ def prepare(vendor, *, modules=MODULES):
     for spec in modules:
         subprocess.run(['go', 'mod', 'edit', '-replace=' + spec['module'] + '@' + spec['version'] + '=./' + spec['copy']], cwd=vendor, check=True)
     verify(vendor, modules=modules)
-    print('Prepared exact HY2 deadlines, stream cleanup and upstream Salamander XOR acceleration')
+    print('Prepared exact HY2 deadlines, stream cleanup and Salamander XOR/receive capacity')
 
 
 def verify(vendor, go='go', env=None, *, modules=MODULES):
