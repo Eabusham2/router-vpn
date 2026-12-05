@@ -1,0 +1,99 @@
+--- a/forwardproxy.go
++++ b/forwardproxy.go
+@@ -289,11 +289,6 @@
+ 		}
+ 
+ 		// HTTP CONNECT Fast Open. We merely close the connection if Open fails.
+-		wFlusher, ok := w.(http.Flusher)
+-		if !ok {
+-			return caddyhttp.Error(http.StatusInternalServerError,
+-				fmt.Errorf("ResponseWriter doesn't implement http.Flusher"))
+-		}
+ 		// Creates a padding of [30, 30+32)
+ 		paddingLen := rand.Intn(32) + 30
+ 		padding := make([]byte, paddingLen)
+@@ -308,7 +303,10 @@
+ 		}
+ 		w.Header().Set("Padding", string(padding))
+ 		w.WriteHeader(http.StatusOK)
+-		wFlusher.Flush()
++		if err := http.NewResponseController(w).Flush(); err != nil {
++			return caddyhttp.Error(http.StatusInternalServerError,
++				fmt.Errorf("flush failed: %w", err))
++		}
+ 
+ 		hostPort := r.URL.Host
+ 		if hostPort == "" {
+@@ -472,13 +470,17 @@
+ 		return nil, caddyhttp.Error(http.StatusBadRequest, err)
+ 	}
+ 
+-	if host == uot.UOTMagicAddress {
++	if host == uot.LegacyMagicAddress || host == uot.MagicAddress {
++		version := uot.LegacyVersion
++		if host == uot.MagicAddress {
++			version = uot.Version
++		}
+ 		udpConn, err := net.ListenUDP("udp", nil)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 
+-		return uot.NewServerConn(udpConn), nil
++		return uot.NewServerConn(udpConn, version), nil
+ 	}
+ 
+ 	if h.upstream != nil {
+@@ -584,12 +586,7 @@
+ // Hijacks the connection from ResponseWriter, writes the response and proxies data between targetConn
+ // and hijacked connection.
+ func serveHijack(w http.ResponseWriter, targetConn net.Conn) error {
+-	hijacker, ok := w.(http.Hijacker)
+-	if !ok {
+-		return caddyhttp.Error(http.StatusInternalServerError,
+-			fmt.Errorf("ResponseWriter does not implement http.Hijacker"))
+-	}
+-	clientConn, bufReader, err := hijacker.Hijack()
++	clientConn, bufReader, err := http.NewResponseController(w).Hijack()
+ 	if err != nil {
+ 		return caddyhttp.Error(http.StatusInternalServerError,
+ 			fmt.Errorf("hijack failed: %v", err))
+@@ -661,10 +658,13 @@
+ }
+ 
+ // flushingIoCopy is analogous to buffering io.Copy(), but also attempts to flush on each iteration.
+-// If dst does not implement http.Flusher(e.g. net.TCPConn), it will do a simple io.CopyBuffer().
++// HTTP response writers use ResponseController; direct net.Conn writers need no flush.
+ // Reasoning: http2ResponseWriter will not flush on its own, so we have to do it manually.
+ func flushingIoCopy(dst io.Writer, src io.Reader, buf []byte, paddingType int) (written int64, err error) {
+-	flusher, hasFlusher := dst.(http.Flusher)
++	var controller *http.ResponseController
++	if writer, ok := dst.(http.ResponseWriter); ok {
++		controller = http.NewResponseController(writer)
++	}
+ 	var numPadding int
+ 	for {
+ 		var nr int
+@@ -700,9 +700,6 @@
+ 		}
+ 		if nr > 0 {
+ 			nw, ew := dst.Write(buf[0:nr])
+-			if hasFlusher {
+-				flusher.Flush()
+-			}
+ 			if nw > 0 {
+ 				written += int64(nw)
+ 			}
+@@ -713,6 +710,12 @@
+ 			if nr != nw {
+ 				err = io.ErrShortWrite
+ 				break
++			}
++			if controller != nil {
++				if flushError := controller.Flush(); flushError != nil {
++					err = flushError
++					break
++				}
+ 			}
+ 		}
+ 		if er != nil {

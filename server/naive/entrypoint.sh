@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 SETTINGS=${ROUTER_VPN_TLS_SETTINGS:-/router-vpn/settings.env}
 ACME_HTTP_PORT=${ACME_HTTP_PORT:-18080}
 if [ ! -s "$SETTINGS" ]; then
@@ -37,6 +38,7 @@ cat >/tmp/Caddyfile <<EOF
   file_server
 }
 EOF
+chmod 0600 /tmp/Caddyfile
 
 # OverTLS is intentionally plaintext only on loopback behind this TLS terminator.
 # The public side remains normal HTTPS with Caddy-managed ACME certificates.

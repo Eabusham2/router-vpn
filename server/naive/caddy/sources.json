@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "go": "go1.27.4",
+  "caddy": {
+    "module": "github.com/caddyserver/caddy/v2",
+    "version": "v2.11.9",
+    "commit": "0d98caea58f794f88e709b1bef2880996a471bca",
+    "sum": "h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=",
+    "go_mod_sum": "h1:jctG0eTy0tC4ST/Q7GIPKIfxox7mhSCtcwlwF82HLVM="
+  },
+  "forwardproxy": {
+    "module": "github.com/sagernet/forwardproxy",
+    "version": "v1.0.4-0.20220511043811-97c50f427b44",
+    "commit": "97c50f427b4412889b8ed48b79b3b21037bbe22e",
+    "sum": "h1:d/lMk8rpnwbuzw34Hsl07MC2iw0atkKrtCjZjOhOd90=",
+    "go_mod_sum": "h1:JoqZJvZjKFmc9I1yYM699wZx4WxTCQE2R8RFNgMQQk8=",
+    "zip_sha256": "4b7a6354bb9cd8e09bd465cb1ed62e88a8ae6f2a247a51e6825844685aa9ce63",
+    "source_sha256": "fd0ba8ee3c737460748ea8b59dcd4e12d146225687f68e116fe8fd1f6677721a",
+    "patched_sha256": "916034915260f944a15652ed85360035eb085d4024f07f97d11752a740bc1c74"
+  },
+  "sing_uot": {
+    "module": "github.com/sagernet/sing",
+    "version": "v0.9.7-0.20261130041537-fdbcdfd4788f",
+    "commit": "fdbcdfd4788fe4e2d70dbfec9920924cfb0b2538",
+    "sum": "h1:RulJqs59FFyEs2pPprr1++pseyFbg/FEasLPAmq6ap4=",
+    "go_mod_sum": "h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo="
+  },
+  "patch_sha256": "2a7cff42c5cfe6c368611d183a52d2417ffb82e3c7c05aed9cf3943195e764aa"
+}
