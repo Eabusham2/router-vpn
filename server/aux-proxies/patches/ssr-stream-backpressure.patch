@@ -1,0 +1,330 @@
+diff --git a/src/client/client.c b/src/client/client.c
+index 2891d9c..64ec154 100644
+--- a/src/client/client.c
++++ b/src/client/client.c
+@@ -145,6 +145,7 @@ static bool init_done_cb(struct tunnel_ctx* tunnel, void* p) {
+     ctx->tunnel = tunnel;
+     ctx->env = env;
+     tunnel->data = ctx;
++    tunnel->supports_tcp_half_close = !config->over_tls_enable;
+ 
+     client_ctx_add_ref(ctx);
+ 
+@@ -1007,6 +1008,9 @@ static void do_launch_streaming(struct tunnel_ctx* tunnel) {
+         buffer_release(tmp);
+     }
+ 
++    if (tunnel->tunnel_is_terminated(tunnel)) {
++        return;
++    }
+     socket_ctx_read(incoming, false);
+     socket_ctx_read(outgoing, true);
+     ctx->stage = tunnel_stage_streaming;
+diff --git a/src/server/server.c b/src/server/server.c
+index d2f489b..8cdf1e7 100644
+--- a/src/server/server.c
++++ b/src/server/server.c
+@@ -395,6 +395,7 @@ bool _init_done_cb(struct tunnel_ctx *tunnel, void *p) {
+     ctx->_recv_buffer_size = TCP_BUF_SIZE_MAX;
+     ctx->tunnel = tunnel;
+     tunnel->data = ctx;
++    tunnel->supports_tcp_half_close = !env->config->over_tls_enable;
+ 
+     tunnel->tunnel_destroying = &tunnel_destroying;
+     tunnel->tunnel_timeout_expire_done = &tunnel_timeout_expire_done;
+diff --git a/src/tunnel.c b/src/tunnel.c
+index 95bfc42..8210ac8 100755
+--- a/src/tunnel.c
++++ b/src/tunnel.c
+@@ -31,9 +31,40 @@
+ #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof(*(arr)))
+ #endif
+ 
++#define TCP_WRITE_HIGH_WATER (64 * 1024)
++#define TCP_WRITE_LOW_WATER (16 * 1024)
++
+ static void socket_ctx_timer_start(struct socket_ctx* socket);
+ static void socket_ctx_timer_stop(struct socket_ctx* socket);
+ 
++static struct socket_ctx* tunnel_peer(struct tunnel_ctx* tunnel, struct socket_ctx* socket) {
++    return socket == tunnel->incoming ? tunnel->outgoing : tunnel->incoming;
++}
++
++static size_t tunnel_queued_bytes(struct tunnel_ctx* tunnel) {
++    return uv_stream_get_write_queue_size(&tunnel->incoming->handle.stream)
++        + uv_stream_get_write_queue_size(&tunnel->outgoing->handle.stream);
++}
++
++static void tunnel_stream_activity(struct tunnel_ctx* tunnel) {
++    struct socket_ctx* sockets[] = { tunnel->incoming, tunnel->outgoing };
++    size_t i;
++    size_t queued;
++    bool streaming;
++    if (!tunnel->supports_tcp_half_close || tunnel->tunnel_is_terminated(tunnel)) {
++        return;
++    }
++    queued = tunnel_queued_bytes(tunnel);
++    streaming = tunnel->tunnel_is_in_streaming(tunnel);
++    for (i = 0; i < ARRAY_SIZE(sockets); ++i) {
++        sockets[i]->write_progress_size = queued;
++        if (streaming && (sockets[i]->read_eof || sockets[i]->read_paused_for_backpressure
++            || (sockets[i]->read_started && sockets[i]->check_timeout))) {
++            socket_ctx_timer_start(sockets[i]);
++        }
++    }
++}
++
+ static void tunnel_socket_ctx_on_getaddrinfo_cb(struct socket_ctx* socket, int status, const struct addrinfo* ai, void* p);
+ static void tunnel_socket_ctx_on_connect_cb(struct socket_ctx* socket, int status, void* p);
+ static size_t tunnel_socket_ctx_on_alloc_cb(struct socket_ctx* socket, size_t size, void* p);
+@@ -201,6 +232,8 @@ static void uv_socket_read_done_cb(uv_stream_t* handle, ssize_t nread, const uv_
+ void socket_ctx_read(struct socket_ctx* socket, bool check_timeout) {
+     ASSERT(socket->rdstate == socket_state_stop);
+     VERIFY(0 == uv_read_start(&socket->handle.stream, uv_socket_alloc_cb, uv_socket_read_done_cb));
++    socket->read_started = true;
++    socket->read_paused_for_backpressure = false;
+     socket->rdstate = socket_state_busy;
+     socket->check_timeout = check_timeout;
+     if (check_timeout) {
+@@ -267,12 +300,18 @@ void socket_ctx_getaddrinfo(struct socket_ctx* socket, const char* hostname, uin
+     socket->on_getaddrinfo_pending = true;
+ }
+ 
++struct socket_write_data {
++    size_t length;
++};
++
+ static void uv_socket_write_done_cb(uv_write_t* req, int status) {
+     struct socket_ctx* socket = CONTAINER_OF(req->handle, struct socket_ctx, handle.stream);
+-    char* write_buf = NULL;
++    struct socket_write_data* write_data = NULL;
+ 
+-    VERIFY((write_buf = (char*)req->data));
+-    free(write_buf);
++    VERIFY((write_data = (struct socket_write_data*)req->data));
++    VERIFY(socket->pending_write_bytes >= write_data->length);
++    socket->pending_write_bytes -= write_data->length;
++    free(write_data);
+ 
+     free(req);
+ 
+@@ -286,19 +325,35 @@ static void uv_socket_write_done_cb(uv_write_t* req, int status) {
+ void socket_ctx_write(struct socket_ctx* socket, const void* data, size_t len) {
+     uv_buf_t buf;
+     char* write_buf = NULL;
++    struct socket_write_data* write_data;
+     uv_write_t* req;
++    int status;
+ 
+     socket->wrstate = socket_state_busy;
+ 
+     // It's okay to cast away constness here, uv_write() won't modify the memory.
+-    write_buf = (char*)calloc(len + 1, sizeof(*write_buf));
++    write_data = (struct socket_write_data*)calloc(1, sizeof(*write_data) + len + 1);
++    write_data->length = len;
++    write_buf = (char*)(write_data + 1);
+     memcpy(write_buf, data, len);
+     buf = uv_buf_init(write_buf, (unsigned int)len);
+ 
+     req = (uv_write_t*)calloc(1, sizeof(uv_write_t));
+-    req->data = write_buf;
++    req->data = write_data;
+ 
+-    VERIFY(0 == uv_write(req, &socket->handle.stream, &buf, 1, uv_socket_write_done_cb));
++    socket->pending_write_bytes += len;
++    status = uv_write(req, &socket->handle.stream, &buf, 1, uv_socket_write_done_cb);
++    if (status < 0) {
++        VERIFY(socket->pending_write_bytes >= len);
++        socket->pending_write_bytes -= len;
++        free(write_data);
++        free(req);
++        socket->result = status;
++        socket->wrstate = socket_state_stop;
++        if (socket->on_written) {
++            socket->on_written(socket, status, socket->on_written_p);
++        }
++    }
+ }
+ 
+ bool socket_ctx_is_terminated(struct socket_ctx* socket) {
+@@ -338,6 +393,8 @@ void socket_ctx_close(struct socket_ctx* socket, socket_ctx_on_closed_cb on_clos
+     }
+ 
+     uv_read_stop(&socket->handle.stream);
++    socket->read_started = false;
++    socket->read_paused_for_backpressure = false;
+     socket_ctx_timer_stop(socket);
+ 
+     socket_ctx_add_ref(socket);
+@@ -530,6 +587,14 @@ static void tunnel_socket_ctx_on_timeout_cb(struct socket_ctx* socket, void* p)
+         return;
+     }
+ 
++    if (tunnel->supports_tcp_half_close && tunnel->tunnel_is_in_streaming(tunnel)) {
++        size_t queued = tunnel_queued_bytes(tunnel);
++        if (queued < socket->write_progress_size) {
++            tunnel_stream_activity(tunnel);
++            return;
++        }
++    }
++
+     if (tunnel->tunnel_timeout_expire_done) {
+         tunnel->tunnel_timeout_expire_done(tunnel, socket);
+     }
+@@ -556,6 +621,49 @@ static void tunnel_socket_ctx_on_connect_cb(struct socket_ctx* socket, int statu
+     }
+ }
+ 
++static void tunnel_shutdown_write_done(uv_shutdown_t* request, int status) {
++    struct tunnel_ctx* tunnel = (struct tunnel_ctx*)request->data;
++    struct socket_ctx* socket = CONTAINER_OF(request->handle, struct socket_ctx, handle.stream);
++    free(request);
++    if (!tunnel->tunnel_is_terminated(tunnel)) {
++        if (status < 0) {
++            socket->result = status;
++            tunnel_dump_error_info(tunnel, socket, "shutdown write failed");
++            tunnel->tunnel_shutdown(tunnel);
++        } else {
++            socket->write_shutdown_complete = true;
++            tunnel_stream_activity(tunnel);
++            if (tunnel->incoming->read_eof && tunnel->outgoing->read_eof
++                && tunnel->incoming->write_shutdown_complete && tunnel->outgoing->write_shutdown_complete) {
++                tunnel->tunnel_shutdown(tunnel);
++            }
++        }
++    }
++    tunnel_ctx_release(tunnel);
++}
++
++static void tunnel_stream_eof(struct tunnel_ctx* tunnel, struct socket_ctx* source) {
++    struct socket_ctx* target = tunnel_peer(tunnel, source);
++    source->read_eof = true;
++    tunnel_stream_activity(tunnel);
++    if (!target->write_shutdown_started) {
++        uv_shutdown_t* request = (uv_shutdown_t*)calloc(1, sizeof(*request));
++        int status;
++        VERIFY(request != NULL);
++        request->data = tunnel;
++        target->write_shutdown_started = true;
++        tunnel_ctx_add_ref(tunnel);
++        status = uv_shutdown(request, &target->handle.stream, tunnel_shutdown_write_done);
++        if (status < 0) {
++            free(request);
++            target->result = status;
++            tunnel_dump_error_info(tunnel, target, "shutdown write failed");
++            tunnel->tunnel_shutdown(tunnel);
++            tunnel_ctx_release(tunnel);
++        }
++    }
++}
++
+ static void tunnel_socket_ctx_on_read_cb(struct socket_ctx* socket, int status, const uv_buf_t* buf, void* p) {
+     struct tunnel_ctx* tunnel = (struct tunnel_ctx*)p;
+     do {
+@@ -565,11 +673,14 @@ static void tunnel_socket_ctx_on_read_cb(struct socket_ctx* socket, int status,
+ 
+         if (tunnel->tunnel_is_in_streaming(tunnel) == false) {
+             uv_read_stop(&socket->handle.stream);
++            socket->read_started = false;
+         }
+ 
+         socket_ctx_timer_stop(socket);
+ 
+         if (status < 0) {
++            socket->read_started = false;
++            socket->read_paused_for_backpressure = false;
+             if (tunnel->tunnel_is_in_streaming(tunnel) == false) {
+                 ASSERT(socket->rdstate == socket_state_busy);
+             }
+@@ -579,7 +690,9 @@ static void tunnel_socket_ctx_on_read_cb(struct socket_ctx* socket, int status,
+             if (status != UV_EOF) {
+                 tunnel_dump_error_info(tunnel, socket, "receive data failed");
+             }
+-            if ((status == UV_EOF) && tunnel->tunnel_arrive_end_of_file) {
++            if (status == UV_EOF && tunnel->supports_tcp_half_close && tunnel->tunnel_is_in_streaming(tunnel)) {
++                tunnel_stream_eof(tunnel, socket);
++            } else if ((status == UV_EOF) && tunnel->tunnel_arrive_end_of_file) {
+                 tunnel->tunnel_arrive_end_of_file(tunnel, socket);
+             } else {
+                 tunnel->tunnel_shutdown(tunnel);
+@@ -593,6 +706,8 @@ static void tunnel_socket_ctx_on_read_cb(struct socket_ctx* socket, int status,
+         }
+         socket->rdstate = socket_state_done;
+ 
++        tunnel_stream_activity(tunnel);
++
+         ASSERT(tunnel->tunnel_read_done);
+         if (tunnel->tunnel_read_done) {
+             tunnel->tunnel_read_done(tunnel, socket);
+@@ -604,7 +719,8 @@ static void tunnel_socket_ctx_on_read_cb(struct socket_ctx* socket, int status,
+             break;
+         }
+ 
+-        if (tunnel->tunnel_is_in_streaming(tunnel) && socket->check_timeout) {
++        if (tunnel->tunnel_is_in_streaming(tunnel) && socket->check_timeout
++            && !socket->read_paused_for_backpressure && !socket->read_eof) {
+             socket_ctx_timer_start(socket);
+         }
+     } while (0);
+@@ -655,6 +771,16 @@ static void tunnel_socket_ctx_on_written_cb(struct socket_ctx* socket, int statu
+         return; /* Handle has been closed. */
+     }
+ 
++    tunnel_stream_activity(tunnel);
++    if (tunnel->supports_tcp_half_close && tunnel->tunnel_is_in_streaming(tunnel)) {
++        struct socket_ctx* source = tunnel_peer(tunnel, socket);
++        if (source->read_paused_for_backpressure && !source->read_eof && !socket_ctx_is_terminated(source)
++            && socket->pending_write_bytes <= TCP_WRITE_LOW_WATER) {
++            socket_ctx_timer_stop(source);
++            socket_ctx_read(source, source->check_timeout);
++        }
++    }
++
+     if (tunnel->tunnel_is_in_streaming(tunnel) == false) {
+         ASSERT(socket->wrstate == socket_state_busy);
+     }
+@@ -671,6 +797,18 @@ void tunnel_socket_ctx_write(struct tunnel_ctx* tunnel, struct socket_ctx* socke
+         ASSERT(socket->wrstate == socket_state_stop);
+     }
+     socket_ctx_write(socket, data, len);
++    tunnel_stream_activity(tunnel);
++    if (tunnel->supports_tcp_half_close && !tunnel->tunnel_is_terminated(tunnel)
++        && tunnel->tunnel_is_in_streaming(tunnel)) {
++        struct socket_ctx* source = tunnel_peer(tunnel, socket);
++        if (source->read_started && !source->read_eof && !socket_ctx_is_terminated(source)
++            && socket->pending_write_bytes >= TCP_WRITE_HIGH_WATER) {
++            VERIFY(0 == uv_read_stop(&source->handle.stream));
++            source->read_started = false;
++            source->read_paused_for_backpressure = true;
++            tunnel_stream_activity(tunnel);
++        }
++    }
+ }
+ 
+ void tunnel_dump_error_info(struct tunnel_ctx* tunnel, struct socket_ctx* socket, const char* title) {
+diff --git a/src/tunnel.h b/src/tunnel.h
+index 9545e2e..2f0e5aa 100644
+--- a/src/tunnel.h
++++ b/src/tunnel.h
+@@ -62,6 +62,13 @@ struct socket_ctx {
+ 
+     socket_ctx_on_timeout_cb on_timeout;
+     void* on_timeout_p;
++    bool read_started;
++    bool read_paused_for_backpressure;
++    bool read_eof;
++    bool write_shutdown_started;
++    bool write_shutdown_complete;
++    size_t write_progress_size;
++    size_t pending_write_bytes;
+ };
+ 
+ struct socket_ctx* socket_context_create(uv_loop_t* loop, unsigned int idle_timeout);
+@@ -120,6 +127,7 @@ struct tunnel_ctx {
+     bool (*tunnel_is_in_streaming)(struct tunnel_ctx* tunnel);
+     void (*tunnel_shutdown)(struct tunnel_ctx* tunnel);
+     bool (*tunnel_is_terminated)(struct tunnel_ctx* tunnel);
++    bool supports_tcp_half_close;
+ };
+ 
+ typedef bool (*tunnel_init_done_cb)(struct tunnel_ctx* tunnel, void* p);

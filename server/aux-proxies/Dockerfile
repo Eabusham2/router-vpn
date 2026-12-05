@@ -31,6 +31,8 @@ FROM debian:bookworm AS ssr-build
 ARG SSR_COMMIT=227127c4bc5a6555e0556693d084c96860e75b5e
 COPY server/aux-proxies/patches/ssr-stable-obfs-layout.patch /patches/ssr-stable-obfs-layout.patch
 COPY server/aux-proxies/patches/ssr-openssl-aes-stream.patch /patches/ssr-openssl-aes-stream.patch
+COPY server/aux-proxies/patches/ssr-stream-backpressure.patch /patches/ssr-stream-backpressure.patch
+COPY server/aux-proxies/patches/ssr-tcp-nodelay.patch /patches/ssr-tcp-nodelay.patch
 COPY server/aux-proxies/test-ssr-obfs-abi.sh /tests/test-ssr-obfs-abi.sh
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential autoconf automake cmake git libtool pkg-config ca-certificates libssl-dev \
@@ -47,9 +49,16 @@ RUN apt-get update \
  && echo "f7e8488af35b19a7c5a287b941d9f0a07a339d171049eaead5b5a27f22c6947e  /patches/ssr-openssl-aes-stream.patch" | sha256sum --check - \
  && git -C /src/ssr apply --check /patches/ssr-openssl-aes-stream.patch \
  && git -C /src/ssr apply /patches/ssr-openssl-aes-stream.patch \
+ && echo "d6e6e913acbe63e76e71ee46fe237f3e47e4fd0152972edabb829aa0aa8e9d49  /patches/ssr-stream-backpressure.patch" | sha256sum --check - \
+ && git -C /src/ssr apply --check /patches/ssr-stream-backpressure.patch \
+ && git -C /src/ssr apply /patches/ssr-stream-backpressure.patch \
+ && echo "5d548793819c6c1b6f80282ef121a05437df345e06b84ab79485a35c5db1c07b  /patches/ssr-tcp-nodelay.patch" | sha256sum --check - \
+ && git -C /src/ssr apply --check /patches/ssr-tcp-nodelay.patch \
+ && git -C /src/ssr apply /patches/ssr-tcp-nodelay.patch \
  && cmake -S /src/ssr -B /src/ssr/build -DCMAKE_BUILD_TYPE=Release -DROUTERVPN_OPENSSL_AES=ON -DOPENSSL_USE_STATIC_LIBS=TRUE \
  && sh /tests/test-ssr-obfs-abi.sh /src/ssr /src/ssr/build \
  && cmake --build /src/ssr/build --parallel 2 \
+ && strip --strip-unneeded /src/ssr/build/src/ssr-server \
  && test -x /src/ssr/build/src/ssr-server \
  && /src/ssr/build/src/ssr-server -h >/dev/null 2>&1
 
@@ -61,6 +70,8 @@ COPY --from=start-layer-build /out/router-vpn-start-layer-relay /usr/local/bin/r
 COPY --from=start-layer-build /out/router-vpn-enrollment-supervisor /usr/local/bin/router-vpn-enrollment-supervisor
 COPY --from=overtls-build /out/bin/overtls-bin /usr/local/bin/overtls-bin
 COPY --from=ssr-build /src/ssr/build/src/ssr-server /usr/local/bin/ssr-server
+COPY --from=ssr-build /usr/share/doc/libssl-dev/copyright /usr/share/licenses/ssr-server/OpenSSL-COPYRIGHT
+COPY --from=ssr-build /usr/share/common-licenses/Apache-2.0 /usr/share/licenses/ssr-server/Apache-2.0
 COPY --chmod=0755 server/aux-proxies/entrypoint.sh /usr/local/bin/router-vpn-aux-proxies
 RUN /usr/local/bin/router-vpn-start-layer-relay -h >/dev/null \
  && /usr/local/bin/overtls-bin --version >/dev/null \

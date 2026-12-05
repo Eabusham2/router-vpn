@@ -1,0 +1,12 @@
+diff --git a/src/tunnel.c b/src/tunnel.c
+index 95bfc42..9a8da54 100755
+--- a/src/tunnel.c
++++ b/src/tunnel.c
+@@ -109,6 +109,7 @@ struct socket_ctx* socket_context_create(uv_loop_t* loop, unsigned int idle_time
+     socket->idle_timeout = idle_timeout;
+     VERIFY(0 == uv_timer_init(loop, &socket->timer_handle));
+     VERIFY(0 == uv_tcp_init(loop, &socket->handle.tcp));
++    VERIFY(0 == uv_tcp_nodelay(&socket->handle.tcp, 1));
+     socket_ctx_add_ref(socket);
+     return socket;
+ }
