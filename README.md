@@ -9,7 +9,7 @@ Run a VPN and proxy server on an ARM64 Docker host and connect to it from Window
 ## Get started
 
 1. **Prepare the host.** Use an ARM64 Linux Docker host with Portainer and a reachable public endpoint. An ASUS AI Board is one supported setup. Use your own LAN, DNS and interface settings. If your ISP uses carrier-grade NAT, forwarding ports on your router alone will not make the server reachable.
-2. **Install the server.** Choose a release approved for production. Download its generated Compose file and checksum, check the commit and deploy its matching images. Follow the [Portainer installation guide](docs/INSTALL-PORTAINER.md) or [terminal installation guide](docs/INSTALL-SSH.md).
+2. **Install the server.** A published client release isn’t server approval. Check [production approval for the exact commit](docs/PRODUCTION-RELEASE.md) before deploying. Download its generated Compose file and checksum, check the commit and deploy its matching images. Follow the [Portainer installation guide](docs/INSTALL-PORTAINER.md) or [terminal installation guide](docs/INSTALL-SSH.md).
 3. **Open Setup Center** at `http://AI_BOARD_IP:8786/` on your LAN and sign in using the server's setup token. Choose a compatible third-party method or download the native app. Keep this management port private.
 4. **Link a node.** Install the app for your device and import a private node bundle or pair through your LAN. You can add more nodes to the same installation. Select a node and connect using SMART AUTO, then check the path, selected DNS and public exit.
 
