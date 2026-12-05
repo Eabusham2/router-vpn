@@ -66,6 +66,7 @@ type app struct {
 	externalComparisons        *desktopExternalComparisonSlot // protected by mu; one owned external-path comparison batch
 	nodeProtection             *desktopNodeProtectionSlot     // protected by mu; exact successor outlives its runtime workspace
 	nodeRecovery               *desktopNodeRecoveryOperation  // protected by mu; cancellable pre-admission recovery, separate from a connection
+	smartPerformance           *smartPerformanceCache         // app.mu; private bounded measurement hints
 	nodeConnectionHost         *desktopNodeConnectionHost     // immutable after initialization; native controller/process boundary
 }
 

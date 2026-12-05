@@ -43,11 +43,35 @@ struct IOSStrategyPlan: Codable, Sendable {
     }
 }
 
+struct IOSStrategyMeasurementRoute: Decodable, Equatable, Sendable {
+    let epoch: String
+    let ipv4Addresses: [String], ipv6Addresses: [String]
+    let excludedIPv4: [String], excludedIPv6: [String]
+    let ipv4Default: Bool, ipv6Default: Bool
+    let dnsDefault: Bool, dnsServers: [String]
+    let proxy: Bool
+    enum CodingKeys: String, CodingKey {
+        case epoch = "runtime_epoch", ipv4Addresses = "ipv4_addresses", ipv6Addresses = "ipv6_addresses"
+        case excludedIPv4 = "excluded_ipv4", excludedIPv6 = "excluded_ipv6"
+        case ipv4Default = "ipv4_default", ipv6Default = "ipv6_default"
+        case dnsDefault = "dns_default", dnsServers = "dns_servers", proxy
+    }
+    static let fields: Set<String> = ["runtime_epoch", "ipv4_addresses", "ipv6_addresses", "excluded_ipv4", "excluded_ipv6", "ipv4_default", "ipv6_default", "dns_default", "dns_servers", "proxy"]
+    var bounded: Bool {
+        UUID(uuidString: epoch) != nil && ipv4Addresses.count + ipv6Addresses.count > 0 && ipv4Addresses.count + ipv6Addresses.count <= 16 &&
+        excludedIPv4.count + excludedIPv6.count <= 32 && !dnsServers.isEmpty && dnsServers.count <= 16 &&
+        (ipv4Addresses + ipv6Addresses + excludedIPv4 + excludedIPv6 + dnsServers).allSatisfy {
+            !$0.isEmpty && $0.utf8.count <= 96 && !$0.contains("\u{0}")
+        }
+    }
+}
+
 struct IOSStrategyStatus: Decodable, Equatable, Sendable {
     enum Phase: String, Decodable, Sendable {
         case starting, trying, proving, restoring, connected, blocked, cancelled, stopped
     }
     enum Outcome: String, Decodable, Sendable { case pending, success, restored, cancelled, blocked }
+    enum Optimization: String, Decodable, Sendable { case none, waiting, ready, trial, restoring, legacy, complete, cancelled }
     let version: Int
     let providerSession: String
     let runtimeEpoch: String
@@ -67,6 +91,9 @@ struct IOSStrategyStatus: Decodable, Equatable, Sendable {
     let attempt: Int
     let candidateCount: Int
     let message: String
+    let optimizationPhase: Optimization
+    let reductionCandidates: [IOSStrategyCandidate]
+    let appMeasurementRoute: IOSStrategyMeasurementRoute?
 
     enum CodingKeys: String, CodingKey {
         case version, kind, phase, outcome, engine, attempt, message
@@ -75,6 +102,7 @@ struct IOSStrategyStatus: Decodable, Equatable, Sendable {
         case providerSession = "provider_session", runtimeEpoch = "runtime_epoch", requestID = "request_id"
         case bundleDigest = "bundle_digest", currentRaw = "current_raw", currentLogical = "current_logical"
         case provenRaw = "proven_raw", provenLogical = "proven_logical", candidateCount = "candidate_count"
+        case optimizationPhase = "optimization_phase", reductionCandidates = "reduction_candidates", appMeasurementRoute = "app_measurement_route"
     }
 
     var isProven: Bool { nodeProven && dnsProven && IOSPairedExit.accepts(publicExitIP) && [.connected, .cancelled].contains(phase) }
@@ -109,11 +137,11 @@ enum IOSStrategyWire {
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == Set(["version", "provider_session", "runtime_epoch", "request_id", "bundle_digest",
                                       "kind", "phase", "outcome", "node_proven", "dns_proven", "public_exit_ip", "current_raw", "current_logical", "proven_raw", "proven_logical",
-                                      "engine", "attempt", "candidate_count", "message"]) else {
+                                      "engine", "attempt", "candidate_count", "message", "optimization_phase", "reduction_candidates", "app_measurement_route"]) else {
             throw failure("The owned VPN returned an invalid strategy status.")
         }
         let value = try JSONDecoder().decode(IOSStrategyStatus.self, from: data)
-        guard value.version == 1, UUID(uuidString: value.providerSession) != nil,
+        guard value.version == 2, UUID(uuidString: value.providerSession) != nil,
               UUID(uuidString: value.requestID) != nil,
               value.runtimeEpoch.isEmpty || UUID(uuidString: value.runtimeEpoch) != nil,
               bundleDigest.utf8.count == 64, bundleDigest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
@@ -138,6 +166,33 @@ enum IOSStrategyWire {
             }
         } else if !value.provenRaw.isEmpty || !value.provenLogical.isEmpty || value.phase == .connected || value.nodeProven || value.dnsProven || !value.publicExitIP.isEmpty {
             throw failure("An unfinished strategy cannot publish a proven runtime.")
+        }
+        if let route = value.appMeasurementRoute {
+            guard value.isProven, route.epoch == value.runtimeEpoch, route.bounded,
+                  let raw = object["app_measurement_route"] as? [String: Any], Set(raw.keys) == IOSStrategyMeasurementRoute.fields else {
+                throw failure("The applied App measurement route belongs to another native epoch.")
+            }
+        } else if !(object["app_measurement_route"] is NSNull) { throw failure("The applied route receipt is malformed.") }
+        guard let reductionObjects = object["reduction_candidates"] as? [[String: Any]],
+              reductionObjects.count == value.reductionCandidates.count,
+              reductionObjects.allSatisfy({ Set($0.keys) == ["raw", "logical"] }),
+              value.reductionCandidates.count <= 32,
+              Set(value.reductionCandidates.map(\.raw)).count == value.reductionCandidates.count,
+              value.reductionCandidates.allSatisfy(catalog.contains),
+              value.isProven || value.reductionCandidates.isEmpty,
+              value.kind == .smart || (value.optimizationPhase == .none && value.reductionCandidates.isEmpty) else {
+            throw failure("The strategy optimization references differ from the captured catalog.")
+        }
+        if value.kind == .smart {
+            switch value.optimizationPhase {
+            case .none: throw failure("SMART status lost its owned background phase.")
+            case .waiting, .trial, .restoring, .legacy:
+                guard value.isRunning else { throw failure("An unfinished SMART transition cannot publish a stable runtime.") }
+            case .ready, .complete:
+                guard value.phase == .connected, value.isProven else { throw failure("SMART measurement requires a proved active runtime.") }
+            case .cancelled:
+                guard [.cancelled, .blocked, .stopped].contains(value.phase) else { throw failure("A cancelled SMART phase is not current.") }
+            }
         }
         if value.isRunning && value.outcome != .pending { throw failure("An active strategy cannot report a final outcome.") }
         if value.outcome == .success && value.phase != .connected { throw failure("A successful strategy must prove its current connection.") }

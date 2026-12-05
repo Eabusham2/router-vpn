@@ -20,6 +20,7 @@ import android.system.OsConstants;
 import android.util.Base64;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import io.nekohasekai.libbox.CommandServer;
@@ -420,6 +421,73 @@ public final class LayeredVpnService extends VpnService implements PlatformInter
         if(chain==null||chain.candidatePrefix!=null||!homeSession.equals(chain.home.sessionId)||!nodeChainReady(chain))
             throw new IllegalStateException("The full ordered path no longer owns the current response.");
     }
+    // A live compiled personal graph, not a Home status, admits controller
+    // HTTPS measurement. Per-app/native package filters remain unsupported.
+    // The caller additionally checks every real TCP source before TLS/payload.
+    static AndroidTelemetryNetwork captureSmartPersonalHTTP(String mode) throws Exception {
+        LayeredVpnService service=currentService.get();
+        if(service==null||!mode.equals(service.activeMode)||service.nodeChainSession!=null||service.externalOwner)
+            throw new IllegalStateException("SMART requires its original personal TUN graph.");
+        CommandServer core=service.commandServer;AndroidMTUSession tun=service.mtuSession;
+        long generation=service.lifecycle.get();String config=service.activeConfig,apps=service.appRoutingPolicy;
+        if(!AndroidNativeProfilePolicy.splitPackages(new JSONObject(apps)).isEmpty())
+            throw new IllegalStateException("SMART measured ranking is unavailable for per-app paths.");
+        JSONObject graph=new JSONObject(config),route=graph.getJSONObject("route");
+        if(route.has("rule_set")&&route.getJSONArray("rule_set").length()!=0)
+            throw new IllegalStateException("SMART cannot prove this external rule-set output lane.");
+        java.util.Set<String> protectedOutputs=new java.util.HashSet<>(),allTags=new java.util.HashSet<>();
+        for(String section:new String[]{"outbounds","endpoints"}){
+            JSONArray outputs=graph.optJSONArray(section);if(outputs==null)continue;
+            for(int i=0;i<outputs.length();i++){
+                JSONObject output=outputs.getJSONObject(i);String type=output.getString("type"),tag=output.optString("tag","");
+                if(tag.isEmpty()||!allTags.add(tag))throw new IllegalStateException("SMART refuses ambiguous native output tags.");
+                if(!java.util.Arrays.asList("direct","block","dns").contains(type)&&!output.optString("tag","").isEmpty())protectedOutputs.add(output.getString("tag"));
+            }
+        }
+        JSONArray groups=graph.optJSONArray("outbounds");
+        if(groups!=null)for(int i=0;i<groups.length();i++){
+            JSONObject output=groups.getJSONObject(i);String type=output.optString("type");
+            if("selector".equals(type)||"urltest".equals(type)){
+                JSONArray choices=output.getJSONArray("outbounds");
+                for(int n=0;n<choices.length();n++)if(!protectedOutputs.contains(choices.getString(n)))throw new IllegalStateException("SMART output group contains a bypass lane.");
+                if(output.has("default")&&!protectedOutputs.contains(output.getString("default")))throw new IllegalStateException("SMART output group defaults to a bypass lane.");
+            }
+        }
+        if(!protectedOutputs.contains(route.getString("final")))throw new IllegalStateException("SMART has no final native transport owner.");
+        requireSmartOutputRules(route.optJSONArray("rules"),protectedOutputs,0);
+        int tunnels=0;JSONArray inbounds=graph.getJSONArray("inbounds");
+        for(int i=0;i<inbounds.length();i++){
+            JSONObject inbound=inbounds.getJSONObject(i);if(!"tun".equals(inbound.optString("type")))continue;tunnels++;
+            if(!inbound.optBoolean("auto_route",false))throw new IllegalStateException("SMART requires the native default TUN route.");
+            for(String field:new String[]{"include_package","exclude_package","include_uid","exclude_uid","include_uid_range","exclude_uid_range","include_android_user"})
+                if(inbound.has(field)&&!inbound.isNull(field)&&!"[]".equals(inbound.get(field).toString()))throw new IllegalStateException("SMART cannot prove a native per-app TUN filter.");
+        }
+        if(tunnels!=1)throw new IllegalStateException("SMART requires one original personal TUN.");
+        AndroidTelemetryNetwork network=captureTelemetryNetwork();
+        return network.retaining(()->{
+            if(currentService.get()!=service||service.commandServer!=core||service.mtuSession!=tun||service.lifecycle.get()!=generation
+                    ||service.activeConfig!=config||service.appRoutingPolicy!=apps||!mode.equals(service.activeMode)||service.explicitStop)
+                throw new IllegalStateException("SMART's admitted native output graph changed.");
+        });
+    }
+    private static void requireSmartOutputRules(Object value,java.util.Set<String> outputs,int depth)throws Exception {
+        if(depth>32)throw new IllegalStateException("SMART output rules exceed the bounded graph depth.");
+        if(value==null||value==JSONObject.NULL)return;
+        if(value instanceof JSONArray){JSONArray list=(JSONArray)value;for(int i=0;i<list.length();i++)requireSmartOutputRules(list.get(i),outputs,depth+1);return;}
+        if(!(value instanceof JSONObject))return;
+        JSONObject object=(JSONObject)value;java.util.Iterator<String> keys=object.keys();
+        while(keys.hasNext()){
+            String key=keys.next();Object nested=object.get(key);
+            if(key.startsWith("package_")||key.startsWith("process_")||java.util.Arrays.asList("user_id","user_name","uid","rule_set").contains(key))
+                throw new IllegalStateException("SMART cannot prove per-app or external output rules.");
+            if("outbound".equals(key)&&(!(nested instanceof String)||!outputs.contains((String)nested)))
+                throw new IllegalStateException("SMART refuses an application bypass output.");
+            if("action".equals(key)&&(!(nested instanceof String)||!java.util.Arrays.asList("route","route-options","reject","hijack-dns","sniff","resolve").contains((String)nested)))
+                throw new IllegalStateException("SMART refuses direct or unknown forwarding actions.");
+            requireSmartOutputRules(nested,outputs,depth+1);
+        }
+    }
+
     static AndroidTelemetryNetwork captureTelemetryNetwork() throws Exception {
         LayeredVpnService service=currentService.get();
         if(service==null)throw new IllegalStateException("The native VPN service is not retained.");

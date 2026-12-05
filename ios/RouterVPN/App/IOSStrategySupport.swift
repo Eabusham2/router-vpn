@@ -161,17 +161,13 @@ extension RouterVPNModel {
         do {
             if !connected && !tunnelTransitioning { guard saveRouter() else { return } }
             let candidates = try iosStrategySelections(kind: .smart)
-            var preferred = connected ? activeRawProfile : nil
-            if preferred == nil,
-               let data = UserDefaults.standard.data(forKey: "router-vpn.ios.last-runtime-v1"),
-               let saved = try? JSONDecoder().decode(IOSLastRuntime.self, from: data), saved.routerID == profile.id {
-                preferred = saved.rawProfileID
-            }
-            // The provider re-proves this remembered candidate, validates each
-            // simplification edge and restores the captured last good on failure.
-            if await runIOSOwnedStrategy(kind: .smart, selections: candidates, preferredRaw: preferred) {
-                auto = false; recordIOSLastRuntime()
-                message = "SMART AUTO connected • \(activeRawProfile) • selected-node proof passed • selected DNS proved inside the owned VPN."
+            // Catalog connectivity remains first; measurements only rank later trials.
+            guard let source = bundle else { throw CancellationError() }
+            if await runIOSOwnedStrategy(kind: .smart, selections: candidates) {
+                auto = false
+                startIOSSmartOptimization(source: source, selections: candidates)
+                recordIOSLastRuntime()
+                message = "SMART AUTO connected • \(activeRawProfile) • native path and DNS proved; background trials may briefly reassert protection."
             }
         } catch { message = error.localizedDescription }
     }

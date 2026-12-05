@@ -18,7 +18,7 @@ final class AndroidHomeStateStore {
         final String activeNodeId, activeEntryId, activeExitId, activeEntryMode, activeChain;
         final String activeExternalId, activeExternalName, activeExternalProtocol, expectedExternalIp;
         final long pathGeneration;
-        final boolean connected;
+        final boolean connected, smartOptimizing;
         Snapshot(SharedPreferences p) {
             synchronized (AndroidHomeStateStore.class) {
                 sessionId = p.getString("session_id", "");
@@ -42,6 +42,7 @@ final class AndroidHomeStateStore {
                 boolean pairedReceipt = !sessionId.isEmpty() && sessionId.equals(p.getString("actual_exit_session", ""))
                         && p.getLong("actual_exit_network", 0L) != 0L && !p.getString("actual_exit_ip", "").isEmpty();
                 connected = connectedValue(p) && ("external".equals(logicalMode) || pairedReceipt);
+                smartOptimizing = p.getBoolean("smart_optimizing", false);
             }
         }
         private static boolean connectedValue(SharedPreferences p) { return p.getBoolean("connected", false); }
@@ -75,6 +76,21 @@ final class AndroidHomeStateStore {
     static synchronized Snapshot beginPaired(Context context, String logicalMode, String runtimeMode, String base, String activeNodeId) {
         begin(context, logicalMode, runtimeMode, base, activeNodeId);
         return snapshot(context);
+    }
+
+    // Status only. The exact proved snapshot remains the authority, and this
+    // bit cannot preserve proof through a trial or authorize a new connection.
+    static synchronized boolean smartOptimizing(Context context, Snapshot owner, boolean value) {
+        if(!ownsProvedPath(context,owner))return false;
+        prefs(context).edit().putBoolean("smart_optimizing",value).apply();return true;
+    }
+    static synchronized void finishSmartOptimizing(Context context,String session) {
+        if(session!=null&&!session.isEmpty()&&session.equals(snapshot(context).sessionId))
+            prefs(context).edit().putBoolean("smart_optimizing",false).apply();
+    }
+    static synchronized boolean completeSmartOptimizing(Context context,Snapshot owner,String transition) {
+        if(!ownsProvedPath(context,owner))return false;
+        prefs(context).edit().putBoolean("smart_optimizing",false).putString("fallback",clean(transition)).apply();return true;
     }
 
     static synchronized String beginMultihop(Context context, String entryId, String exitId, String runtimeMode) {
@@ -395,7 +411,7 @@ final class AndroidHomeStateStore {
                 throw new IllegalStateException("Emergency Disconnect cannot release session ownership until WireGuard and AmneziaWG both prove DOWN.");
             }
         }
-        SharedPreferences p=prefs(context);SharedPreferences.Editor e=p.edit().putLong("path_generation",p.getLong("path_generation",0L)+1L).putString("session_id","").putString("phase","off").putString("logical_mode","").putString("runtime_mode","").putString("actual_base","").putString("fallback","").putString("warning","").putString("path_proof","not-run").putBoolean("connected",false);clearAllIdentity(e).apply();
+        SharedPreferences p=prefs(context);SharedPreferences.Editor e=p.edit().putLong("path_generation",p.getLong("path_generation",0L)+1L).putString("session_id","").putString("phase","off").putBoolean("smart_optimizing",false).putString("logical_mode","").putString("runtime_mode","").putString("actual_base","").putString("fallback","").putString("warning","").putString("path_proof","not-run").putBoolean("connected",false);clearAllIdentity(e).apply();
     }
 
     private static boolean sameExitOwner(Snapshot before, Snapshot now) {
@@ -447,7 +463,7 @@ final class AndroidHomeStateStore {
 
     static String nodeIdFromBundleFile(File file) { if(file==null)return"";String name=file.getName();return name!=null&&name.matches("[0-9a-f]{32}\\.json")?name.substring(0,32):""; }
 
-    private static synchronized SharedPreferences.Editor baseSession(Context context,String session,String logical,String runtime,String base){SharedPreferences p=prefs(context);long generation=p.getLong("path_generation",0L)+1L;return p.edit().putString("session_id",session).putString("phase","connecting").putString("logical_mode",clean(logical)).putString("runtime_mode",clean(runtime)).putString("actual_base",clean(base)).putString("fallback","").putString("warning","").putString("path_proof","pending").putBoolean("connected",false).putLong("path_generation",generation).remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network");}
+    private static synchronized SharedPreferences.Editor baseSession(Context context,String session,String logical,String runtime,String base){SharedPreferences p=prefs(context);long generation=p.getLong("path_generation",0L)+1L;return p.edit().putString("session_id",session).putString("phase","connecting").putBoolean("smart_optimizing",false).putString("logical_mode",clean(logical)).putString("runtime_mode",clean(runtime)).putString("actual_base",clean(base)).putString("fallback","").putString("warning","").putString("path_proof","pending").putBoolean("connected",false).putLong("path_generation",generation).remove("actual_exit_ip").remove("actual_exit_session").remove("actual_exit_network");}
     private static synchronized String existingOrNewSession(SharedPreferences p){String session=p.getString("session_id","");return session==null||session.isEmpty()?UUID.randomUUID().toString():session;}
     private static SharedPreferences.Editor clearRouterGraph(SharedPreferences.Editor e){return e.remove("active_node_id").remove("active_entry_id").remove("active_entry_mode").remove("active_exit_id").remove("active_chain");}
     private static SharedPreferences.Editor clearExternal(SharedPreferences.Editor e){return e.remove("active_external_id").remove("active_external_name").remove("active_external_protocol").remove("expected_external_ip");}

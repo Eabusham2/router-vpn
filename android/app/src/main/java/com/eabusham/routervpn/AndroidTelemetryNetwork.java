@@ -159,6 +159,42 @@ final class AndroidTelemetryNetwork {
         owner.run();
     }
 
+    // Check the actual connected TCP source before an SSL wrapper can send
+    // TLS or HTTP bytes. A healthy Home/Network status alone is not this proof.
+    void requireSmartSocket(java.net.Socket socket) throws Exception {
+        requireSmartFullRoutes();
+        if(!vpn||socket==null||!socket.isConnected()||socket.isClosed())throw new IllegalStateException("SMART requires a live captured VPN socket.");
+        java.net.InetAddress address=socket.getLocalAddress();
+        if(address==null||address.isAnyLocalAddress()||address.isLoopbackAddress())throw new IllegalStateException("SMART socket has no native TUN source.");
+        NetworkInterface original=NetworkInterface.getByName(interfaceName);boolean found=false;
+        if(original==null||!original.isUp())throw new IllegalStateException("SMART's original native TUN disappeared.");
+        java.util.Enumeration<java.net.InetAddress> owned=original.getInetAddresses();
+        while(owned.hasMoreElements())if(address.equals(owned.nextElement()))found=true;
+        if(!found)throw new IllegalStateException("SMART HTTPS socket bypassed the captured native TUN; no statistics were adopted.");
+        java.util.Enumeration<NetworkInterface> interfaces=NetworkInterface.getNetworkInterfaces();
+        while(interfaces.hasMoreElements()){
+            NetworkInterface other=interfaces.nextElement();if(other.getIndex()==original.getIndex())continue;
+            java.util.Enumeration<java.net.InetAddress> values=other.getInetAddresses();
+            while(values.hasMoreElements())if(address.equals(values.nextElement()))throw new IllegalStateException("SMART TCP source is ambiguous across interfaces.");
+        }
+        check();
+    }
+    void requireSmartFullRoutes() throws Exception {
+        check();
+        LinkProperties actual=connectivity.getLinkProperties(network);
+        boolean default4=false,default6=false,has6=false;
+        if(!vpn||actual==null)throw new IllegalStateException("SMART requires a retained VPN route table.");
+        for(LinkAddress address:actual.getLinkAddresses())if(address.getAddress() instanceof java.net.Inet6Address)has6=true;
+        for(android.net.RouteInfo route:actual.getRoutes()){
+            android.net.IpPrefix destination=route.getDestination();
+            if(destination.getPrefixLength()!=0)continue;
+            if(destination.getAddress() instanceof java.net.Inet4Address)default4=true;
+            if(destination.getAddress() instanceof java.net.Inet6Address)default6=true;
+        }
+        if(!default4||has6&&!default6)throw new IllegalStateException("SMART has no full native VPN route receipt.");
+        check();
+    }
+
     void requirePlainDNS(String expected) throws Exception {
         check();
         LinkProperties properties = connectivity.getLinkProperties(network);
@@ -191,6 +227,11 @@ final class AndroidTelemetryNetwork {
             if(mtu<=0)throw new IllegalStateException("The captured Android interface MTU is unavailable.");
         }
         return value.getInterfaceName()+":"+addresses+":"+value.getRoutes()+":"+value.getDnsServers()+":"+mtu;
+    }
+    static String physicalIdentity(Context context) throws Exception {
+        ConnectivityManager manager=(ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if(manager==null)throw new IllegalStateException("Physical network capture unavailable.");
+        return physicalIdentity(manager);
     }
     private static String physicalIdentity(ConnectivityManager connectivity) throws Exception {
         ArrayList<String> values=new ArrayList<>();

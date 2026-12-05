@@ -90,7 +90,7 @@ func (a *app) speedLabOptions(w http.ResponseWriter, r *http.Request) {
 	logical := a.logicalStatuses()
 	logicalModes := make([]map[string]any, 0, len(logical)+3)
 	logicalModes = append(logicalModes,
-		map[string]any{"id": "smart-auto", "name": "SMART AUTO", "available": true, "description": "first proven path, then safe simplification with last-good restore"},
+		map[string]any{"id": "smart-auto", "name": "SMART AUTO", "available": true, "description": "connect first, then compare measured speed and idle/loaded latency with safe simplification and last-good restore"},
 		map[string]any{"id": "auto", "name": "AUTO", "available": true, "description": "first proven candidate that passes active AUTO filters"},
 		map[string]any{"id": "custom", "name": "CUSTOM", "available": true, "description": "required catalog layers or an exact ordered native transport stack"},
 	)
@@ -219,14 +219,20 @@ func (a *app) speedLabCurrentExpected(r *http.Request, q speedLabRequest, durati
 	if err != nil {
 		return speedLabPath{}, speedLabMeasurement{}, nil, err
 	}
-	pathCtx, stopPath, err := speedLabPathContextWithCaller(r.Context(), func(ctx context.Context) error { return validateSpeedLabIdentityContext(ctx, a, identity) })
+	measuredCtx, err := speedLabMeasurementPathContext(r.Context(), a, identity)
+	if err != nil {
+		return path, speedLabMeasurement{}, nil, err
+	}
+	pathCtx, stopPath, err := speedLabPathContextWithCaller(measuredCtx, func(ctx context.Context) error {
+		if err := validateSpeedLabIdentityContext(ctx, a, identity); err != nil {
+			return err
+		}
+		return validateSpeedLabMeasurementTransportContext(ctx)
+	})
 	if err != nil {
 		return path, speedLabMeasurement{}, nil, err
 	}
 	defer stopPath()
-	if identity.Standard != nil {
-		pathCtx = withSpeedLabTunnelDialer(pathCtx, identity.Standard)
-	}
 	r = r.WithContext(pathCtx)
 	measurement, err := measureSpeedLab(r.Context(), duration, minDuration, maxDuration, func() error { return verifySpeedLabPath(r.Context(), a, identity) })
 	if err != nil {
@@ -241,6 +247,9 @@ func (a *app) speedLabCurrentExpected(r *http.Request, q speedLabRequest, durati
 	}
 	if err := speedLabPathResultError(pathCtx, verifySpeedLabPath(pathCtx, a, identity)); err != nil {
 		return path, measurement, nil, err
+	}
+	if key, sample := a.smartSpeedLabObservation(pathCtx, identity, path, measurement); key != "" {
+		a.smartPerformanceStore().put(key, sample, time.Now())
 	}
 	return path, measurement, hops, nil
 }
@@ -372,14 +381,23 @@ func (a *app) speedLabTemporary(r *http.Request, q speedLabRequest, duration spe
 		cause := errors.New("temporary path was proven but prior durable profile state could not be restored before measurement: " + err.Error())
 		return speedLabPath{}, speedLabMeasurement{}, nil, speedLabRestoreAfterFailure(a, snapshot, cause)
 	}
-	pathCtx, stopPath, err := speedLabPathContextWithCaller(r.Context(), validate)
+	measuredCtx := r.Context()
+	if !strings.EqualFold(strings.TrimSpace(q.Topology), "system-direct") {
+		measuredCtx, err = speedLabMeasurementPathContext(measuredCtx, a, identity)
+		if err != nil {
+			return speedLabPath{}, speedLabMeasurement{}, nil, speedLabRestoreAfterFailure(a, snapshot, err)
+		}
+	}
+	pathCtx, stopPath, err := speedLabPathContextWithCaller(measuredCtx, func(ctx context.Context) error {
+		if err := validate(ctx); err != nil {
+			return err
+		}
+		return validateSpeedLabMeasurementTransportContext(ctx)
+	})
 	if err != nil {
 		return speedLabPath{}, speedLabMeasurement{}, nil, speedLabRestoreAfterFailure(a, snapshot, err)
 	}
 	defer stopPath()
-	if identity.Standard != nil {
-		pathCtx = withSpeedLabTunnelDialer(pathCtx, identity.Standard)
-	}
 	verify := func() error {
 		if err := validate(pathCtx); err != nil {
 			return err
@@ -397,6 +415,11 @@ func (a *app) speedLabTemporary(r *http.Request, q speedLabRequest, duration spe
 		hops, measureErr = measureSpeedLabMultihopHopsContext(pathCtx, a, identity)
 	}
 	measureErr = speedLabPathResultError(pathCtx, errors.Join(measureErr, verify()))
+	var smartKey string
+	var smartSample smartPerformanceSample
+	if measureErr == nil {
+		smartKey, smartSample = a.smartSpeedLabObservation(pathCtx, identity, path, measurement)
+	}
 	// Join all requests/observers before intentional teardown. Their cancellation
 	// cannot retire a replacement runtime or turn restoration into a stale test.
 	stopPath()
@@ -410,6 +433,9 @@ func (a *app) speedLabTemporary(r *http.Request, q speedLabRequest, duration spe
 	}
 	if cleanupErr != nil {
 		return speedLabPath{}, speedLabMeasurement{}, nil, errors.New("Speed Lab measurement completed but previous-path restoration failed: " + cleanupErr.Error())
+	}
+	if smartKey != "" {
+		a.smartPerformanceStore().put(smartKey, smartSample, time.Now())
 	}
 	return path, measurement, hops, nil
 }

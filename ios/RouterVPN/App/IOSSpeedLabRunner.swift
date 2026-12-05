@@ -440,17 +440,54 @@ final class IOSSpeedLabRunner: ObservableObject {
         guard model.connected else { throw error("Temporary AI-Board-VPN path did not pass selected-node proof: \(model.message)") }
     }
 
-    private func guardedMeasurement(_ duration: IOSSpeedLabDuration, model: RouterVPNModel, token: PathToken) async throws -> IOSSpeedLabMeasurement {
+    /// SMART borrows the same guarded HTTP/MTU path; it creates no provider-side probes.
+    func measureSmart(model: RouterVPNModel, owner: UUID, expected: IOSSessionIdentity,
+                      route: IOSStrategyMeasurementRoute,
+                      validate: @escaping @MainActor () throws -> Void) async throws -> IOSSpeedLabMeasurement {
+        try validate(); try model.iosSpeedLabOwnership.require(owner)
+        guard !running, model.connected, !model.tunnelTransitioning,
+              model.activeSessionIdentity == expected else { throw CancellationError() }
+        return try await IOSMTUControl.withHold(model: model) {
+            try validate(); try model.iosSpeedLabOwnership.require(owner)
+            let captured = pathToken(model)
+            guard captured.connected, !captured.transitioning, captured.sessionIdentity == expected else { throw CancellationError() }
+            let duration = try IOSSpeedLabDuration.normalized(mode: .custom, minSeconds: 2, maxSeconds: 2)
+            let monitor = IOSSpeedLabRouteMonitor()
+            let admission = IOSSpeedLabRouteAdmission(route: route, monitor: monitor)
+            do {
+                let measured = try await IOSSpeedLabRouteContext.$admission.withValue(admission) {
+                    try await guardedMeasurement(duration, model: model, token: captured, extraCurrent: {
+                        (try? validate()) != nil && model.iosStrategyStatus?.appMeasurementRoute == route
+                    })
+                }
+                await monitor.drain()
+                await model.refreshTunnelStatus()
+                try validate(); try model.iosSpeedLabOwnership.require(owner)
+                guard !monitor.failed, pathToken(model) == captured,
+                      model.iosStrategyStatus?.appMeasurementRoute == route else { throw IOSSpeedLabRouteMonitor.failure() }
+                return measured
+            } catch {
+                let cleanup = Task { await monitor.drain() }
+                await cleanup.value
+                if monitor.failed { throw IOSSpeedLabRouteMonitor.failure() }
+                throw error
+            }
+        }
+    }
+
+    private func guardedMeasurement(_ duration: IOSSpeedLabDuration, model: RouterVPNModel, token: PathToken,
+                                    extraCurrent: (@MainActor () -> Bool)? = nil) async throws -> IOSSpeedLabMeasurement {
         guard IOSMTUMeasurementGate.held else { throw error("MTU measurement lease is missing") }
         try await IOSMTUControl.holdCurrent(model, request: IOSMTUMeasurementGate.current)
-        guard pathToken(model) == token else { throw CancellationError() }
+        if extraCurrent != nil { await model.refreshTunnelStatus() }
+        guard pathToken(model) == token, extraCurrent?() != false else { throw CancellationError() }
         let measurementTask = Task { try await IOSSpeedLabEngine.run(duration: duration) }
         let watcher = Task { @MainActor in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(300))
                 if Task.isCancelled { return }
                 await model.refreshTunnelStatus()
-                if self.pathToken(model) != token {
+                if self.pathToken(model) != token || extraCurrent?() == false {
                     measurementTask.cancel()
                     return
                 }
@@ -467,7 +504,7 @@ final class IOSSpeedLabRunner: ObservableObject {
             _ = await watcher.result
             await model.refreshTunnelStatus()
             try Task.checkCancellation()
-            guard pathToken(model) == token else { throw CancellationError() }
+            guard pathToken(model) == token, extraCurrent?() != false else { throw CancellationError() }
             return value
         } catch {
             watcher.cancel()

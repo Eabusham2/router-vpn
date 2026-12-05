@@ -84,6 +84,22 @@ struct IOSSpeedLabMeasurement: Hashable, Sendable {
 final class IOSSpeedLabHTTP: NSObject, URLSessionTaskDelegate {
     private static let redirectGuard = IOSSpeedLabHTTP()
     private static let providerHost = "speed.cloudflare.com"
+    private let route: IOSSpeedLabRouteAdmission?
+    private let receipt = IOSSpeedLabRouteReceipt()
+    private let routeToken: UUID?
+
+    private init(admission: IOSSpeedLabRouteAdmission? = nil) {
+        route = admission; routeToken = admission?.monitor.opened(); super.init()
+    }
+
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        if let route, let routeToken {
+            // This also runs when the async request threw before requireRoute.
+            // An unobserved/invalid route cannot become ordinary timing fallback.
+            if !receipt.retirementAccepted { route.monitor.reject() }
+            route.monitor.closed(routeToken)
+        }
+    }
 
     static func makeSession(timeout: TimeInterval, userAgent: String = "RouterVPN-SpeedLab/1") -> URLSession {
         let config = URLSessionConfiguration.ephemeral
@@ -95,7 +111,9 @@ final class IOSSpeedLabHTTP: NSObject, URLSessionTaskDelegate {
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
         config.httpAdditionalHeaders = ["User-Agent": userAgent, "Cache-Control": "no-store", "Accept-Encoding": "identity"]
-        return URLSession(configuration: config, delegate: redirectGuard, delegateQueue: nil)
+        let delegate = IOSSpeedLabRouteContext.admission.map { IOSSpeedLabHTTP(admission: $0) } ?? redirectGuard
+        if IOSSpeedLabRouteContext.admission != nil { config.multipathServiceType = .none }
+        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
     }
 
     func urlSession(
@@ -106,6 +124,75 @@ final class IOSSpeedLabHTTP: NSObject, URLSessionTaskDelegate {
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let route else { return }
+        let accepted = !metrics.transactionMetrics.isEmpty && metrics.transactionMetrics.allSatisfy { value in
+            value.resourceFetchType == .networkLoad && value.request.url?.scheme?.lowercased() == "https" &&
+            value.request.url?.host?.lowercased() == Self.providerHost &&
+            route.accepts(local: value.localAddress, remote: value.remoteAddress, proxy: value.isProxyConnection)
+        }
+        receipt.finish(accepted)
+    }
+
+    static func requireRoute(_ session: URLSession) async throws {
+        guard let captured = IOSSpeedLabRouteContext.admission else { return }
+        guard let delegate = session.delegate as? IOSSpeedLabHTTP,
+              delegate.route?.route == captured.route, delegate.route?.monitor === captured.monitor else {
+            captured.monitor.reject(); throw IOSSpeedLabRouteMonitor.failure()
+        }
+        do { try await delegate.receipt.wait(); try Task.checkCancellation() }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            if Task.isCancelled { throw CancellationError() }
+            captured.monitor.reject(); throw IOSSpeedLabRouteMonitor.failure()
+        }
+    }
+
+    private static func cancelledRequest(_ session: URLSession) {
+        if Task.isCancelled, let delegate = session.delegate as? IOSSpeedLabHTTP, delegate.route != nil {
+            delegate.receipt.cancelledWithoutValue()
+        }
+    }
+
+    struct Completed {
+        let data: Data
+        let response: URLResponse
+        let finished: ContinuousClock.Instant
+        let loadToken: UInt64?
+    }
+
+    static func data(_ session: URLSession, for request: URLRequest, bulk: Bool = false) async throws -> Completed {
+        let monitor = IOSSpeedLabRouteContext.admission?.monitor
+        var loading = bulk && monitor != nil
+        if loading { monitor?.transferStarted() }
+        do {
+            let (data, response) = try await session.data(for: request)
+            let completed = Completed(data: data, response: response, finished: .now, loadToken: monitor?.loadToken)
+            if loading { monitor?.transferEnded(); loading = false }
+            try await requireRoute(session)
+            return completed
+        } catch {
+            if loading { monitor?.transferEnded() }
+            cancelledRequest(session); throw error
+        }
+    }
+
+    static func upload(_ session: URLSession, for request: URLRequest, from body: Data) async throws -> Completed {
+        let monitor = IOSSpeedLabRouteContext.admission?.monitor
+        var loading = monitor != nil
+        if loading { monitor?.transferStarted() }
+        do {
+            let (data, response) = try await session.upload(for: request, from: body)
+            let completed = Completed(data: data, response: response, finished: .now, loadToken: monitor?.loadToken)
+            if loading { monitor?.transferEnded(); loading = false }
+            try await requireRoute(session)
+            return completed
+        } catch {
+            if loading { monitor?.transferEnded() }
+            cancelledRequest(session); throw error
+        }
     }
 
     static func validate(_ response: URLResponse, expectedBytes: Int? = nil) throws -> HTTPURLResponse {
@@ -162,7 +249,8 @@ enum IOSSpeedLabEngine {
         )
     }
 
-    private static func probeOnce() async throws -> Double {
+    private enum LoadWindow: Error { case changed }
+    private static func probeOnce(requiredLoad: UInt64? = nil) async throws -> Double {
         var components = URLComponents(url: downloadURL, resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "bytes", value: "1"),
@@ -175,10 +263,11 @@ enum IOSSpeedLabEngine {
         let session = IOSSpeedLabHTTP.makeSession(timeout: 2.5)
         defer { session.invalidateAndCancel() }
         let started = ContinuousClock.now
-        let (data, response) = try await session.data(for: request)
-        _ = try IOSSpeedLabHTTP.validate(response, expectedBytes: 1)
-        guard data.count == 1 else { throw URLError(.cannotParseResponse) }
-        return round3(elapsedSeconds(since: started) * 1000)
+        let completed = try await IOSSpeedLabHTTP.data(session, for: request)
+        _ = try IOSSpeedLabHTTP.validate(completed.response, expectedBytes: 1)
+        guard completed.data.count == 1 else { throw URLError(.cannotParseResponse) }
+        if let requiredLoad, completed.loadToken != requiredLoad { throw LoadWindow.changed }
+        return round3(elapsedSeconds(since: started, until: completed.finished) * 1000)
     }
 
     private static func measureIdleLatency() async throws -> IOSSpeedLabLatencyStats {
@@ -202,7 +291,13 @@ enum IOSSpeedLabEngine {
             var values: [Double] = []
             var failed = 0
             while !Task.isCancelled {
-                do { values.append(try await probeOnce()) }
+                let requiredLoad: UInt64?
+                if let monitor = IOSSpeedLabRouteContext.admission?.monitor {
+                    guard let token = monitor.loadToken else { try? await Task.sleep(for: .milliseconds(20)); continue }
+                    requiredLoad = token
+                } else { requiredLoad = nil }
+                do { values.append(try await probeOnce(requiredLoad: requiredLoad)) }
+                catch LoadWindow.changed { continue }
                 catch is CancellationError { break }
                 catch { if !Task.isCancelled { failed += 1 } }
                 if Task.isCancelled { break }
@@ -261,40 +356,48 @@ enum IOSSpeedLabEngine {
         }
     }
 
+    private struct Transfer: Sendable {
+        let bytes: Int64
+        let started: ContinuousClock.Instant
+        let finished: ContinuousClock.Instant
+    }
+
     private static func parallelRound(direction: String, bytes: Int, streams requestedStreams: Int) async throws -> (Int64, Double) {
         let streams = min(max(requestedStreams, 1), 4)
         let total = max(bytes, streams)
         let base = total / streams
         let remainder = total % streams
-        let started = ContinuousClock.now
         var transferred: Int64 = 0
-        try await withThrowingTaskGroup(of: Int64.self) { group in
+        var first: ContinuousClock.Instant?, last: ContinuousClock.Instant?
+        try await withThrowingTaskGroup(of: Transfer.self) { group in
             for index in 0..<streams {
                 let part = base + (index < remainder ? 1 : 0)
                 group.addTask {
                     try Task.checkCancellation()
                     if direction == "download" {
-                        let result = try await downloadRound(bytes: part)
-                        return result.0
+                        return try await downloadRound(bytes: part)
                     }
-                    let result = try await uploadRound(bytes: part)
-                    return result.0
+                    return try await uploadRound(bytes: part)
                 }
             }
             do {
-                for try await value in group { transferred += value }
+                for try await value in group {
+                    transferred += value.bytes
+                    first = first.map { min($0, value.started) } ?? value.started
+                    last = last.map { max($0, value.finished) } ?? value.finished
+                }
             } catch {
                 group.cancelAll()
                 throw error
             }
         }
-        guard transferred == Int64(total) else {
+        guard transferred == Int64(total), let first, let last else {
             throw NSError(domain: "RouterVPN.SpeedLab", code: 5, userInfo: [NSLocalizedDescriptionKey: "Parallel \(direction) transfer returned \(transferred) bytes, expected \(total)."])
         }
-        return (transferred, max(0.000001, elapsedSeconds(since: started)))
+        return (transferred, max(0.000001, elapsedSeconds(since: first, until: last)))
     }
 
-    private static func downloadRound(bytes: Int) async throws -> (Int64, Double) {
+    private static func downloadRound(bytes: Int) async throws -> Transfer {
         var components = URLComponents(url: downloadURL, resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "bytes", value: String(bytes)),
@@ -307,13 +410,13 @@ enum IOSSpeedLabEngine {
         let session = IOSSpeedLabHTTP.makeSession(timeout: 20)
         defer { session.invalidateAndCancel() }
         let started = ContinuousClock.now
-        let (data, response) = try await session.data(for: request)
-        _ = try IOSSpeedLabHTTP.validate(response, expectedBytes: bytes)
-        guard data.count == bytes else { throw URLError(.cannotParseResponse) }
-        return (Int64(data.count), max(0.000001, elapsedSeconds(since: started)))
+        let completed = try await IOSSpeedLabHTTP.data(session, for: request, bulk: true)
+        _ = try IOSSpeedLabHTTP.validate(completed.response, expectedBytes: bytes)
+        guard completed.data.count == bytes else { throw URLError(.cannotParseResponse) }
+        return Transfer(bytes: Int64(completed.data.count), started: started, finished: completed.finished)
     }
 
-    private static func uploadRound(bytes: Int) async throws -> (Int64, Double) {
+    private static func uploadRound(bytes: Int) async throws -> Transfer {
         var payload = Data(count: bytes)
         let randomStatus: Int32 = payload.withUnsafeMutableBytes { raw in
             guard let address = raw.baseAddress else { return errSecParam }
@@ -329,9 +432,9 @@ enum IOSSpeedLabEngine {
         let session = IOSSpeedLabHTTP.makeSession(timeout: 20)
         defer { session.invalidateAndCancel() }
         let started = ContinuousClock.now
-        let (_, response) = try await session.upload(for: request, from: payload)
-        _ = try IOSSpeedLabHTTP.validate(response)
-        return (Int64(bytes), max(0.000001, elapsedSeconds(since: started)))
+        let completed = try await IOSSpeedLabHTTP.upload(session, for: request, from: payload)
+        _ = try IOSSpeedLabHTTP.validate(completed.response)
+        return Transfer(bytes: Int64(bytes), started: started, finished: completed.finished)
     }
 
     private static func roundBytes(previousMbps: Double) -> Int {
@@ -379,8 +482,8 @@ enum IOSSpeedLabEngine {
         return values[low] * (1 - fraction) + values[high] * fraction
     }
 
-    private static func elapsedSeconds(since start: ContinuousClock.Instant) -> Double {
-        let components = start.duration(to: .now).components
+    private static func elapsedSeconds(since start: ContinuousClock.Instant, until end: ContinuousClock.Instant? = nil) -> Double {
+        let components = start.duration(to: end ?? .now).components
         return Double(components.seconds) + Double(components.attoseconds) / 1_000_000_000_000_000_000
     }
 

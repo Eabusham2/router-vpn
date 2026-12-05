@@ -32,7 +32,7 @@ final class RouterVPNModel: ObservableObject {
     private(set) var activePairedExitIP: String?
     private(set) var activeSessionIdentity: IOSSessionIdentity? {
         didSet {
-            if activeSessionIdentity == nil || activeSessionIdentity != oldValue { activePairedExitIP = nil }
+            if activeSessionIdentity == nil || activeSessionIdentity != oldValue { activePairedExitIP = nil; iosSmartManagerReadback = nil }
             if activeSessionIdentity != orderedExecutionObservation?.identity { orderedExecutionObservation = nil }
         }
     }
@@ -42,6 +42,10 @@ final class RouterVPNModel: ObservableObject {
     let iosStartupPolicy = IOSStartupPolicy()
     let iosSpeedLabOwnership = IOSSpeedLabOwnership()
     var iosStrategyTaskActive = false
+    var iosSmartOptimizationTask: Task<Void, Never>?
+    var iosSmartOptimizationID: UUID?
+    let iosSmartPerformance = IOSSmartPerformanceCache()
+    private(set) var iosSmartManagerReadback: IOSSmartManagerReadback?
     private(set) var iosStrategyStatus: IOSStrategyStatus?
     var iosUserDisconnectInProgress: Bool { userDisconnectInProgress }
     @Published var routerName = "Home Router"
@@ -796,6 +800,7 @@ final class RouterVPNModel: ObservableObject {
         } else { identity = nil }
         iosStrategyStatus = status
         activeSessionIdentity = identity
+        iosSmartManagerReadback = identity == nil ? nil : IOSSmartManagerReadback(manager: manager, status: status, bundleData: bundleData)
         activePairedExitIP = identity == nil ? nil : status.publicExitIP
         activeEngine = identity == nil ? "none" : "libbox"
         activeRawProfile = status.currentRaw

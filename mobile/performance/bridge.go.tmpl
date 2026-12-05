@@ -10,6 +10,11 @@ import (
 func RouterApplyPerformancePolicy(config, profiles string) (string, error) {
 	return mobileperf.Apply(config, profiles)
 }
+
+// Pure measured ordering only; the native platform retains every path owner.
+func RouterRankSmartPerformance(request string) (string, error) {
+	return mobileperf.RankSmartPerformance(request)
+}
 func routerPerformanceServices(server *CommandServer) ([]*performance.Service, error) {
 	if server == nil || server.StartedService == nil {
 		return nil, errors.New("native performance owner is not running")

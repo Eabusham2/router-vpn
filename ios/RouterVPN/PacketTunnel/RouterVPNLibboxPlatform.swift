@@ -110,6 +110,51 @@ final class RouterVPNLibboxPlatform: NSObject, LibboxPlatformInterfaceProtocol, 
         ret0_.pointee = fallbackFD
     }
 
+    /// Only the exact successfully applied settings object may attest App routing.
+    func appMeasurementRoute(epoch: String) -> RouterVPNStrategyAppRoute? {
+        settingsLock.lock(); defer { settingsLock.unlock() }
+        guard epoch == settingsEpoch, let tunnel, tunnel.ownsLibboxMeasurementSettings(epoch: epoch),
+              let settings = networkSettings, let dns = settings.dnsSettings,
+              dns.matchDomains == [""], !dns.servers.isEmpty, dns.servers.count <= 16 else { return nil }
+        func maskBits(_ mask: String) -> Int? {
+            guard let parsed = IPv4Address(mask) else { return nil }
+            let value = parsed.rawValue.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            let count = value.nonzeroBitCount
+            guard value == (count == 0 ? 0 : UInt32.max << (32 - count)) else { return nil }
+            return count
+        }
+        let addresses4 = settings.ipv4Settings?.addresses ?? []
+        let addresses6 = settings.ipv6Settings?.addresses ?? []
+        var included4: [String] = [], included6: [String] = [], excluded4: [String] = [], excluded6: [String] = []
+        for route in settings.ipv4Settings?.includedRoutes ?? [] {
+            guard IPv4Address(route.destinationAddress) != nil, let bits = maskBits(route.destinationSubnetMask) else { return nil }
+            included4.append("\(route.destinationAddress)/\(bits)")
+        }
+        for route in settings.ipv4Settings?.excludedRoutes ?? [] {
+            guard IPv4Address(route.destinationAddress) != nil, let bits = maskBits(route.destinationSubnetMask) else { return nil }
+            excluded4.append("\(route.destinationAddress)/\(bits)")
+        }
+        for route in settings.ipv6Settings?.includedRoutes ?? [] {
+            let bits = route.destinationNetworkPrefixLength.intValue
+            guard let ip = IPv6Address(route.destinationAddress), (0...128).contains(bits) else { return nil }
+            included6.append("\(ip.debugDescription)/\(bits)")
+        }
+        for route in settings.ipv6Settings?.excludedRoutes ?? [] {
+            let bits = route.destinationNetworkPrefixLength.intValue
+            guard let ip = IPv6Address(route.destinationAddress), (0...128).contains(bits) else { return nil }
+            excluded6.append("\(ip.debugDescription)/\(bits)")
+        }
+        guard addresses4.count + addresses6.count > 0, addresses4.count + addresses6.count <= 16,
+              excluded4.count + excluded6.count <= 32,
+              addresses4.allSatisfy({ IPv4Address($0) != nil }), addresses6.allSatisfy({ IPv6Address($0) != nil }),
+              dns.servers.allSatisfy({ IPv4Address($0) != nil || IPv6Address($0) != nil }) else { return nil }
+        let default4 = included4.contains("0.0.0.0/0") || Set(included4).isSuperset(of: ["0.0.0.0/1", "128.0.0.0/1"])
+        let default6 = included6.contains("::/0") || Set(included6).isSuperset(of: ["::/1", "8000::/1"])
+        return RouterVPNStrategyAppRoute(epoch: epoch, ipv4Addresses: addresses4, ipv6Addresses: addresses6,
+            excludedIPv4: excluded4, excludedIPv6: excluded6, ipv4Default: default4, ipv6Default: default6,
+            dnsDefault: true, dnsServers: dns.servers, proxy: settings.proxySettings != nil)
+    }
+
     // Libbox renamed these callbacks across adjacent mobile-binding generations.
     // Keep both spellings so the pinned XCFramework and source contract remain compatible.
     func usePlatformAutoDetectControl() -> Bool { false }

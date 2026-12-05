@@ -204,7 +204,10 @@ func computeSpeedLabLatencyStats(values []float64, failed int) (speedLabLatencyS
 }
 
 func measureSpeedLabIdleLatency(ctx context.Context) (speedLabLatencyStats, error) {
-	client := newSpeedLabHTTPClientContext(ctx, 3*time.Second)
+	client, err := newSpeedLabHTTPClientContext(ctx, 3*time.Second)
+	if err != nil {
+		return speedLabLatencyStats{}, err
+	}
 	if transport, ok := client.Transport.(interface{ CloseIdleConnections() }); ok {
 		defer transport.CloseIdleConnections()
 	}
@@ -238,7 +241,11 @@ func speedLabLoadedLatencySampler(ctx context.Context) <-chan speedLabLatencySta
 	result := make(chan speedLabLatencyStats, 1)
 	go func() {
 		defer close(result)
-		client := newSpeedLabHTTPClientContext(ctx, 2500*time.Millisecond)
+		client, err := newSpeedLabHTTPClientContext(ctx, 2500*time.Millisecond)
+		if err != nil {
+			result <- speedLabLatencyStats{Failed: 1}
+			return
+		}
 		if transport, ok := client.Transport.(interface{ CloseIdleConnections() }); ok {
 			defer transport.CloseIdleConnections()
 		}
@@ -511,7 +518,10 @@ func measureSpeedLabDirectionWithClock(ctx context.Context, direction string, mi
 		return speedLabDirectionResult{}, errors.New("invalid speed-test duration bounds")
 	}
 
-	client := newSpeedLabHTTPClientContext(ctx, maxDuration)
+	client, err := newSpeedLabHTTPClientContext(ctx, maxDuration)
+	if err != nil {
+		return speedLabDirectionResult{}, err
+	}
 	if transport, ok := client.Transport.(interface{ CloseIdleConnections() }); ok {
 		defer transport.CloseIdleConnections()
 	}

@@ -11,11 +11,18 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.net.URL;
+import java.net.Socket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.io.IOException;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -23,6 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Native Android Speed Lab. Throughput and loaded latency are measured independently. */
 final class AndroidSpeedLab {
     interface Callback { void finished(Result value, Throwable error); }
+    interface Guard { void check() throws Exception; }
 
     private static final class StalePathException extends IllegalStateException {
         StalePathException(String message){super(message);}
@@ -119,30 +127,44 @@ final class AndroidSpeedLab {
     private static final class Work {
         private final List<Connection> connections=new ArrayList<>();
         private final List<Thread> workers=new ArrayList<>();
+        private final java.util.Map<Socket,Thread> smartSockets=new java.util.HashMap<>();
+        final AtomicLong smartSocketProofs=new AtomicLong();
+        SSLSocketFactory smartTLS;
         final AtomicReference<Throwable> failure=new AtomicReference<>();
         volatile boolean cancelled;volatile Thread runner;
         synchronized void add(Connection value){connections.add(value);if(cancelled)value.closeAsync();}
         synchronized void removed(Connection value){connections.remove(value);notifyAll();}
         synchronized void add(Thread worker){workers.add(worker);}
         synchronized void removed(Thread worker){workers.remove(worker);notifyAll();}
+        void ownSocket(Socket socket)throws IOException{
+            synchronized(this){smartSockets.put(socket,Thread.currentThread());}
+            if(cancelled){closeSocket(socket);throw new java.io.InterruptedIOException("SMART socket cancelled before TLS.");}
+        }
+        void closeSocket(Socket socket){
+            try{socket.close();}catch(Throwable error){failure.compareAndSet(null,error);cancelled=true;}
+            if(socket.isClosed())synchronized(this){smartSockets.remove(socket);notifyAll();}
+        }
         void check()throws InterruptedException{if(cancelled||Thread.currentThread().isInterrupted())throw new InterruptedException("Speed Lab cancelled; captured sockets are draining.");}
         void cancel(){
-            final List<Connection> sockets;final List<Thread> threads;
-            synchronized(this){cancelled=true;sockets=new ArrayList<>(connections);threads=new ArrayList<>(workers);}
+            final List<Connection> sockets;final List<Thread> threads;final List<Socket> raw;
+            synchronized(this){cancelled=true;sockets=new ArrayList<>(connections);threads=new ArrayList<>(workers);raw=new ArrayList<>(smartSockets.keySet());}
+            for(Socket socket:raw)closeSocket(socket);
             for(Connection socket:sockets)socket.closeAsync();
             for(Thread worker:threads)worker.interrupt();
             Thread root=runner;if(root!=null)root.interrupt();
         }
         void stop(Thread worker){
-            final List<Connection> sockets;
-            synchronized(this){sockets=new ArrayList<>(connections);}
+            final List<Connection> sockets;final List<Socket> raw=new ArrayList<>();
+            synchronized(this){sockets=new ArrayList<>(connections);for(java.util.Map.Entry<Socket,Thread> entry:smartSockets.entrySet())if(entry.getValue()==worker)raw.add(entry.getKey());}
+            for(Socket socket:raw)closeSocket(socket);
             worker.interrupt();for(Connection socket:sockets)if(socket.reader==worker)socket.closeAsync();
         }
         void drain(){
             boolean interrupted=Thread.interrupted();
             while(true){
-                final List<Connection> sockets;final List<Thread> threads;
-                synchronized(this){if(connections.isEmpty()&&workers.isEmpty())break;sockets=new ArrayList<>(connections);threads=new ArrayList<>(workers);}
+                final List<Connection> sockets;final List<Thread> threads;final List<Socket> raw;
+                synchronized(this){if(connections.isEmpty()&&workers.isEmpty()&&smartSockets.isEmpty())break;sockets=new ArrayList<>(connections);threads=new ArrayList<>(workers);raw=new ArrayList<>(smartSockets.keySet());}
+                for(Socket socket:raw)closeSocket(socket);
                 for(Connection socket:sockets)socket.closeAsync();
                 for(Thread worker:threads){stop(worker);join(worker);}
                 for(Connection socket:sockets)socket.close();
@@ -150,6 +172,57 @@ final class AndroidSpeedLab {
             }
             if(interrupted)Thread.currentThread().interrupt();
         }
+    }
+
+    // Keep the ordinary process route and TLS trust/hostname verification.
+    // Every SSL factory path must prove its actual connected TCP source first;
+    // this never adds the controller to an allowed-app list or binds a bypass.
+    private static final class SmartTLS extends SSLSocketFactory {
+        final Work work;final Guard guard;final AndroidTelemetryNetwork route;
+        final SSLSocketFactory delegate=(SSLSocketFactory)SSLSocketFactory.getDefault();
+        SmartTLS(Work work,Guard guard,AndroidTelemetryNetwork route){this.work=work;this.guard=guard;this.route=route;}
+        public String[] getDefaultCipherSuites(){return delegate.getDefaultCipherSuites();}
+        public String[] getSupportedCipherSuites(){return delegate.getSupportedCipherSuites();}
+        private Socket wrap(Socket socket,String host,int port,boolean close)throws IOException{
+            try{
+                work.ownSocket(socket);work.check();guard.check();
+                if(!"speed.cloudflare.com".equalsIgnoreCase(host)||port!=443)throw new IOException("SMART TLS endpoint changed.");
+                route.requireSmartSocket(socket);
+                work.smartSocketProofs.incrementAndGet();
+                // Source admission precedes any TLS handshake or HTTP payload.
+                return delegate.createSocket(socket,host,port,close);
+            }catch(Exception error){work.closeSocket(socket);throw new IOException("SMART could not prove its native HTTPS socket source.",error);}
+        }
+        private Socket connect(String host,InetAddress address,int port)throws IOException{
+            Socket raw=new Socket();work.ownSocket(raw);
+            try{
+                work.check();guard.check();
+                if(port!=443||host!=null&&!"speed.cloudflare.com".equalsIgnoreCase(host))throw new IOException("SMART HTTPS endpoint changed.");
+                raw.connect(address==null?new InetSocketAddress(host,port):new InetSocketAddress(address,port),3500);
+                return wrap(raw,"speed.cloudflare.com",port,true);
+            }catch(Exception error){work.closeSocket(raw);throw new IOException("SMART HTTPS connection was not admitted.",error);}
+        }
+        public Socket createSocket(Socket socket,String host,int port,boolean close)throws IOException{return wrap(socket,host,port,close);}
+        public Socket createSocket(String host,int port)throws IOException{return connect(host,null,port);}
+        public Socket createSocket(InetAddress address,int port)throws IOException{return connect(null,address,port);}
+        public Socket createSocket(String host,int port,InetAddress local,int localPort)throws IOException{
+            if(local!=null||localPort!=0)throw new IOException("SMART cannot change its source binding.");return connect(host,null,port);
+        }
+        public Socket createSocket(InetAddress address,int port,InetAddress local,int localPort)throws IOException{
+            if(local!=null||localPort!=0)throw new IOException("SMART cannot change its source binding.");return connect(null,address,port);
+        }
+        public Socket createSocket()throws IOException{throw new IOException("SMART refuses an unconnected TLS socket without source proof.");}
+    }
+
+    private HttpURLConnection open(URL url)throws IOException{
+        HttpURLConnection connection=(HttpURLConnection)url.openConnection(Proxy.NO_PROXY);
+        Work work=callingWork.get();
+        if(work!=null&&work.smartTLS!=null){
+            if(!(connection instanceof HttpsURLConnection))throw new IOException("SMART measurement requires HTTPS.");
+            ((HttpsURLConnection)connection).setSSLSocketFactory(work.smartTLS);
+            connection.setRequestProperty("Connection","close");
+        }
+        return connection;
     }
 
     private static void join(Thread worker){
@@ -173,14 +246,40 @@ final class AndroidSpeedLab {
     void run(String durationMode,double minSeconds,double maxSeconds,Callback callback){
         final DurationPolicy policy;
         try{policy=DurationPolicy.normalize(durationMode,minSeconds,maxSeconds);}catch(Throwable error){callback.finished(null,error);return;}
+        run(policy,null,null,callback);
+    }
+
+    // Same real OS/TUN transfers and cleanup as Speed Lab. A deadline stops
+    // offered measurement traffic; the callback still waits for owned drain.
+    void runSmart(Guard guard,AndroidTelemetryNetwork route,Callback callback){
+        if(guard==null||route==null){callback.finished(null,new IllegalArgumentException("SMART requires its captured path and socket guard."));return;}
+        try{guard.check();}catch(Throwable changed){callback.finished(null,changed);return;}
+        run(new DurationPolicy("smart-background",2,2),guard,route,callback);
+    }
+
+    private void run(DurationPolicy policy,Guard guard,AndroidTelemetryNetwork route,Callback callback){
         final Work work=new Work();
+        if(guard!=null)work.smartTLS=new SmartTLS(work,guard,route);
         synchronized(this){if(active!=null){callback.finished(null,new IllegalStateException("Another Speed Lab measurement is still running or draining."));return;}active=work;}
         Thread runner=new Thread(()->{
             callingWork.set(work);Result result=null;Throwable failure=null;
-            try{AndroidHomeStateStore.Snapshot before=AndroidHomeStateStore.snapshot(context);requireFresh(before);String identity=identity(before);long started=System.currentTimeMillis();Latency idle=idleLatency(before);requireFresh(before);Direction down=direction("download",policy,idle.medianMs,before);requireFresh(before);Direction up=direction("upload",policy,idle.medianMs,before);requireFresh(before);result=new Result(policy,idle,down,up,started,System.currentTimeMillis(),identity,before);}
+            if(guard!=null){
+                Thread watcher=worker("routervpn-smart-measurement-guard",()->{
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(12);
+                    try{
+                        while(!Thread.currentThread().isInterrupted()){
+                            if(System.nanoTime()>=deadline)throw new java.util.concurrent.TimeoutException("SMART measurement reached its 12-second traffic bound.");
+                            guard.check();Thread.sleep(100L);
+                        }
+                    }catch(InterruptedException drained){Thread.currentThread().interrupt();}
+                    catch(Throwable changed){work.failure.compareAndSet(null,changed);work.cancel();}
+                });watcher.start();
+            }
+            try{if(guard!=null)guard.check();AndroidHomeStateStore.Snapshot before=AndroidHomeStateStore.snapshot(context);requireFresh(before);String identity=identity(before);long started=System.currentTimeMillis();Latency idle=idleLatency(before);requireFresh(before);Direction down=direction("download",policy,idle.medianMs,before);requireFresh(before);Direction up=direction("upload",policy,idle.medianMs,before);requireFresh(before);result=new Result(policy,idle,down,up,started,System.currentTimeMillis(),identity,before);}
             catch(Throwable error){failure=error;}
             finally{work.drain();callingWork.remove();}
             if(work.cancelled){result=null;if(failure==null)failure=new InterruptedException("Speed Lab cancelled; all captured HTTP work has drained.");}
+            if(work.smartTLS!=null&&work.smartSocketProofs.get()==0){result=null;if(failure==null)failure=new IllegalStateException("SMART received no actual native TCP source receipt.");}
             if(work.failure.get()!=null){result=null;if(failure==null)failure=work.failure.get();else if(failure!=work.failure.get())failure.addSuppressed(work.failure.get());}
             synchronized(AndroidSpeedLab.this){if(active==work)active=null;}
             callback.finished(result,failure);
@@ -216,7 +315,7 @@ final class AndroidSpeedLab {
     private static void baseBytesGuard(int bytes){if(bytes<1||bytes>(32<<20))throw new IllegalArgumentException("Android Speed Lab round size is outside the bounded 1–32 MiB range.");}
 
     private double probe()throws Exception{
-        HttpURLConnection c=(HttpURLConnection)new URL(DOWN+"?bytes=1&r="+System.nanoTime()).openConnection(Proxy.NO_PROXY);
+        HttpURLConnection c=open(new URL(DOWN+"?bytes=1&r="+System.nanoTime()));
         Connection owned=own(c);
         try{
             owned.check();
@@ -231,7 +330,7 @@ final class AndroidSpeedLab {
     }
 
     private long download(int bytes)throws Exception{
-        HttpURLConnection c=(HttpURLConnection)new URL(DOWN+"?bytes="+bytes+"&r="+System.nanoTime()).openConnection(Proxy.NO_PROXY);
+        HttpURLConnection c=open(new URL(DOWN+"?bytes="+bytes+"&r="+System.nanoTime()));
         Connection owned=own(c);
         try{
             owned.check();
@@ -245,7 +344,7 @@ final class AndroidSpeedLab {
     }
 
     private long upload(int bytes)throws Exception{
-        HttpURLConnection c=(HttpURLConnection)new URL(UP).openConnection(Proxy.NO_PROXY);
+        HttpURLConnection c=open(new URL(UP));
         Connection owned=own(c);
         // Own the connection before opening the output stream or reading any
         // headers. Those operations can fail before an input stream exists.

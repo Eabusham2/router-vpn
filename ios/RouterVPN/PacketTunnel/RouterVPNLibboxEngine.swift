@@ -10,6 +10,9 @@ final class RouterVPNLibboxEngine {
     static let proofProxyPort = 1099
     private weak var tunnel: PacketTunnelProvider?
     private let platform: RouterVPNLibboxPlatform
+    func appMeasurementRoute() -> RouterVPNStrategyAppRoute? {
+        platform.appMeasurementRoute(epoch: settingsEpoch)
+    }
     private var server: LibboxCommandServer?
     private var configContent = ""
     private var runtimeRoot: URL?

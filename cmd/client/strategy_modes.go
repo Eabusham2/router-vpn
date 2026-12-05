@@ -28,14 +28,16 @@ type strategyAttempt struct {
 }
 
 type strategyResult struct {
-	OK                  bool              `json:"ok"`
-	Strategy            string            `json:"strategy"`
-	RuntimeMode         string            `json:"runtime_mode,omitempty"`
-	LogicalMode         string            `json:"logical_mode,omitempty"`
-	RequestedTransports []string          `json:"requested_transports,omitempty"`
-	Requested           []string          `json:"requested_layers,omitempty"`
-	Attempts            []strategyAttempt `json:"attempts"`
-	RestoredMode        string            `json:"restored_mode,omitempty"`
+	OK                      bool              `json:"ok"`
+	Strategy                string            `json:"strategy"`
+	RuntimeMode             string            `json:"runtime_mode,omitempty"`
+	LogicalMode             string            `json:"logical_mode,omitempty"`
+	RequestedTransports     []string          `json:"requested_transports,omitempty"`
+	Requested               []string          `json:"requested_layers,omitempty"`
+	Attempts                []strategyAttempt `json:"attempts"`
+	RestoredMode            string            `json:"restored_mode,omitempty"`
+	Optimizing              bool              `json:"optimizing,omitempty"`
+	OptimizationUnavailable bool              `json:"optimization_unavailable,omitempty"`
 }
 
 type startupSelection struct {
@@ -129,13 +131,14 @@ func (a *app) strategySmartAuto(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, guardErr.Error(), http.StatusConflict)
 		return
 	}
-	defer finish()
-
 	if r.Method != http.MethodPost {
+		finish()
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	result, err := a.runSmartStrategy()
+	// The worker takes the existing transaction lifetime. Returning the first
+	// proven connection must not defer-cancel its subsequent optimization.
+	result, err := a.runSmartStrategyBackground(finish)
 	writeStrategyResult(w, result, err)
 }
 
@@ -374,7 +377,7 @@ func (a *app) runAutoStrategy(strategy string) (strategyResult, error) {
 }
 
 func (a *app) runSmartStrategy() (strategyResult, error) {
-	return a.runSmartStrategyWith(smartStrategyRuntime{})
+	return a.runSmartStrategyWith(smartStrategyRuntime{performance: true})
 }
 
 func (a *app) runSmartStrategyWith(runtime smartStrategyRuntime) (strategyResult, error) {
@@ -393,11 +396,29 @@ func (a *app) runSmartStrategyWith(runtime smartStrategyRuntime) (strategyResult
 	if err != nil {
 		return result, err
 	}
+	var performance *desktopSmartPerformance
+	if runtime.performance {
+		performance = newDesktopSmartPerformance(a, p)
+		if performance == nil || !performance.observe(best) {
+			// Missing native measurement authority cannot authorize an unmeasured
+			// reduction after the first working connection was already reported.
+			if err := a.setStrategyWinnerFor(strategy, best, operation); err != nil {
+				return result, err
+			}
+			result.OK, result.RuntimeMode, result.OptimizationUnavailable = true, best.ID, true
+			sessionTrackerFor(a).strategyEvent("smart-performance-unavailable", "SMART retained proven runtime "+best.ID+"; measured comparison is unavailable on the captured path")
+			return result, nil
+		}
+	}
 	visited := map[string]bool{best.ID: true}
 	var retainedLegacy *desktopSmartLegacyCapture
 	for {
 		changed := false
-		for _, candidateID := range best.SmartSimplify {
+		candidateIDs := best.SmartSimplify
+		if performance != nil {
+			candidateIDs = performance.candidates(best, visited)
+		}
+		for _, candidateID := range candidateIDs {
 			if err := a.checkCapturedConnectionOperation(operation); errors.Is(err, errConnectionOperationCancelled) {
 				if retainedLegacy != nil {
 					return result, err
@@ -467,7 +488,19 @@ func (a *app) runSmartStrategyWith(runtime smartStrategyRuntime) (strategyResult
 			if transition.wrapperPlan != nil {
 				defer clearSpeedLabRestorePlan(*transition.wrapperPlan)
 			}
+			performanceRejected := false
+			if tryErr == nil && performance != nil {
+				// Explore every original simplification edge even when this
+				// intermediate branch is slower than the retained winner.
+				performance.pending = append(performance.pending, candidate.SmartSimplify...)
+				if !performance.observe(candidate) || performance.preferred() != candidate.ID {
+					tryErr, performanceRejected = errSmartPerformanceRetain, true
+				}
+			}
 			attempt := strategyAttempt{Mode: candidate.ID, Action: "simplify", Success: tryErr == nil}
+			if performanceRejected {
+				attempt.Action = "performance-retain"
+			}
 			if tryErr == nil {
 				retainedLegacy = nil
 				if saved != nil {
@@ -478,6 +511,10 @@ func (a *app) runSmartStrategyWith(runtime smartStrategyRuntime) (strategyResult
 				best = candidate
 				changed = true
 				break
+			}
+			if performance != nil && !performanceRejected {
+				delete(performance.measured, candidate.ID)
+				delete(performance.history, candidate.ID)
 			}
 			attempt.Error = tryErr.Error()
 			result.Attempts = append(result.Attempts, attempt)
@@ -549,7 +586,7 @@ func (a *app) runSmartStrategyWith(runtime smartStrategyRuntime) (strategyResult
 			result.RestoredMode = lastGood.ID
 			best = lastGood
 		}
-		if !changed {
+		if !changed && (performance == nil || !performance.hasMore(best, visited)) {
 			break
 		}
 	}

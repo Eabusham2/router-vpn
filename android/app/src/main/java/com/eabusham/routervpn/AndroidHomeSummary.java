@@ -71,7 +71,7 @@ final class AndroidHomeSummary {
             if (runtime.logical.startsWith("external-untracked")) return "Unverified custom exit · reconnect";
             if (!runtime.connected || vpn == null) {
                 if ("failed".equals(runtime.phase)) return "Connection failed · see Details";
-                if ("connecting".equals(runtime.phase)) return "Connecting…";
+                if ("connecting".equals(runtime.phase)) return runtime.owner.smartOptimizing ? "SMART comparing a captured path…" : "Connecting…";
                 if (runtime.connected || vpn != null || "engine-up-unproven".equals(runtime.phase) || "connected".equals(runtime.phase))
                     return "VPN path unverified · see Details";
                 if (!runtime.warning.isEmpty()) return "Disconnected · warning in Details";
@@ -87,7 +87,7 @@ final class AndroidHomeSummary {
                 proofProfile(nodeStore, runtime);
             }
             if (provedExit.isEmpty()) return "Tunnel active · public exit unverified";
-            return "Connected · public exit proved" + (runtime.warning.isEmpty() ? "" : " · warning in Details");
+            return "Connected · public exit proved" + (runtime.owner.smartOptimizing ? " · SMART comparing speed/latency" : "") + (runtime.warning.isEmpty() ? "" : " · warning in Details");
         } catch (Exception error) {
             return "Node or session unavailable · see Details";
         }

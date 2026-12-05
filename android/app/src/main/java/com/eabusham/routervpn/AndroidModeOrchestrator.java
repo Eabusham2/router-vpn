@@ -17,6 +17,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -54,6 +55,10 @@ final class AndroidModeOrchestrator {
     private String selectionSessionId="", selectionNodeId="", selectionSource;
     private AndroidHomeStateStore.Snapshot selectionOwner;
     private long selectionPathGeneration;
+    private volatile AndroidSpeedLab smartMeter;
+    private CountDownLatch smartMeasurementDone;
+    private final Map<String,JSONObject> smartSamples=new LinkedHashMap<>();
+    private boolean smartMeasured;
 
     private static final class SelectionAbortedException extends Exception {
         private static final long serialVersionUID=1L;
@@ -63,7 +68,7 @@ final class AndroidModeOrchestrator {
     AndroidModeOrchestrator(Context context,NativeWireGuardController wg,NativeAmneziaWGController awg,NativeSingBoxController sing,NativeXrayController xray){this.context=context.getApplicationContext();this.wg=wg;this.awg=awg;this.sing=sing;this.xray=xray;}
     boolean isRunning(){return running||stopping||selectionProof!=null||pendingLibboxStart!=null;}
     boolean isActive(){return selectionProof!=null||pendingLibboxStart!=null||current!=null||wg.getState()==Tunnel.State.UP||awg.getState()==org.amnezia.awg.backend.Tunnel.State.UP||runtimeBusy(sing.getState())||runtimeBusy(xray.getState());}
-    void close(){AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();executor.shutdownNow();}
+    void close(){AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();AndroidSpeedLab meter=smartMeter;if(meter!=null)meter.cancel();executor.shutdownNow();}
 
     void auto(File bundle,boolean smart,Callback cb){if(rejectSavedCustom(bundle,smart?"SMART AUTO":"AUTO",cb))return;run(bundle,smart,null,cb);}
     void startup(File bundle,String mode,String lastRaw,String capturedSource,Callback cb){
@@ -147,6 +152,9 @@ final class AndroidModeOrchestrator {
     boolean failClosedForRevalidation(AndroidHomeStateStore.Snapshot token) throws Exception {
         final boolean layered;
         final long command;
+        final AndroidSpeedLab meter;
+        final CountDownLatch measurementDone;
+        final Thread selector;
         synchronized (this) {
             if (stopping || !selectionSessionId.equals(token.sessionId) || current == null
                     || !token.runtimeMode.equals(current.id) || current.kind != Kind.LIBBOX && current.kind != Kind.XRAY)
@@ -157,8 +165,13 @@ final class AndroidModeOrchestrator {
             if (command == 0L) return false;
             stopping = true;
             revalidationStopping = true;
+            meter=smartMeter;measurementDone=smartMeasurementDone;selector=selectionWorker;
         }
+        boolean interrupted=false;
         try {
+            if(meter!=null)meter.cancel();
+            if(selector!=null)selector.interrupt();
+            if(measurementDone!=null)while(true)try{measurementDone.await();break;}catch(InterruptedException waiting){interrupted=true;}
             if (layered) sing.stopReserved(command); else xray.stopReserved(command);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
             while (!terminal(layered ? sing.getState() : xray.getState())) {
@@ -169,6 +182,7 @@ final class AndroidModeOrchestrator {
             synchronized (this) { current = null; activeSource = null; }
         } finally {
             synchronized (this) { revalidationStopping = false; stopping = false; }
+            if(interrupted)Thread.currentThread().interrupt();
         }
         return true;
     }
@@ -257,6 +271,7 @@ final class AndroidModeOrchestrator {
         stopping=true;
         AndroidHomeStateStore.beginPathRevalidation(context,"Stopping the captured temporary AI-Board-VPN path and joining its native worker.");
         AndroidViaEntryProbeIO proof=selectionProof;if(proof!=null)proof.cancel();
+        AndroidSpeedLab meter=smartMeter;if(meter!=null)meter.cancel();
         Thread worker=selectionWorker;if(worker!=null)worker.interrupt();
         executor.execute(()->{
             boolean stopped=false;
@@ -321,7 +336,11 @@ final class AndroidModeOrchestrator {
                 for(Candidate c:candidates){cb.progress(requested+" trying "+c.name+"…");if(startAndProve(bundle,c,cb)){best=c;break;}}
                 if(best==null)throw new IllegalStateException("No candidate passed selected-node path proof.");
                 Candidate initial=best;
-                if(smart)best=smartReduce(bundle,best,candidates,cb);
+                if(smart){
+                    best=smartReduce(bundle,best,candidates,cb);
+                    completeSmart(bundle,best,initial,cb);
+                    return;
+                }
                 synchronized(AndroidModeOrchestrator.this){
                 synchronized(AndroidHomeStateStore.class){
                 checkedBundle(bundle);current=best;activeSource=selectionSource;
@@ -332,7 +351,7 @@ final class AndroidModeOrchestrator {
                 if(best.kind==Kind.LIBBOX)LayeredVpnService.startAutomaticMTU();
                 cb.finished(true,best.id,requested+" selected "+best.name+" after real selected-node path proof.");
                 }
-            }catch(Throwable error){String message=failClosedAfterError(error);cb.finished(false,"",message);}finally{selectionSource=null;selectionWorker=null;running=false;}
+            }catch(Throwable error){String message=failClosedAfterError(error);cb.finished(false,"",message);}finally{AndroidHomeStateStore.finishSmartOptimizing(context,selectionSessionId);selectionSource=null;selectionWorker=null;running=false;}
         });
     }
 
@@ -435,9 +454,231 @@ final class AndroidModeOrchestrator {
         return order;
     }
 
+
+    private final class SmartScope {
+        final String source,network,identity;
+        SmartScope()throws Exception{
+            source=selectionSource;network=AndroidTelemetryNetwork.physicalIdentity(context);
+            if(source==null||selectionDeviceMTU==null)throw new SelectionAbortedException("SMART lost its exact source capture.");
+            identity=AndroidTelemetryNetwork.digest((network+"\u0000"+source+"\u0000"+selectionDeviceMTU.source).getBytes(StandardCharsets.UTF_8));
+        }
+        String key(String mode)throws Exception{return AndroidTelemetryNetwork.digest((identity+"\u0000"+mode).getBytes(StandardCharsets.UTF_8));}
+    }
+
+    private static boolean validSmartSample(JSONObject value,long now){
+        if(value==null||value.optString("mode","").isEmpty())return false;
+        long stamp=value.optLong("observed_unix_ms",0);
+        if(stamp<=0||stamp>now||now-stamp>15*60*1000L)return false;
+        for(String key:new String[]{"download_mbps","upload_mbps","idle_ms","download_loaded_ms","upload_loaded_ms"}){
+            double number=value.optDouble(key,0);
+            if(number<=0||Double.isNaN(number)||Double.isInfinite(number))return false;
+        }
+        return true;
+    }
+    private static JSONObject smartSample(String mode,AndroidSpeedLab.Result value)throws Exception{
+        if(value==null||value.idle.samples<3||value.idle.failed!=0||value.download.loadedLatency.samples<2||value.download.loadedLatency.failed!=0
+                ||value.upload.loadedLatency.samples<2||value.upload.loadedLatency.failed!=0)return null;
+        for(double number:new double[]{value.download.mbps,value.upload.mbps,value.idle.medianMs,value.download.loadedLatency.medianMs,value.upload.loadedLatency.medianMs})
+            if(number<=0||Double.isNaN(number)||Double.isInfinite(number))return null;
+        JSONObject sample=new JSONObject().put("mode",mode).put("download_mbps",value.download.mbps).put("upload_mbps",value.upload.mbps)
+                .put("idle_ms",value.idle.medianMs).put("download_loaded_ms",value.download.loadedLatency.medianMs)
+                .put("upload_loaded_ms",value.upload.loadedLatency.medianMs).put("observed_unix_ms",value.finishedAt);
+        return validSmartSample(sample,System.currentTimeMillis())?sample:null;
+    }
+    private static List<String> rankSmart(Map<String,JSONObject> samples)throws Exception{
+        JSONArray values=new JSONArray();for(JSONObject value:samples.values())values.put(value);
+        String response=io.nekohasekai.libbox.Libbox.routerRankSmartPerformance(new JSONObject().put("schema",1).put("samples",values).toString());
+        if(response==null||response.getBytes(StandardCharsets.UTF_8).length>16*1024)throw new IllegalStateException("Invalid native SMART ranking response.");
+        JSONObject result=new JSONObject(response);JSONArray ids=result.optJSONArray("ranked_modes");
+        if(result.length()!=2||result.optInt("schema")!=1||ids==null||ids.length()>128)throw new IllegalStateException("Invalid native SMART ranking schema.");
+        List<String> order=new ArrayList<>();
+        for(int i=0;i<ids.length();i++){
+            String id=ids.getString(i);
+            if(!samples.containsKey(id)||order.contains(id))throw new IllegalStateException("SMART rank named another candidate.");
+            order.add(id);
+        }
+        return order;
+    }
+    private void rememberSmart(SmartScope scope,String mode,JSONObject value)throws Exception{
+        long now=System.currentTimeMillis();
+        smartSamples.entrySet().removeIf(entry->!validSmartSample(entry.getValue(),now));
+        String key=scope.key(mode);
+        if(!smartSamples.containsKey(key)&&smartSamples.size()>=128){
+            String oldest=null;long stamp=Long.MAX_VALUE;
+            for(Map.Entry<String,JSONObject> entry:smartSamples.entrySet())if(entry.getValue().optLong("observed_unix_ms")<stamp){oldest=entry.getKey();stamp=entry.getValue().optLong("observed_unix_ms");}
+            if(oldest!=null)smartSamples.remove(oldest);
+        }
+        smartSamples.put(key,new JSONObject(value.toString()));
+    }
+    private void requireSmartSource(File bundle,SmartScope scope)throws Exception{
+        if(stopping||Thread.currentThread().isInterrupted()||executor.isShutdown()||!running)
+            throw new InterruptedException("SMART optimization was cancelled.");
+        try{
+            selectionDeviceMTU.requireCurrent(context);
+            if(!scope.source.equals(selectionSource)||!scope.source.equals(load(bundle).toString())
+                    ||!scope.network.equals(AndroidTelemetryNetwork.physicalIdentity(context)))
+                throw new SelectionAbortedException("SMART's captured network, profile or assets changed.");
+        }catch(SelectionAbortedException changed){throw changed;}
+        catch(Exception changed){throw new SelectionAbortedException("SMART's captured source or device policy changed.");}
+    }
+    private void requireSmartProved(File bundle,Candidate candidate,SmartScope scope)throws Exception{
+        requireSmartSource(bundle,scope);
+        requireSmartPublished(bundle,candidate);
+    }
+    private void requireSmartPublished(File bundle,Candidate candidate)throws Exception{
+        if(stopping||Thread.currentThread().isInterrupted()||executor.isShutdown()||!running)
+            throw new InterruptedException("SMART optimization was cancelled.");
+        try{selectionDeviceMTU.requireCurrent(context);}
+        catch(Exception changed){throw new SelectionAbortedException("SMART's device MTU request changed.");}
+        AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
+        if(!ownsSelection(home)||home.pathGeneration!=selectionPathGeneration||!home.connected||!"connected".equals(home.phase)
+                ||!"passed".equals(home.pathProof)||!home.smartOptimizing||!candidate.id.equals(home.runtimeMode)
+                ||current!=candidate||activeSource==null||!activeSource.equals(selectionSource)||!activeSource.equals(load(bundle).toString())||!transportUp(candidate)
+                ||AndroidHomeStateStore.emergencyDisconnectPending(context))
+            throw new SelectionAbortedException("SMART's exact proved runtime was replaced.");
+        try{candidate.exitProof.network.check();}
+        catch(Exception changed){throw new SelectionAbortedException("SMART's retained VPN route changed.");}
+    }
+    private void publishSmart(File bundle,Candidate candidate,Callback cb)throws Exception{
+        synchronized(this){synchronized(AndroidHomeStateStore.class){
+            checkedBundle(bundle);current=candidate;activeSource=selectionSource;
+            AndroidHomeStateStore.connectedPaired(context,selectionOwner,candidate.id,baseFor(candidate),"",candidate.exitProof);
+            selectionOwner=AndroidHomeStateStore.snapshot(context);
+            if(!AndroidHomeStateStore.smartOptimizing(context,selectionOwner,true))throw new SelectionAbortedException("SMART lost proof before publication.");
+            reportProved(candidate,cb);
+        }}
+        cb.progress("SMART AUTO connected • "+candidate.name+" • comparing speed and latency; trials reconnect the VPN.");
+    }
+    private void beginSmartTrial(File bundle,Candidate current,SmartScope scope)throws Exception{
+        synchronized(this){synchronized(AndroidHomeStateStore.class){
+            if(scope==null)requireSmartPublished(bundle,current);else requireSmartProved(bundle,current,scope);
+            AndroidHomeStateStore.Snapshot home=AndroidHomeStateStore.snapshot(context);
+            if(AndroidHomeStateStore.beginPathRevalidation(context,home,"SMART is comparing a captured alternative.")==null)
+                throw new SelectionAbortedException("SMART lost its original proof before a trial.");
+            selectionOwner=AndroidHomeStateStore.snapshot(context);selectionPathGeneration=selectionOwner.pathGeneration;
+            checkSelection();
+        }}
+    }
+    private JSONObject observeSmart(File bundle,Candidate candidate,SmartScope scope)throws Exception{
+        requireSmartProved(bundle,candidate,scope);
+        final AndroidTelemetryNetwork socketRoute;
+        try{
+            JSONObject captured=new JSONObject(scope.source),profile=selectedProfile(captured);
+            if(profile==null||!AndroidNativeProfilePolicy.splitPackages(profile).isEmpty())return null;
+            if(candidate.kind==Kind.LIBBOX)socketRoute=LayeredVpnService.captureSmartPersonalHTTP(candidate.id);
+            else if(candidate.kind==Kind.WG||candidate.kind==Kind.AWG){
+                String file=candidate.kind==Kind.WG?"wg.conf":"awg.conf";
+                byte[] body=android.util.Base64.decode(captured.getJSONObject("profiles").getJSONObject(candidate.id).getString(file),android.util.Base64.DEFAULT);
+                try{
+                    if(body.length<=0||body.length>512*1024)return null;
+                    String config=new String(body,StandardCharsets.UTF_8);
+                    if(java.util.regex.Pattern.compile("(?im)^\\s*(IncludedApplications|ExcludedApplications)\\s*=").matcher(config).find())return null;
+                }finally{java.util.Arrays.fill(body,(byte)0);}
+                socketRoute=candidate.exitProof.network;
+            }
+            else return null; // No source-supported raw-Xray final-output receipt yet.
+            socketRoute.requireSmartFullRoutes();
+        }catch(Exception unavailable){requireSmartProved(bundle,candidate,scope);return null;}
+        final Object lease;
+        try{lease=AndroidMTUMeasurementGate.acquire();}catch(IllegalStateException busy){return null;}
+        AndroidSpeedLab meter=new AndroidSpeedLab(context);CountDownLatch measurementDone=new CountDownLatch(1);
+        synchronized(this){smartMeter=meter;smartMeasurementDone=measurementDone;}
+        boolean interrupted=false;
+        try{
+            CountDownLatch quiesced=new CountDownLatch(1);final Throwable[] quietError={null};
+            LayeredVpnService.quiesceMTUForSpeedLab(error->{quietError[0]=error;quiesced.countDown();});
+            while(true)try{quiesced.await();break;}catch(InterruptedException cancelled){interrupted=true;meter.cancel();}
+            if(interrupted)throw new InterruptedException("SMART cancelled while joining MTU work.");
+            requireSmartProved(bundle,candidate,scope);
+            if(quietError[0]!=null)return null;
+            CountDownLatch drained=new CountDownLatch(1);final AndroidSpeedLab.Result[] result={null};final Throwable[] failure={null};
+            meter.runSmart(()->{
+                requireSmartProved(bundle,candidate,scope);
+                socketRoute.check();
+                if(!AndroidMTUMeasurementGate.owns(lease))throw new SelectionAbortedException("SMART's MTU lease changed.");
+            },socketRoute,(value,error)->{result[0]=value;failure[0]=error;drained.countDown();});
+            // Disconnect interrupts the selector, then waits behind this exact
+            // worker. Never release the MTU lease or stop TUN before HTTP drain.
+            while(true)try{drained.await();break;}catch(InterruptedException cancelled){interrupted=true;meter.cancel();}
+            if(interrupted)throw new InterruptedException("SMART measurement cancelled and drained.");
+            requireSmartProved(bundle,candidate,scope);
+            if(failure[0] instanceof SelectionAbortedException)throw(SelectionAbortedException)failure[0];
+            if(failure[0]!=null)return null;
+            JSONObject value=smartSample(candidate.id,result[0]);
+            if(value!=null)rememberSmart(scope,candidate.id,value);
+            return value;
+        }finally{
+            synchronized(this){if(smartMeter==meter){smartMeter=null;smartMeasurementDone=null;}}
+            AndroidMTUMeasurementGate.release(lease);
+            measurementDone.countDown();
+            if(interrupted)Thread.currentThread().interrupt();
+        }
+    }
     private Candidate smartReduce(File bundle,Candidate best,List<Candidate>all,Callback cb)throws Exception{
-        Map<String,Candidate>byId=new HashMap<>();for(Candidate c:all)byId.put(c.id,c);Set<String>visited=new HashSet<>();visited.add(best.id);
-        while(true){boolean changed=false;for(String id:best.simplify){if(!visited.add(id))continue;Candidate candidate=byId.get(id);if(candidate==null)continue;Candidate last=best;cb.progress("SMART testing simplification "+last.id+" → "+candidate.id+"…");stopCurrent(false);if(startAndProve(bundle,candidate,cb)){best=candidate;changed=true;break;}cb.progress("SMART restoring last-known-good "+last.name+"…");if(!startAndProve(bundle,last,cb))throw new IllegalStateException("SMART AUTO could not restore its last-known-good mode.");best=last;}if(!changed)return best;}
+        smartMeasured=false;
+        publishSmart(bundle,best,cb);
+        SmartScope scope;
+        try{scope=new SmartScope();}catch(Exception unavailable){cb.progress("SMART retained the first proved path; current measurements are unavailable.");return best;}
+        Map<String,Candidate> byId=new LinkedHashMap<>();for(Candidate candidate:all)byId.put(candidate.id,candidate);
+        Map<String,JSONObject> history=new LinkedHashMap<>(),measured=new LinkedHashMap<>();
+        for(Candidate candidate:all){JSONObject value=smartSamples.get(scope.key(candidate.id));if(validSmartSample(value,System.currentTimeMillis()))history.put(candidate.id,value);}
+        JSONObject baseline=observeSmart(bundle,best,scope);
+        boolean nativeRank=true;
+        if(baseline!=null){measured.put(best.id,baseline);history.put(best.id,baseline);try{nativeRank=rankSmart(measured).contains(best.id);}catch(Exception|LinkageError unavailable){nativeRank=false;}}
+        if(baseline==null||!nativeRank||all.size()>128){
+            cb.progress("SMART retained the first proved path; measured comparison is unavailable.");
+            return best;
+        }
+        smartMeasured=true;
+        Set<String> visited=new HashSet<>(),revisited=new HashSet<>();visited.add(best.id);
+        List<String> pending=new ArrayList<>();for(Candidate candidate:all)pending.add(candidate.id);
+        for(int trials=0;trials<Math.min(256,all.size()*2);trials++){
+            requireSmartProved(bundle,best,scope);
+            if(!validSmartSample(measured.get(best.id),System.currentTimeMillis())){
+                JSONObject refreshed=observeSmart(bundle,best,scope);
+                if(refreshed==null)return best;
+                measured.put(best.id,refreshed);history.put(best.id,refreshed);
+            }
+            List<String> ids=new ArrayList<>(best.simplify);ids.addAll(pending);
+            List<String> historical=rankSmart(history);ids.addAll(historical);
+            List<String> unvisited=new ArrayList<>();
+            for(String id:ids){id=id.trim();if(byId.containsKey(id)&&!visited.contains(id)&&!unvisited.contains(id))unvisited.add(id);}
+            unvisited.sort((a,b)->{int x=historical.indexOf(a),y=historical.indexOf(b);return x<0?(y<0?0:1):(y<0?-1:Integer.compare(x,y));});
+            String next=unvisited.isEmpty()?null:unvisited.get(0);
+            if(next==null){List<String> ranked=rankSmart(measured);String winner=ranked.isEmpty()?"":ranked.get(0);if(!winner.isEmpty()&&!winner.equals(best.id)&&revisited.add(winner))next=winner;}
+            if(next==null)return best;
+            Candidate candidate=byId.get(next),last=best;visited.add(next);
+            beginSmartTrial(bundle,last,scope);
+            cb.progress("SMART comparing "+candidate.name+" with the retained measured path…");
+            boolean proved=startAndProve(bundle,candidate,cb),keep=false;
+            if(proved){
+                publishSmart(bundle,candidate,cb);pending.addAll(candidate.simplify);
+                JSONObject value=observeSmart(bundle,candidate,scope);
+                if(value!=null){measured.put(candidate.id,value);history.put(candidate.id,value);List<String> order=rankSmart(measured);keep=!order.isEmpty()&&candidate.id.equals(order.get(0));}
+                else{measured.remove(candidate.id);history.remove(candidate.id);}
+                if(keep){best=candidate;continue;}
+                beginSmartTrial(bundle,candidate,scope);
+            }else{measured.remove(candidate.id);history.remove(candidate.id);}
+            requireSmartSource(bundle,scope);checkSelection();
+            cb.progress("SMART restoring and re-proving retained path "+last.name+"…");
+            if(!startAndProve(bundle,last,cb))throw new IllegalStateException("SMART AUTO could not restore its last-known-good mode.");
+            publishSmart(bundle,last,cb);best=last;
+        }
+        return best;
+    }
+    private void completeSmart(File bundle,Candidate best,Candidate initial,Callback cb)throws Exception{
+        // Finalization can only retain the still-proved published owner.
+        // Missing measurements never authorize an unmeasured reduction.
+        requireSmartPublished(bundle,best);
+        synchronized(this){synchronized(AndroidHomeStateStore.class){
+            requireSmartPublished(bundle,best);
+            String transition=initial.id.equals(best.id)?"":initial.id+" -> "+best.id;
+            if(!AndroidHomeStateStore.completeSmartOptimizing(context,selectionOwner,transition))throw new SelectionAbortedException("SMART lost proof before final adoption.");
+            selectionOwner=AndroidHomeStateStore.snapshot(context);
+            reportProved(best,cb);
+        }}
+        if(best.kind==Kind.LIBBOX)LayeredVpnService.startAutomaticMTU();
+        cb.finished(true,best.id,"SMART AUTO retained "+best.name+(smartMeasured?" after guarded measured speed/latency comparisons.":"; current measurements were unavailable, so the first proved path was kept."));
     }
 
     private boolean startAndProve(File bundle,Candidate c,Callback cb)throws Exception{
@@ -562,6 +803,9 @@ final class AndroidModeOrchestrator {
         String message=safe(error);
         // A superseded operation cannot stop or overwrite the newer session.
         if(!ownsSelection())return message;
+        if(AndroidHomeStateStore.snapshot(context).pathGeneration!=selectionPathGeneration)
+            return message+"; a newer native path-validation generation owns the runtime.";
+        synchronized(this){if(revalidationStopping)return message+"; the original network revalidation owner is retiring this runtime.";}
         boolean cleanupComplete=true;
         boolean interrupted=Thread.interrupted();
         try{stopCurrent(false);}catch(Throwable cleanup){cleanupComplete=false;message += "; runtime cleanup failed: "+safe(cleanup);}finally{if(interrupted)Thread.currentThread().interrupt();}

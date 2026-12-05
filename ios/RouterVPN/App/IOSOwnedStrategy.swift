@@ -40,7 +40,7 @@ import Libbox
         return candidates
     }
 
-    private func requireIOSStrategyPreparation(_ generation: UUID, source: ClientBundle,
+    func requireIOSStrategyPreparation(_ generation: UUID, source: ClientBundle,
                                                 manager: NETunnelProviderManager, disconnected: Bool) throws {
         try Task.checkCancellation()
         guard iosConnectGeneration == generation, !iosUserDisconnectInProgress,

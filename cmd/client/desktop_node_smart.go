@@ -43,10 +43,11 @@ var errDesktopNodeOperationReplaced = errors.New("native fallback cannot mutate 
 // Defaults execute the shipping operations. Tests replace only their native
 // execution boundary while exercising the same outer SMART selection loop.
 type smartStrategyRuntime struct {
-	first   func(*app, common.RouterProfile, *strategyResult) (common.Mode, error)
-	check   func(*app, common.Mode) (bool, string)
-	start   func(*app, string, bool, *modeAttemptTransition) error
-	restore func(*app, speedLabRestorePlan) error
+	performance bool // production only; injected legacy transition checks retain their original behavior
+	first       func(*app, common.RouterProfile, *strategyResult) (common.Mode, error)
+	check       func(*app, common.Mode) (bool, string)
+	start       func(*app, string, bool, *modeAttemptTransition) error
+	restore     func(*app, speedLabRestorePlan) error
 }
 
 func (r smartStrategyRuntime) firstWorking(a *app, profile common.RouterProfile, result *strategyResult) (common.Mode, error) {

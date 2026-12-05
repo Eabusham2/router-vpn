@@ -272,6 +272,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     func beginLibboxSettings(epoch: String) { networkSettingsOwner?.begin(epoch: epoch) }
     func retireLibboxSettings(epoch: String) { networkSettingsOwner?.retire(epoch: epoch) }
+    func ownsLibboxMeasurementSettings(epoch: String) -> Bool {
+        networkSettingsOwner?.current(epoch) == true && isStrategySettings(epoch: epoch)
+    }
     func isStrategySettings(epoch: String) -> Bool {
         currentProviderStrategy()?.isCurrent(epoch) == true || currentTorComparison()?.ownsSettingsEpoch(epoch) == true
     }
@@ -369,6 +372,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         private let maxPreparationLock = NSLock()
         private var maxPreparation: RouterVPNMAXPreparation?
         private let queue = DispatchQueue(label: "routervpn.provider.strategy", qos: .userInitiated)
+        private let queueKey = DispatchSpecificKey<UInt8>()
         private var measurementLease: String
         private var compiled: LibboxCompilation?
         private var capturedGuard: NetworkProofGuard?
@@ -379,6 +383,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
              maxSources: [String: String]) {
             self.provider = provider; self.bundle = bundle; self.profile = profile
             self.strict = strict; self.maxSources = maxSources; measurementLease = initialHold
+            queue.setSpecific(key: queueKey, value: 1)
         }
 
         private func current(_ attempt: RouterVPNStrategyAttempt) -> PacketTunnelProvider? {
@@ -513,6 +518,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard provedOwner(attempt) != nil else { throw RouterVPNStrategyPolicy.error("The strategy trial changed during MTU proof.") }
                 completion(.success(RouterVPNStrategyProof(nodeID: compiled.nodeID, dns: true, publicExit: address)))
             } catch { completion(.failure(error)) }
+        }
+
+        func measurementRoute(_ attempt: RouterVPNStrategyAttempt) -> RouterVPNStrategyAppRoute? {
+            let capture = { [self] () -> RouterVPNStrategyAppRoute? in
+                guard let (provider, engine) = provedOwner(attempt), let route = engine.appMeasurementRoute(),
+                      let (_, current) = provedOwner(attempt), current === engine,
+                      provider.ownsLibboxMeasurementSettings(epoch: attempt.epoch), route.epoch == attempt.epoch else { return nil }
+                return route
+            }
+            if DispatchQueue.getSpecific(key: queueKey) == 1 { return capture() }
+            return queue.sync(execute: capture)
         }
 
         func activate(_ attempt: RouterVPNStrategyAttempt, completion: @escaping @Sendable (Error?) -> Void) {
