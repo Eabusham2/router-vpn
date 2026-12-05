@@ -1543,6 +1543,15 @@ class OrderedPublicRelay:
             self.errors.append(type(error).__name__)
         self.stop.set()
 
+    def retire_socket(self, original):
+        try:
+            original.close()
+        except OSError as error:
+            self.record_error(error)
+        with self.lock:
+            if original.fileno()<0:
+                self.sockets.discard(original)
+
     def accept(self):
         try:
             while not self.stop.is_set() and time.monotonic()<self.deadline:
@@ -1570,6 +1579,8 @@ class OrderedPublicRelay:
                     child.start()
         except BaseException as error:
             self.record_error(error)
+        finally:
+            self.retire_socket(self.listener)
 
     def forward(self, incoming):
         outgoing = None
@@ -1578,6 +1589,8 @@ class OrderedPublicRelay:
                 return
             outgoing = socket.socket(socket.AF_INET,socket.SOCK_STREAM)
             with self.lock:
+                if self.stop.is_set():
+                    return
                 self.sockets.add(outgoing)
             outgoing.settimeout(min(5,max(.01,self.deadline-time.monotonic())))
             outgoing.connect(('1.1.1.1',443))
@@ -1630,36 +1643,35 @@ class OrderedPublicRelay:
             for original in (incoming,outgoing):
                 if original is None:
                     continue
-                try:
-                    original.close()
-                except OSError as error:
-                    self.record_error(error)
-                with self.lock:
-                    self.sockets.discard(original)
+                self.retire_socket(original)
 
     def close(self):
         self.stop.set()
+        until=time.monotonic()+5
         errors=[]
         with self.lock:
             original_sockets=list(self.sockets)
+        # Wake I/O without invalidating a descriptor still used by its owner.
+        # The listener and stream workers close their own sockets on exit.
         for original in original_sockets:
             try:
                 original.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-            try:
-                original.close()
-            except OSError as error:
-                errors.append(type(error).__name__)
         if self.started:
-            self.worker.join(5)
+            self.worker.join(max(0,until-time.monotonic()))
         with self.lock:
             workers=list(self.workers)
-        until=time.monotonic()+5
         for worker in workers:
             if worker.ident is not None:
                 worker.join(max(0,until-time.monotonic()))
         alive=self.started and self.worker.is_alive() or any(w.is_alive() for w in workers)
+        # Retire an unstarted listener or failed owner's remaining sockets only
+        # after the joins. A missed join remains fatal even if closure wakes it.
+        with self.lock:
+            remaining=set(original_sockets).union(self.sockets)
+        for original in remaining:
+            self.retire_socket(original)
         with self.lock:
             errors+=self.errors
             result=dict(self.counts,listener_joined=not(self.started and self.worker.is_alive()),
