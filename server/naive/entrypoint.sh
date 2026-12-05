@@ -19,12 +19,22 @@ if [ ! -s "$PRIVATE_POLICY" ] || [ -L "$PRIVATE_POLICY" ]; then
   exit 1
 fi
 
+WRAPPED_OPTIONS="$(dirname "$SETTINGS")/naive-wrapped-options.caddy"
+WRAPPED_SITE="$(dirname "$SETTINGS")/naive-wrapped-site.caddy"
+for source in "$WRAPPED_OPTIONS" "$WRAPPED_SITE"; do
+  if [ ! -s "$source" ] || [ -L "$source" ]; then
+    echo 'Wrapped Naive packet policy is unavailable; refresh the preserved TLS profiles.' >&2
+    exit 1
+  fi
+done
+
 cat >/tmp/Caddyfile <<EOF
 {
   order forward_proxy before file_server
   http_port ${ACME_HTTP_PORT}
   https_port ${NAIVE_PORT}
   auto_https disable_redirects
+  import "$WRAPPED_OPTIONS"
   log {
     exclude http.log.access
     exclude http.log.error
@@ -40,6 +50,7 @@ cat >/tmp/Caddyfile <<EOF
   }
 }
 EOF
+printf '\nimport "%s"\n' "$WRAPPED_SITE" >>/tmp/Caddyfile
 chmod 0600 /tmp/Caddyfile
 
 # OverTLS is intentionally plaintext only on loopback behind this TLS terminator.

@@ -26,3 +26,4 @@ server/aux-proxies/patches/ssr-auth-server-cursor.patch whitespace=-blank-at-eol
 server/aux-proxies/patches/ssr-auth-hmac-borrowed.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof
 server/naive/caddy/forwardproxy-response-controller.patch whitespace=-blank-at-eol,-space-before-tab
 server/wireguard/gso-scatter-gather.patch whitespace=-blank-at-eol,-space-before-tab
+server/naive/caddy/caddy-quic-payload.patch whitespace=-blank-at-eol,-space-before-tab,-blank-at-eof

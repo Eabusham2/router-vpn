@@ -37,6 +37,59 @@ def download(go, record, env, work):
     return value
 
 
+def stage_caddy(work, info, record, patch_sha256):
+    archive = Path(info['Zip'])
+    patch = INPUT / 'caddy-quic-payload.patch'
+    if sha(archive) != record['zip_sha256'] or sha(patch) != patch_sha256:
+        raise ValueError('Pinned Caddy patch inputs changed')
+    before, after = record['source_files_sha256'], record['patched_files_sha256']
+    if set(before) != set(after) or not before:
+        raise ValueError('Pinned Caddy patch file set differs')
+    prefix = record['module'] + '@' + record['version'] + '/'
+    members = {}
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            if not member.filename.startswith(prefix):
+                raise ValueError('Unexpected Caddy source archive path')
+            relative = Path(member.filename[len(prefix):])
+            if (not relative.parts or relative.is_absolute() or '..' in relative.parts
+                    or member.is_dir() or relative.as_posix() in members):
+                raise ValueError('Unexpected Caddy source archive entry')
+            members[relative.as_posix()] = bundle.read(member)
+    for name, expected in before.items():
+        if name not in members or hashlib.sha256(members[name]).hexdigest() != expected:
+            raise ValueError('Pinned Caddy source changed: ' + name)
+    expected_files = {name: hashlib.sha256(data).hexdigest() for name, data in members.items()}
+    expected_files.update(after)
+    source = work / 'caddy-owned'
+    def verify():
+        if source.is_symlink() or not source.is_dir():
+            raise ValueError('Caddy module copy is not owned')
+        actual = set()
+        for path in source.rglob('*'):
+            if path.is_symlink():
+                raise ValueError('Linked source in Caddy module copy')
+            if path.is_file():
+                relative = path.relative_to(source).as_posix()
+                if path.stat().st_nlink != 1 or expected_files.get(relative) != sha(path):
+                    raise ValueError('Caddy module copy changed: ' + relative)
+                actual.add(relative)
+        if actual != set(expected_files):
+            raise ValueError('Caddy module copy file set changed')
+    if source.exists():
+        verify()
+        return source
+    source.mkdir()
+    for name, data in members.items():
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)],
+                   cwd=source, check=True, timeout=10)
+    verify()
+    return source
+
+
 def prepare(work, go, env):
     lock = json.loads((INPUT / 'sources.json').read_text())
     if subprocess.check_output([go, 'env', 'GOVERSION'], env=env, text=True).strip() != lock['go']:
@@ -71,6 +124,10 @@ def prepare(work, go, env):
     subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)], cwd=source, check=True, timeout=10)
     if sha(target) != record['patched_sha256']:
         raise ValueError('Patched forwardproxy source digest differs')
+    caddy_source = stage_caddy(work, modules['caddy'], lock['caddy'], lock['caddy_patch_sha256'])
+    subprocess.run([go, 'mod', 'edit', '-replace=' + lock['caddy']['module'] + '@'
+                    + lock['caddy']['version'] + '=./' + caddy_source.name],
+                   cwd=work, env=env, check=True, timeout=10)
     return lock, modules
 
 
@@ -87,7 +144,8 @@ def build(work, go, target, output):
                     '-ldflags=-s -w -buildid=', '-o', str(output), '.'], cwd=work, env=env, check=True, timeout=1200)
     receipt = {'schema': 1, 'target': target, 'go': lock['go'], 'caddy': lock['caddy'],
                'forwardproxy': lock['forwardproxy'], 'sing_uot': lock['sing_uot'],
-               'patch_sha256': lock['patch_sha256'], 'binary_sha256': sha(output)}
+               'patch_sha256': lock['patch_sha256'],
+               'caddy_patch_sha256': lock['caddy_patch_sha256'], 'binary_sha256': sha(output)}
     output.with_suffix('.build.json').write_text(json.dumps(receipt, indent=2) + '\n')
     licenses = output.parent / 'caddy-licenses'
     licenses.mkdir(exist_ok=True)

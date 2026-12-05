@@ -65,7 +65,7 @@ def main():
         raise ValueError("invalid enrollment identity")
     ports = json.loads(args.ports)
     required = {"ss", "hy2", "reality", "pq", "xhttp", "ss-v2ray", "naive", "overtls", "ssr", "start-layer", "rosenpass", "max-v2ray", "overtls-backend", "socks5", "clash-transports", "clash-socks"}
-    if set(ports) != required or any(type(v) is not int or not 1024 <= v <= 65535 for v in ports.values()) or len(set(ports.values())) != len(ports):
+    if set(ports) not in (required, required | {"naive-wrapped"}) or any(type(v) is not int or not 1024 <= v <= 65535 for v in ports.values()) or len(set(ports.values())) != len(ports):
         raise ValueError("enrollment needs distinct reserved native listener ports")
     addresses = json.loads(args.addresses)
     if set(addresses) != {"wg", "wg-pq", "awg", "awg-pq"}:
@@ -104,6 +104,9 @@ def main():
     for key in ("TLS_NAME", "NAIVE_PORT", "NAIVE_USER", "NAIVE_PASSWORD", "SS_V2RAY_PORT", "SS_V2RAY_PASSWORD", "SS_V2RAY_PATH", "MAX_V2RAY_PORT"):
         if not tls.get(key):
             raise ValueError("canonical TLS source is incomplete")
+    wrapped = runpy.run_path(str(HERE / "naive-wrapped-quic.py"))
+    if "naive-wrapped" not in ports and tls.get("NAIVE_WRAPPED_PORT"):
+        transports = wrapped["without_route"](transports, int(tls["NAIVE_PORT"]), int(tls["NAIVE_WRAPPED_PORT"]))
     certs = []
     for path in (base / "caddy-data/caddy/certificates").rglob(tls["TLS_NAME"] + ".crt"):
         if path.parent.name == tls["TLS_NAME"]:
@@ -156,6 +159,8 @@ def main():
             credential(short, secrets.token_hex(8))
     for name, label in (("SS_V2RAY_PORT", "ss-v2ray"), ("NAIVE_PORT", "naive"), ("MAX_V2RAY_PORT", "max-v2ray")):
         port(tls[name], label)
+    if "naive-wrapped" in ports and tls.get("NAIVE_WRAPPED_PORT"):
+        port(tls["NAIVE_WRAPPED_PORT"], "naive-wrapped")
     port(aux["overtls_port"], "overtls")
     port(aux["overtls_internal_port"], "overtls-backend")
     port(aux["ssr_port"], "ssr")
@@ -288,6 +293,8 @@ def main():
         if inbound.get("type") == "socks":
             inbound["listen"] = str(bundle["socks5Host"])
             inbound["users"] = [{"username": socks_username, "password": socks_password}]
+    if "naive-wrapped" in ports:
+        transports = wrapped["apply_route"](transports, ports["naive"], ports["naive-wrapped"])
     # Preserve SS's code-owned receiver tag: its exact captured source contract
     # is checked by both native packet compilers and client readiness.
     cap = runpy.run_path(str(HERE / "ss_service_capability.py"))
@@ -327,11 +334,14 @@ def main():
     job("xray", "transports", "xray", xray, bindings("reality", ["tcp"]) + bindings("pq", ["tcp"]) + bindings("xhttp", ["tcp"]))
     tls_name = tls["TLS_NAME"]
     naive_handlers = egress["caddy_handlers"](enrolled_egress, tls["NAIVE_USER"], tls["NAIVE_PASSWORD"]).rstrip()
+    wrapped_options = wrapped["server_options"](ports["naive-wrapped"]).rstrip() if "naive-wrapped" in ports else ""
+    wrapped_site = wrapped["site"](ports["naive-wrapped"], naive_handlers, "tls cert.pem key.pem").rstrip() if "naive-wrapped" in ports else ""
     overtls_site = json.dumps(f"https://{tls_name}:{ports['overtls']}", ensure_ascii=False)
     caddy = f'''{{
  admin off
  auto_https off
  order forward_proxy before file_server
+ {wrapped_options}
 }}
 https://:{ports['naive']} {{
  tls cert.pem key.pem
@@ -340,6 +350,7 @@ https://:{ports['naive']} {{
   respond "Not found" 404
  }}
 }}
+{wrapped_site}
 {overtls_site} {{
  tls cert.pem key.pem
  route {{
@@ -349,7 +360,7 @@ https://:{ports['naive']} {{
  }}
 }}
 '''.encode()
-    job("naive", "https", "caddy", caddy, bindings("naive", ["tcp", "udp"]) + bindings("overtls", ["tcp", "udp"]), tls_files, filename="Caddyfile")
+    job("naive", "https", "caddy", caddy, bindings("naive", ["tcp", "udp"]) + (bindings("naive-wrapped", ["tcp", "udp"], "127.0.0.1") if "naive-wrapped" in ports else []) + bindings("overtls", ["tcp", "udp"]), tls_files, filename="Caddyfile")
     ss_config = {"server": "::", "server_port": ports["ss-v2ray"], "method": "2022-blake3-aes-256-gcm", "password": tls["SS_V2RAY_PASSWORD"], "mode": "tcp_only", "plugin": "v2ray-plugin", "plugin_opts": f"server;tls;host={tls_name};path={tls['SS_V2RAY_PATH']};cert=cert.pem;key=key.pem"}
     job("ss-v2ray", "ordinary", "ssserver", ss_config, bindings("ss-v2ray", ["tcp"]), tls_files)
     job("ss-v2ray", "max", "v2ray-plugin", {}, bindings("max-v2ray", ["tcp"], "127.0.0.1"), tls_files, {"listen_port": ports["max-v2ray"], "target_port": ports["ss"], "tls_name": tls_name, "path": tls["SS_V2RAY_PATH"]})

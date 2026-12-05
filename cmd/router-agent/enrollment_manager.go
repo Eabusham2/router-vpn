@@ -935,9 +935,9 @@ func (m *enrollmentManager) allocate(ctx context.Context) (map[string]int, map[s
 		return nil, nil, err
 	}
 	ports := map[string]int{}
-	for _, label := range []string{"ss", "hy2", "reality", "pq", "xhttp", "ss-v2ray", "naive", "overtls", "ssr", "start-layer", "rosenpass", "max-v2ray", "overtls-backend", "socks5", "clash-transports", "clash-socks"} {
+	for _, label := range []string{"ss", "hy2", "reality", "pq", "xhttp", "ss-v2ray", "naive", "overtls", "ssr", "start-layer", "rosenpass", "max-v2ray", "overtls-backend", "socks5", "clash-transports", "clash-socks", "naive-wrapped"} {
 		from, to := 30000, 31999
-		if label == "max-v2ray" || label == "overtls-backend" || label == "socks5" || strings.HasPrefix(label, "clash-") {
+		if label == "max-v2ray" || label == "overtls-backend" || label == "socks5" || strings.HasPrefix(label, "clash-") || label == "naive-wrapped" {
 			from, to = 32000, 33999
 		}
 		port, err := enrollmentFreePort(from, to, used)

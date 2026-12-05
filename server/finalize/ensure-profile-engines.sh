@@ -146,6 +146,8 @@ tls_ready(){
     "$CONFIG/tls/settings.env" \
     "$CONFIG/tls/generated.json" \
     "$CONFIG/tls/naive-owned-egress.caddy" \
+    "$CONFIG/tls/naive-wrapped-options.caddy" \
+    "$CONFIG/tls/naive-wrapped-site.caddy" \
     "$GENERATED/ss-v2ray/sslocal.json" \
     "$GENERATED/ss-v2ray/sing-box.json" \
     "$GENERATED/naive-h2/sing-box.json" \
@@ -154,6 +156,7 @@ tls_ready(){
   done
   private_text "$CONFIG/tls/settings.env" | grep -Fxq "MAX_SS_TARGET_PORT='$SS_PORT'" || return 1
   private_text "$CONFIG/tls/settings.env" | grep -Eq "^MAX_V2RAY_PORT='[0-9]+'$" || return 1
+  python3 /src/server/scripts/naive-wrapped-quic.py check "$BASE" || return 1
   python3 /src/server/scripts/owned-private-egress.py check-naive "$BASE" "$ADGUARD4" >/dev/null 2>&1 || return 1
 }
 

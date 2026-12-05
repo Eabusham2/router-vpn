@@ -1,0 +1,139 @@
+--- a/listeners.go
++++ b/listeners.go
+@@ -436,7 +436,17 @@
+ //
+ // NOTE: This API is EXPERIMENTAL and may be changed or removed.
+ // NOTE: user should close the returned listener twice, once to stop accepting new connections, the second time to free up the packet conn.
+-func (na NetworkAddress) ListenQUIC(ctx context.Context, portOffset uint, config net.ListenConfig, tlsConf *tls.Config, pcWrappers []PacketConnWrapper, allow0rttconf *bool) (http3.QUICListener, error) {
++func (na NetworkAddress) ListenQUIC(ctx context.Context, portOffset uint, config net.ListenConfig, tlsConf *tls.Config, pcWrappers []PacketConnWrapper, allow0rttconf *bool, maxUDPPayload ...uint16) (http3.QUICListener, error) {
++	if len(maxUDPPayload) > 1 {
++		return nil, fmt.Errorf("QUIC accepts at most one UDP payload limit")
++	}
++	var packetBudget uint16
++	if len(maxUDPPayload) == 1 {
++		packetBudget = maxUDPPayload[0]
++	}
++	if packetBudget != 0 && (packetBudget < 1200 || packetBudget > 1452) {
++		return nil, fmt.Errorf("QUIC UDP payload limit must be zero or between 1200 and 1452 bytes")
++	}
+ 	lnKey := listenerKey("quic"+na.Network, na.JoinHostPort(portOffset))
+ 
+ 	sharedEarlyListener, _, err := listenerPool.LoadOrNew(lnKey, func() (Destructor, error) {
+@@ -482,26 +492,34 @@
+ 		if allow0rttconf != nil {
+ 			allow0rtt = *allow0rttconf
+ 		}
+-		earlyLn, err := tr.ListenEarly(
+-			http3.ConfigureTLSConfig(quicTlsConfig),
+-			&quic.Config{
+-				InitialPacketSize: 1200,
+-				Allow0RTT:         allow0rtt,
+-				Tracer:            h3qlog.DefaultConnectionTracer,
+-			},
+-		)
++		quicConf := &quic.Config{
++			InitialPacketSize: 1200,
++			Allow0RTT:         allow0rtt,
++			Tracer:            h3qlog.DefaultConnectionTracer,
++		}
++		if packetBudget != 0 {
++			quicConf.InitialPacketSize = packetBudget
++			quicConf.DisablePathMTUDiscovery = true
++		}
++		earlyLn, err := tr.ListenEarly(http3.ConfigureTLSConfig(quicTlsConfig), quicConf)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 		// TODO: figure out when to close the listener and the transport
+ 		// using the original net.PacketConn to close them properly
+-		return &sharedQuicListener{EarlyListener: earlyLn, packetConn: ln, sqs: sqs, key: lnKey}, nil
++		return &sharedQuicListener{EarlyListener: earlyLn, packetConn: ln, sqs: sqs, key: lnKey, maxUDPPayload: packetBudget}, nil
+ 	})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 
+ 	sql := sharedEarlyListener.(*sharedQuicListener)
++	if sql.maxUDPPayload != packetBudget {
++		// LoadOrNew acquired one usage reference. Leave every existing
++		// listener and TLS owner intact when the new settings conflict.
++		_, _ = listenerPool.Delete(lnKey)
++		return nil, fmt.Errorf("QUIC UDP payload limit changed for shared listener; close its previous owners before changing the limit")
++	}
+ 	// add current tls.Config to sqs, so GetConfigForClient will always return the latest tls.Config in case of context cancellation
+ 	ctx, cancel := sql.sqs.addState(tlsConf)
+ 
+@@ -597,9 +615,10 @@
+ // sharedQuicListener is like sharedListener, but for quic.EarlyListeners.
+ type sharedQuicListener struct {
+ 	*quic.EarlyListener
+-	packetConn net.PacketConn // we have to hold these because quic-go won't close listeners it didn't create
+-	sqs        *sharedQUICState
+-	key        string
++	packetConn    net.PacketConn // we have to hold these because quic-go won't close listeners it didn't create
++	sqs           *sharedQUICState
++	key           string
++	maxUDPPayload uint16
+ }
+ 
+ // Destruct closes the underlying QUIC listener and its associated net.PacketConn.
+--- a/modules/caddyhttp/server.go
++++ b/modules/caddyhttp/server.go
+@@ -360,6 +360,12 @@
+ 	// response is written in that case, but some clients misbehave and
+ 	// don't perform a retry, so disabling 0-RTT can smooth it out.
+ 	Allow0RTT *bool `json:"allow_0rtt,omitempty"`
++
++	// Maximum outgoing QUIC UDP payload for this server's listeners.
++	// Zero preserves normal path MTU discovery. A value from 1200 through
++	// 1452 pins the packet size and disables path MTU discovery. This does
++	// not change a system interface or an application's TUN MTU.
++	QUICMaxUDPPayload uint16 `json:"quic_max_udp_payload,omitempty"`
+ 
+ 	// If set, metrics observations will be enabled.
+ 	// This setting is EXPERIMENTAL and subject to change.
+@@ -1075,7 +1081,7 @@
+ 		return fmt.Errorf("starting HTTP/3 QUIC listener: %v", err)
+ 	}
+ 	addr.Network = h3net
+-	h3ln, err := addr.ListenQUIC(s.ctx, 0, net.ListenConfig{}, tlsCfg, s.packetConnWrappers, s.Allow0RTT)
++	h3ln, err := addr.ListenQUIC(s.ctx, 0, net.ListenConfig{}, tlsCfg, s.packetConnWrappers, s.Allow0RTT, s.QUICMaxUDPPayload)
+ 	if err != nil {
+ 		return fmt.Errorf("starting HTTP/3 QUIC listener: %v", err)
+ 	}
+--- a/caddyconfig/httpcaddyfile/serveroptions.go
++++ b/caddyconfig/httpcaddyfile/serveroptions.go
+@@ -39,6 +39,7 @@
+ 	Name                      string
+ 	ListenerWrappersRaw       []json.RawMessage
+ 	PacketConnWrappersRaw     []json.RawMessage
++	QUICMaxUDPPayload         uint16
+ 	ReadTimeout               caddy.Duration
+ 	ReadHeaderTimeout         caddy.Duration
+ 	ReadIdleTimeout           caddy.Duration
+@@ -130,6 +131,17 @@
+ 				serverOpts.PacketConnWrappersRaw = append(serverOpts.PacketConnWrappersRaw, jsonPacketConnWrapper)
+ 			}
+ 
++		case "quic_max_udp_payload":
++			args := d.RemainingArgs()
++			if len(args) != 1 {
++				return nil, d.ArgErr()
++			}
++			value, err := strconv.ParseUint(args[0], 10, 16)
++			if err != nil || (value != 0 && (value < 1200 || value > 1452)) {
++				return nil, d.Errf("quic_max_udp_payload must be zero or between 1200 and 1452 bytes")
++			}
++			serverOpts.QUICMaxUDPPayload = uint16(value)
++
+ 		case "timeouts":
+ 			for nesting := d.Nesting(); d.NextBlock(nesting); {
+ 				switch d.Val() {
+@@ -439,6 +451,7 @@
+ 		// set all the options
+ 		server.ListenerWrappersRaw = opts.ListenerWrappersRaw
+ 		server.PacketConnWrappersRaw = opts.PacketConnWrappersRaw
++		server.QUICMaxUDPPayload = opts.QUICMaxUDPPayload
+ 		server.ReadTimeout = opts.ReadTimeout
+ 		server.ReadHeaderTimeout = opts.ReadHeaderTimeout
+ 		server.ReadIdleTimeout = opts.ReadIdleTimeout

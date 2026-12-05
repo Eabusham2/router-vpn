@@ -5,15 +5,17 @@ ENDPOINT=${2:?public endpoint}
 ADGUARD4=${3:?AdGuard IPv4}
 SS_V2RAY_PORT=${SS_V2RAY_PORT:-12443}
 NAIVE_PORT=${NAIVE_PORT:-13443}
+NAIVE_WRAPPED_PORT=${NAIVE_WRAPPED_PORT:-13444}
 SS_V2RAY_PATH=${SS_V2RAY_PATH:-/cdn/assets}
 SS_PORT=${SS_PORT:-8388}
 MAX_V2RAY_PORT=${MAX_V2RAY_PORT:-13838}
 SING_BOX_IMAGE=${SING_BOX_IMAGE:-ghcr.io/eabusham2/router-vpn-init:sing-box-v1.14.7}
 PRIVATE_BATCH=/src/server/scripts/atomic-private-batch.py
 umask 077
-for port in "$SS_PORT" "$MAX_V2RAY_PORT"; do
-  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || { echo "Invalid MAX transport port" >&2; exit 1; }
+for port in "$SS_PORT" "$MAX_V2RAY_PORT" "$NAIVE_PORT" "$NAIVE_WRAPPED_PORT"; do
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || { echo "Invalid TLS transport port" >&2; exit 1; }
 done
+[[ $NAIVE_WRAPPED_PORT != "$NAIVE_PORT" && $NAIVE_WRAPPED_PORT != "$SS_PORT" && $NAIVE_WRAPPED_PORT != "$SS_V2RAY_PORT" && $NAIVE_WRAPPED_PORT != "$MAX_V2RAY_PORT" ]] || { echo "Wrapped Naive listener ports overlap" >&2; exit 1; }
 [[ $MAX_V2RAY_PORT != "$SS_PORT" && $MAX_V2RAY_PORT != "$SS_V2RAY_PORT" && $MAX_V2RAY_PORT != "$NAIVE_PORT" ]] || { echo "MAX transport ports overlap" >&2; exit 1; }
 
 sb(){
@@ -75,15 +77,16 @@ SS_V2RAY_PATH='$SS_V2RAY_PATH'
 MAX_V2RAY_PORT='$MAX_V2RAY_PORT'
 MAX_SS_TARGET_PORT='$SS_PORT'
 NAIVE_PORT='$NAIVE_PORT'
+NAIVE_WRAPPED_PORT='$NAIVE_WRAPPED_PORT'
 NAIVE_USER='$NAIVE_USER'
 NAIVE_PASSWORD='$NAIVE_PASSWORD'
 EOF
 chmod 600 "$GEN_TMP/settings.env"
 
-python3 - "$BASE" "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$TLS_NAME" "$SS_V2RAY_PORT" "$SS_V2RAY_PASSWORD" "$SS_V2RAY_PATH" "$NAIVE_PORT" "$NAIVE_USER" "$NAIVE_PASSWORD" "$MAX_V2RAY_PORT" /src/server/scripts/owned-private-egress.py <<'PY'
+python3 - "$BASE" "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$TLS_NAME" "$SS_V2RAY_PORT" "$SS_V2RAY_PASSWORD" "$SS_V2RAY_PATH" "$NAIVE_PORT" "$NAIVE_USER" "$NAIVE_PASSWORD" "$MAX_V2RAY_PORT" /src/server/scripts/owned-private-egress.py "$NAIVE_WRAPPED_PORT" <<'PY'
 from pathlib import Path
 import copy,json,os,runpy,stat,sys
-(base,tmp,endpoint,dns,tls_name,ss_port,ss_pw,ss_path,naive_port,naive_user,naive_pw,max_port,egress_helper)=sys.argv[1:]
+(base,tmp,endpoint,dns,tls_name,ss_port,ss_pw,ss_path,naive_port,naive_user,naive_pw,max_port,egress_helper,wrapped_port)=sys.argv[1:]
 base=Path(base); tmp=Path(tmp); ss_port=int(ss_port); naive_port=int(naive_port)
 gen=base/'client-bundle'/'generated'
 hy_path=gen/'hysteria2'/'sing-box.json'
@@ -140,7 +143,22 @@ if stat.S_ISLNK(cert_info.st_mode) or not stat.S_ISREG(cert_info.st_mode) or cer
 (tmp/'naive-h3'/'sing-box.json').write_text(json.dumps(naive(True,'router-vpn-naive-h3'),indent=2)+'\n',encoding='utf-8')
 egress=runpy.run_path(egress_helper)
 context=egress["capture_context"](base,dns=dns,max_port=max_port)
-(tmp/'naive-owned-egress.caddy').write_text(egress["caddy_handlers"](context,naive_user,naive_pw),encoding='utf-8')
+handlers=egress["caddy_handlers"](context,naive_user,naive_pw)
+(tmp/'naive-owned-egress.caddy').write_text(handlers,encoding='utf-8')
+wrapped=runpy.run_path('/src/server/scripts/naive-wrapped-quic.py')
+wrapped_port=int(wrapped_port)
+read_private=runpy.run_path('/src/server/scripts/verified-regular-read.py')['read_verified_regular']
+transport=json.loads(read_private(base/'config/transports/server.json',private=True))
+wrapped_transport=wrapped["apply_route"](transport,naive_port,wrapped_port)
+(tmp/'transports-wrapped.json').write_text(json.dumps(wrapped_transport,indent=2)+'\n',encoding='utf-8')
+wrapped_check=copy.deepcopy(wrapped_transport)
+for inbound in wrapped_check.get('inbounds',[]):
+    if inbound.get('tls',{}).get('enabled'):
+        inbound['tls']['certificate_path']=str(base/'config/transports/cert.pem')
+        inbound['tls']['key_path']=str(base/'config/transports/key.pem')
+(tmp/'transports-wrapped-check.json').write_text(json.dumps(wrapped_check,indent=2)+'\n',encoding='utf-8')
+(tmp/'naive-wrapped-options.caddy').write_text(wrapped["server_options"](wrapped_port),encoding='utf-8')
+(tmp/'naive-wrapped-site.caddy').write_text(wrapped["site"](wrapped_port,handlers),encoding='utf-8')
 meta={
   "tls_name":tls_name,"certificate":"automatic public ACME certificate managed by Caddy",
   "certificate_http_challenge_port":80,"ss_v2ray_port":ss_port,"naive_port":naive_port,
@@ -153,6 +171,7 @@ PY
 
 # Validate every candidate supported by this validator before adopting any
 # authoritative TLS credential/client state.
+sb check -D "$BASE/config/transports" -c "$GEN_TMP/transports-wrapped-check.json" >/dev/null
 sb check -D "$GEN_TMP/ss-v2ray" -c "$GEN_TMP/ss-v2ray/sing-box.json" >/dev/null
 if sb version 2>&1 | grep -q 'with_naive_outbound'; then
   for d in naive-h2 naive-h3; do
@@ -166,6 +185,9 @@ python3 "$PRIVATE_BATCH" \
   "$BASE/config/tls/settings.env=$GEN_TMP/settings.env" \
   "$BASE/config/tls/generated.json=$GEN_TMP/generated.json" \
   "$BASE/config/tls/naive-owned-egress.caddy=$GEN_TMP/naive-owned-egress.caddy" \
+  "$BASE/config/tls/naive-wrapped-options.caddy=$GEN_TMP/naive-wrapped-options.caddy" \
+  "$BASE/config/tls/naive-wrapped-site.caddy=$GEN_TMP/naive-wrapped-site.caddy" \
+  "$BASE/config/transports/server.json=$GEN_TMP/transports-wrapped.json" \
   "$BASE/client-bundle/generated/ss-v2ray/sslocal.json=$GEN_TMP/ss-v2ray/sslocal.json" \
   "$BASE/client-bundle/generated/ss-v2ray/sing-box.json=$GEN_TMP/ss-v2ray/sing-box.json" \
   "$BASE/client-bundle/generated/ss-v2ray/cert.pem=$GEN_TMP/ss-v2ray/cert.pem" \

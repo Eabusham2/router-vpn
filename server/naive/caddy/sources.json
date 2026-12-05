@@ -6,7 +6,18 @@
     "version": "v2.11.9",
     "commit": "0d98caea58f794f88e709b1bef2880996a471bca",
     "sum": "h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=",
-    "go_mod_sum": "h1:jctG0eTy0tC4ST/Q7GIPKIfxox7mhSCtcwlwF82HLVM="
+    "go_mod_sum": "h1:jctG0eTy0tC4ST/Q7GIPKIfxox7mhSCtcwlwF82HLVM=",
+    "zip_sha256": "fdac2c0901e3e4064bf1da1558f9860cd175eecdf7179b17611d820008268e9b",
+    "source_files_sha256": {
+      "listeners.go": "e624dccbf45292525254dadb53bcd004a5bb77da7f6cc02dbbb4eca8f4f125a8",
+      "modules/caddyhttp/server.go": "c0a203212083a74cb58551e22dfaace3d732971fd199b34765194bca4a2631fe",
+      "caddyconfig/httpcaddyfile/serveroptions.go": "4388172cbabc53fdd9d5a55e965ce9940377c4c6993210e90184e7a0365c7774"
+    },
+    "patched_files_sha256": {
+      "listeners.go": "3464e0479414208855d211709866c0ae0938dfe0e258933e15cd5372f9508a0c",
+      "modules/caddyhttp/server.go": "469437a09ed29b7a91606a8206724f4fa3f5fdf50ff5b5559b4ecb1fc3f89c0c",
+      "caddyconfig/httpcaddyfile/serveroptions.go": "0ed2930f1150a87b20605e32e985920af0930325b7b0778a4042e268a9377d2a"
+    }
   },
   "forwardproxy": {
     "module": "github.com/sagernet/forwardproxy",
@@ -25,5 +36,6 @@
     "sum": "h1:RulJqs59FFyEs2pPprr1++pseyFbg/FEasLPAmq6ap4=",
     "go_mod_sum": "h1:K3Owt3xPhHugvlnlPPxZJ/exXdaJfEPOTNorGk4AXjo="
   },
-  "patch_sha256": "2a7cff42c5cfe6c368611d183a52d2417ffb82e3c7c05aed9cf3943195e764aa"
+  "patch_sha256": "2a7cff42c5cfe6c368611d183a52d2417ffb82e3c7c05aed9cf3943195e764aa",
+  "caddy_patch_sha256": "9a1395e220f534569e2cc889449b86ca4138ca66c189a7b798bd97448767051e"
 }
