@@ -1,0 +1,40 @@
+--- a/src/obfs/auth.c
++++ b/src/obfs/auth.c
+@@ -1350,8 +1350,9 @@
+ struct buffer_t * auth_aes128_sha1_server_pre_encrypt(struct obfs_t *obfs, const struct buffer_t *buf) {
+     struct buffer_t *ret = NULL;
+     auth_simple_local_data *local = (auth_simple_local_data*)obfs->l_data;
+-    struct buffer_t *buf2 = buffer_clone(buf);
+-    size_t ogn_data_len = buffer_get_length(buf2);
++    const uint8_t *data = buffer_get_data(buf);
++    size_t ogn_data_len = buffer_get_length(buf);
++    size_t remaining = ogn_data_len;
+ 
+     uint8_t * out_buffer = (uint8_t *)calloc((size_t)(ogn_data_len * 2 + (SSR_BUFF_SIZE * 2)), sizeof(uint8_t));
+     uint8_t * buffer = out_buffer;
+@@ -1359,18 +1360,18 @@
+     size_t pack_len;
+     size_t unit_len = local->unit_len;
+ 
+-    while (buffer_get_length(buf2) > unit_len) {
+-        pack_len = auth_aes128_sha1_pack_data(buffer_get_data(buf2), unit_len, ogn_data_len, buffer, obfs);
++    while (remaining > unit_len) {
++        pack_len = auth_aes128_sha1_pack_data(data, unit_len, ogn_data_len, buffer, obfs);
+         buffer += pack_len;
+-        buffer_shortened_to(buf2, unit_len, buffer_get_length(buf2) - unit_len, true);
+-    }
+-    if (buffer_get_length(buf2) > 0) {
+-        pack_len = auth_aes128_sha1_pack_data(buffer_get_data(buf2), buffer_get_length(buf2), ogn_data_len, buffer, obfs);
++        data += unit_len;
++        remaining -= unit_len;
++    }
++    if (remaining > 0) {
++        pack_len = auth_aes128_sha1_pack_data(data, remaining, ogn_data_len, buffer, obfs);
+         buffer += pack_len;
+     }
+     ret = buffer_create_from(out_buffer, buffer-out_buffer);
+     free(out_buffer);
+-    buffer_release(buf2);
+     return ret;
+ }
+ 

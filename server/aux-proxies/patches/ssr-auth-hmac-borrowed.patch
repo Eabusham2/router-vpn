@@ -1,0 +1,141 @@
+--- a/src/encrypt.c
++++ b/src/encrypt.c
+@@ -714,21 +714,22 @@
+ }
+ 
+ size_t
++ss_md5_hmac_raw(uint8_t auth[MD5_BYTES], const uint8_t *msg, size_t msg_len, const uint8_t *key, size_t key_len)
++{
++    uint8_t hash[MD5_BYTES + 1] = { 0 };
++#if defined(USE_CRYPTO_OPENSSL)
++    HMAC(EVP_md5(), key, (int)key_len, msg, msg_len, hash, NULL);
++#elif defined(USE_CRYPTO_MBEDTLS)
++    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_MD5), key, key_len, msg, msg_len, hash);
++#endif
++    memcpy(auth, hash, MD5_BYTES);
++    return 0;
++}
++
++size_t
+ ss_md5_hmac_with_key(uint8_t auth[MD5_BYTES], const struct buffer_t *msg, const struct buffer_t *key)
+ {
+-    uint8_t hash[MD5_BYTES + 1] = { 0 };
+-#if defined(USE_CRYPTO_OPENSSL)
+-    HMAC(EVP_md5(), key->buffer, key->len, (unsigned char *)msg->buffer, (size_t)msg->len, (unsigned char *)hash, NULL);
+-#elif defined(USE_CRYPTO_MBEDTLS)
+-    size_t  key_len = buffer_get_length(key);
+-    const uint8_t *key_buf = buffer_get_data(key);
+-    size_t msg_len = buffer_get_length(msg);
+-    const uint8_t *msg_buf = buffer_get_data(msg);
+-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_MD5), key_buf, key_len, (uint8_t *)msg_buf, msg_len, (uint8_t *)hash);
+-#endif
+-    memcpy(auth, hash, MD5_BYTES);
+-
+-    return 0;
++    return ss_md5_hmac_raw(auth, buffer_get_data(msg), buffer_get_length(msg), buffer_get_data(key), buffer_get_length(key));
+ }
+ 
+ size_t
+@@ -746,21 +747,22 @@
+ }
+ 
+ size_t
++ss_sha1_hmac_raw(uint8_t auth[SHA1_BYTES], const uint8_t *msg, size_t msg_len, const uint8_t *key, size_t key_len)
++{
++    uint8_t hash[SHA1_BYTES + 1] = { 0 };
++#if defined(USE_CRYPTO_OPENSSL)
++    HMAC(EVP_sha1(), key, (int)key_len, msg, msg_len, hash, NULL);
++#elif defined(USE_CRYPTO_MBEDTLS)
++    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key, key_len, msg, msg_len, hash);
++#endif
++    memcpy(auth, hash, SHA1_BYTES);
++    return 0;
++}
++
++size_t
+ ss_sha1_hmac_with_key(uint8_t auth[SHA1_BYTES], const struct buffer_t *msg, const struct buffer_t *key)
+ {
+-    uint8_t hash[SHA1_BYTES + 1] = { 0 };
+-#if defined(USE_CRYPTO_OPENSSL)
+-    HMAC(EVP_sha1(), key->buffer, key->len, msg->buffer, msg->len, hash, NULL);
+-#elif defined(USE_CRYPTO_MBEDTLS)
+-    size_t key_len = buffer_get_length(key);
+-    const uint8_t *key_buf = buffer_get_data(key);
+-    size_t msg_len = buffer_get_length(msg);
+-    const uint8_t *msg_buf = buffer_get_data(msg);
+-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), key_buf, key_len, msg_buf, msg_len, hash);
+-#endif
+-    memcpy(auth, hash, SHA1_BYTES);
+-
+-    return 0;
++    return ss_sha1_hmac_raw(auth, buffer_get_data(msg), buffer_get_length(msg), buffer_get_data(key), buffer_get_length(key));
+ }
+ 
+ size_t
+--- a/src/encrypt.h
++++ b/src/encrypt.h
+@@ -91,8 +91,10 @@
+ unsigned char *enc_md5(const unsigned char *d, size_t n, unsigned char *md);
+ 
+ size_t ss_md5_hmac_with_key(uint8_t auth[MD5_BYTES], const struct buffer_t *msg, const struct buffer_t *key);
++size_t ss_md5_hmac_raw(uint8_t auth[MD5_BYTES], const uint8_t *msg, size_t msg_len, const uint8_t *key, size_t key_len);
+ size_t ss_md5_hash_func(uint8_t *auth, const uint8_t *msg, size_t msg_len);
+ size_t ss_sha1_hmac_with_key(uint8_t auth[SHA1_BYTES], const struct buffer_t *msg, const struct buffer_t *key);
++size_t ss_sha1_hmac_raw(uint8_t auth[SHA1_BYTES], const uint8_t *msg, size_t msg_len, const uint8_t *key, size_t key_len);
+ size_t ss_sha1_hash_func(uint8_t *auth, const uint8_t *msg, size_t msg_len);
+ size_t ss_aes_128_cbc_encrypt(size_t length, const uint8_t *plain_text, uint8_t *out_data, const uint8_t key[16]);
+ size_t ss_aes_128_cbc_decrypt(size_t length, const uint8_t *cipher_text, uint8_t *out_data, const uint8_t key[16]);
+--- a/src/obfs/auth.c
++++ b/src/obfs/auth.c
+@@ -1014,6 +1014,24 @@
+     return (size_t) (xorshift128plus() & 0x3FF);
+ }
+ 
++/* Borrow immutable inputs only for the synchronous digest call. */
++static void auth_aes128_hmac_raw(auth_simple_local_data *local, uint8_t *hash,
++    const uint8_t *msg, size_t msg_len, const uint8_t *key, size_t key_len)
++{
++    if (local->hmac == ss_md5_hmac_with_key) {
++        ss_md5_hmac_raw(hash, msg, msg_len, key, key_len);
++    } else if (local->hmac == ss_sha1_hmac_with_key) {
++        ss_sha1_hmac_raw(hash, msg, msg_len, key, key_len);
++    } else {
++        /* Preserve any future/custom authentication hook. */
++        struct buffer_t *message = buffer_create_from(msg, msg_len);
++        struct buffer_t *secret = buffer_create_from(key, key_len);
++        local->hmac(hash, message, secret);
++        buffer_release(message);
++        buffer_release(secret);
++    }
++}
++
+ size_t
+ auth_aes128_sha1_pack_data(const uint8_t *data, size_t datalength, size_t fulldatalength, uint8_t *outdata, struct obfs_t *obfs)
+ {
+@@ -1046,12 +1064,8 @@
+ 
+     {
+         uint8_t hash[SHA1_BYTES + 1] = { 0 };
+-        struct buffer_t *_msg = buffer_create_from(outdata, 2);
+-        struct buffer_t *_key = buffer_create_from(key, key_len);
+-        local->hmac(hash, _msg, _key);
++        auth_aes128_hmac_raw(local, hash, outdata, 2, key, key_len);
+         memcpy(outdata + 2, hash, 2);
+-        buffer_release(_msg);
+-        buffer_release(_key);
+     }
+ 
+     if (rand_len < 128) {
+@@ -1065,11 +1079,7 @@
+ 
+     {
+         uint8_t hash[SHA1_BYTES + 1] = { 0 };
+-        struct buffer_t *_msg = buffer_create_from(outdata, out_size - 4);
+-        struct buffer_t *_key = buffer_create_from(key, key_len);
+-        local->hmac(hash, _msg, _key);
+-        buffer_release(_msg);
+-        buffer_release(_key);
++        auth_aes128_hmac_raw(local, hash, outdata, out_size - 4, key, key_len);
+         memcpy(outdata + out_size - 4, hash, 4);
+     }
+     free(key);

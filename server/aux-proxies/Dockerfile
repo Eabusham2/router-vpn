@@ -33,6 +33,8 @@ COPY server/aux-proxies/patches/ssr-stable-obfs-layout.patch /patches/ssr-stable
 COPY server/aux-proxies/patches/ssr-openssl-aes-stream.patch /patches/ssr-openssl-aes-stream.patch
 COPY server/aux-proxies/patches/ssr-stream-backpressure.patch /patches/ssr-stream-backpressure.patch
 COPY server/aux-proxies/patches/ssr-tcp-nodelay.patch /patches/ssr-tcp-nodelay.patch
+COPY server/aux-proxies/patches/ssr-auth-server-cursor.patch /patches/ssr-auth-server-cursor.patch
+COPY server/aux-proxies/patches/ssr-auth-hmac-borrowed.patch /patches/ssr-auth-hmac-borrowed.patch
 COPY server/aux-proxies/test-ssr-obfs-abi.sh /tests/test-ssr-obfs-abi.sh
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential autoconf automake cmake git libtool pkg-config ca-certificates libssl-dev \
@@ -55,6 +57,19 @@ RUN apt-get update \
  && echo "5d548793819c6c1b6f80282ef121a05437df345e06b84ab79485a35c5db1c07b  /patches/ssr-tcp-nodelay.patch" | sha256sum --check - \
  && git -C /src/ssr apply --check /patches/ssr-tcp-nodelay.patch \
  && git -C /src/ssr apply /patches/ssr-tcp-nodelay.patch \
+ && echo "8bec89d08f16b4f728cc8ce0a9c8ffd3919dd1251cf03c0b204383dd111d61c6  /src/ssr/src/obfs/auth.c" | sha256sum --check - \
+ && echo "18f7a0a25953022119243add64c13ee6fb318e522b8045cd553ed0480da02db6  /patches/ssr-auth-server-cursor.patch" | sha256sum --check - \
+ && git -C /src/ssr apply --check /patches/ssr-auth-server-cursor.patch \
+ && git -C /src/ssr apply /patches/ssr-auth-server-cursor.patch \
+ && echo "01f8422cf390db4a13541dabe34fad259a395ae7ee0e373d0012fbbb60dc0fe1  /src/ssr/src/obfs/auth.c" | sha256sum --check - \
+ && echo "3a70a1dec356a6b8e7dd47d3bc7324e5e2f68981c4dfb1ca1c596511314c559e  /src/ssr/src/encrypt.c" | sha256sum --check - \
+ && echo "7d49ab22906e98fd65892b6417fa7b1a6c8d48cd29fa3f07da9a21cceb2dfd24  /src/ssr/src/encrypt.h" | sha256sum --check - \
+ && echo "adb54857d4078c71578d765517efcd5adf9907f1c50e0e3197177c1605c955d3  /patches/ssr-auth-hmac-borrowed.patch" | sha256sum --check - \
+ && git -C /src/ssr apply --check /patches/ssr-auth-hmac-borrowed.patch \
+ && git -C /src/ssr apply /patches/ssr-auth-hmac-borrowed.patch \
+ && echo "0608d39cabd6ab437aac1fee4dc85857071367b9c5cda53dc7b566e0decc1f60  /src/ssr/src/obfs/auth.c" | sha256sum --check - \
+ && echo "504ed4f7429efefc8f9a721426f4231310c8967c9535af332f21bee9fbe2950c  /src/ssr/src/encrypt.c" | sha256sum --check - \
+ && echo "bb9eca415ed8078230771b3fe43b64f6f70a501a63a16a0c672a057b14a10ac2  /src/ssr/src/encrypt.h" | sha256sum --check - \
  && cmake -S /src/ssr -B /src/ssr/build -DCMAKE_BUILD_TYPE=Release -DROUTERVPN_OPENSSL_AES=ON -DOPENSSL_USE_STATIC_LIBS=TRUE \
  && sh /tests/test-ssr-obfs-abi.sh /src/ssr /src/ssr/build \
  && cmake --build /src/ssr/build --parallel 2 \
