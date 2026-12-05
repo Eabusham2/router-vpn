@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 BASE=${BASE:-/opt/router-vpn}
+export ROUTER_VPN_RUNTIME_STATE="$BASE/config/runtime-ingress.json"
 WAN_INTERFACE=${WAN_INTERFACE:-eth0}
 LAN_CIDR=${LAN_CIDR:-192.168.50.0/24}
 ADGUARD4=${ADGUARD4:-192.168.50.133}

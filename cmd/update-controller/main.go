@@ -1014,6 +1014,9 @@ func (c *controller) waitCoreHealthy(stack stackInfo, timeout time.Duration) err
 	if err != nil {
 		return fmt.Errorf("read active compose for health verification: %w", err)
 	}
+	if regexp.MustCompile(`(?m)^\s*container_name:\s*["']?router-vpn-runtime-guard["']?\s*$`).MatchString(compose) {
+		longRunning = append(longRunning, "router-vpn-runtime-guard")
+	}
 	enrollmentOwners := []string{"router-vpn-enrollment-manager", "router-vpn-enrollment-sing-box", "router-vpn-enrollment-xray", "router-vpn-enrollment-naive", "router-vpn-enrollment-ss-v2ray", "router-vpn-enrollment-aux", "router-vpn-enrollment-rosenpass"}
 	declared := 0
 	for _, name := range enrollmentOwners {

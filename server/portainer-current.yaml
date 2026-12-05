@@ -82,6 +82,28 @@ services:
       REALITY_CLIENT_FLOW: ${REALITY_CLIENT_FLOW:-}
     restart: "no"
 
+  runtime-guard:
+    image: ghcr.io/eabusham2/router-vpn-init:e2a616278142ff4579a11728f05b081bd7e4d665
+    container_name: router-vpn-runtime-guard
+    network_mode: host
+    privileged: true
+    read_only: true
+    restart: unless-stopped
+    entrypoint: ["python3", "/src/server/scripts/runtime-guard.py"]
+    depends_on:
+      finalize-current: {condition: service_completed_successfully}
+    volumes:
+      - /opt/router-vpn/config:/etc/router-vpn:ro
+    tmpfs:
+      # Native iptables tools also need their usual /run/xtables.lock.
+      - /run:rw,nosuid,nodev,noexec,mode=0755,size=4m
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777,size=8m
+    healthcheck:
+      test: ["CMD", "test", "-f", "/run/router-vpn-runtime/ready"]
+      interval: 5s
+      timeout: 2s
+      retries: 12
+
   router-agent:
     image: ghcr.io/eabusham2/router-vpn-agent:e2a616278142ff4579a11728f05b081bd7e4d665
     container_name: router-vpn-agent
@@ -90,6 +112,7 @@ services:
     cap_add: [NET_ADMIN, NET_RAW]
     depends_on:
       finalize-current: {condition: service_completed_successfully}
+      runtime-guard: {condition: service_healthy}
     volumes:
       - /opt/router-vpn/config:/etc/router-vpn:ro
       - /opt/router-vpn/admin-state:/var/lib/router-vpn

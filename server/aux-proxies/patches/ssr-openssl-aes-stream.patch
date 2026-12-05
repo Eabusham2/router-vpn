@@ -1,0 +1,143 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 94c929b..6a3c601 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -17,6 +17,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+ set(with_crypto_library "mbedtls" CACHE STRING "build with the given crypto library, TYPE=mbedtls")
+ 
++option(ROUTERVPN_OPENSSL_AES "Accelerate AES-CFB/CTR with OpenSSL EVP" OFF)
++if(ROUTERVPN_OPENSSL_AES)
++    if(NOT with_crypto_library STREQUAL "mbedtls")
++        message(FATAL_ERROR "ROUTERVPN_OPENSSL_AES requires the mbedTLS backend")
++    endif()
++    find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS Crypto)
++endif()
++
+ IF(MSVC)
+   include_directories( ${CMAKE_CURRENT_SOURCE_DIR}/win32/include )
+ ENDIF(MSVC)
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 54e3a05..712f3d0 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -243,3 +243,14 @@ if(CMAKE_BUILD_TYPE MATCHES Debug)
+ endif()
+ 
+ endif()
++
++if(ROUTERVPN_OPENSSL_AES)
++    target_compile_definitions(ssr-client PRIVATE ROUTERVPN_OPENSSL_AES=1)
++    target_include_directories(ssr-client PRIVATE ${OPENSSL_INCLUDE_DIR})
++    target_link_libraries(ssr-client OpenSSL::Crypto)
++    if(TARGET ssr-server)
++        target_compile_definitions(ssr-server PRIVATE ROUTERVPN_OPENSSL_AES=1)
++        target_include_directories(ssr-server PRIVATE ${OPENSSL_INCLUDE_DIR})
++        target_link_libraries(ssr-server OpenSSL::Crypto)
++    endif()
++endif()
+diff --git a/src/encrypt.c b/src/encrypt.c
+index 3c60c94..c837636 100644
+--- a/src/encrypt.c
++++ b/src/encrypt.c
+@@ -27,6 +27,7 @@
+ #include <assert.h>
+ #include <stddef.h>
+ #include <stdbool.h>
++#include <limits.h>
+ 
+ #ifdef HAVE_CONFIG_H
+ #include "config.h"
+@@ -56,6 +57,9 @@ typedef EVP_MD digest_type_t;
+ #include <mbedtls/ctr_drbg.h>
+ #include <mbedtls/version.h>
+ #include <mbedtls/aes.h>
++#if defined(ROUTERVPN_OPENSSL_AES)
++#include <openssl/evp.h>
++#endif
+ #define CIPHER_UNSUPPORTED "unsupported"
+ 
+ #include <time.h>
+@@ -119,6 +123,9 @@ struct cipher_wrapper {
+ struct cipher_ctx_t {
+     cipher_core_ctx_t *core_ctx;
+     uint8_t iv[MAX_IV_LENGTH];
++#if defined(ROUTERVPN_OPENSSL_AES)
++    EVP_CIPHER_CTX *openssl_aes_ctx;
++#endif
+ };
+ 
+ struct enc_ctx {
+@@ -530,6 +537,11 @@ cipher_context_init(enum ss_cipher_type method, struct cipher_ctx_t *ctx, bool e
+     const char *cipherName;
+     cipher_core_ctx_t *core_ctx;
+ 
++#if defined(ROUTERVPN_OPENSSL_AES)
++    ctx->core_ctx = NULL;
++    ctx->openssl_aes_ctx = NULL;
++#endif
++
+     (void)encrypt;
+     if (method >= ss_cipher_salsa20) {
+ //        enc_iv_len = ss_cipher_iv_size(method);
+@@ -619,6 +631,21 @@ cipher_context_set_iv(struct cipher_env_t *env, struct cipher_ctx_t *ctx, uint8_
+         FATAL("Cannot set key and IV");
+     }
+ #elif defined(USE_CRYPTO_MBEDTLS)
++#if defined(ROUTERVPN_OPENSSL_AES)
++    if (env->enc_method >= ss_cipher_aes_128_cfb && env->enc_method <= ss_cipher_aes_256_ctr) {
++        const EVP_CIPHER *aes = EVP_get_cipherbyname(ss_cipher_name_of_type(env->enc_method));
++        ctx->openssl_aes_ctx = EVP_CIPHER_CTX_new();
++        if (ctx->openssl_aes_ctx != NULL) {
++            if (aes != NULL && EVP_CipherInit_ex(ctx->openssl_aes_ctx, aes, NULL, true_key, iv, enc) == 1
++                && EVP_CIPHER_CTX_set_padding(ctx->openssl_aes_ctx, 0) == 1) {
++                return;
++            }
++            EVP_CIPHER_CTX_free(ctx->openssl_aes_ctx);
++            ctx->openssl_aes_ctx = NULL;
++        }
++        /* No bytes have been processed: retain the original backend if EVP initialization fails. */
++    }
++#endif
+     if (mbedtls_cipher_setkey(core_ctx, true_key, env->enc_key_len * 8, enc) != 0) {
+         mbedtls_cipher_free(core_ctx);
+         FATAL("Cannot set mbed TLS cipher key");
+@@ -642,6 +669,12 @@ cipher_context_set_iv(struct cipher_env_t *env, struct cipher_ctx_t *ctx, uint8_
+ void
+ cipher_context_release(struct cipher_ctx_t *ctx)
+ {
++#if defined(ROUTERVPN_OPENSSL_AES)
++    if (ctx != NULL) {
++        EVP_CIPHER_CTX_free(ctx->openssl_aes_ctx);
++        ctx->openssl_aes_ctx = NULL;
++    }
++#endif
+ #if defined(USE_CRYPTO_OPENSSL)
+     EVP_CIPHER_CTX_free(ctx->core_ctx);
+ #elif defined(USE_CRYPTO_MBEDTLS)
+@@ -657,6 +690,16 @@ cipher_context_update(struct cipher_ctx_t *ctx, uint8_t *output, size_t *olen,
+                       const uint8_t *input, size_t ilen)
+ {
+     cipher_core_ctx_t *core_ctx = ctx->core_ctx;
++#if defined(ROUTERVPN_OPENSSL_AES)
++    if (ctx->openssl_aes_ctx != NULL) {
++        int length = 0;
++        if (ilen > INT_MAX || EVP_CipherUpdate(ctx->openssl_aes_ctx, output, &length, input, (int)ilen) != 1) {
++            return false;
++        }
++        *olen = (size_t)length;
++        return *olen == ilen;
++    }
++#endif
+ #if defined(USE_CRYPTO_OPENSSL)
+     int err = 0, tlen = (int)*olen;
+     // https://www.openssl.org/docs/man1.1.0/man3/EVP_CipherUpdate.html
+@@ -956,7 +999,7 @@ ss_decrypt_all(struct cipher_env_t *env, struct buffer_t *cipher, size_t capacit
+     if (method > ss_cipher_table) {
+         size_t iv_len = (size_t)env->enc_iv_len;
+         bool success       = true;
+-        struct cipher_ctx_t cipher_ctx = { 0, {0} };
++        struct cipher_ctx_t cipher_ctx = {0};
+         uint8_t *plain_buffer; size_t plain_len;
+         uint8_t iv[MAX_IV_LENGTH + 1] = { 0 };
+         size_t cipher_len = buffer_get_length(cipher);

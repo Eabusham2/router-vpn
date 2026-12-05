@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Preserve native HY2 packet deadlines and exact stream cleanup ownership.
+"""Preserve native HY2 deadlines, cleanup ownership and upstream masking speed.
 
 Only checksum-verified, disposable copies of the two pinned modules are changed.
 The shared QUIC connection, normal SendDatagram API, framing, and socket owner
-remain unchanged. All clients and the private relay use these same source inputs.
+remain unchanged. The pinned Salamander implementation receives its exact
+upstream XOR optimization. All clients and the relay use these source inputs.
 """
 from pathlib import Path, PurePosixPath
 import argparse
 import base64
 import hashlib
 import json
+import os
 import stat
 import subprocess
 import tempfile
@@ -95,6 +97,117 @@ HY2 = {
               'hysteria2/routervpn_stream_close.go': 'stream_close.go.tmpl',
               'hysteria2/routervpn_stream_close_test.go': 'stream_close_test.go.tmpl'},
 }
+# Backport the exact Salamander implementation shipped by official sing-box 1.14.7.
+# Source: SagerNet/sing-quic ffca1ff8aeb0dd69d056e7dafd71dd6f1948bc02.
+# Result SHA256: 5d41e59e0b631569e9631144b3a67e79276e122435372ffc775164364c8abd64.
+# Mask framing and password capacity stay upstream-identical. XORBytes selects
+# Go's architecture implementation; the wrapper never exposes its raw socket.
+SALAMANDER = 'hysteria2/salamander.go'
+HY2['guards'][SALAMANDER] = 'a18ea5f7af9f9f762a41152831debe81e632239b'
+HY2['patches'][SALAMANDER] = (
+    (
+        '\nimport (\n\t"net"\n\n\t"github.com/sagernet/sing/common"\n\t"github.com/sagernet/sing/common/buf"\n'
+        '\t"github.com/sagernet/sing/common/bufio"\n',
+        '\nimport (\n\t"crypto/subtle"\n\t"net"\n\n\t"github.com/sagernet/sing/common/buf"\n'
+        '\t"github.com/sagernet/sing/common/bufio"\n'
+    ),
+    (
+        '\nconst ObfsTypeSalamander = "salamander"\n\ntype SalamanderPacketConn struct {\n',
+        '\nconst ObfsTypeSalamander = "salamander"\n\n'
+        'func salamanderXOR(dst, src []byte, key *[blake2b.Size256]byte, keyOffset int) int {\n'
+        '\tfor len(src) > 0 {\n\t\tn := subtle.XORBytes(dst, src, key[keyOffset:])\n'
+        '\t\tdst, src = dst[n:], src[n:]\n\t\tkeyOffset = (keyOffset + n) % blake2b.Size256\n\t}\n'
+        '\treturn keyOffset\n}\n\ntype SalamanderPacketConn struct {\n'
+    ),
+    (
+        '\t}\n\tif n <= salamanderSaltLen {\n\t\treturn\n\t}\n'
+        '\tkey := blake2b.Sum256(append(s.password, p[:salamanderSaltLen]...))\n'
+        '\tfor index, c := range p[salamanderSaltLen:n] {\n\t\tp[index] = c ^ key[index%blake2b.Size256]\n\t}\n'
+        '\treturn n - salamanderSaltLen, addr, nil\n}\n',
+        '\t}\n\tif n <= salamanderSaltLen {\n\t\treturn 0, addr, nil\n\t}\n'
+        '\tkey := blake2b.Sum256(append(s.password, p[:salamanderSaltLen]...))\n'
+        '\tdata := p[:copy(p, p[salamanderSaltLen:n])]\n\tsalamanderXOR(data, data, &key, 0)\n'
+        '\treturn n - salamanderSaltLen, addr, nil\n}\n'
+    ),
+    (
+        '\tbuffer := buf.NewSize(len(p) + salamanderSaltLen)\n\tdefer buffer.Release()\n'
+        '\tbuffer.WriteRandom(salamanderSaltLen)\n'
+        '\tkey := blake2b.Sum256(append(s.password, buffer.Bytes()...))\n\tfor index, c := range p {\n'
+        '\t\tcommon.Must(buffer.WriteByte(c ^ key[index%blake2b.Size256]))\n\t}\n'
+        '\t_, err = s.PacketConn.WriteTo(buffer.Bytes(), addr)\n\tif err != nil {\n',
+        '\tbuffer := buf.NewSize(len(p) + salamanderSaltLen)\n\tdefer buffer.Release()\n'
+        '\tkey := blake2b.Sum256(append(s.password, buffer.WriteRandom(salamanderSaltLen)...))\n'
+        '\tsalamanderXOR(buffer.Extend(len(p)), p, &key, 0)\n'
+        '\t_, err = s.PacketConn.WriteTo(buffer.Bytes(), addr)\n\tif err != nil {\n'
+    ),
+    (
+        '}\n\nfunc (s *VectorisedSalamanderPacketConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {\n'
+        '\tbuffer := buf.NewSize(salamanderSaltLen)\n\tbuffer.WriteRandom(salamanderSaltLen)\n'
+        '\tkey := blake2b.Sum256(append(s.password, buffer.Bytes()...))\n\tfor i := range p {\n'
+        '\t\tp[i] ^= key[i%blake2b.Size256]\n\t}\n'
+        '\terr = s.writer.WriteVectorisedPacket([]*buf.Buffer{buffer, buf.As(p)}, M.SocksaddrFromNet(addr))\n'
+        '\tif err != nil {\n\t\treturn\n\t}\n\treturn len(p), nil\n}\n\n'
+        'func (s *VectorisedSalamanderPacketConn) WriteVectorisedPacket(buffers []*buf.Buffer, destination M.Socksaddr) error {\n'
+        '\theader := buf.NewSize(salamanderSaltLen)\n\tdefer header.Release()\n'
+        '\theader.WriteRandom(salamanderSaltLen)\n'
+        '\tkey := blake2b.Sum256(append(s.password, header.Bytes()...))\n\tvar bufferIndex int\n'
+        '\tfor _, buffer := range buffers {\n\t\tcontent := buffer.Bytes()\n'
+        '\t\tfor index, c := range content {\n'
+        '\t\t\tcontent[bufferIndex+index] = c ^ key[bufferIndex+index%blake2b.Size256]\n\t\t}\n'
+        '\t\tbufferIndex += len(content)\n\t}\n'
+        '\treturn s.writer.WriteVectorisedPacket(append([]*buf.Buffer{header}, buffers...), destination)\n',
+        '}\n\n'
+        'func (s *VectorisedSalamanderPacketConn) WriteVectorisedPacket(buffers []*buf.Buffer, destination M.Socksaddr) error {\n'
+        '\theader := buf.NewSize(salamanderSaltLen)\n\theader.WriteRandom(salamanderSaltLen)\n'
+        '\tkey := blake2b.Sum256(append(s.password, header.Bytes()...))\n\tvar keyOffset int\n'
+        '\tfor _, buffer := range buffers {\n\t\tcontent := buffer.Bytes()\n'
+        '\t\tkeyOffset = salamanderXOR(content, content, &key, keyOffset)\n\t}\n'
+        '\treturn s.writer.WriteVectorisedPacket(append([]*buf.Buffer{header}, buffers...), destination)\n'
+    ),
+    (
+        '\nfunc NewSalamanderClientConn(conn net.Conn, password []byte) net.Conn {\n'
+        '\twriter, isVectorised := bufio.CreateVectorisedWriter(conn)\n\tif isVectorised {\n'
+        '\t\treturn &VectorisedSalamanderConn{\n\t\t\tSalamanderConn: SalamanderConn{\n'
+        '\t\t\t\tConn:     conn,\n\t\t\t\tpassword: password[:len(password):len(password)],\n\t\t\t},\n'
+        '\t\t\twriter: writer,\n\t\t}\n\t} else {\n\t\treturn &SalamanderConn{\n\t\t\tConn:     conn,\n'
+        '\t\t\tpassword: password[:len(password):len(password)],\n\t\t}\n\t}\n}\n',
+        '\nfunc NewSalamanderClientConn(conn net.Conn, password []byte) net.Conn {\n\treturn &SalamanderConn{\n'
+        '\t\tConn:     conn,\n\t\tpassword: password[:len(password):len(password)],\n\t}\n}\n'
+    ),
+    (
+        '\t}\n\tif n <= salamanderSaltLen {\n\t\treturn\n\t}\n'
+        '\tkey := blake2b.Sum256(append(s.password, p[:salamanderSaltLen]...))\n'
+        '\tfor index, c := range p[salamanderSaltLen:n] {\n\t\tp[index] = c ^ key[index%blake2b.Size256]\n\t}\n'
+        '\treturn n - salamanderSaltLen, nil\n}\n',
+        '\t}\n\tif n <= salamanderSaltLen {\n\t\treturn 0, nil\n\t}\n'
+        '\tkey := blake2b.Sum256(append(s.password, p[:salamanderSaltLen]...))\n'
+        '\tdata := p[:copy(p, p[salamanderSaltLen:n])]\n\tsalamanderXOR(data, data, &key, 0)\n'
+        '\treturn n - salamanderSaltLen, nil\n}\n'
+    ),
+    (
+        '\tbuffer := buf.NewSize(len(p) + salamanderSaltLen)\n\tdefer buffer.Release()\n'
+        '\tbuffer.WriteRandom(salamanderSaltLen)\n'
+        '\tkey := blake2b.Sum256(append(s.password, buffer.Bytes()...))\n\tfor index, c := range p {\n'
+        '\t\tcommon.Must(buffer.WriteByte(c ^ key[index%blake2b.Size256]))\n\t}\n'
+        '\t_, err = s.Conn.Write(buffer.Bytes())\n\tif err != nil {\n',
+        '\tbuffer := buf.NewSize(len(p) + salamanderSaltLen)\n\tdefer buffer.Release()\n'
+        '\tkey := blake2b.Sum256(append(s.password, buffer.WriteRandom(salamanderSaltLen)...))\n'
+        '\tsalamanderXOR(buffer.Extend(len(p)), p, &key, 0)\n\t_, err = s.Conn.Write(buffer.Bytes())\n'
+        '\tif err != nil {\n'
+    ),
+    (
+        '\treturn s.Conn\n}\n\ntype VectorisedSalamanderConn struct {\n\tSalamanderConn\n'
+        '\twriter N.VectorisedWriter\n}\n\n'
+        'func (s *VectorisedSalamanderConn) Write(p []byte) (n int, err error) {\n'
+        '\tbuffer := buf.NewSize(salamanderSaltLen)\n\tdefer buffer.Release()\n'
+        '\tbuffer.WriteRandom(salamanderSaltLen)\n'
+        '\tkey := blake2b.Sum256(append(s.password, buffer.Bytes()...))\n\tfor i := range p {\n'
+        '\t\tp[i] ^= key[i%blake2b.Size256]\n\t}\n'
+        '\t_, err = bufio.WriteVectorised(s.writer, [][]byte{buffer.Bytes(), p})\n\tif err != nil {\n'
+        '\t\treturn\n\t}\n\treturn len(p), nil\n}\n',
+        '\treturn s.Conn\n}\n'
+    ),
+)
 MODULES = (QUIC, HY2)
 
 
@@ -166,6 +279,36 @@ def verify_tree(spec, directory):
         raise ValueError('Prepared HY2 deadline copy lost its exact module identity')
 
 
+def prepare_existing(spec, directory):
+    try:
+        verify_tree(spec, directory)
+        return
+    except ValueError:
+        if spec['module'] != HY2['module']:
+            raise
+    # Upgrade only a complete, checksum-verified copy from before the upstream
+    # Salamander backport; unrelated or partially modified trees still fail.
+    legacy = dict(spec, guards={key: value for key, value in spec['guards'].items() if key != SALAMANDER},
+                  patches={key: value for key, value in spec['patches'].items() if key != SALAMANDER})
+    verify_tree(legacy, directory)
+    path = directory / SALAMANDER
+    before = path.read_bytes()
+    after = transform(spec, SALAMANDER, before)
+    mode = stat.S_IMODE(path.stat().st_mode)
+    fd, name = tempfile.mkstemp(prefix='.routervpn-salamander-', dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(fd, 'wb') as output:
+            output.write(after)
+        temporary.chmod(mode)
+        if path.is_symlink() or path.read_bytes() != before:
+            raise ValueError('Pinned Salamander source changed during its owned upgrade')
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    verify_tree(spec, directory)
+
+
 def extract_verified(spec, archive, target):
     rows, total, seen = [], 0, set()
     prefix = spec['module'] + '@' + spec['version'] + '/'
@@ -222,7 +365,7 @@ def prepare(vendor, *, modules=MODULES):
     for spec in modules:
         target = vendor / spec['copy']
         if target.exists() or target.is_symlink():
-            verify_tree(spec, target)
+            prepare_existing(spec, target)
             continue
         info = json.loads(subprocess.check_output(
             ['go', 'mod', 'download', '-json', spec['module'] + '@' + spec['version']], cwd=vendor, text=True))
@@ -237,7 +380,7 @@ def prepare(vendor, *, modules=MODULES):
     for spec in modules:
         subprocess.run(['go', 'mod', 'edit', '-replace=' + spec['module'] + '@' + spec['version'] + '=./' + spec['copy']], cwd=vendor, check=True)
     verify(vendor, modules=modules)
-    print('Prepared exact HY2 session deadlines, scoped QUIC queue admission and typed stream cleanup')
+    print('Prepared exact HY2 deadlines, stream cleanup and upstream Salamander XOR acceleration')
 
 
 def verify(vendor, go='go', env=None, *, modules=MODULES):

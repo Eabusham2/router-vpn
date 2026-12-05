@@ -32,6 +32,7 @@ CONTRACTS = {
     "router-vpn-app": ("router-vpn-node-bundle", "app", False, True, "private-node-data"),
     "wireguard": ("wireguard-config", "simple-native", True, True, "public-direct-tunnel"),
     "amneziawg2": ("amneziawg-config", "simple-native", False, True, "public-direct-tunnel"),
+    "amneziawg2-strong": ("amneziawg-config", "simple-native", False, True, "public-direct-tunnel"),
     "shadowsocks": ("sip002", "universal", True, False, "public-proxy"),
     "hysteria2": ("hysteria2-uri", "universal", True, False, "public-proxy-or-tun-client"),
     "ss-v2ray": ("sip002-plugin", "manual-advanced", True, False, "public-proxy"),
@@ -82,7 +83,7 @@ def normalize_method(method: dict, endpoint: str, home_dns: dict | None = None) 
     method.pop("compatibleConfig", None)
     method.pop("certificateConfig", None)
     if ident in CONTRACTS and method.get("config"):
-        extension = "conf" if ident in ("wireguard", "amneziawg2") else "txt" if ident == "socks5" else "json"
+        extension = "conf" if ident in ("wireguard", "amneziawg2", "amneziawg2-strong") else "txt" if ident == "socks5" else "json"
         method["configFilename"] = "router-vpn-" + ident + "." + extension
 
     if ident == "shadowsocks" and method.get("config") and endpoint and endpoint != "router.invalid":

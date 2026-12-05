@@ -107,6 +107,7 @@ GUIDE_PANEL = r'''
       </ol>
       <div class="rg-note">AUTO stops at the first proven working candidate. SMART AUTO may connect first, test simplifications, and must restore the last proven stack if a reduction fails.</div>
       <p>CUSTOM orders one to eight complete native transports from application to outer network while keeping each protocol's internal order. Older required-layer presets retain catalog selection. Incompatible carrier, credential or MTU combinations remain unavailable with a reason.</p>
+      <p>Performance choices: Devices & methods offers AWG Fast and Strong client profiles with different handshake junk traffic; both keep encryption and header obfuscation. Copy/download the selected .conf into an AmneziaWG 2 compatible client. Server → Hysteria2 has the shared Salamander masking switch with download-before-Apply; TLS stays verified. The app separately controls DAITA-like cover traffic, MTU and Jumbo TUN. PQ and extra layers are explicit mode choices with added processing cost, not automatic security downgrades.</p>
     </section>
     <section class="rg-step" data-step="6">
       <h3>7. Forwarding, SOCKS5, and safety</h3>

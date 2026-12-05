@@ -18,6 +18,10 @@ OVERTLS_PORT=${OVERTLS_PORT:-14443}
 SSR_PORT=${SSR_PORT:-15443}
 ACME_HTTP_PORT=${ACME_HTTP_PORT:-18080}
 FIREWALL_BACKEND=${ROUTER_VPN_FIREWALL_BACKEND:-auto}
+CREATE_ONLY=${ROUTER_VPN_RUNTIME_CREATE_ONLY:-0}
+KEEP_INGRESS=${ROUTER_VPN_RUNTIME_KEEP_INGRESS:-0}
+UDP_PORTS=${ROUTER_VPN_RUNTIME_UDP_PORTS:-$WG_PORT,$AWG_PORT,$ROSENPASS_PORT,$HY2_PORT,$SS_PORT,$START_LAYER_XOR_PORT,$NAIVE_PORT,$SSR_PORT}
+TCP_PORTS=${ROUTER_VPN_RUNTIME_TCP_PORTS:-$ACME_HTTP_PORT,$REALITY_PORT,$SS_PORT,$START_LAYER_XOR_PORT,$XRAY_PQ_PORT,$XHTTP_PORT,$SS_V2RAY_PORT,$NAIVE_PORT,$OVERTLS_PORT,$SSR_PORT}
 
 set_sysctl(){
   local key=$1 value=$2 current
@@ -64,11 +68,10 @@ install_iptables_guard(){
   local ipt4 ipt6
   ipt4=$(pick_filter 4) || { echo 'ERROR: nftables failed and no usable IPv4 iptables filter backend exists.' >&2; return 1; }
   ipt6=$(pick_filter 6 || true)
-  python3 - "$ipt4" "$ipt6" "$WAN" "$LAN" "$LAN6" \
-    "$WG_PORT,$AWG_PORT,$ROSENPASS_PORT,$HY2_PORT,$SS_PORT,$START_LAYER_XOR_PORT,$NAIVE_PORT,$SSR_PORT" \
-    "$ACME_HTTP_PORT,$REALITY_PORT,$SS_PORT,$START_LAYER_XOR_PORT,$XRAY_PQ_PORT,$XHTTP_PORT,$SS_V2RAY_PORT,$NAIVE_PORT,$OVERTLS_PORT,$SSR_PORT" <<'PY_GUARD'
+  python3 - "$ipt4" "$ipt6" "$WAN" "$LAN" "$LAN6" "$UDP_PORTS" "$TCP_PORTS" "$CREATE_ONLY" <<'PY_GUARD'
 import ipaddress,json,re,secrets,shlex,shutil,subprocess,sys
-ipt4,ipt6,wan,lan4,lan6,udp,tcp=sys.argv[1:]
+ipt4,ipt6,wan,lan4,lan6,udp,tcp,create_only=sys.argv[1:]
+create_only=create_only=='1'
 GUARD='ROUTER_VPN_GUARD'; INGRESS='RV_ENROLL_INGRESS'; MARKER='RV_ENROLL_OWN_V1'
 OWNER='router-vpn enrollment ingress owner v1'; JUMP='router-vpn enrollment ingress jump v1'
 marker=[['-N',MARKER],['-A',MARKER,'-j','RETURN']]
@@ -131,10 +134,12 @@ def kernel_rule_available(command,args):
 def restore_row(row):
     # iptables-restore understands double quotes, not POSIX single-quote escaping.
     return ' '.join(a if re.fullmatch(r'[A-Za-z0-9_.:/,-]+',a) else json.dumps(a) for a in row)
-def transaction(changes,extra=()):
+def transaction(changes,extra=(),create=False):
     lines=['*filter']
     for chain,rows in changes.items():
-        lines.append(':'+chain+' - [0:0]')
+        # -N fails if another actor created this name after the absence proof;
+        # a ':' declaration would flush that actor's chain with --noflush.
+        lines.append('-N '+chain if create else ':'+chain+' - [0:0]')
     for rows in changes.values():
         lines.extend(restore_row(row) for row in rows[1:])
     lines.extend(restore_row(row) for row in extra)
@@ -176,6 +181,9 @@ for command,ipv6 in [(ipt4,False)]+([(ipt6,True)] if ipt6 else []):
     restore=command+'-restore'
     require(shutil.which(restore) is not None,'missing atomic firewall restore tool: '+restore)
     before=listing(command); by=chains(before)
+    if create_only:
+        require(not any(name in by or refs(before,name) for name in (GUARD,INGRESS,MARKER)),
+                'boot recovery refuses an existing or partial ingress graph')
     comments=MARKER not in by and kernel_rule_available(command,['-m','comment','--comment','router-vpn capability probe','-j','RETURN'])
     by=validate_owned(before,comments)
     existing=by.get(GUARD,[]); expected_input=['-A','INPUT','-i',wan,'-j',GUARD]
@@ -206,7 +214,7 @@ for command,ipv6 in [(ipt4,False)]+([(ipt6,True)] if ipt6 else []):
         denial=[['-A','INPUT','-j','RV_ENROLL_DENY_IN'],['-A','INPUT','-m','comment','--comment','router-vpn enrollment denial owner v1 INPUT','-j','RV_ENROLL_DENY_IN']]
         position='2' if input_rules and input_rules[0] in denial else '1'
         extra=[['-I','INPUT',position,*expected_input[2:]]]
-    body=transaction(desired,extra)
+    body=transaction(desired,extra,create=create_only)
     tested=run(restore,['--test','--noflush'],body)
     require(tested.returncode==0,'firewall preflight failed: '+tested.stderr.strip())
     old={name:by[name] for name in desired if name in by}
@@ -242,12 +250,17 @@ PY_GUARD
 }
 
 NFT_OK=0
-if [[ $FIREWALL_BACKEND != iptables ]]; then
+if [[ $KEEP_INGRESS != 1 && $FIREWALL_BACKEND != iptables ]]; then
   nft_delete=''
-  if nft list table inet router_vpn_guard >/dev/null 2>&1; then nft_delete='delete table inet router_vpn_guard'; fi
+  nft_create=add
+  if [[ $CREATE_ONLY == 1 ]]; then
+    nft_create=create
+  elif nft list table inet router_vpn_guard >/dev/null 2>&1; then
+    nft_delete='delete table inet router_vpn_guard'
+  fi
   if nft -f - <<NFT
 $nft_delete
-add table inet router_vpn_guard
+$nft_create table inet router_vpn_guard
 add chain inet router_vpn_guard input { type filter hook input priority -100; policy accept; }
 add chain inet router_vpn_guard router_vpn_enrollment_ingress { comment "router-vpn enrollment ingress owner v1"; }
 add rule inet router_vpn_guard input iifname "$WAN" ct state established,related accept
@@ -255,8 +268,8 @@ add rule inet router_vpn_guard input iifname "$WAN" ip saddr $LAN accept
 add rule inet router_vpn_guard input iifname "$WAN" ip6 saddr fe80::/10 accept
 add rule inet router_vpn_guard input iifname "$WAN" ip6 saddr $LAN6 accept
 add rule inet router_vpn_guard input iifname "$WAN" meta l4proto 58 accept
-add rule inet router_vpn_guard input iifname "$WAN" udp dport { $WG_PORT, $AWG_PORT, $ROSENPASS_PORT, $HY2_PORT, $SS_PORT, $START_LAYER_XOR_PORT, $NAIVE_PORT, $SSR_PORT } accept
-add rule inet router_vpn_guard input iifname "$WAN" tcp dport { $ACME_HTTP_PORT, $REALITY_PORT, $SS_PORT, $START_LAYER_XOR_PORT, $XRAY_PQ_PORT, $XHTTP_PORT, $SS_V2RAY_PORT, $NAIVE_PORT, $OVERTLS_PORT, $SSR_PORT } accept
+add rule inet router_vpn_guard input iifname "$WAN" udp dport { $UDP_PORTS } accept
+add rule inet router_vpn_guard input iifname "$WAN" tcp dport { $TCP_PORTS } accept
 add rule inet router_vpn_guard input iifname "$WAN" jump router_vpn_enrollment_ingress comment "router-vpn enrollment ingress jump v1"
 add rule inet router_vpn_guard input iifname "$WAN" drop
 NFT
@@ -264,26 +277,48 @@ NFT
     NFT_OK=1
     echo "AI-Board-VPN firewall: nftables active on $WAN."
   else
+    if [[ $CREATE_ONLY == 1 ]]; then
+      echo 'ERROR: boot ingress creation failed; refusing another backend or existing graph replacement.' >&2
+      exit 1
+    fi
     echo 'Warning: nftables is unsupported on this host; trying iptables-compatible backends.' >&2
   fi
 fi
 
-if [[ $NFT_OK -eq 0 ]]; then
+if [[ $KEEP_INGRESS != 1 && $NFT_OK -eq 0 ]]; then
   install_iptables_guard
 fi
 
 IPT4=$(pick_filter 4) || { echo 'ERROR: no usable IPv4 FORWARD backend.' >&2; exit 1; }
+# New base accepts follow every existing denial/admin rule. Never move a
+# persisted revocation or foreign DROP out of the way to repair forwarding.
 for subnet in 10.77.0.0/24 10.78.0.0/24; do
-  "$IPT4" -C FORWARD -s "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT4" -I FORWARD 1 -s "$subnet" -j ACCEPT
-  "$IPT4" -C FORWARD -d "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT4" -I FORWARD 1 -d "$subnet" -j ACCEPT
+  "$IPT4" -C FORWARD -s "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT4" -A FORWARD -s "$subnet" -j ACCEPT
+  "$IPT4" -C FORWARD -d "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT4" -A FORWARD -d "$subnet" -j ACCEPT
 done
 
 IPT6=$(pick_filter 6 || true)
 if [[ -n $IPT6 ]]; then
   for subnet in fd77:77::/64 fd78:78::/64; do
-    "$IPT6" -C FORWARD -s "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT6" -I FORWARD 1 -s "$subnet" -j ACCEPT
-    "$IPT6" -C FORWARD -d "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT6" -I FORWARD 1 -d "$subnet" -j ACCEPT
+    "$IPT6" -C FORWARD -s "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT6" -A FORWARD -s "$subnet" -j ACCEPT
+    "$IPT6" -C FORWARD -d "$subnet" -j ACCEPT >/dev/null 2>&1 || "$IPT6" -A FORWARD -d "$subnet" -j ACCEPT
   done
 else
   echo 'Warning: IPv6 FORWARD table unavailable; IPv4 VPN forwarding remains enabled.' >&2
+fi
+
+# Capture the successful installer's exact listener policy, including preserved
+# custom ports. Boot recovery consumes this read-only policy, never credentials
+# or guessed Compose defaults, and never rewrites it from a runtime container.
+if [[ -n ${ROUTER_VPN_RUNTIME_STATE:-} && $CREATE_ONLY != 1 && $KEEP_INGRESS != 1 ]]; then
+  SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  RUNTIME_BACKEND=iptables
+  if [[ $NFT_OK == 1 ]]; then RUNTIME_BACKEND=nft; fi
+  python3 - "$WAN" "$LAN" "$LAN6" "$UDP_PORTS" "$TCP_PORTS" "$RUNTIME_BACKEND" <<'PY_STATE' | python3 "$SCRIPT_DIR/atomic-private-write.py" "$ROUTER_VPN_RUNTIME_STATE"
+import json,sys
+wan,lan4,lan6,udp,tcp,backend=sys.argv[1:]
+print(json.dumps({'schema':1,'backend':backend,'wan':wan,'lan4':lan4,'lan6':lan6,
+                  'udp':sorted(set(map(int,udp.split(',')))),
+                  'tcp':sorted(set(map(int,tcp.split(','))))},sort_keys=True))
+PY_STATE
 fi

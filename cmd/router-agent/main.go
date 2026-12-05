@@ -42,6 +42,15 @@ type server struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "verify-runtime-ingress" {
+		if len(os.Args) != 3 {
+			log.Fatal("verify-runtime-ingress requires the preserved WAN interface")
+		}
+		if err := verifyRuntimeIngress(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "enrollment-manager" {
 		if err := runEnrollmentManager(); err != nil {
 			log.Fatal(err)

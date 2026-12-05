@@ -30,9 +30,10 @@ RUN echo "95c0114f8bf45996d3e53c0f66ae623c46057d201d8f308f5f4c7ed15c4b3f58  /pat
 FROM debian:bookworm AS ssr-build
 ARG SSR_COMMIT=227127c4bc5a6555e0556693d084c96860e75b5e
 COPY server/aux-proxies/patches/ssr-stable-obfs-layout.patch /patches/ssr-stable-obfs-layout.patch
+COPY server/aux-proxies/patches/ssr-openssl-aes-stream.patch /patches/ssr-openssl-aes-stream.patch
 COPY server/aux-proxies/test-ssr-obfs-abi.sh /tests/test-ssr-obfs-abi.sh
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential autoconf automake cmake git libtool pkg-config ca-certificates \
+ && apt-get install -y --no-install-recommends build-essential autoconf automake cmake git libtool pkg-config ca-certificates libssl-dev \
  && rm -rf /var/lib/apt/lists/* \
  && git init /src/ssr \
  && git -C /src/ssr remote add origin https://github.com/ShadowsocksR-Live/shadowsocksr-native.git \
@@ -43,7 +44,10 @@ RUN apt-get update \
  && echo "245edf8e21b2dd9d3dda4a5270b2f74a19081212fe1f92162760903bf84b6820  /patches/ssr-stable-obfs-layout.patch" | sha256sum --check - \
  && git -C /src/ssr apply --check /patches/ssr-stable-obfs-layout.patch \
  && git -C /src/ssr apply /patches/ssr-stable-obfs-layout.patch \
- && cmake -S /src/ssr -B /src/ssr/build -DCMAKE_BUILD_TYPE=Release \
+ && echo "f7e8488af35b19a7c5a287b941d9f0a07a339d171049eaead5b5a27f22c6947e  /patches/ssr-openssl-aes-stream.patch" | sha256sum --check - \
+ && git -C /src/ssr apply --check /patches/ssr-openssl-aes-stream.patch \
+ && git -C /src/ssr apply /patches/ssr-openssl-aes-stream.patch \
+ && cmake -S /src/ssr -B /src/ssr/build -DCMAKE_BUILD_TYPE=Release -DROUTERVPN_OPENSSL_AES=ON -DOPENSSL_USE_STATIC_LIBS=TRUE \
  && sh /tests/test-ssr-obfs-abi.sh /src/ssr /src/ssr/build \
  && cmake --build /src/ssr/build --parallel 2 \
  && test -x /src/ssr/build/src/ssr-server \
