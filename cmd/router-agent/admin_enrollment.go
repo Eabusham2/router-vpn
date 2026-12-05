@@ -152,7 +152,7 @@ func readEnrollmentAccess() (enrollmentAccessSnapshot, error) {
 	var access enrollment.Access
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
-	if d.Decode(&access) != nil || d.Decode(new(any)) != io.EOF || enrollment.ValidateAccess(access) != nil || len(access.ControlPorts) > 32 {
+	if d.Decode(&access) != nil || d.Decode(new(any)) != io.EOF || enrollment.ValidateAccess(access) != nil || len(access.ControlPorts) > enrollment.MaxControlPorts {
 		return enrollmentAccessSnapshot{}, errors.New("invalid enrollment access projection")
 	}
 	return enrollmentAccessSnapshot{access: access, body: body}, nil
@@ -968,6 +968,78 @@ func (a *adminMutationServer) reconcileEnrollment(w http.ResponseWriter, r *http
 			if port.Port == reserved {
 				fail(errors.New("enrollment controller port belongs to an existing service"))
 				return
+			}
+		}
+	}
+	claimedControls, claimedUDPControls := map[int]bool{}, map[int]bool{}
+	for _, port := range ledger.ControlPorts {
+		claimedControls[port.Port] = true
+		if port.Network == "udp" {
+			claimedUDPControls[port.Port] = true
+		}
+	}
+	newControls, newUDPControls := map[int]bool{}, map[int]bool{}
+	for _, port := range snapshot.access.ControlPorts {
+		if port.Network == "udp" && claimedControls[port.Port] && !claimedUDPControls[port.Port] {
+			fail(errors.New("new private UDP listener overlaps a controller"))
+			return
+		}
+		if !claimedControls[port.Port] {
+			newControls[port.Port] = true
+			if port.Network == "udp" {
+				newUDPControls[port.Port] = true
+			}
+		}
+	}
+	if len(newControls) != 0 {
+		for _, other := range snapshot.access.Devices {
+			for _, port := range other.Ports {
+				if newControls[port.Port] {
+					fail(errors.New("new enrollment control port belongs to a device or tombstone"))
+					return
+				}
+			}
+		}
+		for _, other := range ledger.Devices {
+			for _, port := range other.Ports {
+				if newControls[port.Port] {
+					fail(errors.New("new enrollment control port belongs to a device or tombstone"))
+					return
+				}
+			}
+		}
+		for _, rule := range a.state.ForwardRules {
+			for port := range newControls {
+				if port >= rule.From && port <= rule.To {
+					fail(errors.New("new enrollment control port belongs to a forwarding rule"))
+					return
+				}
+			}
+		}
+		forwarded, readErr := collectEnrollmentForwardedPorts(ctx, a.cfg.NftTable, a.cfg.WANInterface, a.cfg)
+		if readErr != nil {
+			fail(readErr)
+			return
+		}
+		for _, port := range forwarded {
+			if newControls[port] {
+				fail(errors.New("new enrollment control port is already forwarded by another owner"))
+				return
+			}
+		}
+		// RPC controllers already listen before the first enrollment claims them.
+		// New wrapped listeners include UDP and must be unoccupied in both protocols.
+		if len(newUDPControls) != 0 {
+			listeners, readErr := collectListeners()
+			if readErr != nil {
+				fail(readErr)
+				return
+			}
+			for _, listener := range listeners {
+				if newUDPControls[listener.Port] {
+					fail(errors.New("new enrollment control port has an existing listener"))
+					return
+				}
 			}
 		}
 	}

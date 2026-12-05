@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// MaxControlPorts includes the management listeners and one private TCP/UDP
+// listener pair for each durable enrollment, including retired identities.
+const MaxControlPorts = 32 + 2*256
+
 // Access is the only enrollment projection visible to router-agent. It never
 // contains a client private key or an engine's server configuration.
 type Access struct {
@@ -52,14 +56,23 @@ func DigestAccessDevice(device AccessDevice) string {
 }
 
 func ValidateAccess(access Access) error {
-	if access.Version != Version || len(access.Devices) > 256 {
+	if access.Version != Version || len(access.Devices) > 256 || len(access.ControlPorts) > MaxControlPorts {
 		return errors.New("unsupported enrollment access projection")
 	}
+	controls := map[struct {
+		network string
+		port    int
+	}]bool{}
 	for _, port := range access.ControlPorts {
 		ip := net.ParseIP(port.Bind)
-		if port.Network != "tcp" || ip == nil || !ip.IsLoopback() || port.Port < 1024 || port.Port > 65535 {
+		key := struct {
+			network string
+			port    int
+		}{port.Network, port.Port}
+		if (port.Network != "tcp" && port.Network != "udp") || ip == nil || !ip.IsLoopback() || port.Port < 1024 || port.Port > 65535 || controls[key] {
 			return errors.New("invalid enrollment control listener reservation")
 		}
+		controls[key] = true
 	}
 	ids, keys, addresses, tokens := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, device := range access.Devices {

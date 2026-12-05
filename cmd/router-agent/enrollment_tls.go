@@ -130,11 +130,21 @@ func (m *enrollmentManager) canonicalEnrollmentTLS(compiled enrollmentCompiled) 
 }
 
 func (m *enrollmentManager) commitTLSRefresh(record *enrollmentRecord) error {
+	if record.NativeRefreshKind != "" {
+		return errors.New("prepared wrapped refresh requires its reserved network owner")
+	}
+	return m.commitNativeRefresh(record)
+}
+
+func (m *enrollmentManager) commitNativeRefresh(record *enrollmentRecord) error {
 	if record.TLSRefreshSHA256 == "" {
 		return nil
 	}
 	if record.Retired {
 		return errors.New("retired enrollment cannot refresh TLS")
+	}
+	if record.NativeRefreshKind == enrollmentWrappedRefresh && m.registry.Version != 2 {
+		return errors.New("prepared wrapped refresh requires the durable private schema")
 	}
 	path := filepath.Join(m.state, "private/devices", record.Access.ID, "tls-refresh.json")
 	body, err := enrollmentRead(path, 32<<20)
@@ -150,6 +160,10 @@ func (m *enrollmentManager) commitTLSRefresh(record *enrollmentRecord) error {
 		return err
 	}
 	record.CompiledSHA256, record.NativeRevisions = record.TLSRefreshSHA256, copyEnrollmentRevisions(record.TLSRefreshRevisions)
+	if record.NativeRefreshKind == enrollmentWrappedRefresh {
+		record.WrappedQUICApplied = true
+	}
+	record.NativeRefreshKind = ""
 	record.TLSRefreshSHA256, record.TLSRefreshRevisions = "", nil
 	if err := enrollmentWrite(filepath.Join(m.state, "private/registry.json"), m.registry); err != nil {
 		return err

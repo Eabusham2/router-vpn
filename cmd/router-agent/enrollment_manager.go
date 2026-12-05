@@ -57,6 +57,9 @@ type enrollmentRecord struct {
 	NativeRevisions     map[string]uint64       `json:"native_revisions,omitempty"`
 	TLSRefreshSHA256    string                  `json:"tls_refresh_sha256,omitempty"`
 	TLSRefreshRevisions map[string]uint64       `json:"tls_refresh_revisions,omitempty"`
+	NativeRefreshKind   string                  `json:"native_refresh_kind,omitempty"`
+	NaiveWrappedPort    int                     `json:"naive_wrapped_port,omitempty"`
+	WrappedQUICApplied  bool                    `json:"wrapped_quic_applied,omitempty"`
 	TLSError            string                  `json:"tls_error,omitempty"`
 	Error               string                  `json:"error,omitempty"`
 }
@@ -78,6 +81,7 @@ type enrollmentManager struct {
 	agentRead, agentMutation string
 	reuseBlocked             map[int]bool
 	lastTLSCheck             time.Time
+	loopbackUDPReservations  bool
 }
 
 func (m *enrollmentManager) agentAddress(mutation bool) string {
@@ -275,7 +279,7 @@ func runEnrollmentManager() error {
 		return errors.New("enrollment manager requires the private Setup Center credential")
 	}
 	if body, err = enrollmentRead(filepath.Join(m.state, "private/registry.json"), 4<<20); err == nil {
-		if json.Unmarshal(body, &m.registry) != nil || m.registry.Version != 1 || len(m.registry.Devices) > 256 {
+		if json.Unmarshal(body, &m.registry) != nil || (m.registry.Version != 1 && m.registry.Version != 2) || len(m.registry.Devices) > 256 {
 			return errors.New("enrollment registry is invalid; refusing reissue")
 		}
 	} else if !os.IsNotExist(err) {
@@ -283,7 +287,13 @@ func runEnrollmentManager() error {
 	}
 	for index := range m.registry.Devices {
 		record := &m.registry.Devices[index]
-		if record.TLSRefreshSHA256 != "" {
+		if record.NativeRefreshKind != "" && record.NativeRefreshKind != enrollmentWrappedRefresh {
+			return errors.New("unsupported prepared native refresh")
+		}
+		if record.NativeRefreshKind == enrollmentWrappedRefresh && (record.TLSRefreshSHA256 == "" || record.NaiveWrappedPort < 32000 || record.NaiveWrappedPort > 33999) {
+			return errors.New("invalid prepared wrapped refresh")
+		}
+		if record.TLSRefreshSHA256 != "" && record.NativeRefreshKind != enrollmentWrappedRefresh {
 			if err := m.commitTLSRefresh(record); err != nil {
 				return err
 			}
@@ -310,6 +320,14 @@ func runEnrollmentManager() error {
 	}
 	defer listener.Close()
 	m.address = listener.Addr().String()
+	wrappedCtx, wrappedCancel := context.WithTimeout(context.Background(), 90*time.Second)
+	wrappedErrors := m.refreshWrappedQUIC(wrappedCtx)
+	wrappedCancel()
+	for i := range m.registry.Devices {
+		if migrationErr := wrappedErrors[m.registry.Devices[i].Access.ID]; migrationErr != nil {
+			m.registry.Devices[i].Error = migrationErr.Error()
+		}
+	}
 	if err = m.persist(); err != nil {
 		return err
 	}
@@ -323,6 +341,12 @@ func runEnrollmentManager() error {
 		if err != nil {
 			m.registry.Devices[index].Error = err.Error()
 		}
+		if migrationErr := wrappedErrors[m.registry.Devices[index].Access.ID]; migrationErr != nil {
+			m.registry.Devices[index].Error = migrationErr.Error()
+		}
+		if m.registry.Devices[index].NativeRefreshKind == enrollmentWrappedRefresh {
+			m.registry.Devices[index].Error = "Prepared native update is not yet committed."
+		}
 	}
 	if err = m.projectDesired(); err != nil {
 		return err
@@ -335,11 +359,27 @@ func runEnrollmentManager() error {
 	go func() {
 		for {
 			m.mu.Lock()
+			wrappedCtx, wrappedCancel := context.WithTimeout(context.Background(), 90*time.Second)
+			beforeWrapped := map[string]string{}
+			for _, record := range m.registry.Devices {
+				beforeWrapped[record.Access.ID] = record.CompiledSHA256
+			}
+			wrappedErrors := m.refreshWrappedQUIC(wrappedCtx)
+			wrappedCancel()
+			wrappedChanged := map[string]bool{}
+			for _, record := range m.registry.Devices {
+				wrappedChanged[record.Access.ID] = beforeWrapped[record.Access.ID] != record.CompiledSHA256
+			}
 			tlsChanged := map[string]bool{}
 			if m.lastTLSCheck.IsZero() || time.Since(m.lastTLSCheck) >= time.Hour {
+				deferredTLS := false
 				for index := range m.registry.Devices {
 					record := &m.registry.Devices[index]
 					if !record.Access.Enabled || record.Access.Revoked || record.Retired {
+						continue
+					}
+					if record.NativeRefreshKind == enrollmentWrappedRefresh {
+						deferredTLS = true
 						continue
 					}
 					changed, err := m.refreshPublicTLS(record)
@@ -350,7 +390,9 @@ func runEnrollmentManager() error {
 						tlsChanged[record.Access.ID] = true
 					}
 				}
-				m.lastTLSCheck = time.Now()
+				if !deferredTLS {
+					m.lastTLSCheck = time.Now()
+				}
 			}
 			captured := append([]enrollmentRecord(nil), m.registry.Devices...)
 			for index := range captured {
@@ -363,10 +405,23 @@ func runEnrollmentManager() error {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				families := enrollmentFamilies
-				if tlsChanged[record.Access.ID] {
-					families = []string{"naive", "ss-v2ray"}
+				if tlsChanged[record.Access.ID] || wrappedChanged[record.Access.ID] {
+					families = []string{"naive"}
+					if tlsChanged[record.Access.ID] {
+						families = append(families, "ss-v2ray")
+					}
+					if wrappedChanged[record.Access.ID] {
+						families = append(families, "sing-box")
+					}
 				}
-				err := m.reconcileFamilies(ctx, &record, false, false, families)
+				err := wrappedErrors[record.Access.ID]
+				if err == nil {
+					if record.NativeRefreshKind == enrollmentWrappedRefresh {
+						err = errors.New("prepared native update has not received its owners' confirmation")
+					} else {
+						err = m.reconcileFamilies(ctx, &record, false, false, families)
+					}
+				}
 				m.mu.Lock()
 				for index := range m.registry.Devices {
 					current := &m.registry.Devices[index]
@@ -444,7 +499,25 @@ func (m *enrollmentManager) compiledFor(record enrollmentRecord) (enrollmentComp
 }
 
 func (m *enrollmentManager) persist() error {
+	if m.registry.Version != 1 && m.registry.Version != 2 {
+		return errors.New("unsupported enrollment private registry")
+	}
+	for _, record := range m.registry.Devices {
+		if record.NaiveWrappedPort != 0 {
+			m.registry.Version = 2
+		}
+	}
 	projection := enrollment.Access{Version: 1, Devices: []enrollment.AccessDevice{}}
+	for _, record := range m.registry.Devices {
+		if record.NaiveWrappedPort != 0 {
+			if record.NaiveWrappedPort < 32000 || record.NaiveWrappedPort > 33999 {
+				return errors.New("invalid private wrapped listener reservation")
+			}
+			for _, network := range []string{"tcp", "udp"} {
+				projection.ControlPorts = append(projection.ControlPorts, enrollment.Port{Network: network, Bind: "127.0.0.1", Port: record.NaiveWrappedPort})
+			}
+		}
+	}
 	for _, descriptor := range m.controls {
 		host, raw, _ := net.SplitHostPort(descriptor.Address)
 		var port int
@@ -457,7 +530,16 @@ func (m *enrollmentManager) persist() error {
 		_, _ = fmt.Sscan(raw, &port)
 		projection.ControlPorts = append(projection.ControlPorts, enrollment.Port{Network: "tcp", Bind: "127.0.0.1", Port: port})
 	}
-	sort.Slice(projection.ControlPorts, func(i, j int) bool { return projection.ControlPorts[i].Port < projection.ControlPorts[j].Port })
+	sort.Slice(projection.ControlPorts, func(i, j int) bool {
+		a, b := projection.ControlPorts[i], projection.ControlPorts[j]
+		if a.Port != b.Port {
+			return a.Port < b.Port
+		}
+		if a.Network != b.Network {
+			return a.Network < b.Network
+		}
+		return a.Bind < b.Bind
+	})
 	for index := range m.registry.Devices {
 		if m.registry.Devices[index].Retired {
 			m.registry.Devices[index].Access.SourceSHA256 = enrollment.DigestAccessDevice(m.registry.Devices[index].Access)
@@ -806,10 +888,14 @@ func (m *enrollmentManager) occupied(ctx context.Context) (map[int]bool, error) 
 		ForwardedPorts         []int           `json:"forwarded_ports"`
 		ForwardedPortsVerified bool            `json:"forwarded_ports_verified"`
 		ReservedPortsVerified  bool            `json:"reserved_ports_verified"`
+		Capabilities           struct {
+			LoopbackUDPReservations bool `json:"enrollment_loopback_udp_reservations_v1"`
+		} `json:"capabilities"`
 	}
 	if err := enrollmentHTTP(ctx, m.agentAddress(false), m.token, "/api/admin/status", http.MethodGet, nil, &status); err != nil {
 		return nil, err
 	}
+	m.loopbackUDPReservations = status.Capabilities.LoopbackUDPReservations
 	if !status.ForwardedPortsVerified || !status.ReservedPortsVerified {
 		return nil, errors.New("live forwarded-port ownership is unavailable")
 	}
@@ -837,6 +923,9 @@ func (m *enrollmentManager) occupied(ctx context.Context) (map[int]bool, error) 
 		}
 	}
 	for _, record := range m.registry.Devices {
+		if record.NaiveWrappedPort != 0 {
+			ports[record.NaiveWrappedPort] = true
+		}
 		for _, port := range record.Access.Ports {
 			ports[port.Port] = true
 		}
@@ -864,6 +953,7 @@ func (m *enrollmentManager) managerListener(occupied map[int]bool) (net.Listener
 			if err == nil && portErr == nil && net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback() && port >= 1024 && port <= 65535 {
 				blocked := m.reuseBlocked[port]
 				for _, record := range m.registry.Devices {
+					blocked = blocked || record.NaiveWrappedPort == port
 					for _, claim := range record.Access.Ports {
 						blocked = blocked || claim.Port == port
 					}
@@ -1175,6 +1265,16 @@ func (m *enrollmentManager) serve(w http.ResponseWriter, r *http.Request) {
 	if record == nil {
 		http.NotFound(w, r)
 		return
+	}
+	if record.NativeRefreshKind == enrollmentWrappedRefresh {
+		if _, err := m.occupied(ctx); err != nil || !m.loopbackUDPReservations {
+			http.Error(w, "wrapped refresh awaits its compatible network owner", 409)
+			return
+		}
+		if err := m.finishWrappedRefresh(ctx, record); err != nil {
+			http.Error(w, "prepared native refresh could not be recovered", 409)
+			return
+		}
 	}
 	if record.TLSRefreshSHA256 != "" {
 		if err := m.commitTLSRefresh(record); err != nil {
