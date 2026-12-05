@@ -639,6 +639,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let bundleData = provider["bundle"] as? Data, !bundleData.isEmpty, bundleData.count <= Self.maxBundleBytes else { throw tunnelError(2, "AI-Board-VPN private bundle is missing or exceeds the 32 MiB safety limit.") }
             guard let root = try JSONSerialization.jsonObject(with: bundleData) as? [String: Any] else { throw tunnelError(3, "AI-Board-VPN private bundle is invalid JSON.") }
             let selectedProfile = try selectedRouterProfile(root)
+            if let value = selectedProfile["socks_enabled"] {
+                guard let raw = value as? NSNumber, CFGetTypeID(raw) == CFBooleanGetTypeID() else { throw tunnelError(58, "Local SOCKS5 TCP utility selection must be a boolean.") }
+                let enabled = raw.boolValue
+                if enabled && (provider["rawProfileID"] as? String != "custom" || provider["engine"] as? String != "libbox") {
+                    throw tunnelError(58, "Local SOCKS5 TCP utility on iOS requires saved ordered CUSTOM transports; disable it for ordinary native modes.")
+                }
+            }
             let rules: [NEAppRule]? = routingMethod == .sourceApplication ? (appRules ?? []) : nil
             if let rules, rules.contains(where: { $0.matchDomains?.isEmpty == false }) {
                 throw tunnelError(58, "The installed app assignment restricts domains and cannot satisfy a whole-app routing request.")

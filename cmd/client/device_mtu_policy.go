@@ -203,8 +203,8 @@ func projectCapturedDeviceMTU(ctx context.Context, graph map[string]any, profile
 	if value == 0 {
 		return graph, nil
 	}
-	if profile.SocksEnabled || profile.JumboTUN && value != 9000 {
-		return nil, errors.New("device-wide fixed MTU conflicts with this connection's SOCKS-only or Jumbo choice")
+	if profile.JumboTUN && value != 9000 {
+		return nil, errors.New("device-wide fixed MTU conflicts with this connection's Jumbo choice")
 	}
 	raw, err := json.Marshal(graph)
 	if err != nil {

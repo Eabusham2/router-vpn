@@ -544,7 +544,7 @@ extension ProductWindowController {
                     coverNote.textColor = .secondaryLabelColor; coverNote.font = .systemFont(ofSize: 11); form.addArrangedSubview(coverNote)
                 }
                 let jumbo = check(capturedDevice != nil ? "Jumbo virtual interface (9000)" : "Jumbo TUN / jumbo packet mode (compatible paths only)", value: settings.jumboTUN)
-                let socks = check("Private in-tunnel SOCKS5 utility", value: settings.socksEnabled)
+                let socks = check("Local SOCKS5 TCP utility (127.0.0.1:1080)", value: settings.socksEnabled)
                 let startupValues = importedSettings
                     ? [("Saved connection","auto"),("Last proven connection","last"),("Manual / stay disconnected","manual")]
                     : [("SMART AUTO — recommended","smart-auto"),("AUTO","auto"),("Last proven mode","last"),("Manual / stay disconnected","manual")]

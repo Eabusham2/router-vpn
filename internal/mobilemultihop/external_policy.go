@@ -112,6 +112,9 @@ func NewExternalPolicy(config, capture string) (*ExternalPolicy, error) {
 		!exactID.MatchString(selection.ExitID) || selection.Profile == nil {
 		return nil, errors.New("external policy requires one bounded exact saved selection")
 	}
+	if enabled, err := nodeSOCKSUtilityRequested(selection.Profile); err != nil || enabled {
+		return nil, errors.New("private SOCKS5 utility requires a single paired AI-Board-VPN node")
+	}
 	if err := requireCapturedQuantum(selection.Profile, selection.Protocol); err != nil {
 		return nil, err
 	}

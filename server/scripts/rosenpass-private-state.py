@@ -2,6 +2,8 @@
 """Verify/preserve Rosenpass identity without pathname-following races."""
 from __future__ import annotations
 
+import base64
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -151,6 +153,7 @@ def refresh_existing(base: Path, endpoint: str, port: int) -> None:
         raise RuntimeError("invalid Rosenpass port")
     if not endpoint or any(ch in endpoint for ch in "\r\n\x00\"'"):
         raise RuntimeError("invalid Rosenpass endpoint")
+    packet_changes = refreshed_pq_packet_sources(base)
     items = paths(base)
     wg_env = values["wg_env"].decode("utf-8", errors="strict")
     awg_env = values["awg_env"].decode("utf-8", errors="strict")
@@ -189,6 +192,8 @@ def refresh_existing(base: Path, endpoint: str, port: int) -> None:
             "server.toml": server_toml.encode(),
             "server.env": server_env.encode(),
         }
+        for index, (_, body) in enumerate(packet_changes):
+            staged[f"packet-{index}.conf"] = body
         for name, body in staged.items():
             path = tmp_dir / name
             path.write_bytes(body)
@@ -203,6 +208,7 @@ def refresh_existing(base: Path, endpoint: str, port: int) -> None:
                 f"{items['awg_toml']}={tmp_dir / 'awg.toml'}",
                 f"{items['server_toml']}={tmp_dir / 'server.toml'}",
                 f"{items['server_env']}={tmp_dir / 'server.env'}",
+                *[f"{path}={tmp_dir / ('packet-' + str(index) + '.conf')}" for index, (path, _) in enumerate(packet_changes)],
             ],
             check=True,
         )
@@ -227,6 +233,111 @@ def parse_config_value(text: str, section: str, key: str) -> str:
     if len(found) != 1 or not found[0] or any(ch in found[0] for ch in "\r\n\x00"):
         raise RuntimeError(f"expected exactly one {section}.{key}")
     return found[0]
+
+
+def packet_public_key(private: str) -> str:
+    try:
+        result = subprocess.run(["wg", "pubkey"], input=(private + "\n").encode(),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("cannot validate preserved packet key ownership") from exc
+    public = result.stdout.strip().decode("ascii", errors="strict")
+    if result.returncode or len(base64.b64decode(public, validate=True)) != 32:
+        raise RuntimeError("invalid preserved packet key ownership")
+    return public
+
+
+def packet_reference_sources(base: Path) -> dict[str, dict[str, str]]:
+    result = {}
+    for family, directory, mode, filename in (("wg", "wireguard", "wg", "wg.conf"),
+                                              ("awg", "awg2", "awg2-strong", "awg.conf")):
+        server = read_text(base / "config" / directory / ("wg0.conf" if family == "wg" else "awg0.conf"), "packet server identity")
+        full = read_text(base / "client-bundle/generated" / mode / filename, "ordinary packet client")
+        split = read_text(base / "client-bundle/generated" / mode / filename.replace(".conf", "-socks.conf"), "ordinary split packet client")
+        private = parse_config_value(full, "Interface", "PrivateKey")
+        public = parse_config_value(full, "Peer", "PublicKey")
+        psk = parse_config_value(full, "Peer", "PresharedKey")
+        if (public != packet_public_key(parse_config_value(server, "Interface", "PrivateKey"))
+                or packet_public_key(private) != parse_config_value(server, "Peer", "PublicKey")
+                or psk != parse_config_value(server, "Peer", "PresharedKey")):
+            raise RuntimeError(f"ordinary {family} client disagrees with preserved packet server identity")
+        for section, field in (("Interface", "PrivateKey"), ("Interface", "Address"), ("Peer", "PublicKey"),
+                               ("Peer", "PresharedKey"), ("Peer", "Endpoint")):
+            if parse_config_value(full, section, field) != parse_config_value(split, section, field):
+                raise RuntimeError(f"ordinary {family} full/split identity disagrees")
+        if parse_config_value(full, "Peer", "Endpoint").rsplit(":", 1)[-1] != parse_config_value(server, "Interface", "ListenPort"):
+            raise RuntimeError(f"ordinary {family} client disagrees with preserved listener")
+        client_addresses = [str(ipaddress.ip_interface(value.strip()).ip) for value in parse_config_value(full, "Interface", "Address").split(",")]
+        server_addresses = [str(ipaddress.ip_interface(value.strip()).ip) for value in parse_config_value(server, "Peer", "AllowedIPs").split(",")]
+        if client_addresses != server_addresses:
+            raise RuntimeError(f"ordinary {family} client disagrees with preserved peer addresses")
+        result[family] = {"full": full, "split": split, "private": private, "public": public, "psk": psk}
+    return result
+
+
+def replace_packet_field(text: str, section: str, field: str, value: str) -> str:
+    parse_config_value(text, section, field)  # Require exactly one existing field.
+    current, output = "", []
+    for raw in text.splitlines(keepends=True):
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = line[1:-1]
+        if current == section and "=" in line and line.split("=", 1)[0].strip() == field:
+            ending = "\r\n" if raw.endswith("\r\n") else "\n" if raw.endswith("\n") else ""
+            raw = raw.split("=", 1)[0] + "= " + value + ending
+        output.append(raw)
+    return "".join(output)
+
+
+def refreshed_pq_packet_sources(base: Path) -> list[tuple[Path, bytes]]:
+    # These owned PQ clients use the existing ordinary packet identity. Repair
+    # only stale identity fields; keep their PQ MTU, AWG tuning and RP keys.
+    references = packet_reference_sources(base)
+    changes = []
+    for family, mode, filename in (("wg", "wg-pq", "wg.conf"), ("awg", "awg2-pq", "awg.conf")):
+        reference = references[family]
+        for split in (False, True):
+            name = filename.replace(".conf", "-socks.conf") if split else filename
+            path = base / "client-bundle/generated" / mode / name
+            original = read_text(path, "PQ packet client")
+            ordinary = reference["split" if split else "full"]
+            for section, field in (("Interface", "Address"), ("Peer", "Endpoint"), ("Peer", "AllowedIPs")):
+                if parse_config_value(original, section, field) != parse_config_value(ordinary, section, field):
+                    raise RuntimeError(f"preserved {mode} packet route disagrees with its ordinary source")
+            updated = original
+            for section, field, value in (("Interface", "PrivateKey", reference["private"]),
+                                          ("Peer", "PublicKey", reference["public"]),
+                                          ("Peer", "PresharedKey", reference["psk"])):
+                updated = replace_packet_field(updated, section, field, value)
+            if updated != original:
+                changes.append((path, updated.encode()))
+    return changes
+
+
+def validate_enrollment_packet_sources(base: Path, profiles: dict) -> dict[str, dict[str, str]]:
+    # Validate before minting a device: an unmatched old private key must never
+    # survive a best-effort string replacement into a new enrollment.
+    references = packet_reference_sources(base)
+    for mode, files in profiles.items():
+        for filename, payload in files.items():
+            if filename not in ("wg.conf", "wg-socks.conf", "awg.conf", "awg-socks.conf"):
+                continue
+            family = "awg" if filename.startswith("awg") else "wg"
+            reference = references[family]
+            text = base64.b64decode(payload, validate=True).decode("utf-8", errors="strict")
+            for section, field, value in (("Interface", "PrivateKey", reference["private"]),
+                                          ("Peer", "PublicKey", reference["public"]),
+                                          ("Peer", "PresharedKey", reference["psk"]),
+                                          ("Interface", "Address", parse_config_value(reference["full"], "Interface", "Address"))):
+                if parse_config_value(text, section, field) != value:
+                    raise RuntimeError(f"canonical {mode} packet {field} disagrees with current {family} source; refresh preserved PQ sources before enrollment")
+            if "rosenpass.env" in files:
+                env = base64.b64decode(files["rosenpass.env"], validate=True).decode("utf-8", errors="strict")
+                values = dict(line.split("=", 1) for line in env.splitlines() if "=" in line)
+                if (values.get("ROSENPASS_TOOL") != family or values.get("ROSENPASS_INTERFACE") != family
+                        or values.get("ROSENPASS_WG_PEER") != reference["public"] or values.get("ROSENPASS_KEY_OUT") != "rosenpass.psk"):
+                    raise RuntimeError(f"canonical {mode} Rosenpass metadata disagrees with current packet peer")
+    return references
 
 
 def base_key_assignments(base: Path) -> dict[str, str]:

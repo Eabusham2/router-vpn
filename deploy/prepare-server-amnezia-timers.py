@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the verified timer and UDP control fixes to the pinned AWG server."""
+"""Apply verified timer, UDP control and padding fixes to the pinned AWG server."""
 from pathlib import Path
 import argparse
 import importlib.util
@@ -13,6 +13,28 @@ REVISION = '08fe3d33bbb116be09a6183d02609311b8b0c9e8'
 # This server release already includes the timer lock correction upstream.
 # Keep its exact fixed source and still run the same real callback regression.
 TIMER_BLOB = 'bebe4ea48b9d9bcd93b585227c4ffd8f564490f0'
+SEND = 'device/send.go'
+SEND_BLOB = '938d8c258da722abdfd9f72a72f05168d72db68f'
+SEND_SETUP_OLD = b'func (device *Device) RoutineEncryption(id int) {\n\tvar nonce [chacha20poly1305.NonceSize]byte\n'
+SEND_SETUP_NEW = SEND_SETUP_OLD + b'''
+\t// Each worker consumes independent bytes from the OS CSPRNG in batches.
+\t// S4 remains unchanged on the wire, including when updated at runtime.
+\tvar paddingRandom [4096]byte
+\tpaddingRandomOffset := len(paddingRandom)
+'''
+SEND_FILL_OLD = b'\t\t\t// fill crypto padding\n\t\t\tcrypt := elem.buffer[:elem.padding]\n\t\t\trand.Read(crypt)\n'
+SEND_FILL_NEW = b'''\t\t\t// fill crypto padding
+\t\t\tcrypt := elem.buffer[:elem.padding]
+\t\t\tif len(crypt) > len(paddingRandom) {
+\t\t\t\trand.Read(crypt)
+\t\t\t} else {
+\t\t\t\tif paddingRandomOffset+len(crypt) > len(paddingRandom) {
+\t\t\t\t\trand.Read(paddingRandom[:])
+\t\t\t\t\tpaddingRandomOffset = 0
+\t\t\t\t}
+\t\t\t\tpaddingRandomOffset += copy(crypt, paddingRandom[paddingRandomOffset:])
+\t\t\t}
+'''
 _spec = importlib.util.spec_from_file_location('server_awg_timer_patch', ROOT / 'deploy/prepare-amnezia-timers.py')
 TIMERS = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(TIMERS)
@@ -43,7 +65,7 @@ def paths(source, revision):
         actual = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
         if actual != revision:
             raise ValueError('Server timer checkout differs from its declared pinned revision')
-    return source / TIMERS.TIMER, source / TIMERS.BIND, source / TIMERS.TEST
+    return source / TIMERS.TIMER, source / TIMERS.BIND, source / TIMERS.TEST, source / SEND
 
 
 def replace_owned(path, data, mode):
@@ -63,8 +85,17 @@ def verify_timer(data):
         raise ValueError('Pinned AWG server lost its upstream timer lock correction')
 
 
+def original_send(data):
+    if data.count(SEND_SETUP_NEW) != 1 or data.count(SEND_FILL_NEW) != 1:
+        raise ValueError('Prepared AWG padding differs from the verified worker-local batch')
+    restored = data.replace(SEND_SETUP_NEW, SEND_SETUP_OLD, 1).replace(SEND_FILL_NEW, SEND_FILL_OLD, 1)
+    if TIMERS.git_blob(restored) != SEND_BLOB:
+        raise ValueError('Prepared AWG padding contains unrelated source changes')
+    return restored
+
+
 def verify(source, revision):
-    timer, bind, test = paths(source, revision)
+    timer, bind, test, send = paths(source, revision)
     data, _ = regular(timer, 64 * 1024)
     verify_timer(data)
     data, _ = regular(bind, 64 * 1024)
@@ -72,10 +103,12 @@ def verify(source, revision):
     actual_test, _ = regular(test, 256 * 1024)
     if actual_test != TIMERS.test_source():
         raise ValueError('Server timer regression differs from the exact native control')
+    send_data, _ = regular(send, 64 * 1024)
+    original_send(send_data)
 
 
 def prepare(source, revision):
-    timer, bind, test = paths(source, revision)
+    timer, bind, test, send = paths(source, revision)
     data, _ = regular(timer, 64 * 1024)
     verify_timer(data)
     bind_data, bind_mode = regular(bind, 64 * 1024)
@@ -84,6 +117,13 @@ def prepare(source, revision):
     else:
         TIMERS.original_bind(bind_data)
         fixed_bind = bind_data
+    send_data, send_mode = regular(send, 64 * 1024)
+    if TIMERS.git_blob(send_data) == SEND_BLOB:
+        fixed_send = send_data.replace(SEND_SETUP_OLD, SEND_SETUP_NEW, 1).replace(SEND_FILL_OLD, SEND_FILL_NEW, 1)
+        original_send(fixed_send)
+    else:
+        original_send(send_data)
+        fixed_send = send_data
     expected_test = TIMERS.test_source()
     test_mode = 0o644
     if test.exists() or test.is_symlink():
@@ -93,10 +133,12 @@ def prepare(source, revision):
     # Validate every existing input before writing any owned source file.
     if fixed_bind != bind_data:
         replace_owned(bind, fixed_bind, bind_mode)
+    if fixed_send != send_data:
+        replace_owned(send, fixed_send, send_mode)
     if not test.exists():
         replace_owned(test, expected_test, test_mode)
     verify(source, revision)
-    print('Verified exact AWG server timer and UDP control corrections:', revision)
+    print('Verified exact AWG server timer, UDP control and padding corrections:', revision)
 
 
 if __name__ == '__main__':

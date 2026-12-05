@@ -66,7 +66,14 @@ final class AndroidProfileSettingsDialog {
             EditText manual=new EditText(activity); manual.setHint("Fixed MTU 576–9000"); manual.setInputType(InputType.TYPE_CLASS_NUMBER); int m=profile.optInt("manual_mtu",0); if(m>0)manual.setText(String.valueOf(m)); body.addView(manual);
             CheckBox daita=check(activity,"DAITA-like traffic padding (bounded; supported modes only)",profile.optBoolean("daita_enabled",false)); body.addView(daita);
             CheckBox jumbo=check(activity,"Jumbo TUN / jumbo packet mode (compatible paths only)",profile.optBoolean("jumbo_tun",false)); body.addView(jumbo);
-            CheckBox socks=check(activity,"Private in-tunnel SOCKS5 utility",profile.optBoolean("socks_enabled",false)); body.addView(socks);
+            CheckBox socks=check(activity,"Local SOCKS5 TCP utility (127.0.0.1:1080)",profile.optBoolean("socks_enabled",false)); body.addView(socks);
+            final boolean socksSupported=profile.has("custom_transports")&&!profile.optBoolean("multihop_enabled",false)
+                    &&java.util.Arrays.asList("","off").contains(profile.optString("split_tunnel_mode","off"));
+            if(!socksSupported){
+                socks.setEnabled(socks.isChecked());
+                socks.setOnCheckedChangeListener((button,enabled)->{if(!enabled)socks.setEnabled(false);});
+                body.addView(label(activity,"The local TCP utility requires saved ordered CUSTOM transports, with Multihop and app split routing off. Ordinary Android adapters do not provide this listener; an imported enabled request must be turned off before connecting them."));
+            }
             TextView effective=label(activity,"Saved MTU fields are history, not current measurements. Use the home-screen MTU control on the active VPN for Retest and live results.");body.addView(effective);
 
             Button forwarding=new Button(activity); forwarding.setAllCaps(false); forwarding.setText("Port forwarding / Protected DMZ"); body.addView(forwarding);

@@ -73,6 +73,7 @@ final class AndroidNativeProfilePolicy {
 
     static String selectedPlainUdpDnsForProfile(JSONObject p) throws Exception {
         if (p == null) throw new IllegalStateException("Node bundle has no selected router profile.");
+        requireSOCKSUtilityCapability(p, false);
         if(booleanPolicy(p,"dns_parallel",false)||!splitPackages(p).isEmpty())throw new IllegalStateException("The selected DNS or app routing policy requires the Libbox TUN.");
         String mode = p.optString("dns_mode", "home").trim().toLowerCase(Locale.ROOT);
         if (mode.isEmpty()) mode = "home";
@@ -264,6 +265,7 @@ final class AndroidNativeProfilePolicy {
 
     static boolean requiresLibbox(JSONObject bundle) throws Exception {
         JSONObject profile = selectedProfile(bundle);
+        requireSOCKSUtilityCapability(profile, profile.has("custom_transports"));
         if(profile.has("custom_transports")||booleanPolicy(profile,"dns_parallel",false)||booleanPolicy(profile,"auto_require_pq",false)||!splitPackages(profile).isEmpty())return true;
         if (!AndroidStartLayer.OFF.equals(AndroidStartLayer.selectedMode(bundle))) return true;
         String mtu=stringPolicy(profile,"mtu_policy","auto");
@@ -274,6 +276,12 @@ final class AndroidNativeProfilePolicy {
                 || booleanPolicy(profile, "daita_enabled", false) || booleanPolicy(profile, "jumbo_tun", false)) return true;
         try { selectedPlainUdpDns(bundle); return false; }
         catch (IllegalStateException needsTransport) { return true; }
+    }
+
+    static void requireSOCKSUtilityCapability(JSONObject profile, boolean orderedCustom) {
+        if (booleanPolicy(profile, "socks_enabled", false) && !orderedCustom) {
+            throw new IllegalStateException("Local SOCKS5 TCP utility on Android requires saved ordered CUSTOM transports; disable it for ordinary native modes.");
+        }
     }
 
     static String stringPolicy(JSONObject profile, String key, String fallback) {

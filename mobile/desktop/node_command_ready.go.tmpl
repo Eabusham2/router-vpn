@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/experimental/libbox/routervpn/mobilemultihop"
 	"github.com/sagernet/sing-box/routervpn/mobiletor"
 )
@@ -70,7 +72,24 @@ func routerVPNProveNodeReadyCapturedCover(ctx context.Context, files *routerVPNE
 	if files.stopRequested(meta.SessionID, meta.ConfigSHA256) || !files.current("node-ready.json") {
 		return routerVPNNodeFailure("ready-binding", nil)
 	}
-	elapsed, err := owner.MeasureSelectedDNS(ctx)
+	initialName, initialIndex, initialMTU, err := owner.ClaimTUN(owner.Current)
+	if err != nil || initialName == "" || initialIndex < 1 {
+		return routerVPNNodeFailure("ready-tun", err)
+	}
+	current := func(call context.Context) error {
+		if err := call.Err(); err != nil {
+			return err
+		}
+		if !owner.Current() || files.stopRequested(meta.SessionID, meta.ConfigSHA256) || !files.current("node-ready.json") {
+			return routerVPNNodeFailure("ready-binding", nil)
+		}
+		name, index, mtu, err := owner.ClaimTUN(owner.Current)
+		if err != nil || name != initialName || index != initialIndex || mtu != initialMTU {
+			return routerVPNNodeFailure("ready-tun", err)
+		}
+		return call.Err()
+	}
+	elapsed, err := routerVPNProveNodeStartupDNS(ctx, owner, current)
 	if err != nil || elapsed <= 0 {
 		return routerVPNNodeFailure("ready-dns", err)
 	}
@@ -109,4 +128,29 @@ func routerVPNProveNodeReadyCapturedCover(ctx context.Context, files *routerVPNE
 		return routerVPNNodeFailure("ready-currentness", err)
 	}
 	return nil
+}
+
+// The remote peer may adopt a newly negotiated PSK after the first WG
+// initiation. One fresh uncached DNS transaction can cross the normal retry
+// without sleeping, changing the peer or extending the original startup budget.
+// Each measurement keeps its existing five-second bound and complete checks.
+func routerVPNProveNodeStartupDNS(ctx context.Context, owner routerVPNNodeDNSOwner, current func(context.Context) error) (time.Duration, error) {
+	if ctx == nil || owner == nil || current == nil {
+		return 0, errors.New("Router startup DNS lost its captured owner")
+	}
+	attempt := func() (time.Duration, error) {
+		if err := current(ctx); err != nil {
+			return 0, err
+		}
+		elapsed, err := owner.MeasureSelectedDNS(ctx)
+		if currentErr := current(ctx); currentErr != nil {
+			return 0, currentErr
+		}
+		return elapsed, err
+	}
+	elapsed, err := attempt()
+	if err == nil || !errors.Is(err, box.ErrRouterVPNStrategyDNSRetryable) {
+		return elapsed, err
+	}
+	return attempt()
 }

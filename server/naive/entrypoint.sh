@@ -13,6 +13,11 @@ fi
 : "${NAIVE_PORT:?missing NAIVE_PORT}"
 : "${NAIVE_USER:?missing NAIVE_USER}"
 : "${NAIVE_PASSWORD:?missing NAIVE_PASSWORD}"
+PRIVATE_POLICY="$(dirname "$SETTINGS")/naive-owned-egress.caddy"
+if [ ! -s "$PRIVATE_POLICY" ] || [ -L "$PRIVATE_POLICY" ]; then
+  echo 'Owned Naive private-egress policy is unavailable; refresh the preserved TLS profiles.' >&2
+  exit 1
+fi
 
 cat >/tmp/Caddyfile <<EOF
 {
@@ -28,14 +33,11 @@ cat >/tmp/Caddyfile <<EOF
 
 :${NAIVE_PORT}, ${TLS_NAME} {
   encode
-  forward_proxy {
-    basic_auth ${NAIVE_USER} ${NAIVE_PASSWORD}
-    hide_ip
-    hide_via
-    probe_resistance
+  route {
+    import "$PRIVATE_POLICY"
+    root * /srv
+    file_server
   }
-  root * /srv
-  file_server
 }
 EOF
 chmod 0600 /tmp/Caddyfile

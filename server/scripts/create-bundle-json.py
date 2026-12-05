@@ -200,7 +200,7 @@ router_profile = {
     "start_layer": "off",
     "custom_layers": [],
     "home_lan_access": True,
-    "home_lan_cidrs": ["192.168.50.0/24"],
+    "home_lan_cidrs": [],
     "kill_switch": False,
     "kill_switch_policy": "off",
     "ipv6_mode": "on",
@@ -236,6 +236,10 @@ router_profile = {
     "fastest_dns_latency_ms": fastest_latency,
     "dns_results": dns_results,
 }
+owned_egress = runpy.run_path(str(SCRIPT_DIR / "owned-private-egress.py"))
+router_profile["home_lan_cidrs"] = owned_egress["capture_context"](
+    base, bundle={"routerProfiles": [router_profile]}
+)["lan_cidrs"]
 client_config = {
     "listen": "127.0.0.1:8788",
     "health_url": "http://10.77.0.1:8787/health",

@@ -1483,7 +1483,7 @@ function global:Show-RouterVPNProfileSettingsDialog {
 <TextBlock Name="TorCoverNote" TextWrapping="Wrap" Foreground="#A8B6D5" FontSize="11" Margin="0,0,0,10"/>
 </StackPanel>
 <StackPanel Name="RouterFeatureSettings">
-<CheckBox Name="DAITA" Content="DAITA-like traffic padding (bounded; supported modes only)" Margin="0,5"/><CheckBox Name="Socks" Content="Enable private in-tunnel SOCKS5 utility" Margin="0,5"/>
+<CheckBox Name="DAITA" Content="DAITA-like traffic padding (bounded; supported modes only)" Margin="0,5"/><CheckBox Name="Socks" Content="Enable local SOCKS5 TCP utility (127.0.0.1:1080)" Margin="0,5"/>
 <TextBlock Text="Retest is path/config specific. A fixed MTU stays fixed until changed. Incoming forwarding is owned by the authenticated private home node and is available only to routable tunnel modes; proxy-only paths never claim arbitrary DNAT." TextWrapping="Wrap" FontSize="11" Foreground="#A8B6D5" Margin="0,0,0,12"/>
 </StackPanel>
 </StackPanel>

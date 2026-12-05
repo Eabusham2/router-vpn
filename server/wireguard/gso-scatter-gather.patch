@@ -1,0 +1,178 @@
+--- a/conn/bind_std.go
++++ b/conn/bind_std.go
+@@ -9,6 +9,7 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"net"
+ 	"net/netip"
+ 	"runtime"
+@@ -200,8 +201,13 @@
+ 
+ func (s *StdNetBind) putMessages(msgs *[]ipv6.Message) {
+ 	for i := range *msgs {
+-		(*msgs)[i].OOB = (*msgs)[i].OOB[:0]
+-		(*msgs)[i] = ipv6.Message{Buffers: (*msgs)[i].Buffers, OOB: (*msgs)[i].OOB}
++		buffers := (*msgs)[i].Buffers
++		// Drop every borrowed packet reference, including a prior GSO retry.
++		buffers[0] = nil
++		if cap(buffers) > 1 {
++			clear(buffers[1:cap(buffers)])
++		}
++		(*msgs)[i] = ipv6.Message{Buffers: buffers[:1], OOB: (*msgs)[i].OOB[:0]}
+ 	}
+ 	s.msgsPool.Put(msgs)
+ }
+@@ -382,8 +388,13 @@
+ retry:
+ 	if offload {
+ 		n := coalesceMessages(ua, endpoint.(*StdNetEndpoint), bufs, *msgs, setGSOSize)
+-		err = s.send(conn, br, (*msgs)[:n])
+-		if err != nil && offload && errShouldDisableUDPGSO(err) {
++		sentPackets, sendErr := s.send(conn, br, (*msgs)[:n])
++		err = sendErr
++		// A smaller path MTU can reject UDP_SEGMENT with EINVAL.
++		if err != nil && offload && (errShouldDisableUDPGSO(err) || errors.Is(err, syscall.EINVAL)) {
++			// sendmmsg may have accepted complete GSO messages before failing.
++			// Retry only the original datagrams that remain unsent.
++			bufs = bufs[sentPackets:]
+ 			offload = false
+ 			s.mu.Lock()
+ 			if is6 {
+@@ -398,10 +409,11 @@
+ 	} else {
+ 		for i := range bufs {
+ 			(*msgs)[i].Addr = ua
++			(*msgs)[i].Buffers = (*msgs)[i].Buffers[:1]
+ 			(*msgs)[i].Buffers[0] = bufs[i]
+ 			setSrcControl(&(*msgs)[i].OOB, endpoint.(*StdNetEndpoint))
+ 		}
+-		err = s.send(conn, br, (*msgs)[:len(bufs)])
++		_, err = s.send(conn, br, (*msgs)[:len(bufs)])
+ 	}
+ 	if retried {
+ 		return ErrUDPGSODisabled{onLaddr: conn.LocalAddr().String(), RetryErr: err}
+@@ -409,29 +421,36 @@
+ 	return err
+ }
+ 
+-func (s *StdNetBind) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message) error {
+-	var (
+-		n     int
+-		err   error
+-		start int
+-	)
++func (s *StdNetBind) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message) (sentPackets int, err error) {
++	var n, start int
+ 	if runtime.GOOS == "linux" || runtime.GOOS == "android" {
+-		for {
++		for start < len(msgs) {
+ 			n, err = pc.WriteBatch(msgs[start:], 0)
+-			if err != nil || n == len(msgs[start:]) {
+-				break
+-			}
+-			start += n
++			// A failed sendmmsg may report -1; positive progress remains atomic.
++			if n > 0 {
++				// Each vector is one original datagram, even when several share GSO.
++				for _, msg := range msgs[start : start+n] {
++					sentPackets += len(msg.Buffers)
++				}
++				start += n
++			}
++			if err != nil {
++				return sentPackets, err
++			}
++			if n <= 0 {
++				return sentPackets, io.ErrNoProgress
++			}
+ 		}
+ 	} else {
+ 		for _, msg := range msgs {
+ 			_, _, err = conn.WriteMsgUDP(msg.Buffers[0], msg.OOB, msg.Addr.(*net.UDPAddr))
+ 			if err != nil {
+-				break
+-			}
+-		}
+-	}
+-	return err
++				return sentPackets, err
++			}
++			sentPackets++
++		}
++	}
++	return sentPackets, nil
+ }
+ 
+ const (
+@@ -449,10 +468,11 @@
+ 
+ func coalesceMessages(addr *net.UDPAddr, ep *StdNetEndpoint, bufs [][]byte, msgs []ipv6.Message, setGSO setGSOFunc) int {
+ 	var (
+-		base     = -1 // index of msg we are currently coalescing into
+-		gsoSize  int  // segmentation size of msgs[base]
+-		dgramCnt int  // number of dgrams coalesced into msgs[base]
+-		endBatch bool // tracking flag to start a new batch on next iteration of bufs
++		base       = -1 // index of msg we are currently coalescing into
++		gsoSize    int  // segmentation size of msgs[base]
++		dgramCnt   int  // number of dgrams coalesced into msgs[base]
++		payloadLen int  // total bytes across the current GSO message vectors
++		endBatch   bool // tracking flag to start a new batch on next iteration of bufs
+ 	)
+ 	maxPayloadLen := maxIPv4PayloadLen
+ 	if ep.DstIP().Is6() {
+@@ -461,14 +481,13 @@
+ 	for i, buf := range bufs {
+ 		if i > 0 {
+ 			msgLen := len(buf)
+-			baseLenBefore := len(msgs[base].Buffers[0])
+-			freeBaseCap := cap(msgs[base].Buffers[0]) - baseLenBefore
+-			if msgLen+baseLenBefore <= maxPayloadLen &&
++			if msgLen+payloadLen <= maxPayloadLen &&
+ 				msgLen <= gsoSize &&
+-				msgLen <= freeBaseCap &&
+ 				dgramCnt < udpSegmentMaxDatagrams &&
+ 				!endBatch {
+-				msgs[base].Buffers[0] = append(msgs[base].Buffers[0], buf...)
++				// The kernel gathers these immutable vectors into the same GSO payload.
++				msgs[base].Buffers = append(msgs[base].Buffers, buf)
++				payloadLen += msgLen
+ 				if i == len(bufs)-1 {
+ 					setGSO(&msgs[base].OOB, uint16(gsoSize))
+ 				}
+@@ -489,7 +508,9 @@
+ 		endBatch = false
+ 		base++
+ 		gsoSize = len(buf)
++		payloadLen = len(buf)
+ 		setSrcControl(&msgs[base].OOB, ep)
++		msgs[base].Buffers = msgs[base].Buffers[:1]
+ 		msgs[base].Buffers[0] = buf
+ 		msgs[base].Addr = addr
+ 		dgramCnt = 1
+--- a/conn/bind_std_test.go
++++ b/conn/bind_std_test.go
+@@ -82,8 +82,8 @@
+ 				make([]byte, 2, 2),
+ 				make([]byte, 2, 2),
+ 			},
+-			wantLens: []int{4, 2},
+-			wantGSO:  []int{2, 0},
++			wantLens: []int{6},
++			wantGSO:  []int{2},
+ 		},
+ 	}
+ 
+@@ -106,7 +106,10 @@
+ 				if msgs[i].Addr != addr {
+ 					t.Errorf("msgs[%d].Addr != passed addr", i)
+ 				}
+-				gotLen := len(msgs[i].Buffers[0])
++				gotLen := 0
++				for _, vector := range msgs[i].Buffers {
++					gotLen += len(vector)
++				}
+ 				if gotLen != tt.wantLens[i] {
+ 					t.Errorf("len(msgs[%d].Buffers[0]) %d != %d", i, gotLen, tt.wantLens[i])
+ 				}

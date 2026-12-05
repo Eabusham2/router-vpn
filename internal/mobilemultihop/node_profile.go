@@ -303,19 +303,34 @@ func NewNodeProfile(mode, files, profileJSON, start, dnsBootstrap string) (*Node
 	// arbitrary source routes have already been rejected by those compilers.
 	rules := []any{}
 	tag := tun["tag"]
+	policyTags, err := nodeSOCKSUtilityPolicyTags(profile, tag)
+	if err != nil {
+		return nil, err
+	}
+	if len(policyTags) == 2 {
+		resolve, err := nodeSOCKSUtilityResolveRule(profile)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, nodeSOCKSUtilityUDPRejectRule(), resolve, nodeSOCKSUtilitySpecialRejectRule())
+	}
 	if ipv6 == "off" {
 		tun["route_address"] = []any{"0.0.0.0/0", "::/0"}
-		rules = append(rules, map[string]any{"inbound": []any{tag}, "ip_version": float64(6), "action": "reject"})
+		rules = append(rules, map[string]any{"inbound": policyTags, "ip_version": float64(6), "action": "reject"})
 	}
-	rules = append(rules, map[string]any{"inbound": []any{tag}, "protocol": "dns", "action": "hijack-dns"}, map[string]any{"inbound": []any{tag}, "port": float64(53), "action": "hijack-dns"})
+	rules = append(rules, map[string]any{"inbound": policyTags, "protocol": "dns", "action": "hijack-dns"}, map[string]any{"inbound": policyTags, "port": float64(53), "action": "hijack-dns"})
 	if len(blocked) != 0 {
 		if control := pairedNodeControlRoute(profile, endpoint, predecessorText(tun, "tag")); control != nil {
+			control["inbound"] = policyTags
 			rules = append(rules, control)
 		}
-		rules = append(rules, map[string]any{"inbound": []any{tag}, "ip_cidr": blocked, "action": "reject"})
+		rules = append(rules, map[string]any{"inbound": policyTags, "ip_cidr": blocked, "action": "reject"})
 	}
 	route["rules"], route["auto_detect_interface"] = rules, true
 	delete(route, "default_domain_resolver")
+	if len(policyTags) == 2 {
+		graph["inbounds"] = append(ins, nodeSOCKSUtilityInbound())
+	}
 	encoded, _ := json.Marshal(graph)
 	pair, _ := json.Marshal(map[string]any{"entry": profile, "exit": profile})
 	configured, err := mobileperf.Apply(string(encoded), string(pair))

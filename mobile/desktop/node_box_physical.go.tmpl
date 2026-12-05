@@ -166,6 +166,8 @@ func (s *Box) routerVPNDesktopNodeActivatePhysical(policy mobilemultihop.Desktop
 	inboundCount := 1
 	if meta.Kind == "imported" {
 		inboundCount = 3
+	} else if meta.Kind == "node" && capture.SOCKSUtility {
+		inboundCount = 2
 	}
 	if err != nil || len(compiled.Inbounds) != inboundCount || compiled.Inbounds[0].Tag != capture.TUNTag {
 		return nil, errors.New("Router node physical activation lost its one captured TUN")

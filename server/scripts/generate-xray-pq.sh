@@ -63,9 +63,9 @@ done
 
 GEN_TMP=$(mktemp -d "$BASE/config/xray/.generate.XXXXXX")
 trap 'rm -rf "${GEN_TMP:-}"' EXIT
-python3 - "$BASE/config/xray/server.json" "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$REALITY_PORT" "$PQ_PORT" "$TARGET_HOST" "$TARGET_PORT" "$STD_UUID" "$PQ_UUID" "$REALITY_PRIVATE" "$REALITY_PASSWORD" "$STD_SHORT_ID" "$PQ_SHORT_ID" "$SERVER_DEC" "$CLIENT_ENC" "$MLDSA_SEED" "$MLDSA_VERIFY" "$STD_CLIENT_FLOW" "$PQ_CLIENT_FLOW" <<'PY'
-import json,os,pathlib,stat,sys
-(old_server,tmp,endpoint,dns,std_port,pq_port,target,tport,std_uuid,pq_uuid,rpriv,rpass,std_short,pq_short,sdec,cenc,mseed,mverify,std_flow,pq_flow)=sys.argv[1:]
+python3 - "$BASE/config/xray/server.json" "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$REALITY_PORT" "$PQ_PORT" "$TARGET_HOST" "$TARGET_PORT" "$STD_UUID" "$PQ_UUID" "$REALITY_PRIVATE" "$REALITY_PASSWORD" "$STD_SHORT_ID" "$PQ_SHORT_ID" "$SERVER_DEC" "$CLIENT_ENC" "$MLDSA_SEED" "$MLDSA_VERIFY" "$STD_CLIENT_FLOW" "$PQ_CLIENT_FLOW" /src/server/scripts/owned-private-egress.py <<'PY'
+import json,os,pathlib,runpy,stat,sys
+(old_server,tmp,endpoint,dns,std_port,pq_port,target,tport,std_uuid,pq_uuid,rpriv,rpass,std_short,pq_short,sdec,cenc,mseed,mverify,std_flow,pq_flow,egress_helper)=sys.argv[1:]
 tmp=pathlib.Path(tmp); std_port,pq_port,tport=map(int,(std_port,pq_port,tport))
 kept=[]
 try:
@@ -96,6 +96,8 @@ server={
  ] + kept,
  "outbounds":[{"protocol":"freedom","tag":"direct"}]
 }
+egress=runpy.run_path(egress_helper)
+egress["apply_xray"](server,egress["capture_context"](pathlib.Path(old_server).parents[2],dns=dns))
 
 def client_xray(uuid,port,encryption,short_id,socks_port,flow):
     return {

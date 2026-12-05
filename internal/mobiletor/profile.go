@@ -86,6 +86,12 @@ func capturedTorProfileValues(profileJSON string) (map[string]any, []string, err
 	if profile["auto_require_pq"] == true {
 		return nil, nil, errors.New("Tor does not provide a quantum-resistant transport")
 	}
+	if raw, present := profile["socks_enabled"]; present {
+		enabled, typed := raw.(bool)
+		if !typed || enabled {
+			return nil, nil, errors.New("local SOCKS5 TCP utility requires a single paired AI-Board-VPN node")
+		}
+	}
 	if _, err := torParallelDNS(profile); err != nil {
 		return nil, nil, err
 	}

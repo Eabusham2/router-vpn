@@ -102,6 +102,7 @@ core_ready(){
   # A requested client capability must actually reach regenerated private
   # bundles; an old readiness marker cannot suppress this explicit change.
   python3 /src/server/scripts/preserve-generated-state.py verify-xray-client-flow "$BASE" "$REALITY_CLIENT_FLOW" || return 1
+  python3 /src/server/scripts/owned-private-egress.py check-xray "$BASE" "$ADGUARD4" >/dev/null 2>&1 || return 1
   # Existing installations also need the current configured SS declaration.
   # An endpoint change must refresh the paired client through the same generator.
   python3 /src/server/scripts/verify-ss-service.py "$BASE" "$ENDPOINT"
@@ -144,6 +145,7 @@ tls_ready(){
   for f in \
     "$CONFIG/tls/settings.env" \
     "$CONFIG/tls/generated.json" \
+    "$CONFIG/tls/naive-owned-egress.caddy" \
     "$GENERATED/ss-v2ray/sslocal.json" \
     "$GENERATED/ss-v2ray/sing-box.json" \
     "$GENERATED/naive-h2/sing-box.json" \
@@ -152,6 +154,7 @@ tls_ready(){
   done
   private_text "$CONFIG/tls/settings.env" | grep -Fxq "MAX_SS_TARGET_PORT='$SS_PORT'" || return 1
   private_text "$CONFIG/tls/settings.env" | grep -Eq "^MAX_V2RAY_PORT='[0-9]+'$" || return 1
+  python3 /src/server/scripts/owned-private-egress.py check-naive "$BASE" "$ADGUARD4" >/dev/null 2>&1 || return 1
 }
 
 # Marker files are derived readiness attestations only. The real private state is

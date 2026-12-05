@@ -19,10 +19,10 @@ enum IOSStrategyCatalog {
         "split": ["vless", "reality", "xtls-vision", "utls-chrome", "tcp", "hysteria2", "quic", "protocol-split"],
         "reality-xhttp": ["vless-pq", "reality", "xhttp", "finalmask", "utls-chrome"],
         "max": ["vless-pq", "reality", "xtls-vision", "utls-chrome", "tcp", "hysteria2", "quic", "protocol-split"],
-        "max-quic-wg": ["wireguard", "rosenpass-pq", "shadowsocks2022", "hysteria2", "quic"],
-        "max-quic-awg": ["amneziawg2", "strong-obfuscation", "rosenpass-pq", "shadowsocks2022", "hysteria2", "quic"],
-        "max-tls-wg": ["wireguard", "rosenpass-pq", "shadowsocks2022", "vless-pq", "reality", "xhttp", "finalmask", "utls-chrome"],
-        "max-tls-awg": ["amneziawg2", "strong-obfuscation", "rosenpass-pq", "shadowsocks2022", "vless-pq", "reality", "xhttp", "finalmask", "utls-chrome"]
+        "max-quic-wg": ["wireguard", "rosenpass-pq", "shadowsocks2022", "v2ray-plugin", "websocket", "tls", "uot-v2", "hysteria2", "quic"],
+        "max-quic-awg": ["amneziawg2", "strong-obfuscation", "rosenpass-pq", "shadowsocks2022", "v2ray-plugin", "websocket", "tls", "uot-v2", "hysteria2", "quic"],
+        "max-tls-wg": ["wireguard", "rosenpass-pq", "shadowsocks2022", "v2ray-plugin", "websocket", "tls", "uot-v2", "vless-pq", "reality", "xhttp", "finalmask", "utls-chrome"],
+        "max-tls-awg": ["amneziawg2", "strong-obfuscation", "rosenpass-pq", "shadowsocks2022", "v2ray-plugin", "websocket", "tls", "uot-v2", "vless-pq", "reality", "xhttp", "finalmask", "utls-chrome"]
     ]
 
     static let simplify: [String: [String]] = [

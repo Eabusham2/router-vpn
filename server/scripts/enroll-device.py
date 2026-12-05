@@ -91,6 +91,8 @@ def main():
     profiles = bundle.get("profiles")
     if not isinstance(profiles, dict) or not profiles or not isinstance(bundle.get("routerProfiles"), list) or len(bundle["routerProfiles"]) != 1:
         raise ValueError("canonical node bundle has no unique captured home profile")
+    packet_state = runpy.run_path(str(HERE / "rosenpass-private-state.py"))
+    packet_references = packet_state["validate_enrollment_packet_sources"](base, profiles)
     transports = load(config / "transports/server.json")
     socks = load(config / "socks5.json")
     xray = load(config / "xray/server.json")
@@ -246,8 +248,13 @@ def main():
                 else:
                     text = rewrite(text, client=True)
                     text = re.sub(r"(?m)^([A-Z_]*PORT=)(['\"]?)(\d+)(['\"]?)$", lambda m: m[1] + m[2] + str(old_ports.get(int(m[3]), int(m[3]))) + m[4], text)
-                text = text.replace(old_private, new_private)
-                text = text.replace(old_psk, new_psk)
+                if filename in ("wg.conf", "wg-socks.conf", "awg.conf", "awg-socks.conf"):
+                    text = packet_state["replace_packet_field"](text, "Interface", "PrivateKey", new_private)
+                    text = packet_state["replace_packet_field"](text, "Peer", "PublicKey", packet_references[family]["public"])
+                    text = packet_state["replace_packet_field"](text, "Peer", "PresharedKey", new_psk)
+                else:
+                    text = text.replace(old_private, new_private)
+                    text = text.replace(old_psk, new_psk)
                 for index, old_ip in enumerate(old_addresses):
                     text = re.sub(r"(?<![0-9a-fA-F:.])" + re.escape(old_ip) + r"(?![0-9a-fA-F:.])", str(ipaddress.ip_interface(addresses[kind][index]).ip), text)
                 body = text.encode()
@@ -267,6 +274,10 @@ def main():
     bundle["selectedRouterID"] = bundle["routerProfiles"][0]["id"]
     transports, socks, xray, overtls, ssr = [rewrite(value) for value in (transports, socks, xray, overtls, ssr)]
     tls = rewrite(tls)
+    egress = runpy.run_path(str(HERE / "owned-private-egress.py"))
+    previous_egress = egress["capture_context"](base, bundle=original)
+    enrolled_egress = egress["capture_context"](base, bundle=bundle, reservations=ports)
+    egress["apply_xray"](xray, enrolled_egress, previous_context=previous_egress)
     for inbound in transports["inbounds"]:
         if inbound.get("tls", {}).get("enabled"):
             inbound["tls"]["certificate_path"] = "cert.pem"
@@ -315,24 +326,21 @@ def main():
     job("sing-box", "private-socks", "sing-box", socks, sock_binds + bindings("clash-socks", ["tcp"], "127.0.0.1"))
     job("xray", "transports", "xray", xray, bindings("reality", ["tcp"]) + bindings("pq", ["tcp"]) + bindings("xhttp", ["tcp"]))
     tls_name = tls["TLS_NAME"]
+    naive_handlers = egress["caddy_handlers"](enrolled_egress, tls["NAIVE_USER"], tls["NAIVE_PASSWORD"]).rstrip()
+    overtls_site = json.dumps(f"https://{tls_name}:{ports['overtls']}", ensure_ascii=False)
     caddy = f'''{{
  admin off
  auto_https off
  order forward_proxy before file_server
 }}
-https://{tls_name}:{ports['naive']} {{
+https://:{ports['naive']} {{
  tls cert.pem key.pem
  route {{
-  forward_proxy {{
-   basic_auth {tls['NAIVE_USER']} {tls['NAIVE_PASSWORD']}
-   hide_ip
-   hide_via
-   probe_resistance
-  }}
+{naive_handlers}
   respond "Not found" 404
  }}
 }}
-https://{tls_name}:{ports['overtls']} {{
+{overtls_site} {{
  tls cert.pem key.pem
  route {{
   @overtls path {overtls['tunnel_path']}*
@@ -351,7 +359,7 @@ https://{tls_name}:{ports['overtls']} {{
     job("aux", "start-layer", "start-layer", start_key_source, bindings("start-layer", ["tcp", "udp"]), options={"listen_port": ports["start-layer"], "target_port": ports["ss"]})
     rp_toml = f'''public_key = "server-public"
 secret_key = "server-secret"
-listen = ["0.0.0.0:{ports['rosenpass']}", "[::]:{ports['rosenpass']}"]
+listen = ["[::]:{ports['rosenpass']}"]
 verbosity = "Quiet"
 [[peers]]
 public_key = "wg-client-public"

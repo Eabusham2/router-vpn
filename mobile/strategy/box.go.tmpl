@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -68,6 +69,11 @@ func (s *Box) RouterVPNStrategyDNSProofContext(ctx context.Context) error {
 	return routerVPNStrategyDNSExchange(ctx, s.dnsRouter.Exchange)
 }
 
+// ErrRouterVPNStrategyDNSRetryable marks only a transient transport failure.
+// Invalid answers, cancellation and a closed/expired transport never carry it.
+// Startup may repeat the same captured proof; ordinary measurements do not.
+var ErrRouterVPNStrategyDNSRetryable = errors.New("the captured native DNS route did not answer its live proof")
+
 func routerVPNStrategyDNSExchange(ctx context.Context, exchange func(context.Context, *dns.Msg, adapter.DNSQueryOptions) (*dns.Msg, error)) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -79,6 +85,16 @@ func routerVPNStrategyDNSExchange(ctx context.Context, exchange func(context.Con
 		DisableCache: true, DisableOptimisticCache: true, Timeout: 5 * time.Second,
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return context.Canceled
+		}
+		if !errors.Is(err, net.ErrClosed) {
+			var temporary net.Error
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) ||
+				errors.As(err, &temporary) && (temporary.Timeout() || temporary.Temporary()) {
+				return ErrRouterVPNStrategyDNSRetryable
+			}
+		}
 		return errors.New("the captured native DNS route did not answer its live proof")
 	}
 	if err := ctx.Err(); err != nil {

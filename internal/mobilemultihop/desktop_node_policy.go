@@ -167,12 +167,8 @@ func deriveDesktopNodePolicyCapture(original *NodeProfile, inputs desktopNodePol
 			}
 		}
 	}
-	ins, ok := graph["inbounds"].([]any)
-	if !ok || len(ins) != 1 {
-		return nil, desktopNodePolicyError
-	}
-	tun, ok := ins[0].(map[string]any)
-	if !ok || tun["tag"] != capture.TUNTag || tun["type"] != "tun" {
+	tun, err := nodeTUNWithSOCKSUtility(graph, original.profile)
+	if err != nil || tun["tag"] != capture.TUNTag {
 		return nil, desktopNodePolicyError
 	}
 	meta := DesktopNodeMetadata{

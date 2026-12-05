@@ -40,6 +40,7 @@ type DesktopPhysicalMetadata struct {
 
 type DesktopPhysicalCapture struct {
 	TUNTag, IPv6Mode    string
+	SOCKSUtility        bool
 	ConfiguredMTU       int
 	SelectedDNS         ExternalDesktopDNS
 	BootstrapDNS        []ExternalDesktopDNS
@@ -108,7 +109,8 @@ func (p *DesktopNodePolicy) PhysicalReadValidated() (string, DesktopPhysicalMeta
 			RestoredMTU: meta.RestoredMTU, DeviceFixedMTU: meta.DeviceFixedMTU, DeviceRevision: meta.DeviceRevision,
 		}, DesktopPhysicalCapture{
 			TUNTag: capture.TUNTag, IPv6Mode: capture.IPv6Mode, ConfiguredMTU: capture.ConfiguredMTU,
-			SelectedDNS: capture.SelectedDNS, BootstrapDNS: capture.BootstrapDNS, PhysicalRoots: capture.PhysicalRoots,
+			SOCKSUtility: capture.SOCKSUtility,
+			SelectedDNS:  capture.SelectedDNS, BootstrapDNS: capture.BootstrapDNS, PhysicalRoots: capture.PhysicalRoots,
 			PrivateDestinations: capture.PrivateDestinations,
 		}, nil
 }

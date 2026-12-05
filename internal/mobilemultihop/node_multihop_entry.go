@@ -35,6 +35,9 @@ func nodeMultihopPredecessor(node *NodeProfile) (*externalPredecessor, error) {
 	if node == nil || node.profile == nil || !NodeProfileMode(node.mode) {
 		return nil, errors.New("native multihop has no complete captured node")
 	}
+	if node.profile["socks_enabled"] == true {
+		return nil, errors.New("private SOCKS5 utility requires a single paired node with Multihop off")
+	}
 	return newExternalPredecessor(externalPolicyCapture{
 		Entry: predecessorCopy(node.profile), EntryTag: externalEntryTag,
 		Profile: map[string]any{"multihop_entry_mode": node.mode}, PredecessorConfig: node.config,

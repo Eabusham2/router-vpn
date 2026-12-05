@@ -98,19 +98,8 @@ META_TMP=
 trap - EXIT
 
 if ! bash /src/server/scripts/ensure-rosenpass.sh "$BASE" "$CONFIG_ENDPOINT" "$ROSENPASS_PORT"; then
-  echo 'Warning: Rosenpass PQ profiles were not generated; WG-PQ/AWG-PQ remain unavailable.' >&2
-  rm -rf "$BASE/config/rosenpass"
-  rm -f \
-    "$BASE/client-bundle/generated/wg-pq/rosenpass.toml" \
-    "$BASE/client-bundle/generated/wg-pq/rosenpass.env" \
-    "$BASE/client-bundle/generated/wg-pq/rosenpass-client-public" \
-    "$BASE/client-bundle/generated/wg-pq/rosenpass-client-secret" \
-    "$BASE/client-bundle/generated/wg-pq/rosenpass-server-public" \
-    "$BASE/client-bundle/generated/awg2-pq/rosenpass.toml" \
-    "$BASE/client-bundle/generated/awg2-pq/rosenpass.env" \
-    "$BASE/client-bundle/generated/awg2-pq/rosenpass-client-public" \
-    "$BASE/client-bundle/generated/awg2-pq/rosenpass-client-secret" \
-    "$BASE/client-bundle/generated/awg2-pq/rosenpass-server-public"
+  echo 'Rosenpass identity or packet ownership could not be verified; preserved all keys and stopped finalization.' >&2
+  exit 1
 fi
 
 bash /src/server/scripts/generate-transports.sh \

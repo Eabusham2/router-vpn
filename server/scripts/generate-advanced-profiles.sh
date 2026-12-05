@@ -117,7 +117,7 @@ outer_xray={
    'settings':{'vnext':[{'address':endpoint,'port':xp,'users':[{'id':uuid,'encryption':client_enc}]}]},
    'streamSettings':{
      'network':'xhttp','security':'reality',
-     'xhttpSettings':{'path':path,'mode':'auto'},
+     'xhttpSettings':{'path':path,'mode':'auto','xmux':{'maxConcurrency':1,'maxConnections':0,'hMaxRequestTimes':'600-900','hMaxReusableSecs':'1800-3000'}},
      'realitySettings':{'serverName':target,'fingerprint':'chrome','password':rpub,'shortId':shortid},
      'finalmask':finalmask
    }

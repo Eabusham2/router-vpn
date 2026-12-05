@@ -26,6 +26,8 @@ type externalPredecessor struct {
 	nodes, resolvers  map[string]map[string]any
 	finalTag          string
 	restrictions      []any
+	socksUtility      bool
+	socksResolve      map[string]any
 }
 
 func predecessorText(value map[string]any, field string) string {
@@ -69,12 +71,19 @@ func newExternalPredecessor(selection externalPolicyCapture) (*externalPredecess
 		!maxFields(p.graph, "log", "inbounds", "outbounds", "endpoints", "route", "dns", "services") {
 		return nil, bad
 	}
-	ins, ok := p.graph["inbounds"].([]any)
-	if !ok || len(ins) != 1 {
-		return nil, bad
+	var err error
+	p.tun, err = nodeTUNWithSOCKSUtility(p.graph, selection.Entry)
+	if err != nil {
+		return nil, err
 	}
-	p.tun, ok = ins[0].(map[string]any)
-	if !ok || p.tun["type"] != "tun" || p.tun["auto_route"] != true || p.tun["strict_route"] != true ||
+	p.socksUtility, _ = nodeSOCKSUtilityRequested(selection.Entry)
+	if p.socksUtility {
+		p.socksResolve, err = nodeSOCKSUtilityResolveRule(selection.Entry)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if p.tun["auto_route"] != true || p.tun["strict_route"] != true ||
 		!exactID.MatchString(predecessorText(p.tun, "tag")) ||
 		!maxFields(p.tun, "type", "tag", "interface_name", "address", "mtu", "stack", "auto_route", "strict_route", "route_address") {
 		return nil, bad
@@ -339,12 +348,33 @@ func (p *externalPredecessor) validateSelectedMode(profile map[string]any) error
 
 func (p *externalPredecessor) captureRules(route map[string]any) error {
 	rows, ok := route["rules"].([]any)
-	if route["rules"] != nil && !ok || len(rows) > 64 {
+	if route["rules"] != nil && !ok || len(rows) > 64 || p.socksUtility && len(rows) < 3 {
 		return externalPredecessorError
 	}
-	for _, raw := range rows {
+	for position, raw := range rows {
 		rule, ok := raw.(map[string]any)
-		if !ok || !maxFields(rule, "action", "inbound", "ip_version", "ip_cidr", "protocol", "network", "port", "outbound") {
+		if !ok {
+			return externalPredecessorError
+		}
+		if position == 0 && p.socksUtility {
+			if !reflect.DeepEqual(rule, nodeSOCKSUtilityUDPRejectRule()) {
+				return errors.New("private SOCKS5 TCP utility must reject UDP before policy routing")
+			}
+			continue
+		}
+		if position == 1 && p.socksUtility {
+			if !reflect.DeepEqual(rule, p.socksResolve) {
+				return errors.New("private SOCKS5 utility must resolve through its selected tunneled DNS before policy routing")
+			}
+			continue
+		}
+		if position == 2 && p.socksUtility {
+			if !reflect.DeepEqual(rule, nodeSOCKSUtilitySpecialRejectRule()) {
+				return errors.New("private SOCKS5 TCP utility must reject special destinations before shared policy routing")
+			}
+			continue
+		}
+		if !maxFields(rule, "action", "inbound", "ip_version", "ip_cidr", "protocol", "network", "port", "outbound") {
 			return externalPredecessorError
 		}
 		switch rule["action"] {
@@ -366,9 +396,15 @@ func (p *externalPredecessor) captureRules(route map[string]any) error {
 		}
 		if raw, exists := rule["inbound"]; exists {
 			rows, ok := raw.([]any)
-			if !ok || len(rows) != 1 || rows[0] != p.tun["tag"] {
+			expected := []any{p.tun["tag"]}
+			if p.socksUtility {
+				expected = append(expected, NodeSOCKSUtilityTag)
+			}
+			if !ok || !reflect.DeepEqual(rows, expected) {
 				return externalPredecessorError
 			}
+		} else if p.socksUtility {
+			return errors.New("private SOCKS5 utility lost a shared TUN policy rule")
 		}
 	}
 	return nil
@@ -428,6 +464,9 @@ func (p *externalPredecessor) merge(graph, tun, exit map[string]any) error {
 // final owner the tag used by this caller's existing proof and service lanes.
 func (p *externalPredecessor) mergeAs(graph, tun, exit map[string]any, entryTag string) error {
 	bad := externalPredecessorError
+	if p.socksUtility {
+		return errors.New("private SOCKS5 utility cannot be composed into another node's final path")
+	}
 	if entryTag != externalEntryTag && entryTag != "entry-wg" {
 		return bad
 	}

@@ -766,7 +766,7 @@ static void on_profile_settings_v7(GtkButton *button, gpointer data) {
     GtkWidget *jumbo = gtk_check_button_new_with_label("Jumbo TUN (compatible TUN/proxy paths only)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(jumbo), json_object_has_member(settings, "jumbo_tun") && json_object_get_boolean_member(settings, "jumbo_tun"));
     gtk_box_pack_start(GTK_BOX(box), jumbo, FALSE, FALSE, 0);
-    GtkWidget *socks = gtk_check_button_new_with_label("Private in-tunnel SOCKS5 utility");
+    GtkWidget *socks = gtk_check_button_new_with_label("Local SOCKS5 TCP utility (127.0.0.1:1080)");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(socks), json_object_has_member(settings, "socks_enabled") && json_object_get_boolean_member(settings, "socks_enabled"));
     gtk_box_pack_start(GTK_BOX(box), socks, FALSE, FALSE, 0);
 

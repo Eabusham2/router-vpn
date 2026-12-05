@@ -15,7 +15,7 @@ type NodeDesktopCapture struct {
 	ProfileID, NodeID, Mode, StartLayer                       string
 	FinalTag, TUNTag                                          string
 	KillSwitchPolicy, IPv6Mode                                string
-	HomeLANAccess, UDPAvailable                               bool
+	HomeLANAccess, UDPAvailable, SOCKSUtility                 bool
 	BlockedLANCIDRs                                           []string
 	MTUPolicy                                                 string
 	ConfiguredMTU                                             int
@@ -77,12 +77,8 @@ func (p *NodeProfile) DesktopCapture() (NodeDesktopCapture, error) {
 	if exactJSON([]byte(p.config), &graph, 4<<20) != nil || graph == nil {
 		return result, nodeDesktopCaptureError
 	}
-	ins, ok := graph["inbounds"].([]any)
-	if !ok || len(ins) != 1 {
-		return result, nodeDesktopCaptureError
-	}
-	tun, ok := ins[0].(map[string]any)
-	if !ok || tun["type"] != "tun" || !exactID.MatchString(predecessorText(tun, "tag")) ||
+	tun, err := nodeTUNWithSOCKSUtility(graph, p.profile)
+	if err != nil || !exactID.MatchString(predecessorText(tun, "tag")) ||
 		tun["mtu"] != float64(meta.ConfiguredMTU) || meta.ConfiguredMTU < 1280 || meta.ConfiguredMTU > 9000 {
 		return result, nodeDesktopCaptureError
 	}
@@ -107,6 +103,7 @@ func (p *NodeProfile) DesktopCapture() (NodeDesktopCapture, error) {
 		CaptureSHA256: externalDigest([]byte(launch)), ProfileID: meta.ProfileID, NodeID: meta.NodeID, Mode: meta.Mode,
 		StartLayer: meta.StartLayer, FinalTag: "proxy", TUNTag: predecessorText(tun, "tag"),
 		KillSwitchPolicy: kill, IPv6Mode: ipv6, HomeLANAccess: len(blocked) == 0, UDPAvailable: true,
+		SOCKSUtility:    p.profile["socks_enabled"] == true,
 		BlockedLANCIDRs: append([]string(nil), blocked...), MTUPolicy: mtuPolicy, ConfiguredMTU: meta.ConfiguredMTU,
 		SelectedDNS: collector.selected,
 	}

@@ -126,6 +126,7 @@ final class NativeSingBoxController {
         JSONObject root = loadBundle(privateBundle);
         JSONObject profiles = root.optJSONObject("profiles");
         boolean orderedCustom = "custom".equals(modeId);
+        AndroidNativeProfilePolicy.requireSOCKSUtilityCapability(AndroidProfileSelection.selectedRouterProfile(root), orderedCustom);
         if(!orderedCustom&&AndroidProfileSelection.selectedRouterProfile(root).has("custom_transports"))throw new IllegalStateException("The saved ordered CUSTOM graph requires its exact native owner.");
         JSONObject profile = orderedCustom ? new JSONObject().put("sing-box.json", "compiled-custom") : profiles == null ? null : profiles.optJSONObject(modeId);
         if (profile == null) throw new IllegalStateException("The selected mode has no generated profile.");
@@ -231,6 +232,7 @@ final class NativeSingBoxController {
 
     static JSONObject applyPerformance(JSONObject bundle, JSONObject config) throws Exception {
         JSONObject profile = new JSONObject(AndroidProfileSelection.selectedRouterProfile(bundle).toString());
+        AndroidNativeProfilePolicy.requireSOCKSUtilityCapability(profile, false);
         profile.put("node_proof_id", AndroidNodeStore.stableNodeIdentity(bundle));
         String policy = new JSONObject().put("entry",profile).put("exit",profile).toString();
         String result = Libbox.routerApplyPerformancePolicy(config.toString(),policy);

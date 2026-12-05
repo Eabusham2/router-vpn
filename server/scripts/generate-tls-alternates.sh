@@ -80,10 +80,10 @@ NAIVE_PASSWORD='$NAIVE_PASSWORD'
 EOF
 chmod 600 "$GEN_TMP/settings.env"
 
-python3 - "$BASE" "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$TLS_NAME" "$SS_V2RAY_PORT" "$SS_V2RAY_PASSWORD" "$SS_V2RAY_PATH" "$NAIVE_PORT" "$NAIVE_USER" "$NAIVE_PASSWORD" <<'PY'
+python3 - "$BASE" "$GEN_TMP" "$ENDPOINT" "$ADGUARD4" "$TLS_NAME" "$SS_V2RAY_PORT" "$SS_V2RAY_PASSWORD" "$SS_V2RAY_PATH" "$NAIVE_PORT" "$NAIVE_USER" "$NAIVE_PASSWORD" "$MAX_V2RAY_PORT" /src/server/scripts/owned-private-egress.py <<'PY'
 from pathlib import Path
-import copy,json,os,stat,sys
-(base,tmp,endpoint,dns,tls_name,ss_port,ss_pw,ss_path,naive_port,naive_user,naive_pw)=sys.argv[1:]
+import copy,json,os,runpy,stat,sys
+(base,tmp,endpoint,dns,tls_name,ss_port,ss_pw,ss_path,naive_port,naive_user,naive_pw,max_port,egress_helper)=sys.argv[1:]
 base=Path(base); tmp=Path(tmp); ss_port=int(ss_port); naive_port=int(naive_port)
 gen=base/'client-bundle'/'generated'
 hy_path=gen/'hysteria2'/'sing-box.json'
@@ -138,6 +138,9 @@ if stat.S_ISLNK(cert_info.st_mode) or not stat.S_ISREG(cert_info.st_mode) or cer
 (tmp/'ss-v2ray'/'cert.pem').write_bytes(cert.read_bytes())
 (tmp/'naive-h2'/'sing-box.json').write_text(json.dumps(naive(False,'router-vpn-naive-h2'),indent=2)+'\n',encoding='utf-8')
 (tmp/'naive-h3'/'sing-box.json').write_text(json.dumps(naive(True,'router-vpn-naive-h3'),indent=2)+'\n',encoding='utf-8')
+egress=runpy.run_path(egress_helper)
+context=egress["capture_context"](base,dns=dns,max_port=max_port)
+(tmp/'naive-owned-egress.caddy').write_text(egress["caddy_handlers"](context,naive_user,naive_pw),encoding='utf-8')
 meta={
   "tls_name":tls_name,"certificate":"automatic public ACME certificate managed by Caddy",
   "certificate_http_challenge_port":80,"ss_v2ray_port":ss_port,"naive_port":naive_port,
@@ -162,6 +165,7 @@ fi
 python3 "$PRIVATE_BATCH" \
   "$BASE/config/tls/settings.env=$GEN_TMP/settings.env" \
   "$BASE/config/tls/generated.json=$GEN_TMP/generated.json" \
+  "$BASE/config/tls/naive-owned-egress.caddy=$GEN_TMP/naive-owned-egress.caddy" \
   "$BASE/client-bundle/generated/ss-v2ray/sslocal.json=$GEN_TMP/ss-v2ray/sslocal.json" \
   "$BASE/client-bundle/generated/ss-v2ray/sing-box.json=$GEN_TMP/ss-v2ray/sing-box.json" \
   "$BASE/client-bundle/generated/ss-v2ray/cert.pem=$GEN_TMP/ss-v2ray/cert.pem" \

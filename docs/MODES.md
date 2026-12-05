@@ -95,6 +95,8 @@ Ordered CUSTOM runs on one selected AI-Board-VPN node with Multihop off; registe
 
 MAX modes use validated multi-engine chains and fail closed when their requested branch is not valid. `ALL` keeps mutually exclusive outer transports as separate branches: strongest validated MAX TLS first, then MAX QUIC fallback. It reports any fallback instead of pretending incompatible transports are simultaneously nested.
 
+Native XHTTP separates active streams by default to reduce delays from bulk transfers. PQ, REALITY and FinalMask remain enabled; a profile can explicitly retain the earlier six-connection pool.
+
 ## DNS presentation paired with mode truth
 
 The native product surfaces also expose the selected AI-Board-VPN DNS policy rather than reducing DNS to a read-only label:
@@ -118,6 +120,8 @@ An ordered Local route can use `wg`, `awg2-fast` or `awg2-strong` for each of tw
 
 - **DAITA-like traffic padding:** bounded AI-Board-VPN cover traffic; not exact Mullvad DAITA/Maybenot.
 - **Jumbo TUN:** advanced option for compatible TUN/proxy paths; Internet traffic still follows real path MTU constraints.
-- **SOCKS5:** private LAN/tunnel proxy on port `1080`; never WAN-forward it.
+- **TCP SOCKS5 utility:** an optional local proxy at `127.0.0.1:1080` alongside the full VPN, using the same paired node and selected DNS. It requires application split routing and Multihop off. The full VPN retains its UDP support; the utility rejects UDP and special local destinations.
+
+The home server's private LAN/tunnel SOCKS5 service on port `1080` is separate from this client utility. Never forward that service to the WAN.
 
 See `docs/CURRENT-GUIDE.md` for the current logical-mode UX, platform limits, DNS and setup flow.

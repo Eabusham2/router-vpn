@@ -129,7 +129,7 @@ func (s *Service) resolve(tag string, seen map[string]bool) (adapter.Outbound, s
 		return out, identity + ":" + captured, nil
 	}
 	switch out.Type() {
-	case "wireguard", "routervpn-amneziawg", "shadowsocks", "hysteria2", "routervpn-aes-xor", "routervpn-xray":
+	case "wireguard", "routervpn-amneziawg", "routervpn-pq", "shadowsocks", "hysteria2", "naive", "routervpn-aes-xor", "routervpn-xray":
 		return out, identity, nil
 	case "socks":
 		dependencies := out.Dependencies()
@@ -185,7 +185,7 @@ func (s *Service) resolveContext(ctx context.Context, tag string, seen map[strin
 		return out, identity + ":" + captured, nil
 	}
 	switch out.Type() {
-	case "wireguard", "routervpn-amneziawg", "shadowsocks", "hysteria2", "routervpn-aes-xor", "routervpn-xray":
+	case "wireguard", "routervpn-amneziawg", "routervpn-pq", "shadowsocks", "hysteria2", "naive", "routervpn-aes-xor", "routervpn-xray":
 		return out, identity, nil
 	case "socks":
 		dependencies := out.Dependencies()

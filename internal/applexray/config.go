@@ -20,8 +20,9 @@ const VisionFlow = "xtls-rprx-vision"
 const VisionUDP443Flow = "xtls-rprx-vision-udp443"
 
 // Plan retains the exact authenticated protocol and transport fields. Only the
-// obsolete local SOCKS ingress and diagnostic logging are removed; the native
-// Libbox outbound calls this instance directly and owns all its network dials.
+// obsolete local SOCKS ingress and diagnostic logging are removed. XHTTP uses
+// independent active carriers unless its source explicitly captures pooling;
+// the native Libbox outbound owns all its network dials.
 type Plan struct {
 	JSON         []byte
 	Server       netip.AddrPort
@@ -138,6 +139,30 @@ func port(v any) (int, error) {
 		return 0, errors.New("invalid Xray port")
 	}
 	return int(i), nil
+}
+
+func configureXHTTPPool(settings map[string]any) error {
+	value, found := settings["xmux"]
+	if !found {
+		// Bulk H2 streams must not queue unrelated streams on the same carrier.
+		// Keep the upstream request/age limits and all authenticated layers.
+		settings["xmux"] = map[string]any{
+			"maxConcurrency": json.Number("1"), "maxConnections": json.Number("0"),
+			"hMaxRequestTimes": "600-900", "hMaxReusableSecs": "1800-3000",
+		}
+		return nil
+	}
+	pool, err := object(value)
+	if err != nil || len(pool) != 4 || keys(pool, "maxConcurrency", "maxConnections", "hMaxRequestTimes", "hMaxReusableSecs") != nil {
+		return errors.New("unowned XHTTP connection pool")
+	}
+	concurrency, cOK := pool["maxConcurrency"].(json.Number)
+	connections, nOK := pool["maxConnections"].(json.Number)
+	if !cOK || !nOK || (concurrency != "1" || connections != "0") && (concurrency != "0" || connections != "6") ||
+		pool["hMaxRequestTimes"] != "600-900" || pool["hMaxReusableSecs"] != "1800-3000" {
+		return errors.New("unowned XHTTP connection pool limits")
+	}
+	return nil
 }
 
 func Prepare(mode string, raw []byte) (Plan, error) { return prepare(mode, raw, false) }
@@ -283,11 +308,14 @@ func prepare(mode string, raw []byte, allowHostname bool) (Plan, error) {
 		if e != nil {
 			return plan, e
 		}
-		if e = keys(x, "path", "mode"); e != nil {
+		if e = keys(x, "path", "mode", "xmux"); e != nil {
 			return plan, e
 		}
 		if !strings.HasPrefix(text(x["path"]), "/") || x["mode"] != "auto" {
 			return plan, errors.New("unowned XHTTP path or mode")
+		}
+		if e = configureXHTTPPool(x); e != nil {
+			return plan, e
 		}
 	} else if (network != "raw" && network != "tcp") || (user["flow"] != VisionFlow && user["flow"] != VisionUDP443Flow) {
 		return plan, errors.New("Vision graph must retain its native XTLS flow")
